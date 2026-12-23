@@ -100,6 +100,14 @@ pub struct Folded {
 }
 
 impl Folded {
+    /// No folded rows, shared: a read that no reducing rule answers,
+    /// which is nearly every read, holds this and allocates nothing for
+    /// it.
+    pub fn none() -> Arc<Self> {
+        static NONE: LazyLock<Arc<Folded>> = LazyLock::new(Arc::default);
+        Arc::clone(&NONE)
+    }
+
     /// The folded `rows`, in the order the fold made them.
     pub fn new(rows: Vec<Answer>) -> Self {
         Self {

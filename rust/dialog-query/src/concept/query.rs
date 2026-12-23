@@ -1145,7 +1145,7 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            let mut reduced: Arc<fixpoint::Folded> = Arc::default();
+            let mut reduced = fixpoint::Folded::none();
             for rule in rules.reducing() {
                 let rows = reduce_rows(&rules, rule, &app.terms, env, &descent).await?;
                 reduced = also_reduced(reduced, rows);
@@ -2036,7 +2036,7 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                let mut reduced: Arc<fixpoint::Folded> = Arc::default();
+                let mut reduced = fixpoint::Folded::none();
                 for rule in rules.reducing() {
                     let rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
                     reduced = also_reduced(reduced, rows);
