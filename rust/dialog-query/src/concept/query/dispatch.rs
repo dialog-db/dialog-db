@@ -45,6 +45,8 @@
 //! indexes the rules rewritten within it, whose guards read that layer.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::env;
 
 use dialog_capability::Provider;
 use futures_util::TryStreamExt;
@@ -71,6 +73,21 @@ use crate::types::Any;
 /// of the guard attribute costs what one rule's own guard costs, so it is
 /// repaid only when it spares more than one.
 const WORTHWHILE: usize = 3;
+
+/// [`WORTHWHILE`], or under test what `DIALOG_DISPATCH_WORTHWHILE` says
+/// in its place: run with it set to `1`, every test of this crate that
+/// reads a relation through a guarded rule dispatches by the guard, and
+/// is checked to leave out no rule that derives something.
+fn worthwhile() -> usize {
+    #[cfg(test)]
+    if let Some(fewest) = env::var("DIALOG_DISPATCH_WORTHWHILE")
+        .ok()
+        .and_then(|fewest| fewest.parse().ok())
+    {
+        return fewest;
+    }
+    WORTHWHILE
+}
 
 /// The variable a guard read binds each value under. No rule can spell
 /// it: a variable's name begins with a letter.
@@ -141,7 +158,7 @@ impl Guards {
         // A read too few rules share chooses among too few to repay it.
         reads.retain_mut(|(_, by)| {
             let guarded: usize = by.values().map(Vec::len).sum();
-            if guarded >= WORTHWHILE {
+            if guarded >= worthwhile() {
                 return true;
             }
             open.extend(by.drain().flat_map(|(_, rules)| rules));
