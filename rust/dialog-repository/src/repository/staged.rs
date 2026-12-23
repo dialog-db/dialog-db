@@ -40,10 +40,10 @@ use dialog_corpus::{
 use dialog_search_tree::Manifest;
 
 use super::ephemeral::{EphemeralRevision, Facts, Window};
-use crate::Revision;
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
 use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::{Report, Revision};
 
 mod electing;
 
@@ -109,6 +109,8 @@ struct Rare {
     declarations: Declarations,
     /// See [`Staged::restates`].
     restates: bool,
+    /// See [`Staged::report`].
+    report: Option<Report>,
 }
 
 /// The declarations of a store that holds none.
@@ -437,6 +439,21 @@ impl Staged {
     /// for it.
     pub(crate) fn restates(&self) -> bool {
         self.0.rare.as_ref().is_some_and(|rare| rare.restates)
+    }
+
+    /// Report into `report` what the commit of these writes could not
+    /// check.
+    pub(crate) fn report_into(&mut self, report: Report) {
+        Arc::make_mut(&mut self.0)
+            .rare
+            .get_or_insert_with(Box::default)
+            .report = Some(report);
+    }
+
+    /// Where the commit reports what it could not check, if its author
+    /// asked (see [`Transaction::reporting`](crate::Transaction::reporting)).
+    pub(crate) fn report(&self) -> Option<&Report> {
+        self.0.rare.as_ref()?.report.as_ref()
     }
 
     /// Whether nothing was written.

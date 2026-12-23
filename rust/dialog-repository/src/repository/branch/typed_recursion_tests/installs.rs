@@ -297,6 +297,31 @@ async fn waited_scenario<S: PeerSpace>(
     keeps_the_integers(&branch, operator, &waiting, "waited").await
 }
 
+/// A rule asserted again counts from then: a commit writes the facts of a
+/// rule it asserts whether or not they are held, and they stand at that
+/// commit. So a cycle asserted whole after a peer's rule typed it twice is
+/// the later one: a rule closing it is set aside, and the peer's is not.
+async fn again_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&t]).await?;
+    keeps_the_integers(&branch, operator, &t, "before").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    let (quarantined, errors) = set_aside(&branch, operator).await?;
+    // Of the two that close the cycle, the hash says which is the later.
+    let last = i2.this().max(r.this());
+    assert_eq!(quarantined, vec![last], "asserted again: {errors:?}");
+    // The peer's asserted again is the later once more.
+    install(&branch, operator, &[&t]).await?;
+    keeps_the_integers(&branch, operator, &t, "after").await
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr, {
@@ -344,5 +369,6 @@ providers!({
     it_sets_aside_the_same_rule_where_each_replica_wrote_half => halves_scenario,
     it_brings_the_later_rule_back_once_the_older_is_retracted => retracted_scenario,
     it_counts_a_rule_not_committed_as_installed_last => laid_scenario,
+    it_counts_a_rule_asserted_again_from_then => again_scenario,
     it_counts_a_rule_that_waited_from_when_its_need_is_derived => waited_scenario,
 });

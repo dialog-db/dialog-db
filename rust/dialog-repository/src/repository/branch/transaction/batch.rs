@@ -32,6 +32,7 @@ use crate::placement::{
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
     take_dispatched, writes_pointer,
 };
+use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
@@ -2088,7 +2089,8 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// refused for it: the commit is judged without the rules waiting for a
 /// relation when one of those is out of reach, and not at all when a rule
 /// the written ones may recur through is. A recursion let through so is
-/// set aside by every read, as a peer's is.
+/// set aside by every read, as a peer's is, and the commit's report, where
+/// it has one, says the check was not whole ([`Entry::RecursionUnchecked`]).
 ///
 /// Returns the graph of `rules`, for the one the line holds after the
 /// commit.
@@ -2116,24 +2118,39 @@ async fn refuse_typed_recursion(
     // Only what the rules written can reach is read, for both.
     let (view, unheld) = beneath.noting_unheld();
     let own = RuleGraph::written(&rules);
+    let unchecked = || {
+        if let Some(report) = changes.report() {
+            let mut rules: Vec<Entity> = rules.iter().map(DeductiveRule::this).collect();
+            rules.sort();
+            rules.dedup();
+            report.record(Entry::RecursionUnchecked { rules });
+        }
+    };
     let withdrawing = OnceLock::new();
     let leaving = |rule: &Entity| leaves(withdrawing.get_or_init(layers), rule);
     let Some(held) = unheld.pass(view.rules_around(&own, leaving).await)? else {
+        unchecked();
         return Ok(own);
     };
     if !may_type_twice(&held, &own) {
         #[cfg(test)]
-        beneath.assert_judged(layers(), rules, &None, true).await;
+        beneath
+            .assert_judged(layers(), rules.clone(), &None, true)
+            .await;
         return Ok(own);
     }
     let (view, unheld) = beneath.noting_unheld();
     let waiting = unheld.pass(view.awaiting(&held, &own).await)?;
+    if waiting.is_none() {
+        unchecked();
+    }
     let waiting = waiting.unwrap_or_default();
     let (view, unheld) = beneath.deriving(&held, &own);
     #[cfg(test)]
     let written = rules.clone();
-    let judged = view.commits_recursion(layers(), rules, &waiting);
+    let judged = view.commits_recursion(layers(), rules.clone(), &waiting);
     let Some(caused) = unheld.pass(judged.await)? else {
+        unchecked();
         return Ok(own);
     };
     #[cfg(test)]

@@ -9,7 +9,7 @@
 
 use super::remote::Shared;
 use super::*;
-use crate::{Resolved, Route, Tracking};
+use crate::{Entry, Report, Resolved, Route, Tracking};
 
 /// `to` from `from`, as [`copy`] derives it, of the entities whose `x/note`
 /// is a text too long to be stored in the tree: neither is the body of the
@@ -18,24 +18,42 @@ fn long(to: &str, from: &str) -> Result<DeductiveRule> {
     Order::Written.rule(serde_json::json!({
         "deduce": { "with": { "v": field(to, None) } },
         "when": [{
-            "assert": { "with": {
-                "value": field(from, None),
-                "note": field("x/note", Some("text:"))
-            } },
+            "assert": { "with": { "value": field(from, None) } },
             "where": {
                 "this": { "?": { "name": "this" } },
-                "value": { "?": { "name": "v" } },
-                "note": "z".repeat(1 << 14)
+                "value": { "?": { "name": "v" } }
             }
+        }, {
+            "assert": { "with": { "note": field("x/note", Some("text:")) } },
+            "where": { "this": { "?": { "name": "this" } }, "note": "z".repeat(1 << 14) }
         }]
     }))
+}
+
+/// Commit `rules`, and what the commit reports.
+async fn reported<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rules: &[&DeductiveRule],
+) -> Result<Vec<Entry>> {
+    let report = Report::default();
+    let mut transaction = branch.transaction().reporting(&report);
+    for rule in rules {
+        transaction = transaction.assert((*rule).clone());
+    }
+    transaction.commit().publish().perform(operator).await?;
+    Ok(report.entries())
 }
 
 /// A replica pulled a branch by reference and read the rules of a cycle:
 /// it holds those, and not the body of a rule apart from them. Its remote
 /// gone, every rule it commits lands, one reading the rule it does not
 /// hold among them, but the one typing the cycle twice, which is refused
-/// and writes nothing.
+/// and writes nothing. A commit whose check needed a rule not held says so
+/// in its report, and one checked whole reports nothing. One closing a cycle
+/// through a rule not held does not land unchecked: the commit has to read
+/// that rule to know what its own set off, whatever the check does, and is
+/// refused for the cycle once the remote is back.
 async fn offline_scenario<S: PeerSpace>(
     (owner, owner_profile): (Peer<S, Session>, Peer<S>),
     (operator, profile): (Peer<S, Session>, Peer<S>),
@@ -63,6 +81,7 @@ async fn offline_scenario<S: PeerSpace>(
         .perform(&operator)
         .await?;
 
+    let reached = branch.tracking().content();
     let lost = Tracking {
         resolved: Some(Resolved {
             at: None,
@@ -83,12 +102,17 @@ async fn offline_scenario<S: PeerSpace>(
     assert!(failed.is_err(), "a read of a rule not held: {failed:?}");
 
     let copied = |to: &str, from: &str| copy(Order::Written, to, None, from, None);
-    for rule in [
-        &copied("own/c", "own/d")?,
-        &copied("own/e", "own/a")?,
-        &copied("own/f", "lib/b")?,
+    for (rule, whole) in [
+        (&copied("own/c", "own/d")?, true),
+        (&copied("own/e", "own/a")?, true),
+        (&copied("own/f", "lib/b")?, false),
     ] {
-        install(&branch, &operator, &[rule]).await?;
+        let reported = reported(&branch, &operator, &[rule]).await?;
+        let unchecked = Entry::RecursionUnchecked {
+            rules: vec![rule.this()],
+        };
+        let expected = if whole { vec![] } else { vec![unchecked] };
+        assert_eq!(reported, expected, "{rule:?}");
     }
     let before = branch.revision();
     let refused = install(&branch, &operator, &[&t]).await;
@@ -103,6 +127,39 @@ async fn offline_scenario<S: PeerSpace>(
         "a recursion of rules held: {refused:?}"
     );
     assert_eq!(branch.revision(), before, "a refused commit writes nothing");
+
+    let integer = Some("integer:");
+    let text = Some("text:");
+    let closing = [
+        &copy(Order::Written, "lib/a", integer, "lib/b", None)?,
+        &copy(Order::Written, "lib/a", text, "x/s", text)?,
+    ];
+    let before = branch.revision();
+    let offline = install(&branch, &operator, &closing).await;
+    assert!(
+        matches!(&offline, Err(CommitError::Induction(reason)) if reason.contains("offline")),
+        "it cannot find what the rules set off: {offline:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
+    if let Some(reached) = reached {
+        branch
+            .tracking()
+            .checkpoint()
+            .publish(reached, &operator)
+            .await?;
+    }
+    let refused = install(&branch, &operator, &closing).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule {
+                rule,
+                reason: RuleError::TypedRecursion { .. }
+            }) if closing.iter().any(|written| written.this() == *rule)
+        ),
+        "with the remote back it is checked: {refused:?}"
+    );
+    assert_eq!(branch.revision(), before, "nothing is written");
     Ok(())
 }
 
