@@ -91,13 +91,13 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
 }
 
 /// The type the caller's value term reads through, when it is a typed
-/// variable. An attribute's type is part of which attribute it is, so
+/// variable, a blank included. An attribute's type is part of which attribute it is, so
 /// to a variable of a type a value of another type is a fact of
 /// another attribute: it takes no part in an election and does not
 /// make the entity one that has a value. `None` reads every value.
 fn lens(terms: &Parameters) -> Option<Kind> {
     match terms.get(ConceptDescriptor::VALUE) {
-        Some(term @ Term::Variable { name: Some(_), .. }) => term.kind(),
+        Some(term @ Term::Variable { .. }) => term.kind(),
         _ => None,
     }
 }
@@ -757,6 +757,11 @@ impl ConceptQuery {
         schema
     }
 
+    /// Whether a term of this read is typed by a listing of entities.
+    pub(crate) fn lists(&self) -> bool {
+        self.listed().next().is_some()
+    }
+
     /// Each parameter whose variable is typed by a listing of entities
     /// ([`Kind::lists`]), with its type.
     fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
@@ -825,9 +830,9 @@ impl ConceptQuery {
         //
         // No relation declares a listing of entities, so a term of one
         // narrows this read here, as a rule's plan narrows its premises.
-        let narrowing = match self.listed().next() {
-            Some(_) => self.narrowing(),
-            None => None,
+        let narrowing = match self.lists() {
+            true => self.narrowing(),
+            false => None,
         };
         self.evaluate_proved(selection, env, None, narrowing, Descent::default())
     }

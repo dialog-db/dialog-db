@@ -624,3 +624,274 @@ fn it_tells_listings_of_a_blank_apart() -> Result<()> {
     }
     Ok(())
 }
+
+/// What a listing or a type says is read whatever relation it is over
+/// (written, deduced, deduced on a cycle of rules, a concept's member),
+/// whether its variable is used elsewhere, used nowhere or a blank, and
+/// within `unless` as outside it: a rule, a concept and a select hold of
+/// the same facts.
+#[dialog_common::test]
+async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
+    let mut notebook = open(&[
+        "(claim (:c/n any) :xyz.c/n)",
+        "(claim (:c/m* any) :xyz.c/m)",
+        "(claim (:c/next* entity) :xyz.c/next)",
+        "(claim (:d/one any) :xyz.d/one)",
+        "(claim (:d/m* any) :xyz.d/m)",
+        "(claim (:d/r* any) :xyz.d/r)",
+        "(claim (:out/holds* any) :xyz.out/holds)",
+        "(deduce (?t :d/one ?v) (?t :c/one ?v))",
+        "(deduce (?t :d/m* ?v) (?t :c/m* ?v))",
+        "(deduce (?t :d/r* ?v) (?t :c/m* ?v))",
+        "(deduce (?t :d/r* ?v) (?t :c/next* ?n) (?n :d/r* ?v))",
+        "(concept (?t :k/v* {:v ?v}) (?t :c/one ?v))",
+        "(concept (?t :k/d* {:v ?v}) (?t :d/one ?v))",
+        "(assert (t:1 :c/n 1))",
+        "(assert (t:1 :c/one :a))",
+        "(assert (t:1 :c/any :a))",
+        "(assert (t:1 :c/m* :a))",
+        "(assert (t:1 :c/r* {:m :a}))",
+        "(assert (t:1 :c/next* t:1))",
+    ])
+    .await?;
+    let mut asked = Vec::new();
+    for read in [
+        "(?t :c/one V)",
+        "(?t :c/m* V)",
+        "(?t :c/r* {:m V})",
+        "(?t :d/one V)",
+        "(?t :d/m* V)",
+        "(?t :d/r* V)",
+        "(?t :k/v* {:v V})",
+        "(?t :k/d* {:v V})",
+    ] {
+        for (kind, holds) in [
+            ("[:a :b]", true),
+            ("[:c]", false),
+            ("entity", true),
+            ("text", false),
+        ] {
+            for term in ["_", "?v"] {
+                let read = read.replace('V', &format!("({kind} {term})"));
+                asked.push((format!("(?t :c/n ?n) {read}"), holds));
+                // A member under `unless` reads more than one premise.
+                if !read.contains('{') {
+                    let bound = "(?t :c/n ?n) (?t :c/any ?v)";
+                    asked.push((format!("{bound} (unless {read})"), !holds));
+                }
+            }
+        }
+    }
+    for (at, (body, _)) in asked.iter().enumerate() {
+        notebook
+            .submit(&format!("(deduce (?t :out/holds* [:rule {at}]) {body})"))
+            .await
+            .map_err(|error| error.context(body.clone()))?;
+        notebook
+            .submit(&format!("(concept (?t :k/c{at}* {{:n ?n}}) {body})"))
+            .await
+            .map_err(|error| error.context(body.clone()))?;
+    }
+    let held = notebook.submit("(select (?t :out/holds* ?at))").await?.0;
+    let mut wrong = Vec::new();
+    for (at, (body, holds)) in asked.iter().enumerate() {
+        let rule = held.contains(&format!("(t:1 :out/holds* [:rule {at}])"));
+        let concept = notebook
+            .submit(&format!("(select (?t :k/c{at}* ?c))"))
+            .await?
+            .0;
+        let select = notebook.submit(&format!("(select {body})")).await?.0;
+        for (form, found) in [
+            ("rule", rule),
+            ("concept", !concept.is_empty()),
+            ("select", !select.is_empty()),
+        ] {
+            if found != *holds {
+                wrong.push(format!("{form} {body}: {found}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Within `unless`, too, a listing chooses among the candidates before
+/// one is elected: a rule and a select ask it alike. Two replicas each
+/// wrote a case, and whichever is elected, the listing of either finds it.
+#[dialog_common::test]
+async fn it_filters_before_the_election_within_unless() -> Result<()> {
+    let claims = "(claim (:c/n* any) :xyz.c/n) (claim (:c/one any) :xyz.c/one)
+        (claim (:c/m* any) :xyz.c/m) (claim (:d/one any) :xyz.d/one)
+        (claim (:out/v* any) :xyz.out/v) (deduce (?t :d/one :a) (?t :c/m* :a))
+        (deduce (?t :d/one :b) (?t :c/m* :b))";
+    let (mut main, mut other) = Notebook::open_two().await?;
+    other.submit(claims).await?;
+    other.submit("(assert (t:1 :c/one :a))").await?;
+    main.submit(claims).await?;
+    for line in [
+        "(assert (t:1 :c/one :b))",
+        "(assert (t:1 :c/n* :a))",
+        "(assert (t:1 :c/n* :b))",
+        "(assert (t:1 :c/m* :a))",
+        "(assert (t:1 :c/m* :b))",
+    ] {
+        main.submit(line).await?;
+    }
+    main.branch
+        .set_upstream(&other.branch)
+        .perform(&main.operator)
+        .await?;
+    main.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&main.operator)
+        .await?;
+    let mut at = 0;
+    for (case, rest) in [("a", "b"), ("b", "a")] {
+        for relation in ["c", "d"] {
+            for (term, expected) in [("?v", vec![rest]), ("_", vec![])] {
+                at += 1;
+                let body =
+                    format!("(?t :c/n* ?v) (unless (?t :{relation}/one ([:{case}] {term})))");
+                main.submit(&format!("(deduce (?t :out/v* [{at} ?v]) {body})"))
+                    .await?;
+                let rule = main
+                    .submit(&format!("(select (?t :out/v* [{at} ?v]))"))
+                    .await?
+                    .0;
+                let expected: Vec<String> = expected
+                    .iter()
+                    .map(|held| format!("(t:1 :out/v* [{at} :{held}])"))
+                    .collect();
+                assert_eq!(rule, expected, "rule: {body}");
+                let select = main.submit(&format!("(select {body})")).await?.0;
+                assert_eq!(select.len(), expected.len(), "select: {body}: {select:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule on a cycle that reads its own relation by a listing or a type
+/// follows what it lists only, whether the variable is a blank or named.
+#[dialog_common::test]
+async fn it_reads_a_listing_within_a_cycle_of_rules() -> Result<()> {
+    for (kind, holds) in [("[:a]", true), ("[:c]", false), ("text", false)] {
+        for term in ["_", "?v"] {
+            let mut notebook = open(&[
+                "(claim (:c/m* any) :xyz.c/m)",
+                "(claim (:c/next* entity) :xyz.c/next)",
+                "(claim (:d/r* any) :xyz.d/r)",
+                "(deduce (?t :d/r* ?v) (?t :c/m* ?v))",
+                &format!("(deduce (?t :d/r* 1) (?t :c/next* ?n) (?n :d/r* ({kind} {term})))"),
+                "(assert (t:1 :c/m* :a))",
+                "(assert (t:2 :c/next* t:1))",
+            ])
+            .await?;
+            let found = notebook.submit("(select (?t :d/r* 1))").await?.0;
+            assert_eq!(!found.is_empty(), holds, "({kind} {term}): {found:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Within `unless`, a type that the constant its variable is tied to is
+/// not of makes the premise find nothing, so the rule holds: that is no
+/// mistake, and it is not refused. Outside it, it is.
+#[dialog_common::test]
+async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<()> {
+    for (constant, kind, other) in [
+        ("1", "text", "\"x\""),
+        (":a", "[:b :z]", ":b"),
+        ("\"x\"", "entity", "e:1"),
+    ] {
+        let tied = format!("(?t :c/any ?n) (?v = {constant}) (unless (?t :c/one ({kind} ?v)))");
+        let effect = tied.replacen("?n)", "?n) :name :app/e", 1);
+        for stored in [constant, other] {
+            let mut notebook = open(&[
+                &format!("(deduce (?t :out/v* ?v) {tied})"),
+                &format!("(concept (?t :k/v* {{:v ?v}}) {tied})"),
+                "(assert (t:1 :c/any 1))",
+                &format!("(assert (t:1 :c/one {stored}))"),
+                "(claim (:out/e* any) :xyz.out/e)",
+                &format!("(effect {effect} (assert (?t :out/e* ?v)))"),
+            ])
+            .await?;
+            for asked in ["(?t :out/v* ?v)", "(?t :k/v* ?v)", "(?t :out/e* ?v)", &tied] {
+                let found = notebook.submit(&format!("(select {asked})")).await?.0;
+                assert!(!found.is_empty(), "{stored} stored: {asked}: {found:?}");
+            }
+        }
+        let positive =
+            format!("(deduce (?t :out/v* ?v) (?v = {constant}) (?t :c/one ({kind} ?v)))");
+        assert!(
+            matches!(rules(&positive)?, Err(Some(Error::Refused(_)))),
+            "{positive}"
+        );
+    }
+    Ok(())
+}
+
+/// Where a listing does not reach. A record is elected before a listing on
+/// its member is asked, as before a member's type is, which #1310 is to
+/// change for both; and a listing outside `unless` types nothing within it, nor one within
+/// it anything outside. A rule and a select agree on each.
+#[dialog_common::test]
+async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() -> Result<()> {
+    let claims = "(claim (:c/n* any) :xyz.c/n) (claim (:c/one any) :xyz.c/one)
+        (claim (:c/r {:m any}) :xyz.c/r) (claim (:out/v* any) :xyz.out/v)";
+    let (mut main, mut other) = Notebook::open_two().await?;
+    for (notebook, case) in [(&mut other, "a"), (&mut main, "b")] {
+        notebook.submit(claims).await?;
+        notebook
+            .submit(&format!("(assert (t:1 :c/one :{case}))"))
+            .await?;
+        notebook
+            .submit(&format!("(assert (t:1 :c/r {{:m :{case}}}))"))
+            .await?;
+    }
+    for case in ["a", "b"] {
+        main.submit(&format!("(assert (t:1 :c/n* :{case}))"))
+            .await?;
+    }
+    main.branch
+        .set_upstream(&other.branch)
+        .perform(&main.operator)
+        .await?;
+    main.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&main.operator)
+        .await?;
+    let one = main.submit("(select (?t :c/one ?v))").await?.0;
+    let record = main.submit("(select (?t :c/r ?v))").await?.0;
+    assert_eq!((one.len(), record.len()), (1, 1), "{one:?} {record:?}");
+    let mut at = 0;
+    for case in ["a", "b"] {
+        let elected = one[0].contains(&format!(":{case})"));
+        let whole = record[0].contains(&format!(":m :{case}"));
+        for (body, holds) in [
+            (format!("(?t :c/r {{:m ([:{case}] ?v)}})"), whole),
+            (
+                format!("(?t :c/n* ([:{case}] ?v)) (unless (?t :c/one ?v))"),
+                !elected,
+            ),
+            (
+                format!("(?t :c/one ?v) (unless (?t :c/n* ([:{case}] ?v)))"),
+                !elected,
+            ),
+        ] {
+            at += 1;
+            main.submit(&format!("(deduce (?t :out/v* {at}) {body})"))
+                .await?;
+            let rule = main.submit(&format!("(select (?t :out/v* {at}))")).await?.0;
+            assert_eq!(!rule.is_empty(), holds, "rule: {body}");
+            let select = main.submit(&format!("(select {body})")).await?.0;
+            assert_eq!(!select.is_empty(), holds, "select: {body}: {select:?}");
+        }
+    }
+    Ok(())
+}

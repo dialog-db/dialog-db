@@ -30,9 +30,12 @@ What this changes for you:
   record, in a premise of a rule or a concept, in a select, in an effect and
   within `unless`. It reads by the claim that lists those cases, in any order.
 - It is a type of the variable: the value is chosen among the listed cases
-  before one is elected, in every premise that reads the variable. A value
-  written out is compared with the one elected among the values of its type,
-  as before.
+  before one is elected, in every premise that reads the variable on the same
+  side of an `unless`. A value written out is compared with the one elected
+  among the values of its type, as before.
+- On a member of a one-valued record a listing does as `(text ?v)` does there
+  until [#1310](https://github.com/dialog-db/dialog-db/issues/1310): the record
+  is elected first, and one whose member is not listed answers nothing.
 - A variable read so may be written into a claim that lists every one of its
   cases, also where it is read from an attribute of `any` or `keyword`.
 - A listing no value of the claim fits is refused at the check,
@@ -43,6 +46,9 @@ What this changes for you:
   It was refused, "(text \"t\") is not a term". A constant that is not of the
   type is refused naming both, in an effect too, which took it and never
   answered.
+- A type on a `_`, or on a variable nothing else reads, is asked of a value a
+  rule concludes too: `(deduce (?t :out/v* 1) (?t :d/one (text _)))` concluded
+  for a `:d/one` that is no text, where another rule concludes `:d/one`.
 - In a concept's head a listing is refused as before.
 - `dialog_query::type_system::Refinement` has a new public field, `among`: code
   that builds one by its fields has to name it. `Type::with_among` types a
@@ -179,6 +185,11 @@ them were one decision written five times.
   every other rule keeps its identity. An older release does not know the
   slot: it sets such a rule aside and reports it under `dialog.rule/invalid`,
   and every other rule and fact answers as before. Nothing to run.
+- A stored rule that reads a relation another rule concludes by a type on a
+  `_`, or on a variable nothing else reads, `(?t :d/one (text _))`, answers
+  only for a value of that type, where it answered for any. The rule and its
+  identity are as they were; what it concludes is read anew. An older release
+  still answers for any. Nothing to run.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is

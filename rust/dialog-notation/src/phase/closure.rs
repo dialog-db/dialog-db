@@ -221,7 +221,7 @@ fn closed_keeping(
         types_written(tree, &mut types);
     }
     let tied = classes.members(&order);
-    fits(&tied, &classes, &types)?;
+    fits(&tied, &classes, body)?;
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
     for (root, members) in tied {
@@ -609,18 +609,14 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Error> {
 /// Premises whose equalities tie a variable to two constants are left to
 /// what refuses them.
 pub(crate) fn mistyped(body: &[Syntax]) -> Result<(), Error> {
-    let mut types = Vec::new();
-    for premise in body {
-        types_written(premise, &mut types);
-    }
-    if types.is_empty() {
+    if types_asserted(body).is_empty() {
         return Ok(());
     }
     let Ok((mut classes, _)) = tie(body, &BTreeSet::new()) else {
         return Ok(());
     };
     let tied = classes.members(&[]);
-    fits(&tied, &classes, &types)
+    fits(&tied, &classes, body)
 }
 
 /// What a value is, as far as a constant tied to a typed variable can
@@ -654,21 +650,19 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
     }
 }
 
-/// Refuses a constant a class of `tied` is tied to where a type written on
-/// a variable of the class, `(text ?v)` or `([:done :todo] ?v)`, does not
-/// hold it. Of several, the refusal is the first by its own words, so it
+/// Refuses a constant a class of `tied` is tied to where a type `body`
+/// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
+/// does not hold it. One written within `unless` refuses nothing: the
+/// premise finds nothing there, and the definition holds. Of several, the refusal is the first by its own words, so it
 /// is one whatever order the premises are in.
-fn fits(
-    tied: &[(String, Vec<String>)],
-    classes: &Classes,
-    types: &[(String, &Syntax)],
-) -> Result<(), Error> {
+fn fits(tied: &[(String, Vec<String>)], classes: &Classes, body: &[Syntax]) -> Result<(), Error> {
+    let types = types_asserted(body);
     let mut refused = Vec::new();
     for (root, members) in tied {
         let Some(constant) = classes.constant(root) else {
             continue;
         };
-        for (variable, written) in types {
+        for (variable, written) in &types {
             if members.contains(variable)
                 && let Some(why) = misfit(variable, written, constant)
             {
@@ -721,6 +715,17 @@ fn type_word(tree: &Syntax) -> Option<String> {
         word @ Syntax::Constant(_) => Some(word.to_string()),
         _ => None,
     }
+}
+
+/// Each variable a premise of `body` outside `unless` types, with the type.
+fn types_asserted(body: &[Syntax]) -> Vec<(String, &Syntax)> {
+    let mut found = Vec::new();
+    for premise in body {
+        if premise.applies() != Some("unless") {
+            types_written(premise, &mut found);
+        }
+    }
+    found
 }
 
 /// Into `found`, each variable `tree` types, `(text ?v)`, `(any ?v)` or
