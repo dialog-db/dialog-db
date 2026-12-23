@@ -162,9 +162,11 @@ For example, `:k/p` has no star, K gives `x:1` the value `{:m :done}`, Y gives i
 
 The type of a member of a record counts as the type of a plain value does.
 
-Open: a reader that names a value, such as `(?x :k/p {:m "done"})`. Proposed:
-the election is by the type of that value, and the elected value is then
-compared. So a reader never finds a value of its type that lost the election.
+A reader can name a value, as in `(?x :k/p {:m "done"})`. The election is by the
+type of that value, and the elected value is then compared. So a reader never
+finds a value of its type that lost the election. For example, a todo whose
+`:todo/status` was `"open"` and is now `"done"` is not found by a reader that
+names `"open"`.
 
 ## Skipping a definition
 

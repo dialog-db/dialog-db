@@ -7,7 +7,7 @@
 
 - What we know: a rule that reads a member of a concept's value stored a type
   that was inferred from the other rules at hand (issue #1295).
-- What we need to know: the five questions at the end of this page.
+- What we need to know: the four questions at the end of this page.
 - Where we are: the approach is decided, and a prototype of the types part runs.
 - Where we are going: specification 002 records the approach.
 
@@ -74,6 +74,12 @@ Decided by Irakli on 2026-12-23. The words in quotes are his.
 9. Tests pin the election, the skipping, and that "unused rules don't get loaded
    or replicated".
 
+A reader that names a value compares it after the election. Irakli agreed to this
+on 2026-12-13, for a concept with a constant in its head: a read of
+`{:kind :draft}` answers nothing where the published card is the elected one. The
+test `an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narrows`
+holds it. A type takes part in the election, and a value does not.
+
 ## Approaches that were set aside
 
 - Store the types inferred from the other relations at hand. Point 3 rules it
@@ -95,13 +101,11 @@ Decided by Irakli on 2026-12-23. The words in quotes are his.
 
 1. Does a check tell an author who reads the whole value of `:k/p` that it is a
    record with a member `m`? Point 2 suggests it. The stored rule would not hold it.
-2. What does a reader get that names a value, such as `"done"`, when another text
-   won the election? Proposed: nothing.
-3. Is a rule that only copies a value between two relations of one name refused as
+2. Is a rule that only copies a value between two relations of one name refused as
    ambiguous? Proposed: yes (issue #1271).
-4. What are two concepts of one name whose records have different members (issue
+3. What are two concepts of one name whose records have different members (issue
    #1272)?
-5. Is a rule refused at the commit when it says that it needs a relation and its
+4. Is a rule refused at the commit when it says that it needs a relation and its
    body does not read it? Proposed: yes (issue #1212).
 
 The layout of the stored type (issue #1308) waits for a measurement.
