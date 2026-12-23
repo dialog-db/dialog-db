@@ -7,8 +7,8 @@
     "rows": 2000
   },
   "counters": {
-    "archive.get": 32,
-    "archive.get.bytes": 1570872,
+    "archive.get": 33,
+    "archive.get.bytes": 1573072,
     "archive.put": 0,
     "archive.put.bytes": 0,
     "span.apply_batch_reusing": 0,
@@ -23,13 +23,13 @@
     "span.warm_walk": 503,
     "span.write_instructions": 0
   },
-  "instructions": 104503771,
-  "instructions_outside_allocator": 86366657,
+  "instructions": 104798913,
+  "instructions_outside_allocator": 86418226,
   "allocations": {
-    "alloc.bytes": 26116382,
-    "alloc.calls": 80442,
-    "free.calls": 80034,
-    "realloc.calls": 6590,
-    "realloc.from.bytes": 1110528
+    "alloc.bytes": 26118654,
+    "alloc.calls": 81099,
+    "free.calls": 80685,
+    "realloc.calls": 6609,
+    "realloc.from.bytes": 1110272
   }
 }

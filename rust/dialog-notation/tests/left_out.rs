@@ -16,7 +16,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::Entity;
+use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_notation::apply::Writer;
 use dialog_notation::store::Read;
 use dialog_notation::{Analyzer, ApplyError, LeftOut, Segment, Severity, Step, apply, check};
@@ -186,6 +186,61 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
         warning.message
     );
     assert!(checked.refusals().next().is_none());
+    Ok(())
+}
+
+/// A rule a peer wrote whose head names a layer variable, which no rule
+/// may, is said with the variable as its author wrote it: the stored body
+/// names it `?~1`, and the warning, the author's `?place`, as the source
+/// map kept beside the rule has it.
+#[dialog_common::test]
+async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let place = json!({ "?": { "name": "place" } });
+    let placed: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "p": { "the": "xyz.test/p", "as": "boolean:", "in": place.clone() }
+        } },
+        "when": [{
+            "assert": { "with": { "base": { "the": "xyz.test/base", "as": "boolean:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "base": { "?": { "name": "p" } } }
+        }, {
+            "assert": { "with": { "at": { "the": "xyz.test/at", "as": "entity:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "at": place }
+        }]
+    }))?;
+    let placed = placed.compile()?;
+    let rule = placed.this();
+    let mut changes = Changes::new();
+    placed.assert(&mut changes);
+    // As a peer's rule arrives: a local commit refuses it.
+    dialog_repository::arrive(&branch, &session, changes).await?;
+    branch.refresh(&session).await?;
+
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        READ,
+    );
+    let applied = apply(&branch, &checked, &session).await?;
+    let warnings: Vec<_> = applied
+        .answers
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| Some((diagnostic.left_out.as_ref()?, &diagnostic.message)))
+        .collect();
+    assert!(
+        matches!(
+            warnings.as_slice(),
+            [(LeftOut::Rule { rule: left, reason, .. }, message)]
+                if *left == rule
+                    && reason.contains("?place")
+                    && message.contains("?place")
+                    && !message.contains("?~")
+        ),
+        "{warnings:?}"
+    );
     Ok(())
 }
 

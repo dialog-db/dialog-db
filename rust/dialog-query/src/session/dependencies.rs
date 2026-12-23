@@ -1005,6 +1005,9 @@ impl<'a> Entries<'a> {
     /// reads the collection when none of those is in force
     /// ([`By::Attribute`]). Such a premise is drawn to both: whether a rule
     /// is in force is decided by what the graph is drawn for.
+    /// That a concept read of the relation leaves those rules out is a
+    /// fault (#1082) this draws as it stands: the read that runs them
+    /// brings the edge with it.
     /// But the entry under its name is the same relation. Where `Draw` is
     /// [`Named`](Draw::Named), the read is drawn to that entry (or the
     /// collection whole, once folded) too, and to the relation's own rules

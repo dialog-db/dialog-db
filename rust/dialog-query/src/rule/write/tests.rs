@@ -612,3 +612,85 @@ fn it_keeps_what_a_rule_needs_derived_in_its_body_and_identity() -> anyhow::Resu
     );
     Ok(())
 }
+
+/// What a rule needs derived is kept wherever the rule is written out: a
+/// rule read back from its JSON, or compiled again from its descriptor or
+/// its canonical one, is the rule, under its identity, needing what it
+/// needed. So is one named as an effect, whose name and trigger are kept
+/// beside it. A deduction of one concept, written as that concept's
+/// descriptor, which has no place for a need, is written as its set of
+/// writes when it needs anything, and as it always was when it does not.
+#[dialog_common::test]
+fn it_keeps_what_a_rule_needs_derived_through_serde() -> anyhow::Result<()> {
+    let needs = || vec!["b/x".to_string(), "app/count".to_string()];
+    let premises = || vec![read("app/count", "natural:", "this", "n")];
+    let write_seen = || write("app/seen", "boolean:", variable("this"), json!(true));
+    let inductions = [
+        induce(vec![write_seen()], vec![], premises()),
+        induce(vec![], vec![write_seen()], premises()),
+        serde_json::from_value(json!({
+            "assert!": { "with": { "n": { "the": "app/seen", "as": "natural:" } } },
+            "when": [{
+                "assert": { "with": { "value": { "the": "app/count", "as": "natural:" } } },
+                "where": { "this": variable("this"), "value": variable("n") }
+            }]
+        }))?,
+    ];
+    for plain in inductions {
+        let label = Label {
+            name: Some("app/bump".into()),
+            trigger: Some("app/count".into()),
+        };
+        for rule in [
+            plain.clone().needing(needs())?,
+            plain.clone().needing(needs())?.labeled(label)?,
+        ] {
+            assert_ne!(rule.this(), plain.this());
+            let back: InductiveRule = serde_json::from_value(serde_json::to_value(&rule)?)?;
+            for again in [
+                back,
+                rule.descriptor().compile()?,
+                rule.canonical_descriptor().compile()?,
+            ] {
+                assert_eq!(again.this(), rule.this());
+                assert_eq!(again.needs(), rule.needs());
+                assert_eq!(again.label(), rule.label());
+                assert_eq!(again.encode(), rule.encode());
+            }
+            assert!(
+                rule.concept_descriptor().is_none(),
+                "no earlier spelling holds a need"
+            );
+        }
+    }
+
+    let concept: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": { "n": { "the": "app/seen", "as": "natural:" } } },
+        "when": [{
+                "assert": { "with": { "value": { "the": "app/count", "as": "natural:" } } },
+                "where": { "this": variable("this"), "value": variable("n") }
+            }]
+    }))?;
+    assert_eq!(
+        serde_json::to_value(&concept)?,
+        serde_json::to_value(concept.descriptor())?
+    );
+    for plain in [deduce(vec![write_seen()], premises())?, concept] {
+        let rule = plain.clone().needing(needs())?;
+        assert_ne!(rule.this(), plain.this());
+        let back: DeductiveRule = serde_json::from_value(serde_json::to_value(&rule)?)?;
+        let spelled = [rule.definition(), rule.canonical_descriptor()];
+        for again in spelled
+            .into_iter()
+            .flatten()
+            .map(DeduceDescriptor::compile)
+            .chain([Ok(back)])
+        {
+            let again = again?;
+            assert_eq!(again.this(), rule.this());
+            assert_eq!(again.needs(), rule.needs());
+            assert_eq!(again.encode(), rule.encode());
+        }
+    }
+    Ok(())
+}

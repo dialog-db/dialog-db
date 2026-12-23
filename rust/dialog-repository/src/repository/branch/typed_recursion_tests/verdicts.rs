@@ -276,7 +276,8 @@ async fn waiting_scenario<S: PeerSpace>(
 
 /// A cycle that a read of a keyed collection goes round and a read of
 /// `x/v` does not, since `x/v` is read there from the entry by its
-/// relation, which runs none of the collection's rules: every read
+/// relation, which runs none of the collection's rules (a fault, #1082,
+/// whose fix makes this a cycle of `x/v` too): every read
 /// answers the rules concluding `x/v` under both types, so neither is
 /// reported as set aside.
 async fn reported_scenario<S: PeerSpace>(

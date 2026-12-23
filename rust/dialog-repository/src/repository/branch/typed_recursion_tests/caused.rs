@@ -716,7 +716,8 @@ pub(super) fn from_entry(order: Order, as_: &str, keyed: bool) -> Result<Deducti
 /// a rule of it is set aside, the same one in every order of arrival, and
 /// stops no commit. A read of the relation `k.d/c` runs none of the
 /// collection's rules, so rules reading an entry so close no cycle: they
-/// are accepted in every order, and nothing is set aside.
+/// are accepted in every order, and nothing is set aside. That the read
+/// runs none of them is a fault (#1082); once it does, they close one.
 async fn keyed_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,

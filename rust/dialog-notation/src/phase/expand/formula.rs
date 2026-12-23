@@ -220,8 +220,8 @@ fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
 /// A head that is no fact of a relation, or a body that writes nothing,
 /// gives nothing: the prelude's rules after it refuse the effect. A write
 /// of the body that is not one fact, `(assert A B)` or `(assert (…) :in
-/// :session)`, and an `assert*` or `retract*` among it, are refused,
-/// each saying how it is written ([`miswritten`]).
+/// :session)`, is refused, saying how it is written ([`miswritten`]), and
+/// so is an `assert*` or `retract*` among it, [`Error::Retired`].
 fn effect(input: &Syntax) -> Result<Option<Syntax>, Error> {
     let (Some(head), Some(Syntax::Tuple(body))) = (part(input, "head"), part(input, "body")) else {
         return Ok(None);
@@ -246,12 +246,10 @@ fn effect(input: &Syntax) -> Result<Option<Syntax>, Error> {
             (Some("assert"), Some(fact)) => assert.push(fact),
             (Some("retract"), Some(fact)) => retract.push(fact),
             (Some("assert" | "retract"), None) => return Err(miswritten(form)),
-            (Some(word @ ("assert*" | "retract*")), _) => {
-                return Err(Error::Refused(format!(
-                    "{form} is no write of an effect: `{word}` is a rule of its own, and an \
-                     effect writes each fact in its own `({})`",
-                    word.trim_end_matches('*')
-                )));
+            (Some("assert*" | "retract*"), _) => {
+                if let Some(error) = crate::phase::core::unwritten(form) {
+                    return Err(error);
+                }
             }
             _ => when.push(form.clone()),
         }

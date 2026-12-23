@@ -296,6 +296,12 @@ impl InductiveRule {
         Ok(rule)
     }
 
+    /// This rule's canonical spelling: the variables named as its stored
+    /// body names them.
+    pub(crate) fn canonical_identity(&self) -> &Identity {
+        self.spelling()
+    }
+
     /// This rule as its author spelled it: the body and the writes.
     pub fn descriptor(&self) -> InduceDescriptor {
         let mut descriptor = match &self.analysis.authored {
@@ -305,6 +311,7 @@ impl InductiveRule {
             ),
             None => InduceDescriptor::new(self.writes().clone(), &self.analysis.premises),
         };
+        descriptor.induce.needs = self.needs().to_vec();
         descriptor.induce.label = self.label().clone();
         descriptor
     }
@@ -312,9 +319,10 @@ impl InductiveRule {
     /// This rule as a release before writes spelled it, as the author
     /// spelled it: its concept under `assert!` or `retract!`. `None` for
     /// a rule no such spelling holds: one that both asserts and retracts,
-    /// or writes about more than one entity.
+    /// writes about more than one entity, needs a relation derived or is
+    /// named as an effect.
     pub fn concept_descriptor(&self) -> Option<InductiveRuleDescriptor> {
-        if !self.analysis.shaped {
+        if !self.analysis.shaped || !self.needs().is_empty() || *self.label() != Label::default() {
             return None;
         }
         let premises = match &self.analysis.authored {
@@ -341,6 +349,7 @@ impl InductiveRule {
     pub fn canonical_descriptor(&self) -> InduceDescriptor {
         let mut descriptor =
             InduceDescriptor::new(self.canonical_writes().clone(), &self.spelling().premises);
+        descriptor.induce.needs = self.needs().to_vec();
         descriptor.induce.label = self.label().clone();
         descriptor
     }
