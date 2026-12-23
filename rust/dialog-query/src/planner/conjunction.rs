@@ -1,4 +1,5 @@
 use super::Plan;
+use super::fit::{PlanChecks, fitting};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -56,6 +57,10 @@ pub struct Conjunction {
     pub binds: Environment,
     /// Variables required in the environment to execute this join
     pub env: Environment,
+    /// What the steps and the rule the plan is of check of the values they
+    /// are given ([`PlanChecks`]). `None` for most plans, which are then
+    /// evaluated as they are.
+    pub checks: Option<Arc<PlanChecks>>,
 }
 
 impl Conjunction {
@@ -220,11 +225,15 @@ impl Conjunction {
         // nested loop), so that choice is made per query inside
         // `evaluate_maybe_merge`. Any structurally ineligible conjunction
         // keeps the fold unchanged.
-        if let Some(variable) = self.merge_variable() {
-            return self.evaluate_maybe_merge(selection, env, variable, descent);
-        }
-
-        self.fold_within(selection, env, descent)
+        let conclusion = self
+            .checks
+            .as_deref()
+            .and_then(|checks| checks.conclusion());
+        let rows = match self.merge_variable() {
+            Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
+            None => self.fold_within(selection, env, descent),
+        };
+        fitting(rows, conclusion)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -251,10 +260,19 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        self.steps.into_iter().fold(
-            Box::pin(selection) as Pin<Box<dyn Selection + 'a>>,
-            |selection, plan| plan.evaluate_boxed_within(selection, env, descent.clone()),
-        )
+        let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
+        let Some(checks) = self.checks else {
+            return self.steps.into_iter().fold(selection, |selection, plan| {
+                plan.evaluate_boxed_within(selection, env, descent.clone())
+            });
+        };
+        self.steps
+            .into_iter()
+            .enumerate()
+            .fold(selection, |selection, (index, plan)| {
+                let selection = fitting(selection, checks.step(index));
+                plan.evaluate_boxed_within(selection, env, descent.clone())
+            })
     }
 
     /// The single variable every step is sorted on, if this conjunction is
@@ -488,6 +506,10 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         Box::pin(crate::try_stream! {
+            // Every scan reads each row, so a row one of them cannot read
+            // by is no match of any.
+            let every = self.checks.as_deref().and_then(|checks| checks.all());
+            let selection = fitting(selection, every);
             let mut selection = Box::pin(selection.peekable());
 
             // Rows share one binding pattern, so the first says whether the

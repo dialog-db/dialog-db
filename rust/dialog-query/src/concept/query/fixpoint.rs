@@ -57,6 +57,7 @@ use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
 use crate::parameters::Parameters;
+use crate::planner::fit::{self, Check, Given};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -484,7 +485,26 @@ struct SplitRule {
     /// derives: a cell it binds is one the conclusion may displace
     /// ([`displaced_by`]).
     own: Vec<bool>,
+    /// For each occurrence, the slots of the body that a row of it may bind
+    /// to a value they do not take (see [`fit::unsure`]). None for most.
+    unsure: Vec<Vec<Check>>,
     base: Vec<Premise>,
+}
+
+impl SplitRule {
+    /// Bind the occurrence at `index` from a table row, as
+    /// [`bind_occurrence`] does. `false` too where the row holds a value
+    /// that a premise of the body reads by and cannot take.
+    fn bind(&self, matched: &mut Match, index: usize, answer: &Answer) -> bool {
+        bind_occurrence(matched, &self.occurrences[index], answer)
+            && self.unsure[index].iter().all(|check| check.admits(matched))
+    }
+
+    /// Whether `seed`, bound from a new fact or a row to derive again, holds
+    /// only values that the premises of the body can take.
+    fn takes(&self, seed: &Match) -> bool {
+        fit::fits(self.rule.analysis().types.typed_slots(), seed)
+    }
 }
 
 /// A component member: its descriptor (for row projection), its split
@@ -626,15 +646,32 @@ fn add_terms(scope: &mut Environment, reading: &ConceptQuery) {
 
 /// Project a rule's result match into a conclusion [`Row`]: one
 /// entry per conclusion operand bound to a present value; operands
-/// resolved to `Absent` (or never bound) are omitted.
-pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Row {
+/// resolved to `Absent` (or never bound) are omitted. `None` for a match
+/// no fact can be concluded from: one about what is no entity, or into a
+/// keyed collection under a key that is no text.
+pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
     let mut row = Row::new();
+    let mut about = false;
     for operand in descriptor.operands() {
         if let Ok(Binding::Present(value)) = matched.lookup(&Term::<Any>::var(&operand)) {
+            about = about || (operand == "this" && matches!(value, Value::Entity(_)));
             row.insert(operand, value);
         }
     }
-    row
+    if !about {
+        return None;
+    }
+    let keyed = descriptor
+        .with()
+        .iter()
+        .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
+        .all(|(name, _)| {
+            matches!(
+                row.get(&The::key_operand(name)),
+                None | Some(Value::String(_))
+            )
+        });
+    keyed.then_some(row)
 }
 
 /// Enumerate the cartesian product of per-occurrence row choices as
@@ -730,7 +767,12 @@ where
                     None => base.push(premise.clone()),
                 }
             }
+            let typed = rule.analysis().types.typed_slots();
             rules.push(SplitRule {
+                unsure: occurrences
+                    .iter()
+                    .map(|occurrence| fit::unsure(typed, occurrence))
+                    .collect(),
                 rule: rule.clone(),
                 occurrences,
                 own,
@@ -821,9 +863,7 @@ where
         for stage in stages.iter() {
             partials = match stage {
                 Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
-                Stage::Sibling(index) => {
-                    join_sibling(partials, &split.occurrences[*index], &totals[*index])
-                }
+                Stage::Sibling(index) => join_sibling(partials, split, *index, &totals[*index]),
             };
             if partials.is_empty() {
                 break;
@@ -833,7 +873,9 @@ where
     }
     // The first row from this scope settles every stage, even once it
     // has nothing left to join (a stage over no rows costs its plan and
-    // nothing else), so the rows after it only replay.
+    // nothing else), so the rows after it only replay. What a table or a
+    // new fact binds is checked as it is bound ([`SplitRule`]), once, and
+    // not by each plan.
     let types = &split.rule.analysis().types;
     while !base.is_empty() || !siblings.is_empty() {
         let (ready, later): (Vec<Premise>, Vec<Premise>) = base
@@ -842,7 +884,7 @@ where
         base = later;
         if !ready.is_empty() {
             let plan = Planner::with_types(ready, types.clone())
-                .plan(&scope)
+                .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
@@ -858,7 +900,7 @@ where
             });
             let index = siblings.remove(connected.unwrap_or(0));
             let occurrence = &split.occurrences[index];
-            partials = join_sibling(partials, occurrence, &totals[index]);
+            partials = join_sibling(partials, split, index, &totals[index]);
             add_terms(&mut scope, occurrence);
             stages.push(Stage::Sibling(index));
         } else {
@@ -904,13 +946,18 @@ where
 }
 
 /// Each of `partials` joined with each of `rows` that binds against it
-/// as `occurrence` reads them.
-fn join_sibling(partials: Vec<Match>, occurrence: &ConceptQuery, rows: &[&Answer]) -> Vec<Match> {
+/// as the occurrence of `split` at `index` reads them.
+fn join_sibling(
+    partials: Vec<Match>,
+    split: &SplitRule,
+    index: usize,
+    rows: &[&Answer],
+) -> Vec<Match> {
     let mut next = Vec::new();
     for partial in &partials {
         for row in rows {
             let mut joined = partial.clone();
-            if bind_occurrence(&mut joined, occurrence, row) {
+            if split.bind(&mut joined, index, row) {
                 next.push(joined);
             }
         }
@@ -921,7 +968,7 @@ fn join_sibling(partials: Vec<Match>, occurrence: &ConceptQuery, rows: &[&Answer
 /// [`project`], yielding nothing when a required operand is missing:
 /// a fold that bound a required head field `Absent` derived no row.
 pub(crate) fn project_complete(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
-    let row = project(descriptor, matched);
+    let row = project(descriptor, matched)?;
     descriptor
         .required_operands()
         .all(|operand| row.contains_key(&operand))
@@ -1022,7 +1069,7 @@ where
     let mut stages: Vec<Stage> = Vec::new();
     for row in delta {
         let mut matched = Match::eager();
-        if !bind_occurrence(&mut matched, leading, row) {
+        if !split.bind(&mut matched, delta_index, row) {
             continue;
         }
         let mut scope = Environment::new();
@@ -1107,13 +1154,12 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
-                table.insert(
-                    &ProgramAnalysis::node(&member.descriptor),
-                    Answer::new(
-                        project(&member.descriptor, &matched),
-                        standing_of(&member.descriptor, &matched),
-                    ),
-                );
+                if let Some(row) = project(&member.descriptor, &matched) {
+                    table.insert(
+                        &ProgramAnalysis::node(&member.descriptor),
+                        Answer::new(row, standing_of(&member.descriptor, &matched)),
+                    );
+                }
             }
         }
     }
@@ -1392,7 +1438,8 @@ where
                                 is.as_constant(),
                                 is.name(),
                                 fact.is.clone(),
-                            ) {
+                            ) && split.takes(&matched)
+                            {
                                 seeds.push((matched, scope));
                             }
                         }
@@ -1440,7 +1487,7 @@ where
                             split.occurrences.iter().zip(&combination).enumerate()
                         {
                             let row = &choices[index][*row_index];
-                            if !bind_occurrence(&mut matched, occurrence, row) {
+                            if !split.bind(&mut matched, index, row) {
                                 compatible = false;
                                 break;
                             }
@@ -1673,7 +1720,7 @@ where
                             split.occurrences.iter().zip(&combination).enumerate()
                         {
                             let row = &choices[index][*row_index];
-                            if !bind_occurrence(&mut matched, occurrence, row) {
+                            if !split.bind(&mut matched, index, row) {
                                 compatible = false;
                                 break;
                             }
@@ -1792,7 +1839,7 @@ where
             }
             seed_scope.add(operand);
         }
-        if !consistent {
+        if !consistent || !split.takes(&seed) {
             continue;
         }
 
@@ -1814,7 +1861,7 @@ where
                 split.occurrences.iter().zip(&combination).enumerate()
             {
                 let bound = &choices[index][*row_index];
-                if !bind_occurrence(&mut matched, occurrence, bound) {
+                if !split.bind(&mut matched, index, bound) {
                     compatible = false;
                     break;
                 }

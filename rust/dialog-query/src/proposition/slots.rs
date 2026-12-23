@@ -10,15 +10,10 @@
 //!
 //! - A rule is refused as it compiles where such a slot holds a constant
 //!   of another type (`readable_constants` in [`rule`](crate::rule)).
-//! - A value that arrives through a variable cannot be refused then. A
-//!   premise under `unless` gives its variables no type, so a row may hold
-//!   another there: nothing matches it (`negate` in the planner's `plan`).
-//!
-//! Under `when` a premise gives the variable its slot's type, and a scan
-//! that binds the variable passes over a value of another. That does not
-//! hold of every way a variable is bound: a `coalesce` fallback, a member
-//! of a map, an absent optional field and a `cause` an equality gives can
-//! still fail the read (dialog-db/dialog-db#1265).
+//! - A value that arrives through a variable cannot be refused then: a
+//!   `coalesce` fallback, a member of a map or an optional field may give
+//!   the variable another. A row that holds such a value matches nothing
+//!   (`fit` in the [planner](crate::planner)).
 //!
 //! Every premise kind and every field of a read is matched here with no
 //! wildcard: adding one does not compile until it says what it needs.
@@ -32,6 +27,7 @@ use crate::proposition::Proposition;
 use crate::proposition::shaped::{Read, Selected, Shaped};
 use crate::term::Term;
 use crate::types::Typed;
+use std::sync::Arc;
 
 /// A slot that takes values of one type.
 pub(crate) struct Slot<'a> {
@@ -42,7 +38,7 @@ pub(crate) struct Slot<'a> {
     /// The constant it holds, if it holds one.
     pub(crate) constant: Option<&'a Value>,
     /// The variable it holds, if it holds a named one.
-    pub(crate) variable: Option<&'a str>,
+    pub(crate) variable: Option<&'a Arc<str>>,
 }
 
 impl<'a> Slot<'a> {
@@ -53,7 +49,10 @@ impl<'a> Slot<'a> {
             name,
             needs,
             constant: term.as_constant(),
-            variable: term.name(),
+            variable: match term {
+                Term::Variable { name, .. } => name.as_ref(),
+                Term::Constant(_) => None,
+            },
         }
     }
 
@@ -79,27 +78,35 @@ impl Proposition {
     /// The slots of this premise that take values of one type (see the
     /// [module](self)).
     pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+        let mut slots = Vec::new();
+        self.each_slot(&mut |slot| slots.push(slot));
+        slots
+    }
+
+    /// [`slots`](Self::slots), one after another: every rule that is
+    /// compiled asks for those of its body.
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         match self {
-            Proposition::Attribute(query) => query.slots(),
-            Proposition::OptionalAttribute(query) => query.query().slots(),
-            Proposition::Concept(query) => query.slots(),
+            Proposition::Attribute(query) => query.each_slot(visit),
+            Proposition::OptionalAttribute(query) => query.query().each_slot(visit),
+            Proposition::Concept(query) => query.each_slot(visit),
             // A formula reads a cell through its type and a row that holds
             // another there matches nothing (`FormulaQuery::expand_with`).
-            Proposition::Formula(_) => Vec::new(),
+            Proposition::Formula(_) => {}
             // A handle that names no block, whatever it is, projects
             // nothing (`ResolverQuery::reference`).
-            Proposition::Resolver(_) => Vec::new(),
-            Proposition::Constraint(constraint) => constraint.slots(),
+            Proposition::Resolver(_) => {}
+            Proposition::Constraint(constraint) => constraint.no_slots(),
             Proposition::Shaped(shaped) => match &**shaped {
-                Shaped::Read(read) => read.slots(),
-                Shaped::Formula(_) => Vec::new(),
+                Shaped::Read(read) => read.each_slot(visit),
+                Shaped::Formula(_) => {}
             },
         }
     }
 }
 
 impl Read {
-    fn slots(&self) -> Vec<Slot<'_>> {
+    fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         let Read {
             the,
             cardinality: _,
@@ -115,24 +122,20 @@ impl Read {
             layer,
             deduced,
         } = self;
-        let mut slots = vec![
-            Slot::new("of", ValueType::Entity, of),
-            Slot::new("cause", ValueType::Bytes, cause),
-            Slot::new("in", ValueType::Entity, layer),
-            Slot::new("deduced", ValueType::Boolean, deduced),
-        ];
+        visit(Slot::new("of", ValueType::Entity, of));
+        visit(Slot::new("cause", ValueType::Bytes, cause));
+        visit(Slot::new("in", ValueType::Entity, layer));
+        visit(Slot::new("deduced", ValueType::Boolean, deduced));
         match the {
-            Selected::Relation(the) => slots.push(Slot::new("the", ValueType::Symbol, the)),
+            Selected::Relation(the) => visit(Slot::new("the", ValueType::Symbol, the)),
             Selected::Collection(_) => {}
         }
-        slots
     }
 }
 
 impl ConceptQuery {
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+    fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         let ConceptQuery { predicate, terms } = self;
-        let mut slots = Vec::new();
         // What a concept is read by beside its fields, whose values are
         // any: a field answers no row for a value it does not hold.
         for (name, key, needs) in [
@@ -141,11 +144,10 @@ impl ConceptQuery {
             ("cause", CAUSE, ValueType::Bytes),
         ] {
             if let Some(term) = terms.get(key) {
-                slots.push(Slot::new(name, needs, term));
+                visit(Slot::new(name, needs, term));
             }
         }
-        layers(predicate, Some(terms), &mut slots);
-        slots
+        layers(predicate, Some(terms), visit);
     }
 }
 
@@ -156,27 +158,29 @@ impl ConceptQuery {
 fn layers<'a>(
     concept: &'a ConceptDescriptor,
     terms: Option<&'a Parameters>,
-    slots: &mut Vec<Slot<'a>>,
+    visit: &mut dyn FnMut(Slot<'a>),
 ) {
     for (_, field) in concept.with().iter() {
         if let Some(layer) = field.descriptor().layer() {
             match layer.name() {
-                None => slots.push(Slot::new("in", ValueType::Entity, layer)),
+                None => visit(Slot::new("in", ValueType::Entity, layer)),
                 Some(name) => {
                     if let Some(term) = terms.and_then(|terms| terms.get(name)) {
-                        slots.push(Slot::new("in", ValueType::Entity, term));
+                        visit(Slot::new("in", ValueType::Entity, term));
                     }
                 }
             }
         }
         if let Some(target) = field.conforms() {
-            layers(target, None, slots);
+            layers(target, None, visit);
         }
     }
 }
 
 impl Constraint {
-    fn slots(&self) -> Vec<Slot<'_>> {
+    /// No constraint has such a slot: adding one that does stops this from
+    /// compiling.
+    fn no_slots(&self) {
         match self {
             // Each compares, tests or passes on the values it is given,
             // whatever their type, and holds of none it cannot compare.
@@ -187,7 +191,7 @@ impl Constraint {
             | Constraint::LessThan(_)
             | Constraint::AtMost(_)
             | Constraint::GreaterThan(_)
-            | Constraint::AtLeast(_) => Vec::new(),
+            | Constraint::AtLeast(_) => {}
         }
     }
 }

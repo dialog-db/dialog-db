@@ -31,6 +31,7 @@ use crate::corpus::Type as ValueType;
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::pattern::Pattern;
+use crate::planner::fit::{self, Typed};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
@@ -99,6 +100,9 @@ pub struct TypeEnv {
     by_name: HashMap<String, Kind>,
     narrowings: Vec<Narrowing>,
     dead_optionality: Vec<DeadOptionality>,
+    /// The slots that hold values of their type whatever the body binds,
+    /// where the body is one that is known of.
+    typed_slots: Typed,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -408,6 +412,7 @@ impl TypeEnv {
         }
 
         Ok(Self {
+            typed_slots: fit::typed(premises, &by_name),
             by_name,
             narrowings,
             dead_optionality,
@@ -875,6 +880,12 @@ impl TypeEnv {
     /// particular) see them through the same environment.
     pub fn insert(&mut self, name: impl Into<String>, kind: Kind) {
         self.by_name.insert(name.into(), kind);
+    }
+
+    /// The slots of the body that hold values of their type whatever it
+    /// binds ([`fit`]).
+    pub(crate) fn typed_slots(&self) -> &Typed {
+        &self.typed_slots
     }
 
     /// The narrowing steps recorded during inference, in premise
