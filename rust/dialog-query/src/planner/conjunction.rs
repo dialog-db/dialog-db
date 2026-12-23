@@ -62,9 +62,9 @@ pub struct Conjunction {
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
     /// Whether two steps or more answer what they keep once for each
-    /// place ([`Plan::by_place`]), and so multiply each other's rows. Said
-    /// by the plan, which is evaluated far more often than it is made.
-    pub(crate) placed: bool,
+    /// place, and so multiply each other's rows. Said by the plan, which is
+    /// evaluated far more often than it is made.
+    pub placed: bool,
 }
 
 impl Conjunction {

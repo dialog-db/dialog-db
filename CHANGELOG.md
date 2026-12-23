@@ -1121,6 +1121,8 @@ What this changes for you:
   `dialog_query::source::{LeaveOut, Unplaced}` are new, and a `Scope`, an
   environment queries run in, provides `LeaveOut`. One with nowhere to
   report does nothing with it.
+- `dialog_query::Conjunction` has a new public field, `placed`, which code
+  that builds one by hand has to give.
 
 Why: which layers a deduction cites is data, and one entity's facts,
 which a peer may have written, must not stop a read from answering the
