@@ -1243,6 +1243,122 @@ one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
 
+### A refusal of a stored rule names its variables as its author wrote them
+
+[#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone "0.6 · Source maps").
+
+A rule is stored in its canonical spelling, which renames every
+variable but `this` to `~N`, so a refusal read from a stored body said
+`?~1` where its author wrote `?layer`. A rule now carries a source map
+of the names a refusal of it prints, written beside its body: one fact
+on the rule's own entity, `dialog.source/names`, whose value is bytes
+(the dag-cbor a rule's body is stored in, of a list of maps, each a name
+as stored, `stored`, and as written, `written`). Maps carry the names
+refusals print, names only, for now: the layer variable of a deduction's head
+(`:in ?layer`), which a placed refusal names. No other report about a
+stored rule prints a variable, so every other rule writes no map, and
+its install costs what it did. A commit refuses such a deduction, so no
+rule installed through this release's API stores a map: a commit's
+refusal reads the map the commit would write, a rule laid over a query
+writes its map into the query's overlay as an ordinary fact, read as a
+stored map is, and a stored map is one a peer or another release
+wrote. The map is no part of the rule's identity: the rule's `rule:`
+entity and body are what they were, and two documents writing one rule
+under different names write one rule holding two values of the
+attribute. It is read only where a refusal reaches a person. A name is a
+map of its own, and a reader passes over keys it does not know, so a
+later release can add a name a new report prints, or a span, without
+this one refusing the map.
+
+What this changes for you:
+
+- `RuleError::Placed` names a variable layer as written, `?layer`, in a
+  commit's refusal (`CommitError::InvalidRule`), a laid rule's
+  (`EvaluationError::RefusedRule`), `dialog.rule/error` and
+  `dialog.rule/invalid` rows, and a read's `Entry::RuleSkipped` (and so
+  the notation's `LeftOut::Rule`). Where a rule holds several maps, the
+  smallest value that reads against the body refused and names the
+  refused variable is used: a map that says nothing of the variable
+  hides none that does. A commit's refusal uses the maps the commit
+  itself writes, and every other reads the query's overlay first, where
+  the map laid with a rule is, so a caller's own spelling wins over any a
+  peer stored.
+- What `Entry::RuleSkipped` says depends only on the maps the layers and
+  the query's overlay hold when it is reported, never on what an earlier
+  read said.
+- New: `Entry::NamesUnread`, the rule and why, in the report of a query
+  that leaves a rule out and cannot read the names its author wrote. The
+  query, or a subscription's first poll, gives its rows, and the
+  `Entry::RuleSkipped` beside it names the variable as stored. A
+  subscription's report keeps both until something it demands changes.
+  A later poll of a subscription that leaves such a rule out fails where
+  a part of the tree that changed since its last, and that its maps lie
+  in, cannot be read (`subscription diff: …`): it cannot tell whether a
+  map changed. The next poll after the store answers delivers what that
+  one did not.
+- A subscription to `dialog.rule/error`, `dialog.rule/invalid` or
+  `dialog.source/invalid` follows the maps too: one that arrives or goes,
+  in the branch or in a durable layer, or a body a map describes, moves
+  its rows as it moves a read's, and a subscription's report says a rule
+  left out as a read's does.
+- A rule laid over a query (`QueryLayer::with`, a subscription's
+  `with`) writes its map into the query's overlay beside its body, as
+  `QueryLayer::changes` shows, and a subscription's identity leaves maps
+  out: two spellings of one rule laid are one subscription, whose
+  `EvaluationError::RefusedRule` may name the variable in either
+  spelling.
+- A rule with no map, one decoded from its stored body or stored by an
+  earlier release, is said in its stored names, `?~1`, as before.
+  `Branch::upgrade_rules` writes no map.
+- New: `dialog.source/invalid`, answered like `dialog.rule/invalid`: one
+  row per map the branch holds and does not read (its names do not
+  decode, or are none, it names a variable the rule's body does not hold,
+  or it sits on an entity holding no body that reads, `orphaned`), of the
+  entity holding it and valued with why. A map that reads against any
+  of the bodies its entity holds is not reported. Such a map is passed
+  over; the rule runs as before.
+- Retracting a rule withdraws its maps in the same commit, by its
+  statement or by its body alone (as `(retract rule:…)` does): once no
+  body is left under the rule's entity, the commit withdraws every
+  `dialog.source/names` value on it.
+- `dialog.source/*` is reserved: a `dialog.source/names` fact a local
+  commit asserts is refused, `CommitError::Fact(ReservedRelation)`,
+  however it is written (an application's write, a hand-made
+  `RuleFact`, a batch recording one), into the primary or a session or
+  durable layer, and beside a rule's body or not, since no rule a commit
+  accepts there carries a map. A channel is not checked: a rule written
+  into one is the channel's data for a tick, runs nowhere, and lands with
+  the map its statement writes, and a hand-made map lands as well, read
+  by no report. `RuleFact` asserts a map as an application's write and
+  withdraws one as the engine's own.
+- New in `dialog_query::rule::source`: `SourceMap`, `Name`,
+  `SourceMapError`, `body_variables`, and the attributes `names_attr`
+  and `invalid_attr`; `DeductiveRule::source_map`, read from the rule's
+  written spelling (`Authored`) and its canonical labelling, which is
+  taken again when it is asked for rather than kept; in
+  `dialog_corpus::tree`, `SOURCE_STORAGE` and `is_source_storage`.
+
+#### Compatibility and migration
+
+- Additive. No rule a commit installs on this release stores a map; one
+  a peer or another release stores is one more fact on the rule's own
+  entity. Nothing stored is rewritten, no key changes and no rule's
+  identity moves.
+- An older replica holds no maps and reads as before, its refusals in
+  stored names. Nothing to run.
+- An older release syncing a stored `dialog.source/names` fact ignores
+  it and nothing breaks: its arrival path neither refuses nor sets aside
+  an unknown `dialog.` attribute, and its rule discovery, rules key and
+  induction read only `dialog.rule/*` on a rule's entity, so the rule
+  derives as before. On this release a map that does not read is passed
+  over and reported under `dialog.source/invalid`, and the rule still
+  derives.
+- Embedders: nothing to run for this change.
+
+Why: a refusal is for the author to act on, and should name what they
+wrote; the stored spelling exists so one rule is one entity, and that
+need not cost the author their names.
+
 ### Breaking: a top-level `assert` or `retract` with premises is refused; write an `effect`
 
 [#1154](https://github.com/dialog-db/dialog-db/pull/1154) (target notation C4, R58, OQ8; the port of the
@@ -1406,6 +1522,78 @@ would break documents that rely on it.
   through the concept's claim is refused. That a stored fact of a
   concept's relation is set aside and reported, not answered beside
   the derivation, is not built (to confirm).
+
+### Breaking: what a write says is read, and what a retract of a rule takes is told
+
+[#1239](https://github.com/dialog-db/dialog-db/pull/1239) (fixes #1230,
+#1170, #1165).
+
+An attribute written beside the facts of an `assert` or a `retract` was
+ignored. `(assert (todo:1 :todo/title "milk") :in :session)` wrote into
+the primary, since a layer is written inside the fact. It is now refused
+at the check. Retracting a rule the branch does not hold failed when the
+document was applied; it now takes nothing and says so. A rule that
+writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
+as mistyped, the value taken for a record, `{}`; it is now checked by the
+type the concept's body gives the value.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` is new, with the word `unread` where
+  refusals are named. It refuses `assert`, `retract`, a send, and an
+  `induce` with no premises, written with any attribute but a
+  `:description` that is text beside its facts: `:in`, `:name`, or one
+  the notation does not know. It names each, sorted. `:on` there is
+  refused as before, `Error::Untriggered`. A comment on a write, and the
+  `:description` it is another spelling of, stay accepted.
+- `(retract rule:…)` of an entity no rule is stored under is applied,
+  with the rest of its document. It writes nothing, and the report says
+  `Did::NoRule(entity)`, which is new. `ApplyError::NotARule` and
+  `Error::Unruled` are gone: a rule a revoke of the same document takes
+  may be retracted by its entity too.
+- A rule may write, and a view's handler may send, what a concept's read
+  binds, whole or as a record's member, whatever binds it in the
+  concept's body: a claim, a fold, a formula or another concept. A value
+  the claim takes none of is refused as before, `Error::Mistyped`, which
+  now names the value's type. So is a value computed from a concept's,
+  `({:source ?u :fallback "none"} coalesce ?v)`.
+- Such a rule matches only the values of the type it writes, as one that
+  reads a claim of `any` does, whichever definition gave them and whether
+  it came before the rule, after it or from a peer: no value of another
+  type is concluded or stored under a claim of a plain type, and no value
+  but an entity under a listing. A claim of a record is not among them: a
+  write of a concept's plain value into one is accepted, as before, and
+  puts the value there (#1280).
+- Such a write is checked by the concept's definitions held when it is
+  checked, whatever order they came in; one retracted has no part. A
+  document that retracts a definition, does not give it again, and holds
+  such a write is refused, as before. Where the definitions give the
+  value several types it is not refused, and each value is concluded
+  where it fits. Where they read it as cases of listings it is
+  a case of any of them, and is refused, `Error::Unlisted`, by a listing
+  without one of those cases. A definition that comes later, from a
+  document or a peer, is not checked against the writes already
+  installed, so a listing can come to hold a case it does not list, or
+  another entity (#1257).
+- Such a check knows a type of up to 1,000 members, those of records
+  within records counted. Of a larger one it knows the outer levels that
+  come to no more, and always the outermost: a record below them is
+  told as `{}`. A claim of text or a listing refuses it, as it would the
+  record, and a claim of a record takes it.
+
+Why: what a check accepts must run, and mean what it says. A layer
+written in the wrong place wrote a fact into a history it was kept out
+of on purpose. A rule gone already is what its retraction asks for, as a
+revoke that matches nothing is.
+
+#### Compatibility and migration
+
+- Nothing a replica stores is rewritten, and an older release reads what
+  this one writes. There is nothing to run. A document of the refused
+  kind that an earlier release accepted is refused when it is checked
+  again; the facts it wrote stay.
+- No stored rule's identity changes: only a rule that every earlier
+  release refuses is compiled in the new way.
 
 ### A deduced relation read `:in` a layer is evaluated within that layer
 
@@ -1739,12 +1927,8 @@ What this changes for you:
   no relation's name, `Error::Unnamed`; and when its premises read a
   short `:on` as two attributes, `Error::Ambiguous`. A `deduce` with
   `:on` is `Error::Untriggerable`.
-- A `(retract rule:…)` of a rule that an earlier form of the same
-  document has retracted already, by a revoke or another retraction, is
-  refused at the check, `Error::Unruled`. Before, it failed at apply as
-  `ApplyError::NotARule`.
-- `Error::Untriggered`, `Unnamed`, `Untriggerable`, `Ambiguous` and
-  `Unruled` are new variants.
+- `Error::Untriggered`, `Unnamed`, `Untriggerable` and `Ambiguous` are
+  new variants.
 - An `induce` with `:on` is a different rule from the same body without
   it: its name and trigger are part of its identity.
 - An `induce` with no `:on` compiles to the rule it compiled to before,
@@ -1758,8 +1942,6 @@ What this changes for you:
   to, and `apply` stages it.
 - `Did::Revoked { trigger, name, rules }` is new. A revoke reports what
   it took, the list empty where nothing matched, which is no error.
-  `(retract rule:…)` across documents still refuses an entity that holds
-  no rule, `ApplyError::NotARule`.
 - `Did::Strayed(rule, Stray)` and `apply::Stray` are new. A revoke
   reports what it finds under the trigger index that the rule's body
   does not bear out: a `dialog.rule/name` the body does not hold, whether
@@ -3081,7 +3263,7 @@ A deduced fact holds while its premises hold and is in no layer. A deduction, `d
 What this changes for you:
 
 - A deduction whose head names a layer, `:in session:draft`, `:in :session`, `:in :memory` or `:in ?l`, or concludes a claim declared in a layer other than the channel, is refused at the check, `Error::Placed` (new), nothing installed. One concluding into a channel stays `Error::Concluded`. Write `(assert …)`, an inductive rule, where a write goes into a layer; an inductive rule's `:in`, `channel:outbox` included, is accepted as before.
-- Dialog-DB refuses the same deductions past the notation: a deductive rule whose head names a layer other than a channel, a constant (`session:x`, `memory:`) or a variable a premise binds, is no rule, `RuleError::Placed` (new, kind `placed`); one naming a channel stays `RuleError::ChannelConclusion`. A refusal of a stored or laid rule names a variable layer as the stored rule spells it, `?~1`, since a stored rule keeps no name its author wrote; the notation's check names it as written, `?layer`. A local commit writing one is refused, `CommitError::InvalidRule`, and nothing is written; one a peer wrote is set aside and reported under `dialog.rule/invalid` and `dialog.rule/error`, and answers nothing, while every other rule answers as before.
+- Dialog-DB refuses the same deductions past the notation: a deductive rule whose head names a layer other than a channel, a constant (`session:x`, `memory:`) or a variable a premise binds, is no rule, `RuleError::Placed` (new, kind `placed`); one naming a channel stays `RuleError::ChannelConclusion`. A refusal names a variable layer as its author wrote it, `?layer`, read from the source map kept beside the rule. A local commit writing one is refused, `CommitError::InvalidRule`, and nothing is written; one a peer wrote is set aside and reported under `dialog.rule/invalid` and `dialog.rule/error`, and answers nothing, while every other rule answers as before.
 - A rule laid over a query by its caller, `query().with(rule)`, that is no rule here because it concludes into a layer (a channel or any other) or concludes an attribute Dialog-DB keeps, fails the query, `EvaluationError::RefusedRule` (new), where it answered rows or none. A rule a peer synced is set aside and reported, never refused.
 - `RulesUpgraded::set_aside` (new) lists the rules `Branch::upgrade_rules` renamed and wrote that the branch sets aside.
 
@@ -6094,8 +6276,8 @@ What this changes for you:
 - A rule whose body is stored in an earlier format is retracted whole.
   Retracting the rule through the engine, which encodes it again, leaves
   such a body behind.
-- An entity no rule is stored under is refused as the new
-  `ApplyError::NotARule`, and nothing of the document is written.
+- An entity no rule is stored under takes nothing, and the report says
+  `Did::NoRule(entity)`.
 - A form's report says `Did::Uninstalled(entity)`.
 - `Step::Unrule(Entity)` is a new step.
 

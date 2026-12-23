@@ -45,13 +45,25 @@ pub enum Entry {
         /// The relation it would have concluded, as the `on:` entity the
         /// rule is indexed under.
         concludes: Entity,
-        /// Why it did not compile.
+        /// Why it did not compile. A variable it names is said as the
+        /// rule's author wrote it where a source map says how, and
+        /// otherwise as stored.
         reason: RuleError,
     },
     /// Deductions left out of a read asking for their layer, because each
     /// cites facts of layers with no order between them and so lies in no
     /// one layer. The rest of what their rule deduces took part.
     Unplaced(Unplaced),
+    /// The names the author of a rule left out wrote could not be read,
+    /// so the [`RuleSkipped`](Self::RuleSkipped) reported just before
+    /// names its variable as stored. The query's rows are what they would
+    /// have been; a later query reads the names again.
+    NamesUnread {
+        /// The rule's entity.
+        rule: Entity,
+        /// Why the read failed.
+        error: String,
+    },
 }
 
 /// What a query left out, so far: shared by the query and every reader,

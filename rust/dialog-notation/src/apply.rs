@@ -115,11 +115,6 @@ pub enum ApplyError {
     /// The commit failed: nothing of the document was applied.
     #[error(transparent)]
     Commit(#[from] CommitError),
-    /// A rule's retraction names an entity no rule is stored under: an
-    /// entity of other facts, or a rule's that was retracted. Nothing of
-    /// the document was applied.
-    #[error("no rule is stored under {0}: `(retract rule:…)` names a stored rule's entity")]
-    NotARule(Entity),
     /// A rule's retraction names a rule the notation stored for a fold a
     /// definition reads in a premise (`crate::phase::fold`): it is not
     /// the author's to retract, as no definition reading the fold would
@@ -230,6 +225,11 @@ pub enum Did {
     /// A stored rule retracted, by its entity: every fact it was stored
     /// as, as stored.
     Uninstalled(Entity),
+    /// A rule's retraction that took nothing: no rule is stored under the
+    /// entity it names, one of other facts, or of a rule another replica
+    /// or an earlier form retracted. Nothing is written, which is no
+    /// error.
+    NoRule(Entity),
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
@@ -402,7 +402,7 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             }
             // Read through the transaction, so a rule installed by a form
             // before it in the document is found too.
-            Step::Unrule(rule) => {
+            Step::Unrule(rule) => 'step: {
                 let stored = transaction.read(rule_facts(rule), &[], env).await?;
                 let facts: Vec<_> = stored
                     .rows
@@ -415,7 +415,8 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                                 dialog_query::rule::statement::source_attr(),
                             )
                     }) {
-                        return Err(ApplyError::NotARule(rule.clone()));
+                        did.push(Did::NoRule(rule.clone()));
+                        break 'step transaction;
                     }
                 // A rule the notation derives a fold by is named after
                 // the fold's relation, under its own domain.

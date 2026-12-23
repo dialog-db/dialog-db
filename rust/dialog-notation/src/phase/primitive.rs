@@ -436,6 +436,19 @@ impl Definition {
         }
     }
 
+    /// Whether this writes once, when it is applied, and leaves no rule:
+    /// an `assert` or a `retract`, and an `induce` whose premises, if it has any, each work out the entity
+    /// of what it writes from what is written out, as a send's do,
+    /// `({:relation :app.todo/create :payload {:title "milk"}} entity/from ?invocation)`.
+    pub(crate) fn writes_once(&self) -> bool {
+        (self.kind.once() || self.kind == Kind::Induce)
+            && self.unless.is_empty()
+            && self.when.iter().all(|premise| {
+                matches!(premise, Premise::Formula { name, output: Syntax::Variable(_), .. }
+                    if name == "entity/from")
+            })
+    }
+
     /// The value of the key `name`.
     pub fn key(&self, name: &str) -> Option<&Syntax> {
         self.keys
