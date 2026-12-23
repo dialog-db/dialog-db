@@ -18,9 +18,12 @@ use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, ApplyError, Did, Step, apply, check, compile, parse};
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply, check, compile, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
+
+#[path = "support/session.rs"]
+mod session;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -752,13 +755,69 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
     Ok(())
 }
 
-/// A concept's claim stays once its rule is retracted, so a claim of its
-/// name and value under another attribute is refused after that too
-/// (#1180): facts written through the name since are kept under the
-/// concept's attribute, and the claim would cut them off. The refusal is
-/// `Error::Supplants` of a concept's claim, and nothing is written.
+/// A claim of a concept's name, under the concept's own attribute or
+/// another, is refused while a definition stands, `Error::Supplants`, and
+/// the concept is read as before. Once every definition is retracted, in a
+/// text before it or in its own, wherever the retraction is written in that,
+/// it is taken, and the concept written with it answers as where the claim
+/// came first.
 #[dialog_common::test]
-async fn it_refuses_a_claim_of_a_retracted_concepts_name() -> Result<()> {
+async fn it_takes_a_claim_of_a_concept_the_text_retracts() -> Result<()> {
+    const BASE: &str = "(claim (:c/k natural) :xyz.c/k) (assert (c:1 :c/k 1))";
+    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const ROWS: [&str; 1] = ["(c:1 :k/a {:x 1})"];
+    let select = "(select (?t :k/a ?v))";
+    for claim in [
+        "(claim (:k/a {:x natural}) :concept.k/a)",
+        "(claim (:k/a {:x natural}) :xyz.k/a)",
+    ] {
+        let mut first = session::Notebook::open().await?;
+        for text in [BASE, claim, CONCEPT] {
+            first.submit(text).await?;
+        }
+        assert_eq!(first.submit(select).await?.0, ROWS);
+
+        let mut analyzer = Analyzer::new()?;
+        check(&mut analyzer, BASE);
+        let rule = check(&mut analyzer, CONCEPT)
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this()),
+                _ => None,
+            })
+            .expect("the concept's rule");
+        let retract = format!("(retract {rule})");
+        for texts in [
+            vec![retract.clone(), format!("{claim} {CONCEPT}")],
+            vec![format!("{retract} {claim} {CONCEPT}")],
+            vec![format!("{claim} {retract} {CONCEPT}")],
+        ] {
+            let mut notebook = session::Notebook::open().await?;
+            for text in [BASE, CONCEPT] {
+                notebook.submit(text).await?;
+            }
+            let refused = notebook.submit(claim).await.expect_err("it stands");
+            assert!(
+                matches!(refused.downcast_ref(), Some(Error::Supplants(_, _, true))),
+                "{refused:?}"
+            );
+            assert_eq!(notebook.submit(select).await?.0, ROWS);
+            for text in &texts {
+                notebook.submit(text).await?;
+            }
+            assert_eq!(notebook.submit(select).await?.0, ROWS, "{texts:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A concept's name is no relation once its last rule is retracted, as to a
+/// session that never read it: a write through it is refused, `Undeclared`,
+/// so a claim of the name under another attribute cuts nothing off
+/// (#1180), and is taken (#1355).
+#[dialog_common::test]
+async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -785,15 +844,22 @@ async fn it_refuses_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        "(claim (:k/a {:x natural}) :xyz.k/a) (assert (c:2 :k/a {:x 2}))",
+        "(assert (c:2 :k/a {:x 2}))",
     )
     .await;
     assert!(
         matches!(&refused, Err(ApplyError::Refused(found))
-            if matches!(found.refusal, Some(dialog_notation::Error::Supplants(_, _, true)))),
+            if matches!(found.refusal, Some(dialog_notation::Error::Undeclared(..)))),
         "{refused:?}"
     );
     assert_eq!(branch.revision(), before);
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        "(claim (:k/a {:x natural}) :xyz.k/a) (assert (c:2 :k/a {:x 2}))",
+    )
+    .await?;
     Ok(())
 }
 

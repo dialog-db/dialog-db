@@ -440,14 +440,11 @@ fn declare_with(
         .collect();
     let mut said = Vec::new();
     let mut defined = Vec::new();
-    // The concepts an earlier document inferred the claims of, which a
-    // definition of one of them here must give the same record.
-    let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
         relations.begin_pass();
         defined.clear();
-        said = infer(trees, &deriving, relations, &prior, rules, &mut defined);
+        said = infer(trees, &deriving, relations, rules, &mut defined);
         if *relations == before {
             break;
         }
@@ -571,15 +568,11 @@ fn infer(
     trees: &[Syntax],
     deriving: &[usize],
     relations: &mut Relations,
-    prior: &Relations,
     rules: &Rules,
     defined: &mut Vec<(usize, Concept, Arc<Defined>)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     let mut inferred = Vec::new();
-    // The head of the first definition of each concept that infers its
-    // claim, and the record it gave.
-    let mut heads: Vec<(String, Syntax, Type)> = Vec::new();
     let mut expanded: Vec<(usize, Expanded)> = Vec::new();
     for &at in deriving {
         match rules.expanded_all(&trees[at]) {
@@ -613,65 +606,12 @@ fn infer(
         let (at, tree) = (*at, &trees[*at]);
         for core in cores {
             let declared = owned(claims, core);
-            let own = declared.is_none();
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
                 keep_derived(core, found.as_ref(), relations);
             }
             let kept = inferred.len();
             match concept {
-                // Every definition of a concept that infers its claim gives
-                // its head the same members.
-                Ok(Some(claim)) if own => {
-                    let head = core.assert.first().map(|head| head.form.clone());
-                    let members = |value: &Type| match value {
-                        Type::Record(members) => {
-                            members.iter().map(|(name, _)| name.clone()).collect()
-                        }
-                        _ => Vec::new(),
-                    };
-                    // One of an earlier document is the same record,
-                    // its members typed alike: a definition giving
-                    // another is refused here, where its author can act,
-                    // rather than replacing the record the earlier
-                    // definition's rows are read by.
-                    let alike = |value: &Type| {
-                        super::claim::refines(value, &claim.value)
-                            || super::claim::refines(&claim.value, value)
-                    };
-                    let earlier = prior
-                        .claims(&claim.name)
-                        .iter()
-                        .filter(|known| known.concept && known.the == claim.the)
-                        .find(|known| !alike(&known.value))
-                        .map(|known| (known.name.clone(), known.form.clone(), known.value.clone()));
-                    let unlike = heads
-                        .iter()
-                        .find(|(name, _, value)| {
-                            *name == claim.name
-                                && (members(value) != members(&claim.value) || !alike(value))
-                        })
-                        .cloned()
-                        .or(earlier);
-                    match (unlike, head) {
-                        (Some((name, first, _)), Some(head)) => refused.push((
-                            at,
-                            (
-                                vec![Segment::Item(0)],
-                                crate::Error::Unlike(
-                                    first.to_string(),
-                                    head.to_string(),
-                                    format!(":{name}"),
-                                ),
-                            ),
-                        )),
-                        (None, Some(head)) => {
-                            heads.push((claim.name.clone(), head, claim.value.clone()));
-                            inferred.push(claim);
-                        }
-                        (_, None) => inferred.push(claim),
-                    }
-                }
                 Ok(Some(claim)) => inferred.push(claim),
                 Ok(None) => {}
                 Err(error) => refused.push((at, (vec![Segment::Item(0)], error))),

@@ -942,20 +942,7 @@ async fn it_judges_a_write_by_the_definitions_left_after_a_retraction() -> Resul
                 assert!(taken(&mut analyzer, &retract), "{retract}");
                 let left = verdicts(&analyzer, read);
                 let alone = verdicts(&without, read);
-                // A concept whose last definition is retracted stays
-                // declared, and is read as `any`, with nothing to warn of,
-                // where one never declared is undeclared.
-                let undeclared = alone
-                    .iter()
-                    .flatten()
-                    .any(|said| said.contains("no claim declares"));
-                match undeclared {
-                    true => assert!(
-                        left[0].is_some() && left[1].is_none() && left[2].is_none(),
-                        "{order:?}: {left:?}"
-                    ),
-                    false => assert_eq!(left, alone, "{order:?} without {gone}"),
-                }
+                assert_eq!(left, alone, "{order:?} without {gone}");
                 assert!(taken(&mut analyzer, gone));
                 assert_eq!(
                     verdicts(&analyzer, read),

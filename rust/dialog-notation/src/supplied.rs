@@ -341,7 +341,6 @@ fn word(error: &Error) -> &str {
         Error::ClaimLayer(..) => "claim-layer",
         Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
-        Error::Unlike(..) => "unlike",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
         Error::Shape(_) => "shape",

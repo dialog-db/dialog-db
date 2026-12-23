@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a concept can be given other members, and is held as its definitions are, not as the first one was
+
+(#1355)
+
+A session refused a definition of a concept whose record has other members
+than an earlier one's, also after the earlier one was retracted, while a new
+session took it. Now both are taken, in every session and order.
+
+What this changes for you:
+
+- `Error::Unlike` is gone. Two definitions of other members both answer; of a
+  concept that holds one value a subject, one record is elected whole, which
+  may be the older definition's. The check warns, naming the other definition
+  and the `(retract rule:…)` that takes it away.
+- To change a concept's members, retract the old definition and write the new
+  one, in one text or in two.
+- Once its last definition is retracted a concept's name is no relation: a
+  read or a write through it is `Error::Undeclared` until it is defined or
+  claimed again.
+- A claim of the name of a concept that is defined is refused,
+  `Error::Supplants`, under the concept's own attribute too: it was taken, and
+  every read of the concept was then ambiguous. Retract the concept's rules
+  and write the claim and the concept, in one text or in two.
+
+Why: the same text was refused or taken depending on what the session had read.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+
 ### A value read through a claim of `any` is refused into a listing however it is written
 
 (#1368)
@@ -42,8 +70,7 @@ order the definitions arrived in.
 What this changes for you:
 
 - Two definitions of one concept may bind a member to different types.
-  Both are held and both answer; the second was refused, `Error::Unlike`.
-  Heads with different members are refused as before.
+  Both are held and both answer; the second was refused.
 - **Write the type** where a rule computes from what a concept binds:
   `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
   refused. A type written on a value nothing else types counts now.
@@ -83,9 +110,8 @@ What this changes for you:
 
   The refusal says the claim to write before the concept,
   `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
-  domain of your own; `Unlisted::claim` holds it. A session that has read
-  the concept already refuses that claim, `Error::Supplants`
-  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+  domain of your own; `Unlisted::claim` holds it. Where the concept is
+  defined already, retract its rules first, or in the same text.
 - A definition that reads some of the cases a written claim lists derives
   into that claim. It was refused, "no claim of … with its record is
   declared".
@@ -97,9 +123,7 @@ What this changes for you:
   written into: into a `text` it is refused, `Error::Mistyped`, where it
   was taken.
 - A definition that reads its own concept says by its own text whether a
-  member may be missing. Beside a definition that always gives the member,
-  one that reads it through `(option …)` is refused, `Error::Unlike`,
-  whichever is written first.
+  member may be missing, whichever definition is written first.
 - A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only

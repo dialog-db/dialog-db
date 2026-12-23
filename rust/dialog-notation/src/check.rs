@@ -239,6 +239,7 @@ fn checked_leaving(
     if left {
         trial.leave(leaving);
     }
+    trial.end(&trees);
     let analysis = trial.analyze(&trees);
     checked.diagnostics = analysis.diagnostics.clone();
     if checked.refusals().next().is_none() {
@@ -339,6 +340,7 @@ fn checked_leaving(
         }
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
+        unlike(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
         checked.steps = steps;
@@ -500,6 +502,17 @@ fn unread(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer, refused:
         if !checked.diagnostics.contains(&diagnostic) {
             checked.diagnostics.push(diagnostic);
         }
+    }
+}
+
+/// A warning on each definition of a concept the document gives beside one
+/// of other members ([`Analyzer::unlike`]).
+fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
+    for (at, message) in analyzer.unlike() {
+        let mut diagnostic =
+            Diagnostic::warned(trees.get(at).cloned(), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
     }
 }
 
@@ -754,6 +767,7 @@ fn check_forms_leaving(
     }
     let (mut checked, trees) = Checked::of(parse_document(text));
     checked.whole = false;
+    analyzer.end(&trees);
     let analysis = analyzer.analyze_forms(&trees);
     checked
         .diagnostics
@@ -875,6 +889,7 @@ fn check_forms_leaving(
         return Err(analyzer.left().clone());
     }
     analyzer.settle_derived();
+    unlike(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
             for step in steps {
@@ -1348,7 +1363,6 @@ mod tests {
             Error::ClaimLayer(..) => "claim-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
-            Error::Unlike(..) => "unlike",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
             Error::Shape(_) => "shape",

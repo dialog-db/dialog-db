@@ -551,6 +551,62 @@ impl Analyzer {
         self.stored.push((rules, tree.clone()));
     }
 
+    /// What to warn of each concept a tree of the document last analyzed
+    /// defines beside a definition whose value has other members, by the
+    /// tree: both answer, and of a concept that holds one value a subject
+    /// one record is elected whole. Each definition of the document is
+    /// warned of, whichever is written first, once its rules are kept
+    /// ([`keep_stored`](Self::keep_stored)).
+    pub(crate) fn unlike(&self) -> Vec<(usize, String)> {
+        use crate::phase::claim::refines;
+        let mut said = Vec::new();
+        for (at, concept, definition) in self.state.relations.fresh_definitions() {
+            let held = |other: &Defined| {
+                self.definitions
+                    .iter()
+                    .any(|(_, name, held)| name == concept && **held == *other)
+            };
+            if !held(definition) {
+                continue;
+            }
+            let mut others: BTreeSet<String> = BTreeSet::new();
+            for (rules, name, other) in &self.definitions {
+                if name != concept
+                    || other == definition
+                    || (refines(&other.value, &definition.value)
+                        && refines(&definition.value, &other.value))
+                {
+                    continue;
+                }
+                let retract: BTreeSet<String> = rules
+                    .iter()
+                    .map(|rule| format!("(retract {rule})"))
+                    .collect();
+                let retract: Vec<String> = retract.into_iter().collect();
+                others.insert(format!(
+                    "{}, retracted by `{}`",
+                    other.head,
+                    retract.join(" ")
+                ));
+            }
+            if others.is_empty() {
+                continue;
+            }
+            let others: Vec<String> = others.into_iter().collect();
+            said.push((
+                *at,
+                format!(
+                    "{} gives :{} other members than {}: every definition answers, so where this \
+                     one is meant to take the other's place, retract the other",
+                    definition.head,
+                    concept.0,
+                    others.join(", and ")
+                ),
+            ));
+        }
+        said
+    }
+
     /// The rules kept on a branch through this analyzer that `step`
     /// retracts: the one a rule's retraction names, and the effects a
     /// revoke takes, each an `induce` kept firing on its trigger under
@@ -631,6 +687,37 @@ impl Analyzer {
     /// and does not give it again.
     pub(crate) fn left(&self) -> &BTreeSet<Concept> {
         &self.left
+    }
+
+    /// Read a document of `trees`: a concept whose every definition it
+    /// retracts, `(retract rule:…)`, leaves its name to a claim the document
+    /// writes.
+    pub(crate) fn end(&mut self, trees: &[crate::syntax::Syntax]) {
+        let retracted: BTreeSet<String> = trees
+            .iter()
+            .filter(|tree| tree.applies() == Some("retract"))
+            .filter_map(|tree| match tree.operand()?.items.as_slice() {
+                [rule] => Some(rule.to_string()),
+                _ => None,
+            })
+            .collect();
+        let mut ending = BTreeSet::new();
+        if !retracted.is_empty() {
+            let kept = |concept: &Concept| {
+                self.definitions.iter().any(|(rules, held, _)| {
+                    held == concept
+                        && !rules
+                            .iter()
+                            .any(|rule| retracted.contains(&rule.to_string()))
+                })
+            };
+            for (_, concept, _) in &self.definitions {
+                if !kept(concept) {
+                    ending.insert(concept.clone());
+                }
+            }
+        }
+        self.state.relations.end(ending);
     }
 
     /// Read a document that lets go definitions of the concepts `leaving`

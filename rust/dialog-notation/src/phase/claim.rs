@@ -1177,6 +1177,12 @@ impl Claim {
             read: None,
         }
     }
+
+    /// The claim [`inferred`](Self::inferred) for this one's concept with
+    /// `value` as its value.
+    fn shaped(&self, value: Type) -> Claim {
+        Claim::inferred(&self.name, value, self.cardinality)
+    }
 }
 
 /// The listing of every case `kinds` list, sorted, so neither the order
@@ -1242,6 +1248,40 @@ pub(crate) fn either(one: &Type, other: &Type) -> Type {
         (Type::Record(_), Type::Record(_)) => Type::Record(Vec::new()),
         (one, other) => listed(&[one.clone(), other.clone()]).unwrap_or(Type::Any),
     }
+}
+
+/// The shape of a value that is of `one` or of `other`, two shapes of a
+/// concept's heads, whichever is first: the one both are; of two records, one
+/// of every member of either, of the shape both give it, each one that may be
+/// missing unless both have it; and `any` otherwise.
+pub(crate) fn shape(one: &Type, other: &Type) -> Type {
+    if one == other {
+        return one.clone();
+    }
+    let (Type::Record(members), Type::Record(others)) = (one, other) else {
+        return Type::Any;
+    };
+    let mut between: BTreeMap<String, Field> = BTreeMap::new();
+    for (name, field) in members {
+        let field = match others.iter().find(|(other, _)| other == name) {
+            Some((_, beside)) => Field {
+                kind: shape(&field.kind, &beside.kind),
+                optional: field.optional || beside.optional,
+            },
+            None => Field {
+                kind: field.kind.clone(),
+                optional: true,
+            },
+        };
+        between.insert(name.clone(), field);
+    }
+    for (name, field) in others {
+        between.entry(name.clone()).or_insert_with(|| Field {
+            kind: field.kind.clone(),
+            optional: true,
+        });
+    }
+    Type::Record(between.into_iter().collect())
 }
 
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
@@ -1337,6 +1377,9 @@ pub struct Relations {
     /// reads as its claim says while it is read, whatever is held of it
     /// ([`leave`](Self::leave)).
     leaving: Uncompared<BTreeSet<Concept>>,
+    /// The concepts the document being read retracts every definition of: a
+    /// claim it writes of the name of one takes nothing's place.
+    ending: Uncompared<BTreeSet<Concept>>,
 }
 
 /// A concept, by its name and the attribute it derives into.
@@ -1359,16 +1402,33 @@ impl Relations {
     }
 
     /// The claim `claim` would take the place of were it declared: one
-    /// of its name and value naming another attribute, a concept's claim
-    /// among them ([`crate::Error::Supplants`]); a claim of another value
-    /// is kept beside it. Declaring a claim
-    /// as it was declared before replaces nothing.
+    /// of its name and value naming another attribute, or a claim a concept
+    /// inferred, whatever attribute `claim` names
+    /// ([`crate::Error::Supplants`]): the concept's definitions were not
+    /// checked against `claim`. A claim of another value is kept beside it.
+    /// Declaring a claim as it was declared before replaces nothing.
     pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
         self.claims.get(&claim.name)?.iter().find(|known| {
             (known.same_signature(claim)
                 || (known.concept && (claim.concept || refines(&claim.value, &known.value))))
-                && known.the != claim.the
+                && (known.the != claim.the || (known.concept && !claim.concept))
+                && !self.ends(known)
         })
+    }
+
+    /// Whether `known` is of a concept whose every definition the document
+    /// being read retracts.
+    fn ends(&self, known: &Claim) -> bool {
+        known.concept
+            && self
+                .ending
+                .contains(&(known.name.clone(), known.the.clone()))
+    }
+
+    /// Have the document read next retract every definition of each of
+    /// `ending`.
+    pub(crate) fn end(&mut self, ending: BTreeSet<Concept>) {
+        self.ending.0 = ending;
     }
 
     /// The refusal of `claim`, written as `form`, where it would take the
@@ -1393,6 +1453,11 @@ impl Relations {
     /// before ([`infer`](Self::infer)).
     pub fn declare(&mut self, claim: Claim) {
         let name = claim.name.clone();
+        if !claim.concept && !self.ending.is_empty() {
+            let mut claims = self.claims.remove(&name).unwrap_or_default();
+            claims.retain(|known| !self.ends(known));
+            self.claims.insert(name.clone(), claims);
+        }
         let claims = self.claims.entry(name.clone()).or_default();
         match claims
             .iter_mut()
@@ -1470,16 +1535,16 @@ impl Relations {
                 claims.retain(|known| !known.concept);
             }
         }
-        for claim in inferred {
-            let claims = self.claims.entry(claim.name.clone()).or_default();
-            if claims
-                .iter()
-                .any(|known| known.concept && refines(&known.value, &claim.value))
-            {
-                continue;
+        for mut claim in inferred {
+            let concept = (claim.name.clone(), claim.the.clone());
+            for held in self.defined.get(&concept).into_iter().flatten() {
+                claim = claim.shaped(shape(&claim.value, &held.value));
             }
-            claims.retain(|known| !(known.concept && refines(&claim.value, &known.value)));
-            claims.push(claim);
+            let claims = self.claims.entry(claim.name.clone()).or_default();
+            match claims.iter_mut().find(|known| known.concept) {
+                Some(known) => *known = known.shaped(shape(&known.value, &claim.value)),
+                None => claims.push(claim),
+            }
         }
         self.claims.retain(|_, claims| !claims.is_empty());
         self.rechannel();
@@ -1507,6 +1572,35 @@ impl Relations {
                 self.defined.remove(concept);
             }
         }
+        self.reshape(concept);
+    }
+
+    /// Have the claim inferred for `concept` be of the shape its definitions
+    /// held have between them, and hold none where no definition is held.
+    fn reshape(&mut self, concept: &Concept) {
+        let (name, the) = concept;
+        let shape = self
+            .defined
+            .get(concept)
+            .into_iter()
+            .flatten()
+            .map(|held| held.value.clone())
+            .reduce(|one, other| shape(&one, &other));
+        let Some(claims) = self.claims.get_mut(name) else {
+            return;
+        };
+        match shape {
+            Some(shape) => {
+                for claim in claims.iter_mut().filter(|claim| claim.concept) {
+                    *claim = claim.shaped(shape.clone());
+                }
+            }
+            None => claims.retain(|claim| !claim.concept || claim.the != *the),
+        }
+        if claims.is_empty() {
+            self.claims.remove(name);
+        }
+        self.rechannel_name(name);
     }
 
     /// Every definition of a concept held, by the concept.
