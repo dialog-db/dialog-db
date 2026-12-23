@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
-[#1295](https://github.com/dialog-db/dialog-db/issues/1295).
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
 
 A concept with no written claim says only the shape of its value to the
 rules that read it. The types its body gives stay on what its own body
