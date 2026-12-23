@@ -476,6 +476,20 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        // Where the claim takes some of the values read, they are read by a
+        // claim of its type over the attribute they are read from. The
+        // fact written is not named as a premise: an effect that reads what
+        // it retracts takes away what is asserted there later (#1339).
+        if !self.folds
+            && let Some(why) = self.shares()
+        {
+            return format!(
+                "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
+                 read {} through a claim of `{}` over the attribute it is read from, or declare \
+                 the claim's type",
+                self.write, self.variable, self.bound, self.declared, self.variable, self.declared
+            );
+        }
         match self.folds {
             false => format!(
                 "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind \
@@ -514,12 +528,17 @@ impl Mistyped {
         };
         match (cases(&self.bound), cases(&self.declared)) {
             (Some(read), Some(listed)) => {
-                let (known, other): (Vec<_>, Vec<_>) =
-                    read.into_iter().partition(|case| listed.contains(case));
-                if known.is_empty() {
+                if !read.iter().any(|case| listed.contains(case)) {
                     return None;
                 }
-                let other: Vec<String> = other.iter().map(|case| format!("`{case}`")).collect();
+                // Each case once, in the order the listing read has them.
+                let mut other: Vec<String> = Vec::new();
+                for case in read.iter().filter(|case| !listed.contains(case)) {
+                    let case = format!("`{case}`");
+                    if !other.contains(&case) {
+                        other.push(case);
+                    }
+                }
                 Some(format!(
                     "the claim does not list {}, which a value read so may be",
                     other.join(", ")

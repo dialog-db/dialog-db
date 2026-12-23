@@ -2106,16 +2106,18 @@ What this changes for you:
   refused, `Error::Disjoint`, as it would hold nothing.
 - A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
-  narrower type, where it was of none. So what is written from it is
-  checked as it is without the concept, and two writes that were accepted
-  are refused, `Error::Mistyped`. A write into a claim of `text` answered
-  nothing. A retraction from a claim that does not list every case of
-  `?v`, `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]`,
-  did work for `:done`: read `?v` through the claim as well,
-  `(concept (?x :k/w* ?v) … (?x :out/v* ?v))`.
+  narrower type, where it was of none: that is the type a claim written for
+  it says ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
+- What is refused, `Error::Mistyped`, for a value read as a listing: a
+  retraction, an assertion under a key and a view's send into a listing
+  without one of the cases. The retraction did work for a case the claim
+  lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]`
+  for `:done`. To keep that, claim the narrower listing over the attribute
+  that is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add
+  `(?x :c/done ?v)` to the effect.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
-  names the cases the claim does not list.
+  names the cases the claim does not list, and says how to read the others.
 - Every other rule accepted before is accepted still, with the same
   identity.
 
