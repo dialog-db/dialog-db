@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use dialog_query::constraint::Constraint;
+use dialog_query::selective::Selective;
 use dialog_query::types::Any;
 use dialog_query::{Proposition, Term};
 use serde_json::{Map, Value as Json, json};
@@ -31,7 +32,7 @@ use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
 use crate::syntax::Syntax;
 
-use super::primitive::{Fact, Premise, Selector, The};
+use super::primitive::{Elector, Fact, Premise, Selector, The};
 use super::{member, option, typed};
 
 /// The engine's formula that derives an entity from a record.
@@ -120,6 +121,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                         of: of.clone(),
                         is,
                         deduced: None,
+                        elect: None,
                     })))
                 })
                 .collect()
@@ -283,6 +285,7 @@ fn read(
             false => is,
         },
         deduced: cells.get("deduced").map(term).transpose()?,
+        elect: None,
     }))])
 }
 
@@ -347,6 +350,10 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
             false => is,
         },
         deduced: None,
+        elect: write.elect.as_ref().map(|elect| Elector {
+            greatest: elect.apply == Selective::Max,
+            member: elect.member.clone(),
+        }),
     })
 }
 
@@ -382,6 +389,7 @@ pub fn stated(step: &crate::Step) -> Vec<Fact> {
             of: Syntax::Constant(dialog_query::Value::Entity(statement.this.clone())),
             is: crate::compile::written(&claim.is),
             deduced: None,
+            elect: None,
         })
         .collect()
 }

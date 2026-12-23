@@ -14,6 +14,7 @@ use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
 use crate::phase::claim::Concept;
+use crate::phase::primitive::{Definition, Elector, The};
 use crate::written::{Segment, Written};
 use dialog_corpus::Value;
 
@@ -296,7 +297,18 @@ fn checked_leaving(
             .iter()
             .any(|rule| laid.contains(&(*origin, rule.clone())))
     });
-    for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees) {
+    let retracted = steps
+        .iter()
+        .flat_map(|step| trial.retracting(step))
+        .collect();
+    let electing = stored
+        .iter()
+        .map(|(origin, tree, rules)| (*origin, tree, rules.clone()));
+    let electing = electors(&trial, electing, &retracted);
+    for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees)
+        .into_iter()
+        .chain(electing)
+    {
         checked.diagnostics.push(Diagnostic::refused(
             trees.get(origin).cloned(),
             vec![Segment::Item(origin)],
@@ -805,7 +817,19 @@ fn check_forms_leaving(
         .iter()
         .filter(|(origin, _, _)| !refused.contains(origin))
         .flat_map(|(origin, _, steps)| steps.iter().map(|step| (step, *origin)));
-    for (origin, error) in clashes(kept, &trees) {
+    let standing = || {
+        compiled
+            .iter()
+            .filter(|(origin, _, _)| !refused.contains(origin))
+    };
+    let retracted = standing()
+        .flat_map(|(_, _, steps)| steps)
+        .flat_map(|step| analyzer.retracting(step))
+        .collect();
+    let electing = standing().map(|(origin, tree, steps)| (*origin, tree, installed(steps)));
+    let electing = electors(analyzer, electing, &retracted);
+    let clashing: Vec<_> = clashes(kept, &trees).into_iter().chain(electing).collect();
+    for (origin, error) in clashing {
         refused.insert(origin);
         checked.diagnostics.push(Diagnostic::refused(
             trees.get(origin).cloned(),
@@ -959,6 +983,73 @@ fn names(trees: &[Syntax]) -> BTreeMap<String, String> {
         .iter()
         .flat_map(crate::syntax::derived_names)
         .collect()
+}
+
+/// Each form of `document` whose rule says a relation elects otherwise
+/// than another of its rules does: one kept before the document that
+/// `retracted` does not name, or one of an earlier form. The later is
+/// refused, naming both electors. A rule kept before and written again is
+/// the rule it is, whatever else says how the relation elects.
+fn electors<'t>(
+    analyzer: &Analyzer,
+    document: impl IntoIterator<Item = (usize, &'t Syntax, Vec<dialog_corpus::Entity>)>,
+    retracted: &BTreeSet<dialog_corpus::Entity>,
+) -> Vec<(usize, Error)> {
+    let of = |tree: &Syntax| -> Vec<(The, Elector)> {
+        Definition::read(tree)
+            .map(|definition| {
+                let heads = definition.assert.into_iter();
+                heads
+                    .filter_map(|fact| Some((fact.the, fact.elect?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // An entry of a keyed collection is a relation of its own: a key a
+    // rule binds is every entry's.
+    let meet = |one: &The, other: &The| match (one, other) {
+        (
+            The::Entry { domain, key, .. },
+            The::Entry {
+                domain: of,
+                key: at,
+                ..
+            },
+        ) => {
+            let bound = |key: &Syntax| !matches!(key, Syntax::Constant(_) | Syntax::Reference(_));
+            domain == of && (key == at || bound(key) || bound(at))
+        }
+        _ => one == other,
+    };
+    let mut held: Vec<(The, Elector)> = Vec::new();
+    let mut kept: BTreeSet<dialog_corpus::Entity> = BTreeSet::new();
+    for (rules, tree) in analyzer.kept_rules() {
+        if !rules.iter().all(|rule| retracted.contains(rule)) {
+            held.extend(of(tree));
+            kept.extend(rules.iter().cloned());
+        }
+    }
+    let mut document: Vec<_> = document.into_iter().collect();
+    document.sort_by_key(|(origin, _, _)| *origin);
+    let mut clashes = Vec::new();
+    for (origin, tree, rules) in document {
+        if !rules.is_empty() && rules.iter().all(|rule| kept.contains(rule)) {
+            continue;
+        }
+        for (the, elector) in of(tree) {
+            match held
+                .iter()
+                .find(|(known, by)| meet(known, &the) && *by != elector)
+            {
+                Some((_, by)) => clashes.push((
+                    origin,
+                    Error::Electors(the.form().to_string(), by.shown(), elector.shown()),
+                )),
+                None => held.push((the, elector)),
+            }
+        }
+    }
+    clashes
 }
 
 /// Each form of `steps` whose report relation is named as one of an
@@ -1349,6 +1440,8 @@ mod tests {
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
+            Error::Electors(..) => "electors",
+            Error::ElectsEvery(..) => "elects-every",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
             Error::Shape(_) => "shape",

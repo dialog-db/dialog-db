@@ -527,6 +527,12 @@ impl Analyzer {
         self.stored.push((rules, tree.clone()));
     }
 
+    /// The analyzed trees of the rules kept on a branch through this
+    /// analyzer, each with the entities it was installed as.
+    pub(crate) fn kept_rules(&self) -> &[(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)] {
+        &self.stored
+    }
+
     /// The rules kept on a branch through this analyzer that `step`
     /// retracts: the one a rule's retraction names, and the effects a
     /// revoke takes, each an `induce` kept firing on its trigger under

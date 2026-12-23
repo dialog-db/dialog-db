@@ -386,6 +386,8 @@ impl Error {
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
+            Error::Electors(a, b, c) => Error::Electors(a, b, c),
+            Error::ElectsEvery(a, b) => Error::ElectsEvery(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
             // The attribute and Dialog-DB's reason are shown as written.
@@ -988,6 +990,23 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
+    /// Two definitions of one relation whose heads elect its record
+    /// differently, `{:at (max ?t)}` and `{:at (min ?t)}`, in one document
+    /// or the second in a later one: the relation, how the one that stands
+    /// elects, and how the one refused does.
+    #[error(
+        "{0} elects its record by {1}, and this definition by {2}: how a relation elects is said \
+         once for all its definitions, so write the same elector here or none, or retract the \
+         definition that says {1}"
+    )]
+    Electors(String, String, String),
+    /// A head that elects its record where the relation holds every one:
+    /// the relation, and the elector as written.
+    #[error(
+        "{0} holds every record of its subject, and its head elects one by {1}: name the relation \
+         without the `*`, or leave the elector out"
+    )]
+    ElectsEvery(String, String),
     /// A member of a concept that its premises read by listings with no
     /// case in common, so that it can hold no value: the head as written,
     /// the member, and the listings, in one order whatever order the

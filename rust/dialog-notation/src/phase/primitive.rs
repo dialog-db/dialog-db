@@ -73,6 +73,92 @@ impl Selector {
     }
 }
 
+/// How a rule's head says its relation elects one of a cell's candidates:
+/// a member of the record written `(max ?rank)` or `(min ?rank)`,
+/// `(?t :todo/latest {:at (max ?at) :title ?title})`. It is said of the
+/// relation: the rule concludes the plain record for every match, and a
+/// read elects among those of every rule of the relation
+/// ([`dialog_query::rule::write::Elect`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Elector {
+    /// Whether the greatest is elected, or the least.
+    pub greatest: bool,
+    /// The member the candidates are ranked by, `at`. A stored rule may
+    /// rank the value itself, `None`, which no form writes.
+    pub member: Option<String>,
+}
+
+impl Elector {
+    /// The word it is written with.
+    pub fn word(&self) -> &'static str {
+        match self.greatest {
+            true => "max",
+            false => "min",
+        }
+    }
+
+    /// It as it stands in a head, `{:at (max …)}`, for a message.
+    pub(crate) fn shown(&self) -> String {
+        match &self.member {
+            Some(member) => format!("{{:{member} ({} …)}}", self.word()),
+            None => format!("({} …)", self.word()),
+        }
+    }
+
+    /// The value `value` of a head without its elector, and the elector,
+    /// where a member of it is one: `{:at ?at}` of `{:at (max ?at)}`. Two
+    /// electing members, of either word, are refused, since which orders
+    /// the records is not said, and so is an elector of anything but one
+    /// variable.
+    pub(crate) fn taken(value: &Syntax) -> Result<Option<(Syntax, Elector)>, Error> {
+        let Syntax::Map(entries) = value else {
+            return Ok(None);
+        };
+        let mut record = entries.clone();
+        let mut found: Option<Elector> = None;
+        for (key, value) in &mut record {
+            let (Some(word @ ("max" | "min")), Some(name)) = (value.applies(), member(key)) else {
+                continue;
+            };
+            let Some(variable @ Syntax::Variable(_)) = super::wrapped(value, word) else {
+                return Err(Error::Refused(format!(
+                    ":{name} {value} elects by something other than one variable: a field elects \
+                     its record as `:{name} ({word} ?rank)`"
+                )));
+            };
+            if let Some(first) = &found {
+                return Err(Error::Refused(format!(
+                    ":{} and :{name} both elect: a record is elected by one field, `(max ?rank)` \
+                     or `(min ?rank)`, and which of the two orders the records is not said",
+                    first.member.as_deref().unwrap_or_default()
+                )));
+            }
+            found = Some(Elector {
+                greatest: word == "max",
+                member: Some(name.to_string()),
+            });
+            *value = variable.clone();
+        }
+        Ok(found.map(|elector| (Syntax::Map(record), elector)))
+    }
+
+    /// The value `value` as it is written with this elector.
+    pub(crate) fn written(&self, value: &Syntax) -> Syntax {
+        let (Some(ranked), Syntax::Map(entries)) = (&self.member, value) else {
+            return apply(self.word(), vec![value.clone()]);
+        };
+        Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| match member(key) == Some(ranked) {
+                    true => (key.clone(), apply(self.word(), vec![value.clone()])),
+                    false => (key.clone(), value.clone()),
+                })
+                .collect(),
+        )
+    }
+}
+
 /// The relation a fact is of.
 #[derive(Clone, Debug, PartialEq)]
 pub enum The {
@@ -162,6 +248,8 @@ pub struct Fact {
     pub is: Syntax,
     /// Whether the fact was deduced, where the author asked.
     pub deduced: Option<Syntax>,
+    /// How the relation elects, where the fact is a head that says so.
+    pub elect: Option<Elector>,
 }
 
 /// The layer of a read of every layer, `*`: what a premise of a
@@ -176,7 +264,13 @@ impl Fact {
         let mut entries = vec![
             (Syntax::Reference("the".into()), self.the.form()),
             (Syntax::Reference("of".into()), self.of.clone()),
-            (Syntax::Reference("is".into()), self.is.clone()),
+            (
+                Syntax::Reference("is".into()),
+                match &self.elect {
+                    Some(elector) => elector.written(&self.is),
+                    None => self.is.clone(),
+                },
+            ),
         ];
         if let Some(deduced) = &self.deduced {
             entries.push((Syntax::Reference("deduced".into()), deduced.clone()));
@@ -252,6 +346,7 @@ impl Fact {
                 of,
                 is,
                 deduced,
+                elect: None,
             })),
             _ => Err(Error::Refused(format!(
                 "{written} is a fact, and says `:the`, `:of` and `:is`"
@@ -475,7 +570,10 @@ impl Definition {
             Premise::read(&member.form).map_err(|error| (member.written(&[]), error))
         };
         let fact = |member: &Member| match Fact::read(&member.form) {
-            Ok(Some(fact)) => Ok(fact),
+            Ok(Some(fact)) => Ok(Fact {
+                elect: member.elect.clone(),
+                ..fact
+            }),
             Ok(None) => Err((
                 member.written(&[]),
                 Error::Refused(format!(

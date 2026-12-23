@@ -1721,6 +1721,8 @@ pub(crate) struct Written {
     pub retract: bool,
     /// The fact, a read of one entity's fields.
     pub read: Read,
+    /// How the relation written elects, where the head says so.
+    pub elect: Option<crate::phase::primitive::Elector>,
 }
 
 /// The one rule a primitive `deduce` or `induce` is: every fact it
@@ -1955,6 +1957,9 @@ pub(crate) fn rule_of(
             }
             if optional || field.optional {
                 write["optional"] = json!(true);
+            }
+            if let Some(elector) = &head.elect {
+                write["elect"] = json!({ "apply": elector.word(), "member": elector.member });
             }
             match head.retract {
                 true => retracted.push(write),

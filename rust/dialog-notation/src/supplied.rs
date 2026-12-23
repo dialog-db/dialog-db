@@ -342,6 +342,8 @@ fn word(error: &Error) -> &str {
         Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
         Error::Unlike(..) => "unlike",
+        Error::Electors(..) => "electors",
+        Error::ElectsEvery(..) => "elects-every",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
         Error::Shape(_) => "shape",

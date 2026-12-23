@@ -136,6 +136,7 @@ pub fn written_path(written: &Syntax, path: &[Segment]) -> Path {
         at,
         pair,
         made: false,
+        elect: None,
     }
     .written(&match (pair, inside.is_empty()) {
         (Some(_), true) => vec![Segment::Item(0)],
@@ -155,6 +156,7 @@ pub(crate) fn split(fact: &Syntax, at: &Path) -> Result<Vec<Member>, Refusal> {
                 at: at.clone(),
                 pair: Some(pair),
                 made: false,
+                elect: None,
             })
             .collect());
     }
