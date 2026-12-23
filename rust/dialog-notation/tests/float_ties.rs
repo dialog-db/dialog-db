@@ -23,6 +23,7 @@ use session::Notebook;
 const CLAIMS: &str = r#"
 (claim (:a/f float) :xyz.a/f)
 (claim (:a/s float32) :xyz.a/s)
+(claim (:d/s float32) :xyz.d/s)
 (claim (:a/any any) :xyz.a/any)"#;
 
 /// The subjects of `rows`, each once.
@@ -550,5 +551,15 @@ async fn it_finds_what_a_sized_float_reads_as_the_number_written() -> Result<()>
     assert_eq!(subjects(&rows), set(&["x:1", "x:2"]));
     let (rows, _) = notebook.submit("(select (?p :a/f 0.1))").await?;
     assert_eq!(subjects(&rows), set(&["x:1"]));
+    // A relation a rule concludes holds what the rule read.
+    let copied = "(deduce (?p :d/s ?v) (?p :a/s ?v))";
+    let (_, said) = notebook.submit(copied).await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    for number in ["0.1", "0.10000000149011612"] {
+        let (rows, _) = notebook
+            .submit(&format!("(select (?p :d/s {number}))"))
+            .await?;
+        assert_eq!(subjects(&rows), set(&["x:1", "x:2"]), "{number}");
+    }
     Ok(())
 }

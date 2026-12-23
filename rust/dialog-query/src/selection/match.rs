@@ -913,10 +913,31 @@ impl Match {
         from: &Match,
         name: &str,
     ) -> Result<Option<bool>, EvaluationError> {
-        let Some(slot) = from.find_slot(name) else {
-            return Ok(None);
-        };
-        Ok(Some(match slot {
+        match from.find_slot(name) {
+            Some(slot) => self.bind_held(term, slot).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::bind_slot_of`] to the variable `param`, which is named only
+    /// where `from` binds `name`: most parameters of a scope are ones its
+    /// caller asks for and binds nothing to.
+    pub(crate) fn bind_param(
+        &mut self,
+        param: &str,
+        from: &Match,
+        name: &str,
+    ) -> Result<(), EvaluationError> {
+        if let Some(slot) = from.find_slot(name) {
+            self.bind_held(&Term::var(param), slot)?;
+        }
+        Ok(())
+    }
+
+    /// Bind `term` to what `slot` holds: whether that is a value.
+    #[inline]
+    fn bind_held(&mut self, term: &Term<Any>, slot: &Slot) -> Result<bool, EvaluationError> {
+        Ok(match slot {
             Slot::Scanned { row, part } => match term {
                 Term::Variable {
                     name: Some(variable),
@@ -934,7 +955,7 @@ impl Match {
                 self.bind_absent(term)?;
                 false
             }
-        }))
+        })
     }
 
     /// Bind each of `numbers`, numbers written out where this row is

@@ -90,7 +90,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
                     writes = true;
                     continue;
                 }
-                matched.bind_slot_of(&Term::<Any>::var(param_name.as_str()), source, name)?;
+                matched.bind_param(param_name, source, name)?;
             }
             Term::Constant(
                 Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
@@ -147,7 +147,12 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
 /// its attribute for, if any: it is met by the number stored or concluded,
 /// not by what the field's type reads that as ([`matching::Asked`]).
 fn written_out(terms: &Parameters, row: &Match) -> Option<Value> {
-    let value = match terms.get(ConceptDescriptor::VALUE)? {
+    written_as(terms.get(ConceptDescriptor::VALUE)?, row)
+}
+
+/// [`written_out`] of the attribute's own term.
+fn written_as(term: &Term<Any>, row: &Match) -> Option<Value> {
+    let value = match term {
         Term::Constant(value) => value,
         Term::Variable {
             name: Some(name), ..
@@ -1419,6 +1424,11 @@ impl ConceptQuery {
         Box::pin(try_stream! {
             let mut groups: Groups = BTreeMap::new();
             let mut matched: HashSet<usize> = HashSet::new();
+            let asked = back.get(ConceptDescriptor::VALUE).filter(|_| elect.is_some());
+            let elects = elect.as_ref().is_some_and(Election::elects);
+            // An election compares the number concluded, which a type that
+            // reads each value as itself leaves as it is.
+            let holds = elects && declared.as_ref().is_some_and(matching::reads_several);
             for await result in results {
                 let mut result = result?;
                 let caller = result.take_caller().ok_or_else(|| {
@@ -1430,21 +1440,18 @@ impl ConceptQuery {
                 // Met by the number the rule concluded, before the field's
                 // type reads it; what the election leaves is asked, so a
                 // number met does not stand where another won its cell.
-                let written = elect.as_ref().and_then(|_| written_out(&back, &caller));
+                let written = asked.and_then(|asked| written_as(asked, &caller));
                 let met = written.as_ref().is_none_or(|written| {
                     result
                         .value_of(ConceptDescriptor::VALUE)
                         .is_some_and(|value| matching::Asked::Written(written).met_by(value))
                 });
-                if !met && elect.as_ref().is_some_and(|election| !election.elects()) {
+                if !met && !elects {
                     continue;
                 }
-                // The number concluded, which an election compares.
-                let held = match &elect {
-                    Some(election) if declared.is_some() && election.elects() => {
-                        result.value_of(ConceptDescriptor::VALUE).cloned()
-                    }
-                    _ => None,
+                let held = match holds {
+                    true => result.value_of(ConceptDescriptor::VALUE).cloned(),
+                    false => None,
                 };
                 if let Some(kind) = &declared
                     && !read_bound_as(kind, &mut result, stored)?
@@ -1507,18 +1514,18 @@ impl ConceptQuery {
                     standing,
                     value,
                     identity,
-                    carrier: (result, caller, written.map(|written| (written, met))),
+                    carrier: (result, caller, written.map(|written| Box::new((written, met)))),
                 });
             }
             if let Some(election) = &elect {
                 for (_, entries) in groups {
                     for (mut result, caller, written) in election.resolve(entries)?.0 {
-                        match written {
-                            Some((_, false)) => continue,
-                            Some((written, true)) => {
-                                result.rebind(ConceptDescriptor::VALUE, written);
+                        if let Some(written) = written {
+                            let (written, met) = *written;
+                            if !met {
+                                continue;
                             }
-                            None => {}
+                            result.rebind(ConceptDescriptor::VALUE, written);
                         }
                         if !agrees(&result, &caller, &back, &[ConceptDescriptor::VALUE, key_operand])? {
                             continue;
@@ -2038,7 +2045,7 @@ impl ConceptQuery {
         let mut seeds = self.terms.clone();
         if elected {
             seeds.remove(ConceptDescriptor::VALUE);
-            seeds.remove(&The::key_operand(ConceptDescriptor::VALUE));
+            seeds.remove(entry_key());
         }
         seeds
     }
@@ -2636,34 +2643,26 @@ impl ConceptQuery {
         if name == ConceptDescriptor::VALUE {
             return self;
         }
-        let key = The::key_operand(name);
-        let canonical_key = The::key_operand(ConceptDescriptor::VALUE);
+        let rename = |param: &str| {
+            if param == name {
+                ConceptDescriptor::VALUE.to_string()
+            } else if The::is_key_operand(param, name) {
+                entry_key().to_string()
+            } else {
+                param.to_string()
+            }
+        };
         // Renamed with what each name holds, a pattern included, so a
         // read that holds one takes its rows apart under the new name.
         let terms = if self.terms.has_shapes() {
-            self.terms.rekeyed(|param| {
-                if param == name {
-                    ConceptDescriptor::VALUE.to_string()
-                } else if param == key {
-                    canonical_key.clone()
-                } else {
-                    param.to_string()
-                }
-            })
+            self.terms.rekeyed(rename)
         } else {
             // Terms alone are moved under their names one by one, as
             // they were before a parameter could hold a pattern: every
             // concept read comes through here.
             let mut terms = Parameters::new();
             for (param, term) in self.terms.iter() {
-                let param = if param == name {
-                    ConceptDescriptor::VALUE.to_string()
-                } else if *param == key {
-                    canonical_key.clone()
-                } else {
-                    param.clone()
-                };
-                terms.insert(param, term.clone());
+                terms.insert(rename(param), term.clone());
             }
             terms
         };
@@ -3169,7 +3168,12 @@ pub struct Election {
 
 /// The candidates of `through`, grouped by caller and entity: each
 /// group's entries carry the result and the caller it answers.
-type Groups = BTreeMap<(usize, Vec<u8>), Vec<Entry<(Match, Arc<Match>, Option<(Value, bool)>)>>>;
+type Groups = BTreeMap<(usize, Vec<u8>), Vec<Entry<Carried>>>;
+
+/// A result under election, the caller it answers and, where the caller asks
+/// for a number written out, that number and whether the result meets it.
+/// Boxed, so that an entry of any other read holds a pointer's room for it.
+type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 
 /// One candidate under election: its standing and value, the key that
 /// makes it a distinct fact when the relation is a keyed collection,

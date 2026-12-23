@@ -738,7 +738,8 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
             for (param, term) in query.terms.iter() {
                 let stamped = term.name().and_then(|name| {
                     let kind = types.get(name)?;
-                    let kind = match field_kind(&query.predicate, param) {
+                    let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
+                    let kind = match own {
                         Some(own) if crosses_number_types(&own, kind) => match kind.is_optional() {
                             true => own.optional(),
                             false => own,
@@ -866,11 +867,15 @@ fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
 /// holds, so it is the meet of `own` with another number type
 /// ([`Primitive::meet_values`]) and not a narrowing of it.
 fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
-    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
     match (numbers(own), numbers(inferred)) {
         (Some(own), Some(inferred)) => own.intersect(inferred).is_none(),
         _ => false,
     }
+}
+
+/// The number types `kind` holds, if any.
+fn numbers(kind: &Kind) -> Option<Primitive> {
+    kind.primitive_part().intersect(Primitive::NUMERIC)
 }
 
 #[cfg(test)]
