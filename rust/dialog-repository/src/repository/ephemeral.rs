@@ -722,11 +722,14 @@ impl Frozen {
         }
     }
 
-    fn insert(&mut self, fact: Fact, delta: &mut Delta) {
+    /// Store `fact`. Returns it where it is stored already.
+    fn insert(&mut self, fact: Fact, delta: &mut Delta) -> Option<Fact> {
         self.note(&fact, delta);
-        if self.facts.insert_at(fact.clone(), delta.written) {
-            delta.asserted.push(fact);
+        if !self.facts.insert_at(fact.clone(), delta.written) {
+            return Some(fact);
         }
+        delta.asserted.push(fact);
+        None
     }
 
     /// Store `fact`, or, when it is stored already and some row of its
@@ -734,9 +737,10 @@ impl Frozen {
     /// tree folds a later version into does. Readers see that as the fact
     /// arriving, since a read of one value may return it now.
     fn write(&mut self, fact: Fact, delta: &mut Delta) {
-        let Some(held) = self.facts.written(&fact) else {
-            return self.insert(fact, delta);
+        let Some(fact) = self.insert(fact, delta) else {
+            return;
         };
+        let held = self.facts.written(&fact).unwrap_or_default();
         let stands = held >= delta.written
             || self
                 .facts
@@ -746,7 +750,6 @@ impl Frozen {
         if stands {
             return;
         }
-        self.note(&fact, delta);
         self.facts.rewrite(&fact, delta.written);
         delta.asserted.push(fact);
     }

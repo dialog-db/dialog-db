@@ -9,6 +9,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::slice::from_ref;
+
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -490,7 +492,7 @@ async fn reads_the_last_across_layers<S: PeerSpace>(
                 }
                 let last = writes[order[2]].0.clone();
                 let answers = answers(&stack, env, None).await?;
-                assert_eq!(answers[0], [last.clone()], "{order:?} {pair} {lone}");
+                assert_eq!(answers[0], from_ref(&last), "{order:?} {pair} {lone}");
                 assert_eq!(answers[4], [last], "{order:?} {pair} {lone}");
             }
         }
@@ -508,9 +510,37 @@ async fn reads_the_last_across_layers<S: PeerSpace>(
                 put(&mut changes, &Put(value.clone()), layer)?;
             }
             stack.assert(changes).perform(env).await?;
-            assert_eq!(answers(&stack, env, None).await?[4], [greatest.clone()]);
+            assert_eq!(answers(&stack, env, None).await?[4], from_ref(greatest));
         }
     }
+    Ok(())
+}
+
+/// Two sessions of one process write at once, and share what numbers their
+/// commits: each program, written into a session layer of one while the
+/// other writes the programs in the reverse order, reads as it does alone,
+/// and so do two layers of one session written by turns.
+async fn writes_at_once<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let run = async |programs: Vec<(Vec<Write>, [Vec<Value>; 5])>| -> Result<()> {
+        for (program, expected) in programs {
+            let stack = stack(peers).await?;
+            for write in &program {
+                for layer in ["session:a", "session:b"] {
+                    let mut changes = Changes::new();
+                    put(&mut changes, write, layer)?;
+                    stack.assert(changes).perform(env).await?;
+                }
+            }
+            for layer in ["session:a", "session:b"] {
+                let answers = answers(&stack, env, Some(layer)).await?;
+                assert_eq!(answers, expected, "{program:?} in {layer}");
+            }
+        }
+        Ok(())
+    };
+    let reversed = programs().into_iter().rev().collect();
+    futures_util::try_join!(run(programs()), run(reversed))?;
     Ok(())
 }
 
@@ -554,7 +584,7 @@ async fn it_reads_the_later_link_of_a_chain() -> Result<()> {
                 let third = chain.transaction();
                 let query = third.query().select(read("any", Some(layer))?);
                 let rows: Vec<PremiseRow> = query.perform(env).try_vec().await?;
-                assert_eq!(values(&rows), [expected.clone()], "staged in {layer}");
+                assert_eq!(values(&rows), from_ref(&expected), "staged in {layer}");
                 let chain = third
                     .assert(
                         dialog_query::the!("p/pad")
@@ -643,6 +673,11 @@ async fn it_reads_the_last_written_across_session_layers() -> Result<()> {
 }
 
 #[dialog_common::test]
+async fn it_reads_the_last_written_of_two_sessions_at_once() -> Result<()> {
+    writes_at_once(&test_session_with_peer().await).await
+}
+
+#[dialog_common::test]
 async fn it_replaces_a_value_of_the_written_type_alone_in_an_overlay() -> Result<()> {
     overlays_alike(&test_session_with_peer().await).await
 }
@@ -694,5 +729,6 @@ async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Re
     writes_alike(&peers).await?;
     commits_at_one_time(&peers).await?;
     reads_the_last_across_layers(&peers).await?;
+    writes_at_once(&peers).await?;
     overlays_alike(&peers).await
 }
