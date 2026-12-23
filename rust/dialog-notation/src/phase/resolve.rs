@@ -1293,22 +1293,34 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                 .iter()
                 .filter(|by| matches!(by, Bound::Read(Type::Enum(_))))
                 .count();
-            let said = match bindings[0] {
-                // What several listings hold, whatever order they are read
-                // in.
-                _ if reads > 1 && common.is_some() => {
-                    let cases = common.iter().flatten().map(|case| (*case).clone());
-                    Type::Enum(cases.collect()).form().to_string()
-                }
-                Bound::Cases(cases) => {
-                    let cases = cases.iter().map(|case| (*case).clone());
-                    Type::Enum(cases.collect()).form().to_string()
-                }
-                Bound::Read(kind) => kind.form().to_string(),
-                Bound::Constant(constant) => constant.to_string(),
-                Bound::Output(name) if name == "entity/from" => "entity".to_string(),
-                Bound::Output(name) => format!("the output of `{name}`"),
-            };
+            // Every read of it, in one order whatever order the premises
+            // are in: a listing as written where it is the one read, and
+            // the cases several listings have in common where they have any.
+            let shared = common.as_ref().filter(|_| reads > 1).map(|cases| {
+                let cases = cases.iter().map(|case| (*case).clone());
+                Type::Enum(cases.collect()).form().to_string()
+            });
+            let said: std::collections::BTreeSet<String> = bindings
+                .iter()
+                .filter_map(|by| match by {
+                    // Said by the reads it is of.
+                    Bound::Cases(_) => None,
+                    Bound::Read(Type::Enum(_)) if shared.is_some() => None,
+                    Bound::Read(kind) if reads > 1 => Some(
+                        super::claim::common(&[(*kind).clone()])
+                            .as_ref()
+                            .unwrap_or(kind)
+                            .form()
+                            .to_string(),
+                    ),
+                    Bound::Read(kind) => Some(kind.form().to_string()),
+                    Bound::Constant(constant) => Some(constant.to_string()),
+                    Bound::Output(name) if name == "entity/from" => Some("entity".to_string()),
+                    Bound::Output(name) => Some(format!("the output of `{name}`")),
+                })
+                .chain(shared.clone())
+                .collect();
+            let said = said.into_iter().collect::<Vec<_>>().join(" and ");
             return Some((
                 member.written(&[]),
                 Error::Unlisted(Box::new(crate::Unlisted {
@@ -3435,10 +3447,13 @@ fn typed_members(
             // types, the narrowest: a natural and an integer read meet at
             // the naturals (#1078). Of listings, the cases each of them
             // lists, sorted, so a member is of one type whatever order the
-            // premises and the cases are in ([`met_types`]). Types none of
-            // which holds the rest are said by the first of their written
-            // forms: no value is of them all, and the write of the member
-            // is refused ([`mistyped`], [`disjoint_member`]).
+            // premises and the cases are in ([`met_types`]). Listings with
+            // no case in common are said by the first of their written
+            // forms: no value is of them all ([`disjoint_member`]). Of other
+            // types none of which holds the rest, two records of the same
+            // members among them, it is the one read first: the type is
+            // part of what the concept's rule is, and a stored one is held
+            // to it (#1295 is to give both orders one type).
             let found = variable.and_then(|variable| {
                 let kinds = read_as(variable, &known);
                 let (_, first, bound_optional) =
@@ -3456,10 +3471,14 @@ fn typed_members(
                 }
                 let kind = super::view::holding(&kinds)
                     .or_else(|| {
-                        kinds
-                            .iter()
-                            .min_by_key(|kind| kind.form().to_string())
-                            .cloned()
+                        let disjoint = kinds.iter().all(|kind| matches!(kind, Type::Enum(_)));
+                        match disjoint {
+                            true => kinds
+                                .iter()
+                                .min_by_key(|kind| kind.form().to_string())
+                                .cloned(),
+                            false => Some(first.clone()),
+                        }
                     })
                     .map(|kind| {
                         super::claim::common(std::slice::from_ref(&kind)).unwrap_or(kind)

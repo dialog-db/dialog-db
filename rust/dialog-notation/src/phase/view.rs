@@ -2857,11 +2857,15 @@ pub(crate) fn holding(kinds: &[Type]) -> Option<Type> {
 /// Whether a field of type `field` holds a value of type `bound`, the
 /// type a view's premises read the variable it is filled with as: a
 /// listing where the field lists each of its cases, whatever order either
-/// lists them in, and any other where one says of it what the other does
+/// lists them in; a `keyword` where it is a case of one, as every case is a
+/// keyword; an `entity` where it is either, as a keyword is the entity it
+/// names; and any other where one says of it what the other does
 /// ([`says_of`]).
 fn holds(field: &Type, bound: &Type) -> bool {
     match (field, bound) {
         (Type::Enum(listed), Type::Enum(cases)) => cases.iter().all(|case| listed.contains(case)),
+        (Type::Keyword, Type::Enum(_)) => true,
+        (Type::Word(word), Type::Enum(_) | Type::Keyword) if word == "entity" => true,
         (field, bound) => says_of(field, bound),
     }
 }

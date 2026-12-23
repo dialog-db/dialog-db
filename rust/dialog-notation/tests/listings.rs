@@ -483,3 +483,164 @@ fn it_requires_a_member_a_read_requires_in_any_order() -> Result<()> {
     }
     Ok(())
 }
+
+/// A case is a keyword and a keyword is an entity, so what is read as the
+/// narrower is taken by a claim of the wider, each way it is written; what
+/// is read as the wider is refused by the narrower, and none of them is
+/// text.
+#[dialog_common::test]
+fn it_takes_a_case_as_a_keyword_and_a_keyword_as_an_entity() -> Result<()> {
+    for (from, into, taken) in [
+        ("[:done :todo]", "keyword", true),
+        ("[:done :todo]", "entity", true),
+        ("keyword", "entity", true),
+        ("entity", "keyword", false),
+        ("keyword", "[:done :todo]", false),
+        ("entity", "[:done :todo]", false),
+        ("[:done :todo]", "text", false),
+        ("keyword", "text", false),
+        ("text", "keyword", false),
+    ] {
+        for (name, write) in WRITES {
+            let refused = refusal(&claims(from, into), write)?;
+            let unlisted = into.starts_with('[');
+            assert!(
+                match &refused {
+                    None => taken,
+                    Some(Error::Mistyped(refused)) =>
+                        !taken && refused.bound == from && refused.declared == into,
+                    Some(Error::Unlisted(refused)) =>
+                        !taken && unlisted && refused.bound == from && refused.listing == into,
+                    _ => false,
+                },
+                "{name} {from} {into}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A rule that writes a value read as a listing and as a `keyword` or an
+/// `entity` into a claim of either concludes, directly and through a
+/// concept, in every order of the premises.
+#[dialog_common::test]
+async fn it_concludes_a_case_read_beside_a_keyword_or_an_entity() -> Result<()> {
+    for wide in ["keyword", "entity"] {
+        for into in ["keyword", "entity"] {
+            for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
+                let reads = order.join(" ");
+                for forms in [
+                    format!("(deduce (?x :o/v* ?v) {reads})"),
+                    format!("(concept (?x :k/w* ?v) {reads}) (deduce (?x :o/v* ?v) (?x :k/w* ?v))"),
+                    format!(
+                        "(concept (?x :k/r* {{:m ?v}}) {reads})
+                         (deduce (?x :o/v* ?v) (?x :k/r* {{:m ?v}}))"
+                    ),
+                ] {
+                    let mut notebook = Notebook::open().await?;
+                    notebook
+                        .submit(&format!(
+                            "(claim (:c/a [:done :todo]) :xyz.c/a) (claim (:c/b {wide}) :xyz.c/b)
+                             (claim (:o/v* {into}) :xyz.o/v)"
+                        ))
+                        .await?;
+                    notebook
+                        .submit("(assert (x:1 :c/a :done)) (assert (x:1 :c/b :done))")
+                        .await?;
+                    notebook.submit(&forms).await?;
+                    assert_eq!(
+                        notebook.submit("(select (?x :o/v* ?v))").await?.0,
+                        ["(x:1 :o/v* :done)"],
+                        "{wide} {into} {forms}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A member read as records none of which holds the rest is of the record
+/// read first, as it was before listings were met: that type is part of
+/// what a rule that reads the concept is. So a read of the record's members
+/// is taken where the record read first has them, and is the one rule it is
+/// where the concept reads that record alone. (#1295 is to give both orders one
+/// type.)
+#[dialog_common::test]
+fn it_keeps_the_record_a_member_is_read_as_first() -> Result<()> {
+    let claims = "(claim (:c/both* {:m text :n text}) :xyz.c/both)
+         (claim (:c/any* {:m any}) :xyz.c/any)
+         (claim (:c/maybe* {:m (option text)}) :xyz.c/maybe)
+         (claim (:o/v* any) :xyz.o/v)";
+    let names = ["both", "any", "maybe"];
+    for first in names {
+        for second in names.iter().filter(|name| **name != first) {
+            let concept =
+                format!("(concept (?x :k/r* {{:a ?v}}) (?x :c/{first}* ?v) (?x :c/{second}* ?v))");
+            let read = |record: &str| {
+                refusal(
+                    claims,
+                    &format!("{concept} (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"),
+                )
+            };
+            let refused = read("{:m ?w}")?;
+            assert!(refused.is_none(), "{concept}: {refused:?}");
+            let refused = read("{:m ?w :n _}")?;
+            assert!(
+                match &refused {
+                    None => first == "both",
+                    Some(Error::Refused(_)) => first != "both",
+                    _ => false,
+                },
+                "{concept}: {refused:?}"
+            );
+            let rule = |concept: &str| -> Result<Option<String>> {
+                let mut analyzer = Analyzer::new()?;
+                let document = format!(
+                    "{claims} {concept} (deduce (?x :o/v* ?w) (?x :k/r* {{:a {{:m ?w}}}}))"
+                );
+                Ok(check(&mut analyzer, &document)
+                    .steps()
+                    .iter()
+                    .filter_map(|step| match step {
+                        Step::Deduce(rule) => Some(rule.this().to_string()),
+                        _ => None,
+                    })
+                    .next_back())
+            };
+            let alone = format!("(concept (?x :k/r* {{:a ?v}}) (?x :c/{first}* ?v))");
+            assert!(rule(&concept)?.is_some(), "{concept}");
+            assert_eq!(rule(&concept)?, rule(&alone)?, "{concept}");
+        }
+    }
+    Ok(())
+}
+
+/// A write refused for a case the claim does not list names what the value
+/// is read as in the same words in every order of the premises, whether
+/// the reads have a case in common or not.
+#[dialog_common::test]
+fn it_names_what_an_unlisted_value_is_read_as_in_any_order() -> Result<()> {
+    let claims = read_claims("[:done :todo]");
+    for (reads, bound) in [
+        (
+            ["(?t :c/v* ?v)", "(?t :c/huge* ?v)"],
+            "[:done :todo] and [:huge]",
+        ),
+        (["(?t :c/k* ?v)", "(?t :c/e* ?v)"], "entity and keyword"),
+        (
+            ["(?t :c/v* ?v)", "(?t :c/k* ?v)"],
+            "[:done :todo] and keyword",
+        ),
+    ] {
+        for order in orders(&reads) {
+            let write = format!("(deduce (?t :out/done* ?v) {})", order.join(" "));
+            let refused = refusal(&claims, &write)?;
+            assert!(
+                matches!(&refused, Some(Error::Unlisted(refused)) if refused.bound == bound),
+                "{write}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
