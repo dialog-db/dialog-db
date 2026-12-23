@@ -845,7 +845,8 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
 /// however it is written there: asserted, retracted, under a key or by a
 /// page, whole or a member, from a member or by an equality, where the
 /// definitions read a wider listing or the same one. It is taken once the
-/// claim is written, or the value is read through a claim of the listing.
+/// claim is written, or the value is read through a claim of the listing or
+/// given a case of it.
 #[dialog_common::test]
 fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
     let claims = "(claim (:app/button {:html any}) :xyz.app/button)
@@ -898,9 +899,14 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                     said.is_none(),
                     "{program}"
                 );
-                let listed = format!("{read} (?t :c/v ?v)");
-                let taken = refusal(claims, &format!("{concept} {}", write(to, &listed)))?;
-                assert!(taken.is_none(), "{to} {listed}: {taken:?}");
+                for listed in [
+                    format!("{read} (?t :c/v ?v)"),
+                    format!("{read} (?v = :done)"),
+                    format!("(?u = :done) (?v = ?u) {read}"),
+                ] {
+                    let taken = refusal(claims, &format!("{concept} {}", write(to, &listed)))?;
+                    assert!(taken.is_none(), "{to} {listed}: {taken:?}");
+                }
                 if said.is_some() {
                     let taken = refusal(claims, &format!("{claim} {program}"))?;
                     assert!(taken.is_none(), "{claim} {program}: {taken:?}");

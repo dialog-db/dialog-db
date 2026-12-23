@@ -1071,16 +1071,9 @@ fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Typ
     }
 }
 
-/// Whether `variable` is read through a concept no claim is written for, by
-/// a premise of `premises` or by one tied to it by an equality: the claim to
-/// write for that concept, where its definitions known here give cases of
-/// `listing`, the first by its text whatever order the premises are in.
-fn unclaimed(
-    variable: &str,
-    listing: &[String],
-    premises: &[Syntax],
-    relations: &Relations,
-) -> Option<Option<String>> {
+/// `variable` and every variable an equality among `premises` ties it to,
+/// directly or through others.
+fn tied_to<'a>(variable: &'a str, premises: &'a [Syntax]) -> std::collections::BTreeSet<&'a str> {
     let mut tied = std::collections::BTreeSet::from([variable]);
     loop {
         let before = tied.len();
@@ -1096,6 +1089,38 @@ fn unclaimed(
             break;
         }
     }
+    tied
+}
+
+/// Whether an equality among `premises` gives `variable`, or one tied to
+/// it, a case of `listing`.
+fn given_a_case(variable: &str, listing: &[String], premises: &[Syntax]) -> bool {
+    let tied = tied_to(variable, premises);
+    premises.iter().any(|premise| {
+        let Some((left, "=", right)) = formula_parts(premise) else {
+            return false;
+        };
+        [(left, right), (right, left)].iter().any(|(one, other)| {
+            matches!(one, Syntax::Variable(name) if tied.contains(name.as_str()))
+                && matches!(other, Syntax::Constant(_))
+                && other
+                    .as_label()
+                    .is_some_and(|case| listing.iter().any(|listed| listed == case))
+        })
+    })
+}
+
+/// Whether `variable` is read through a concept no claim is written for, by
+/// a premise of `premises` or by one tied to it by an equality: the claim to
+/// write for that concept, where its definitions known here give cases of
+/// `listing`, the first by its text whatever order the premises are in.
+fn unclaimed(
+    variable: &str,
+    listing: &[String],
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<Option<String>> {
+    let tied = tied_to(variable, premises);
     let mut through = false;
     let mut claims = std::collections::BTreeSet::new();
     for premise in premises {
@@ -1147,6 +1172,9 @@ pub(crate) fn unsaid(
         types.get(variable),
         None | Some(super::view::Bound::Typed(Type::Any))
     ) {
+        return None;
+    }
+    if given_a_case(variable, listing, premises) {
         return None;
     }
     let claim = unclaimed(variable, listing, premises, relations)?;
