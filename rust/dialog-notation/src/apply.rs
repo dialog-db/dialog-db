@@ -43,14 +43,18 @@ use dialog_effects::authority::Attest;
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use dialog_corpus::{Entity, Statement};
-use dialog_query::ConceptConclusion;
+use dialog_corpus::{Entity, Relation, Statement, Value, memory_layer};
+use dialog_query::attribute::Attribution;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
-use dialog_repository::{Branch, CommitError, Revision, StackTransaction, Transaction, Transient};
+use dialog_query::{Cardinality, ConceptConclusion};
+use dialog_repository::{
+    Branch, CommitError, Retraction, Retractions, Revision, StackTransaction, Transaction,
+    Transient,
+};
 
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
@@ -181,6 +185,76 @@ pub struct DocumentReport {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl DocumentReport {
+    /// Tell the facts retracted that were stored from those that were not,
+    /// [`Did::NotStored`], by `retractions`, what the commit of the document
+    /// found of them ([`Transaction::tell`]). A fact an earlier form
+    /// asserted, or retracted already, is told by that form.
+    ///
+    /// [`apply`] does this. A caller that stages a document itself has its
+    /// transaction [tell](Transaction::tell), and calls this once it has
+    /// committed.
+    pub fn told(&mut self, retractions: Vec<Retraction>) {
+        type Cell = (Entity, Relation, Entity);
+        let found: HashMap<(Cell, Value), bool> = retractions
+            .into_iter()
+            .map(|told| {
+                let cell = (told.layer, told.fact.the, told.fact.of);
+                ((cell, told.fact.is), told.held)
+            })
+            .collect();
+        // What the document's own writes left of each fact they wrote.
+        let mut written: HashMap<Cell, HashMap<Value, bool>> = HashMap::new();
+        let cell = |of: &Entity, fact: &Attribution| {
+            let layer = fact.layer.clone().unwrap_or_else(memory_layer);
+            (layer, fact.the.clone(), of.clone())
+        };
+        for form in &mut self.forms {
+            let mut did = Vec::with_capacity(form.did.len());
+            for done in std::mem::take(&mut form.did) {
+                match done {
+                    Did::Asserted(facts) => {
+                        for fact in &facts.with {
+                            let values = written.entry(cell(&facts.this, fact)).or_default();
+                            // It takes the place of the one before it.
+                            if fact.cardinality == Cardinality::One {
+                                values.values_mut().for_each(|held| *held = false);
+                            }
+                            values.insert(fact.is.clone(), true);
+                        }
+                        did.push(Did::Asserted(facts));
+                    }
+                    Did::Retracted(facts) => {
+                        let this = facts.this;
+                        let (stored, absent): (Vec<_>, Vec<_>) =
+                            facts.with.into_iter().partition(|fact| {
+                                let at = cell(&this, fact);
+                                let found = found.get(&(at.clone(), fact.is.clone()));
+                                let values = written.entry(at).or_default();
+                                values
+                                    .insert(fact.is.clone(), false)
+                                    .or(found.copied())
+                                    .unwrap_or(true)
+                            });
+                        let facts = |with| ConceptStatement {
+                            this: this.clone(),
+                            with,
+                        };
+                        if !stored.is_empty() {
+                            did.push(Did::Retracted(facts(stored)));
+                        }
+                        if !absent.is_empty() {
+                            did.push(Did::NotStored(facts(absent)));
+                        }
+                    }
+                    other => did.push(other),
+                }
+            }
+            form.did = did;
+        }
+    }
+}
+
 /// What one form of a document did.
 #[derive(Debug, Clone)]
 pub struct FormReport {
@@ -200,8 +274,16 @@ pub struct FormReport {
 pub enum Did {
     /// Facts asserted.
     Asserted(ConceptStatement),
-    /// Facts retracted.
+    /// Facts retracted: what [`stage`] says of every retraction, and once
+    /// the commit has told what it found ([`DocumentReport::told`]), as
+    /// [`apply`] has it do, those that were stored in the layer the
+    /// retraction names.
     Retracted(ConceptStatement),
+    /// Facts retracted that were not stored in the layer the retraction
+    /// names, each with it: nothing was taken for them, which is no error.
+    /// A fact a rule derives is one, and still reads: retract what it is
+    /// derived from, or the rule.
+    NotStored(ConceptStatement),
     /// A command issued.
     Issued(ConceptStatement),
     /// What was installed, and the entity it is stored under. Always
@@ -210,8 +292,8 @@ pub enum Did {
     /// on it does not change.
     Installed(Installation, Option<Entity>),
     /// A write's premises read. Each match follows as the
-    /// [`Asserted`](Did::Asserted) or [`Retracted`](Did::Retracted) it
-    /// made, so nothing follows when nothing matched.
+    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted) or
+    /// [`NotStored`](Did::NotStored) it made, so nothing follows when nothing matched.
     Read,
     /// What the write's read left out: the write was applied with the
     /// rows the read gave, which may be fewer than the store holds.
@@ -749,13 +831,23 @@ pub async fn apply<E: Writer>(
         return Err(ApplyError::Refused(Box::new(refused.clone())));
     }
     let report: Mutex<DocumentReport> = Mutex::new(DocumentReport::default());
+    // Only a document that retracts a fact has anything to be told.
+    let retracts = checked.steps.iter().any(|step| match step {
+        Step::Retract(_) => true,
+        Step::Write(write) => write.retract,
+        _ => false,
+    });
+    let retractions = Retractions::new();
     branch
         .transact(|transaction| {
-            let report = &report;
+            let (report, retractions) = (&report, &retractions);
             async move {
                 let (transaction, made) = stage(transaction, checked, env).await?;
                 *report.lock().unwrap_or_else(PoisonError::into_inner) = made;
-                Ok::<_, ApplyError>(transaction)
+                Ok::<_, ApplyError>(match retracts {
+                    true => transaction.tell(retractions),
+                    false => transaction,
+                })
             }
         })
         .perform(env)
@@ -763,7 +855,10 @@ pub async fn apply<E: Writer>(
     branch.refresh(env).await.map_err(CommitError::from)?;
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
-    let report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if retracts {
+        report.told(retractions.take());
+    }
     let mut diagnostics = Vec::new();
     for diagnostic in checked
         .diagnostics
