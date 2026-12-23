@@ -1,0 +1,325 @@
+//! A recursion follows a chain of facts however long it is, and one that
+//! makes values without end is refused (#1307).
+//!
+//! A chain takes a round of the recursion for each of its facts, and a peer
+//! writes as many facts as it likes. In each case the rules and the facts
+//! arrive as a peer's do. Run on the volatile and the filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{arrive, test_repo};
+use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::query::Output as _;
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::{ConceptConclusion, ConceptQuery, EvaluationError, Parameters, Term};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
+
+fn var(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+fn read(the: &str, of: &str, is: &str) -> Json {
+    json!({
+        "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+        "where": { "of": var(of), "is": var(is) }
+    })
+}
+
+/// A rule writing `the` of `?of` as `?is` where `when` holds.
+fn rule(the: &str, of: &str, is: &str, when: Vec<Json>) -> Json {
+    json!({
+        "deduce": [{
+            "attribute": { "the": the, "cardinality": "many" },
+            "of": var(of),
+            "is": var(is)
+        }],
+        "when": when
+    })
+}
+
+/// `?is` is one more than `?of`.
+fn more(of: &str, is: &str) -> Json {
+    json!({
+        "assert": "math/sum",
+        "where": { "of": var(of), "with": { "natural:": 1 }, "is": var(is) }
+    })
+}
+
+/// What the start leads to, each with what the start holds.
+fn reaching() -> Vec<Json> {
+    vec![
+        rule("l/to", "a", "s", vec![read("l/start", "a", "s")]),
+        rule(
+            "l/to",
+            "b",
+            "s",
+            vec![read("l/to", "a", "s"), read("l/next", "a", "b")],
+        ),
+    ]
+}
+
+/// The same, each with how many steps away it is.
+fn measuring() -> Vec<Json> {
+    vec![
+        rule("l/far", "a", "s", vec![read("l/start", "a", "s")]),
+        rule(
+            "l/far",
+            "b",
+            "n",
+            vec![
+                read("l/far", "a", "m"),
+                read("l/next", "a", "b"),
+                more("m", "n"),
+            ],
+        ),
+    ]
+}
+
+/// A count of the start that goes up without end.
+fn counting() -> Vec<Json> {
+    vec![
+        rule("l/count", "a", "s", vec![read("l/start", "a", "s")]),
+        rule(
+            "l/count",
+            "a",
+            "n",
+            vec![read("l/count", "a", "m"), more("m", "n")],
+        ),
+    ]
+}
+
+fn link(at: usize) -> Entity {
+    format!("link:{at}").parse().expect("an entity")
+}
+
+fn leads(facts: &mut Changes, from: usize, to: usize) -> Result<()> {
+    facts.associate(
+        "l/next".parse()?,
+        link(from),
+        Value::Entity(link(to)),
+        Cardinality::Many,
+    );
+    Ok(())
+}
+
+/// `rules`, and a chain of `length` links from the start, as a peer writes
+/// them.
+fn chain(rules: Vec<Json>, length: usize) -> Result<Changes> {
+    let mut arrived = Changes::new();
+    for rule in rules {
+        serde_json::from_value::<DeduceDescriptor>(rule)?
+            .compile()?
+            .assert(&mut arrived);
+    }
+    arrived.associate(
+        "l/start".parse()?,
+        link(0),
+        Value::UnsignedInt(0),
+        Cardinality::Many,
+    );
+    for at in 0..length {
+        leads(&mut arrived, at, at + 1)?;
+    }
+    Ok(arrived)
+}
+
+fn asking(the: &str) -> Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("x".into(), Term::var("x"));
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(
+            json!({ "with": { "x": { "the": the, "cardinality": "many" } } }),
+        )?,
+        terms,
+    })
+}
+
+/// What each row says of what.
+fn rows(rows: &[ConceptConclusion]) -> BTreeSet<(String, u128)> {
+    rows.iter()
+        .map(|row| match row.source().value_of("x") {
+            Some(Value::UnsignedInt(number)) => (row.entity().to_string(), *number),
+            other => panic!("no number: {other:?}"),
+        })
+        .collect()
+}
+
+/// A chain a peer wrote is followed to its end by a select, by a
+/// subscription as it gets longer, and by a commit whose rule reads what
+/// the recursion derives.
+async fn chain_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for length in [1_500, 5_000] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let rules = reaching().into_iter().chain(measuring()).collect();
+        let mut arrived = chain(rules, length)?;
+        // Writes how far the end the application marks is.
+        let mut marking = rule(
+            "l/length",
+            "a",
+            "n",
+            vec![read("l/end", "a", "e"), read("l/far", "a", "n")],
+        );
+        marking["induce"] = json!({ "assert": marking["deduce"].take() });
+        marking.as_object_mut().expect("a rule").remove("deduce");
+        serde_json::from_value::<InduceDescriptor>(marking)?
+            .compile()?
+            .assert(&mut arrived);
+        arrive(&branch, session, arrived).await?;
+        branch.refresh(session).await?;
+
+        let expected = |the: &str, length: usize| -> BTreeSet<(String, u128)> {
+            (0..=length)
+                .map(|at| {
+                    let far = if the == "l/far" { at as u128 } else { 0 };
+                    (link(at).to_string(), far)
+                })
+                .collect()
+        };
+        let mut subscriptions = Vec::new();
+        for the in ["l/to", "l/far"] {
+            let selected = branch
+                .query()
+                .select(asking(the)?)
+                .perform(session)
+                .try_vec()
+                .await?;
+            assert!(rows(&selected) == expected(the, length), "{the} {length}");
+            let mut subscription = branch.subscribe(asking(the)?);
+            let first = subscription.poll(session).await?.expect("an answer");
+            assert!(
+                rows(&first.asserted) == expected(the, length),
+                "{the} {length}"
+            );
+            subscriptions.push((the, subscription));
+        }
+
+        let mut facts = Changes::new();
+        leads(&mut facts, length, length + 1)?;
+        facts.associate(
+            "l/end".parse()?,
+            link(length + 1),
+            Value::Boolean(true),
+            Cardinality::Many,
+        );
+        branch
+            .transaction()
+            .assert(facts)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        for (the, subscription) in &mut subscriptions {
+            let next = subscription.poll(session).await?.expect("an answer");
+            let far = if *the == "l/far" { length + 1 } else { 0 };
+            assert_eq!(
+                rows(&next.asserted),
+                BTreeSet::from([(link(length + 1).to_string(), far as u128)])
+            );
+            assert!(next.retracted.is_empty());
+        }
+        let marked = branch
+            .query()
+            .select(asking("l/length")?)
+            .perform(session)
+            .try_vec()
+            .await?;
+        assert_eq!(
+            rows(&marked),
+            BTreeSet::from([(link(length + 1).to_string(), length as u128 + 1)])
+        );
+    }
+    Ok(())
+}
+
+/// A recursion a peer wrote that counts without end, by itself or by going
+/// round a cycle of facts, is refused, and every other read answers and a
+/// commit lands as before.
+async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let length = 1_200;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let rules = reaching()
+        .into_iter()
+        .chain(measuring())
+        .chain(counting())
+        .collect();
+    let mut arrived = chain(rules, length)?;
+    leads(&mut arrived, length, 0)?;
+    arrive(&branch, session, arrived).await?;
+    branch.refresh(session).await?;
+
+    for the in ["l/count", "l/far"] {
+        let selected = branch
+            .query()
+            .select(asking(the)?)
+            .perform(session)
+            .try_vec()
+            .await;
+        assert!(
+            matches!(selected, Err(EvaluationError::FixpointDivergence { .. })),
+            "{the}"
+        );
+    }
+
+    let mut subscription = branch.subscribe(asking("l/to")?);
+    let first = subscription.poll(session).await?.expect("an answer");
+    assert_eq!(rows(&first.asserted).len(), length + 1);
+    let mut facts = Changes::new();
+    leads(&mut facts, length, length + 1)?;
+    branch
+        .transaction()
+        .assert(facts)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let next = subscription.poll(session).await?.expect("an answer");
+    assert_eq!(
+        rows(&next.asserted),
+        BTreeSet::from([(link(length + 1).to_string(), 0)])
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_follows_a_chain_of_any_length_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    chain_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_follows_a_chain_of_any_length_on_a_volatile_branch` pins the same
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_follows_a_chain_of_any_length_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    chain_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_recursion_without_end_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    endless_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_refuses_a_recursion_without_end_on_a_volatile_branch` pins the same
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_recursion_without_end_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    endless_scenario(&session, &peer).await
+}
