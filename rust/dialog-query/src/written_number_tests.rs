@@ -746,12 +746,6 @@ async fn elects_alike(sources: Sources) -> anyhow::Result<()> {
                     .into_iter()
                     .chain(numbers.iter().cloned().map(Term::Constant));
                 for value in asked {
-                    // A number written out under `decimal:0` is asked through
-                    // its places, and a concept of several fields loses rows
-                    // of it, swapped or not.
-                    if declared == Some("decimal:0") && value.is_constant() {
-                        continue;
-                    }
                     let mut answers = Vec::new();
                     // A fold refuses to order a float beside a whole number,
                     // which only a field of no type gives it. A pick of

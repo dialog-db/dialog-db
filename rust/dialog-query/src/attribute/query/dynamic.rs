@@ -3,7 +3,7 @@ use crate::Claim;
 use crate::attribute::Relation;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
-use crate::matching::reads_several;
+use crate::matching::{by_places, reads_several};
 use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
@@ -12,7 +12,7 @@ use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
 use futures_util::stream;
@@ -283,24 +283,37 @@ impl DynamicAttributeQuery {
         self.every().selecting(&resolved, source)
     }
 
-    /// Whether `source` binds this scan's value to a number the scan's type
-    /// reads several stored numbers as ([`reads_several`]): the scan reads
-    /// the range of them, in value order, not sorted on the entity.
+    /// Whether this scan, its value bound by `source` or written in it,
+    /// reads a range of numbers: in value order then, not sorted on the
+    /// entity. A number another read bound is one where the scan's type reads
+    /// several stored numbers as it ([`reads_several`]), and so is any number
+    /// a sized float reads. A decimal written with its places is read through
+    /// them whatever type the scan has ([`by_places`]).
     pub(crate) fn pinned_by(&self, source: &Match) -> bool {
+        let (name, kind) = match self.is() {
+            Term::Constant(value) => return by_places(value),
+            Term::Variable { name: None, .. } => return false,
+            Term::Variable {
+                name: Some(name),
+                descriptor: Any(kind),
+            } => (name, kind.as_ref()),
+        };
         // Most scans read a type of no number: asked without a lookup.
-        let Term::Variable {
-            name: Some(name),
-            descriptor: Any(Some(kind)),
-        } = self.is()
-        else {
+        if kind.is_some_and(|kind| {
+            kind.primitive_part()
+                .intersect(Primitive::NUMBERS)
+                .is_none()
+        }) {
+            return false;
+        }
+        let Some(value) = source.get(name).and_then(Binding::as_value) else {
             return false;
         };
-        reads_several(kind)
-            && source
-                .get(name)
-                .and_then(Binding::as_value)
-                .is_some_and(|value| value.data_type().is_number())
-            && (kind.float_view().is_some() || !source.written(name))
+        value.data_type().is_number()
+            && (by_places(value)
+                || kind.is_some_and(|kind| {
+                    reads_several(kind) && (kind.float_view().is_some() || !source.written(name))
+                }))
     }
 
     /// Get the source term (internal claim handle).

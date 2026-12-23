@@ -474,7 +474,7 @@ stored rule hydrated, so its cost has to stay in proportion to the rule.
 
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
-[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226 and #1299.
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299 and #1320.
 
 A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
 
@@ -495,12 +495,13 @@ What this changes for you:
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer` (#1299).
+- **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
 - **A concept on a cycle of rules** meets a number written for any of its fields by the number stored or concluded, as one off a cycle does.
 - **Two claims of one standing** in a cell of cardinality one, or under `last`, are elected between by the values held, whatever the field's type reads them as: a stored `0` and `1.5` under `integer` tie as the `0` and the `1.5`. `min` and `max` rank what the type reads, and tie the same way, as a `1` and a `1.5` do. A scan of stored claims already did this; a field some rule concludes, a concept of several fields and a cycle of rules now do too, so which source holds which number changes no answer.
 - **A stored value beside a concluded one** in a cell of cardinality one, neither newer (a rule concluded it from a fact of the same revision), is elected by the tie order every other tie follows, for a value of any type. The stored one always won where the read knew its layer, as every read in the notation does, so such a cell can now answer the other value: a stored `3` beside a concluded `2` answers the same one of the two as a stored `2` beside a concluded `3`.
 - **A field that picks** (`min`, `max`, `last`) meets a number written for it by the number held, in a concept of several fields too, stored or concluded: an `integer` `min` of a `1.5` is found by `1.5` and not by `1`. It still picks by what its type reads.
 - **A constant for an optional field** of a concept on a cycle of rules answers the entities that hold it. It failed the query with `Cannot assign variable`.
-- **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a cell of cardinality one that holds both numbers may not answer it, as before. This goes away with those types (#1211).
+- **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
 

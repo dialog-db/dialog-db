@@ -129,6 +129,12 @@ pub(crate) fn reads_several(kind: &Kind) -> bool {
     })
 }
 
+/// Whether `value` is a decimal written with its places, which finds every
+/// stored number that reads as it through them (R69).
+pub(crate) fn by_places(value: &Value) -> bool {
+    matches!(value.lens(), ValueDataType::DecimalPlaces(_))
+}
+
 /// The places `kind` reads a number down to, where it is a `decimal:N`.
 fn decimal_places(kind: &Kind) -> Option<u32> {
     kind.refinement()?.views.iter().find_map(|view| match view {

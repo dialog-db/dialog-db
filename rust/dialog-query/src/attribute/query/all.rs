@@ -7,7 +7,7 @@ use crate::environment::Environment;
 use crate::formula::number::Numeric;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
-use crate::matching::{Asked, Reach, reads_several};
+use crate::matching::{Asked, Reach, by_places, reads_several};
 use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
@@ -1404,7 +1404,7 @@ impl AttributeQueryAll {
                         }
                         selector = selector.map(Selector::across_numbers);
                     }
-                    Reach::Point if matches!(value.lens(), Type::DecimalPlaces(_)) => {
+                    Reach::Point if by_places(value) => {
                         selector = Some(match selector {
                             None => Selector::new().is(value.clone()),
                             Some(s) => s.is(value.clone()),
