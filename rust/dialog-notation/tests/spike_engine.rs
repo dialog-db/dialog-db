@@ -1104,6 +1104,66 @@ async fn part_c_cost_a_form() -> Result<()> {
     Ok(())
 }
 
+/// Part D: two rules that conclude different values of one relation for
+/// the same form. What a select answers, of a relation that holds one
+/// value and of one that holds many, in each layer, and whether a rule
+/// can count them.
+async fn part_d_two_rules_two_values() -> Result<()> {
+    let is = form_is()?;
+    let form = tree(FORM)?;
+    let claims = r#"
+(claim (:form/is any) :syntax.form/is)
+(claim (:spike/deduction text) :spike.form/deduction)
+(claim (:spike/deduction* text) :spike.form/deductions)
+(claim (:spike/deductions natural) :spike.form/count)
+"#;
+    for (label, first, second) in [("one, two", "one", "two"), ("two, one", "two", "one")] {
+        let mut bench = Bench::open().await?;
+        bench.submit(claims).await?;
+        for author in [first, second] {
+            for relation in [":spike/deduction", ":spike/deduction*"] {
+                let rule = format!(r#"(deduce (?f {relation} "by {author}") (?f :form/is ?v))"#);
+                match bench.submit(&rule).await {
+                    Ok(_) => {}
+                    Err(error) => println!("SPIKE D [{label}] REFUSED {rule}: {error:#}"),
+                }
+            }
+        }
+        bench.hold(fact(&is, &form)?)?;
+        for relation in [":spike/deduction", ":spike/deduction*"] {
+            for layer in ["", " :in :memory", " :in :session"] {
+                let text = format!("(select (?f {relation} ?d{layer}))");
+                match bench.select(&text).await {
+                    Ok(rows) => println!(
+                        "SPIKE D [{label}] {text} rows={} {:?}",
+                        rows.len(),
+                        rows.iter().map(|row| short(&row.to_string())).collect::<Vec<_>>()
+                    ),
+                    Err(error) => println!("SPIKE D [{label}] {text} REFUSED: {error:#}"),
+                }
+            }
+        }
+        let count = r#"(deduce (?f :spike/deductions (count ?d)) (?f :spike/deduction* ?d))"#;
+        match bench.submit(count).await {
+            Ok(_) => {
+                for layer in ["", " :in :memory", " :in :session"] {
+                    let text = format!("(select (?f :spike/deductions ?n{layer}))");
+                    match bench.select(&text).await {
+                        Ok(rows) => println!(
+                            "SPIKE D [{label}] {text} rows={} {:?}",
+                            rows.len(),
+                            rows.iter().map(|row| short(&row.to_string())).collect::<Vec<_>>()
+                        ),
+                        Err(error) => println!("SPIKE D [{label}] {text} REFUSED: {error:#}"),
+                    }
+                }
+            }
+            Err(error) => println!("SPIKE D [{label}] count rule REFUSED: {error:#}"),
+        }
+    }
+    Ok(())
+}
+
 /// The three parts, one after another, so that nothing else runs while
 /// one is timed.
 #[dialog_common::test]
@@ -1115,6 +1175,9 @@ async fn spike() -> Result<()> {
     );
     if parts.contains('a') {
         part_a_feasibility().await?;
+    }
+    if parts.contains('d') {
+        part_d_two_rules_two_values().await?;
     }
     if parts.contains('b') {
         part_b_hypothesis_h3().await?;
