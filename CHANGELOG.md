@@ -127,6 +127,41 @@ What this changes for you:
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
 
+### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
+
+[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
+[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
+
+A short name may be claimed over several attributes, each of a type, and a
+read of it says which it means by the type of its value, `(?t :c/v*
+(text ?v))`. A claim of `keyword` or `any` could not be named so, as
+neither word was taken around a variable.
+
+What this changes for you:
+
+- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
+  member of its record, in a select, a rule, a concept and an effect.
+  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
+  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
+  and no `:is` of the core form, where it would say nothing, and a member of
+  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
+  is.
+- Of several claims a typed read fits, the one whose type is exactly the
+  one written is read: `(text ?v)` reads the claim of `text` beside one of
+  `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
+  Each was refused, `Error::Several`, and nothing told the two apart. A
+  read that writes no type is refused as before.
+- A claim added later can change what the same text means. With a claim of
+  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
+  name too, it reads that one. A rule installed before keeps the claim it was
+  written with, and the same `deduce` written again is another rule beside
+  it, so both answer until the first is retracted.
+- The rule is the one that reads the same claim by a name of its own, so
+  no identity is new and none moves.
+
+Why: what a claim may declare, a read has to be able to name, or the claim
+cannot be read once its name is shared.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).

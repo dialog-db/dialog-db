@@ -85,7 +85,9 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
-use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
+use super::{
+    Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed, written_type,
+};
 
 /// A use of a short name: the name written, what it referred to, its
 /// arguments where it is a concept's, and the part of the core form it
@@ -1049,7 +1051,7 @@ fn narrowed_premise(
 /// Each variable a value of `kind` holds in `value`, with that kind.
 fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Type)>) {
     let value = option(value).unwrap_or(value);
-    let value = typed(value).map_or(value, |(_, inner)| inner);
+    let value = written_type(value).map_or(value, |(_, inner)| inner);
     match (value, kind) {
         (Syntax::Variable(name), kind) => found.push((name.clone(), kind)),
         (Syntax::Map(entries), Type::Record(members)) => {
@@ -1847,7 +1849,7 @@ fn resolved(
             }),
         _ => None,
     };
-    let value = elected.map_or(value, |(inner, _)| inner);
+    let value = &super::without_any(elected.map_or(value, |(inner, _)| inner));
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {
             let Syntax::Map(entries) = value else {
@@ -2175,7 +2177,7 @@ fn may_miss(value: &Syntax, optional: bool, found: &mut Vec<(String, bool)>) {
     if let Some(inner) = option(value) {
         return may_miss(inner, true, found);
     }
-    let value = typed(value).map_or(value, |(_, inner)| inner);
+    let value = written_type(value).map_or(value, |(_, inner)| inner);
     match value {
         Syntax::Variable(name) => found.push((name.clone(), optional)),
         Syntax::Map(entries) => {
@@ -2368,7 +2370,7 @@ pub(crate) fn plain_holes(
             let (Some(subject), relation, value) = fact_parts(premise)? else {
                 return None;
             };
-            let name = match typed(&value) {
+            let name = match written_type(&value) {
                 Some((_, Syntax::Variable(name))) => name.clone(),
                 _ => match &value {
                     Syntax::Variable(name) => name.clone(),
@@ -2703,7 +2705,7 @@ pub(crate) fn tied_across_number_types(
             return None;
         };
         // A read `hole_lenses` already wrote through its type is one too.
-        let name = match typed(&value) {
+        let name = match written_type(&value) {
             Some((_, Syntax::Variable(name))) => name.clone(),
             _ => match &value {
                 Syntax::Variable(name) => name.clone(),
@@ -3010,6 +3012,9 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
             if let Syntax::Variable(name) = inner {
                 known.push((name.clone(), word.to_string()));
             }
+            return bind(inner, kind, known);
+        }
+        if let Some((_, inner)) = written_type(value) {
             return bind(inner, kind, known);
         }
         match (value, kind) {
@@ -3323,11 +3328,13 @@ fn claimed(
         if let Some(inner) = option(value) {
             return bind(inner, kind, true, known);
         }
-        if let Some((word, inner)) = typed(value) {
-            // Where the claim gives no type, the one written is it.
-            return match kind {
-                Type::Any => bind(inner, &Type::Word(word.into()), optional, known),
-                kind => bind(inner, kind, optional, known),
+        if let Some((_, inner)) = written_type(value) {
+            // Where the claim gives no type, the one written is it, and
+            // `any` is none.
+            let word = typed(value).map(|(word, _)| Type::Word(word.into()));
+            return match (kind, word) {
+                (Type::Any, Some(word)) => bind(inner, &word, optional, known),
+                (kind, _) => bind(inner, kind, optional, known),
             };
         }
         match (value, kind) {
