@@ -9,13 +9,16 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::iter::once;
 use std::mem::take;
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
+use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Value,
+    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Statement as _,
+    Value,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -32,8 +35,8 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, connect};
-use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
+use crate::helpers::{Counting, Failing, connect, reachable_blocks};
+use crate::{Branch, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -172,7 +175,8 @@ struct Origin {
 type Replica<S> = Counting<Peer<S, Session>>;
 
 impl Origin {
-    async fn publish(bodies: Bodies) -> Result<Self> {
+    /// A branch with an upstream, and nothing in it yet.
+    async fn create() -> Result<Self> {
         let seed = Seed::new(SEED);
         let entropy = seed.entropy();
         let (operator, profile) = seed.session_with_peer().await;
@@ -198,6 +202,19 @@ impl Origin {
         let branch = repository.branch("main").open().perform(&operator).await?;
         let upstream = remote.branch("main").open().perform(&operator).await?;
         branch.set_upstream(upstream).perform(&operator).await?;
+        Ok(Self {
+            operator,
+            repository,
+            branch,
+            address,
+            held: Vec::new(),
+            _entropy: entropy,
+        })
+    }
+
+    async fn publish(bodies: Bodies) -> Result<Self> {
+        let mut origin = Self::create().await?;
+        let (operator, branch) = (&origin.operator, &origin.branch);
 
         let mut changes = Vec::new();
         for index in 0..40 {
@@ -215,7 +232,7 @@ impl Origin {
             .assert(induce("heard/name", json!([reading("signal/name")]))?)
             .commit()
             .publish()
-            .perform(&operator)
+            .perform(operator)
             .await?;
 
         let mut held = Vec::new();
@@ -239,20 +256,14 @@ impl Origin {
                 marker: marked(index),
             });
         }
-        transaction.commit().publish().perform(&operator).await?;
+        transaction.commit().publish().perform(operator).await?;
         branch
             .push()
-            .perform(&operator)
+            .perform(operator)
             .await?
             .context("the push ships the branch")?;
-        Ok(Self {
-            operator,
-            repository,
-            branch,
-            address,
-            held,
-            _entropy: entropy,
-        })
+        origin.held = held;
+        Ok(origin)
     }
 
     /// Commit `changes` and ship them, as another member of the space does
@@ -650,4 +661,187 @@ async fn it_fetches_no_unused_rule_ahead_that_demand_does_not() -> Result<()> {
         Ok(Seed::new(SEED + 1).session_with_peer().await)
     })
     .await
+}
+
+/// The durable layers of the stack below, each with rules of its own.
+const LAYERS: [&str; 3] = ["memory:one", "memory:two", "memory:three"];
+
+/// The rules each layer holds that nothing reads: enough that a layer's
+/// tree is more than its root.
+const A_LAYER: usize = 300;
+
+impl Origin {
+    /// An origin whose branch has each of `layers` as a durable layer,
+    /// holding [`A_LAYER`] rules nothing reads. The primary holds the
+    /// facts, and the first layer the chain of rules over them.
+    async fn layered(layers: &[&str]) -> Result<Self> {
+        let origin = Self::create().await?;
+        let (operator, branch) = (&origin.operator, &origin.branch);
+        let mut transaction = branch.transaction();
+        for layer in layers {
+            transaction =
+                transaction.assert(LayerDeclaration::new(layer.parse()?, LayerType::Branch));
+        }
+        transaction.commit().publish().perform(operator).await?;
+
+        let mut facts = Vec::new();
+        for index in 0..40 {
+            for the in ["plain/name", "stuff/name"] {
+                facts.push(text(the, &format!("id:{index}"), &format!("{index}"))?);
+            }
+        }
+        let mut written: Changes = facts.into_iter().collect();
+        for (at, layer) in layers.iter().enumerate() {
+            let layer: Entity = layer.parse()?;
+            for index in 0..A_LAYER {
+                let name = format!("{at}-{index}/name");
+                copy(&format!("source-{name}"), &format!("unrelated-{name}"))?
+                    .at(layer.clone())
+                    .assert(&mut written);
+            }
+            if at == 0 {
+                for index in 1..=CHAIN {
+                    copy(&link(index - 1), &link(index))?
+                        .at(layer.clone())
+                        .assert(&mut written);
+                }
+            }
+        }
+        let stack = branch.stack().perform(operator).await?;
+        stack
+            .transaction()
+            .integrate(written)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch
+            .push()
+            .perform(operator)
+            .await?
+            .context("the push ships the branch and its layers")?;
+        Ok(origin)
+    }
+}
+
+/// The rules a cold read of a stack looks up are looked up in its durable
+/// layers together, not in each in turn: over three layers they take the
+/// round trips they take over one, fetching ahead or on demand only.
+///
+/// The facts are still read a layer after another, and each layer more is
+/// a round for them.
+#[dialog_common::test]
+async fn it_looks_rules_up_in_every_layer_at_once() -> Result<()> {
+    let one = Origin::layered(&LAYERS[..1]).await?;
+    let three = Origin::layered(&LAYERS).await?;
+    let for_the_facts = LAYERS.len() as u64 - 1;
+    for the in ["plain/name".to_string(), link(1), link(CHAIN)] {
+        for ahead in [false, true] {
+            let mut rounds = Vec::new();
+            for origin in [&one, &three] {
+                let peers = test_session_with_peer().await;
+                let (env, _, branch) = origin.replica(peers, ahead).await?;
+                let env = env.in_rounds();
+                let stack = branch.stack().perform(&env).await?;
+                env.reset();
+                let rows = stack
+                    .query()
+                    .select(query(&the)?)
+                    .perform(&env)
+                    .try_vec()
+                    .await?;
+                assert_eq!(rows.len(), 40, "fixture: {the} answers a row an entity");
+                rounds.push(env.rounds());
+            }
+            assert!(rounds[0] > 0, "fixture: a cold read of {the} fetches");
+            assert_eq!(
+                rounds[1],
+                rounds[0] + for_the_facts,
+                "the rounds of a cold read of {the} over three layers, beside {} over one, \
+                 fetching ahead: {ahead}",
+                rounds[0]
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Where the rules of two layers do not read, the read fails with the
+/// first layer's error, though the second layer's arrives before it: the
+/// error is the one a read of the layers in turn meets.
+#[dialog_common::test]
+async fn it_fails_with_the_first_layers_error_whichever_arrives_first() -> Result<()> {
+    let origin = Origin::layered(&LAYERS).await?;
+    let env = Failing::new(origin.operator.clone());
+    let answer = async || -> Result<String> {
+        // A handle of its own for each read, so nothing one read found is
+        // answered to the next, opened where every block reads.
+        let whole = &origin.operator;
+        let branch = origin
+            .repository
+            .branch("main")
+            .open()
+            .perform(whole)
+            .await?;
+        let stack = branch.stack().perform(whole).await?;
+        let read = stack
+            .query()
+            .select(query(&link(1))?)
+            .perform(&env)
+            .try_vec()
+            .await;
+        Ok(match read {
+            Ok(rows) => format!("{} rows", rows.len()),
+            Err(error) => error.to_string(),
+        })
+    };
+    assert_eq!(answer().await?, "40 rows", "fixture: the read answers");
+
+    // The block of each layer under which the read fails as `how` says.
+    let asked = env.asked();
+    let stack = origin.branch.stack().perform(&origin.operator).await?;
+    let block = async |layer: &str, how: &str| -> Result<(Blake3Hash, String)> {
+        let tree = stack
+            .pointed(&layer.parse()?)
+            .context("the layer has a tree")?
+            .tree;
+        let root = Blake3Hash::from(*tree.hash());
+        let held =
+            reachable_blocks(&origin.operator, origin.branch.of(), once(root.clone())).await?;
+        for block in held {
+            if block == root || !asked.contains(&block) {
+                continue;
+            }
+            env.fail(block.clone());
+            let failure = answer().await?;
+            env.heal();
+            if failure.contains(how) {
+                return Ok((block, failure));
+            }
+        }
+        anyhow::bail!("no block of {layer} fails with {how}")
+    };
+    // The first layer fails when the body of the rule it found is read,
+    // the second before that, when it looks for a rule.
+    let (body, late) = block(LAYERS[0], "rule source lookup").await?;
+    let (index, early) = block(LAYERS[1], "rule index lookup").await?;
+    assert_ne!(late, early, "fixture: the two are told apart");
+
+    // On a cold replica the first layer's rule takes a fetch to find, and
+    // the second layer's failure takes none.
+    let (cold, _, branch) = origin
+        .replica(test_session_with_peer().await, false)
+        .await?;
+    let stack = branch.stack().perform(&cold).await?;
+    let cold = Failing::new(cold.in_rounds());
+    cold.fail(body);
+    cold.fail(index);
+    let read = stack
+        .query()
+        .select(query(&link(1))?)
+        .perform(&cold)
+        .try_vec()
+        .await;
+    assert_eq!(read.map(|rows| rows.len()).unwrap_err().to_string(), late);
+    Ok(())
 }

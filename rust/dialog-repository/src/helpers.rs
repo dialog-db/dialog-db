@@ -314,6 +314,7 @@ pub struct Counting<P> {
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
     fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    rounds: Arc<Mutex<Rounds>>,
     loads: Loads<P>,
 }
 
@@ -448,6 +449,86 @@ struct InFlight {
     longest_alone: Vec<&'static str>,
 }
 
+/// The round trips of a [`Counting`] that answers its remote fetches a
+/// round at a time ([`Counting::in_rounds`]).
+#[derive(Debug, Default)]
+struct Rounds {
+    /// Whether fetches wait for their round.
+    held: bool,
+    /// The rounds answered.
+    answered: u64,
+    /// The fetches of the round not answered yet.
+    open: usize,
+    /// Those of them whose block has arrived.
+    arrived: usize,
+}
+
+/// How often a full round is looked at again before it is answered: a
+/// fetch the work beside it issues meanwhile belongs to it. Polls, so
+/// what a slow machine does between two of them does not count.
+const SETTLED: usize = 64;
+
+/// One fetch of a round, taken out of it when it is dropped unanswered.
+struct InRound<'a> {
+    rounds: &'a Mutex<Rounds>,
+    round: u64,
+    arrived: bool,
+}
+
+impl<'a> InRound<'a> {
+    fn open(rounds: &'a Mutex<Rounds>) -> Option<Self> {
+        let mut state = rounds.lock();
+        if !state.held {
+            return None;
+        }
+        state.open += 1;
+        let round = state.answered;
+        drop(state);
+        Some(Self {
+            rounds,
+            round,
+            arrived: false,
+        })
+    }
+
+    /// Wait until every fetch of the round has arrived and no other joins
+    /// it.
+    async fn answered(mut self) {
+        self.rounds.lock().arrived += 1;
+        self.arrived = true;
+        let (mut settled, mut full) = (0, 0);
+        loop {
+            {
+                let mut state = self.rounds.lock();
+                if state.answered != self.round {
+                    return;
+                }
+                if state.arrived == state.open && state.open == full {
+                    settled += 1;
+                } else {
+                    (settled, full) = (0, state.open);
+                }
+                if settled == SETTLED {
+                    state.answered += 1;
+                    (state.open, state.arrived) = (0, 0);
+                    return;
+                }
+            }
+            yield_once().await;
+        }
+    }
+}
+
+impl Drop for InRound<'_> {
+    fn drop(&mut self) {
+        let mut state = self.rounds.lock();
+        if state.answered == self.round {
+            state.open -= 1;
+            state.arrived -= usize::from(self.arrived);
+        }
+    }
+}
+
 /// Yields to the executor exactly once, so work polled alongside the
 /// caller gets a chance to run before the caller resumes.
 async fn yield_once() {
@@ -473,6 +554,7 @@ impl<P: CountedLoads> Counting<P> {
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
             fetched: Arc::new(Mutex::new(Vec::new())),
+            rounds: Arc::new(Mutex::new(Rounds::default())),
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -542,15 +624,35 @@ impl<P> Counting<P> {
         self.count("archive::Get")
     }
 
-    /// The blocks fetched from a remote, in the order they arrived: what
-    /// every `Hydrate` answered, tree nodes and spilled values alike, so a
-    /// test can say what was fetched and not only how much.
+    /// The blocks fetched from a remote, each once, in the order they
+    /// arrived: tree nodes and spilled values alike, so a test can say what
+    /// was fetched and not only how much. Several reads that asked for one
+    /// block while it was on its way were answered by one fetch, and a
+    /// block is here once however many asked.
     pub fn fetched(&self) -> Vec<Arc<Vec<u8>>> {
         self.fetched.lock().clone()
     }
 
-    /// Clear the tally, the observed concurrency and the fetched blocks.
+    /// Answer remote fetches a round at a time from now: a fetch waits
+    /// until every one in flight with it has arrived and the work beside
+    /// them issues no more, as over a link on which every request takes
+    /// equally long. [`rounds`](Self::rounds) then counts the round trips
+    /// something waits for, whatever the machine is doing.
+    pub fn in_rounds(self) -> Self {
+        self.rounds.lock().held = true;
+        self
+    }
+
+    /// The rounds of remote fetches answered, for an env made
+    /// [`in_rounds`](Self::in_rounds).
+    pub fn rounds(&self) -> u64 {
+        self.rounds.lock().answered
+    }
+
+    /// Clear the tally, the observed concurrency, the fetched blocks and
+    /// the rounds. No fetch may be in flight.
     pub fn reset(&self) {
+        self.rounds.lock().answered = 0;
         self.fetched.lock().clear();
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
@@ -660,13 +762,23 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let round = match name == type_name::<crate::Hydrate>() {
+            true => InRound::open(&self.rounds),
+            false => None,
+        };
         let output = self.inner.execute(input).await;
+        if let Some(round) = round {
+            round.answered().await;
+        }
         gauge.lock().current -= 1;
         if name == type_name::<crate::Hydrate>()
             && let Some(Ok(Some(block))) =
                 (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
         {
-            self.fetched.lock().push(block.clone());
+            let mut fetched = self.fetched.lock();
+            if !fetched.iter().any(|held| held == block) {
+                fetched.push(block.clone());
+            }
         }
 
         output

@@ -29,9 +29,15 @@ What this changes for you:
 - A cold read fetches less, the more so the more rules the branch holds.
   With 10,000 unrelated rules, the first read of a derived relation fetches
   6 blocks (0.58 MB) where it fetched 161 (7.16 MB).
-- It may take one or two more round trips. At 50 ms a request, the end of
-  a chain of 100 rules answers in 3.50 s where it took 3.45 s on a link of
-  unlimited bandwidth, and in 5.5 s where it took 8.1 s at 20 Mbit/s.
+- On a branch without durable layers it may take one or two more round
+  trips. At 50 ms a request, the end of a chain of 100 rules answers in
+  3.50 s where it took 3.45 s on a link of unlimited bandwidth, and in
+  5.5 s where it took 8.1 s at 20 Mbit/s.
+- A stack looks rules up in all its durable layers at once, where it asked
+  one after another. Over three layers of 300 rules, the first read of a
+  relation three rules away takes 8 round trips where it took 9, or 12 when
+  fetching on demand only. The first read of a stored relation takes 4,
+  where it took 3 with everything fetched ahead.
 - A commit no longer leaves those ranges for the next read to fetch.
 - The first commit after a branch is opened still reads the relations every
   rule watches or reads. #1305 stays open for that.

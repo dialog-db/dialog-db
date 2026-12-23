@@ -35,7 +35,7 @@ use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::try_join_all;
+use futures_util::future::join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -2738,8 +2738,9 @@ impl<'a> QueryEnv<'a> {
         // cached. Concurrently, because the reads are independent point
         // selects and a head move with N installed rules must not pay N
         // sequential round trips (blocks already in flight join through
-        // the env's `Hydrate` flight).
-        let rules = try_join_all(rule_entities.into_iter().map(
+        // the env's `Hydrate` flight). Where several fail, the answer is
+        // the first rule's error, not the first to arrive.
+        let rules = join_all(rule_entities.into_iter().map(
             |(rule_entity, installed)| async move {
                 let source_claims = self
                     .select_tree(source, source_selector(&rule_entity))
@@ -2753,8 +2754,23 @@ impl<'a> QueryEnv<'a> {
                     .map(|found| found.map(|body| (body, installed))))
             },
         ))
-        .await?;
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
         Ok(rules.into_iter().flatten().collect())
+    }
+}
+
+/// What `read` answers of each of `sources`, in their order, read
+/// together: a stack of cold lines waits for the slowest and not for each
+/// in turn. A line alone is read in place.
+async fn of_each<'a, T, F>(sources: &'a [Source], read: impl Fn(&'a Source) -> F) -> Vec<T>
+where
+    F: Future<Output = T>,
+{
+    match sources {
+        [only] => vec![read(only).await],
+        lines => join_all(lines.iter().map(read)).await,
     }
 }
 
@@ -4123,8 +4139,16 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for (line, source) in self.sources.iter().enumerate() {
-            rules.extend(self.durable_rules(source, index, key).await?);
+        // The lines are read together, so a stack of cold layers waits for
+        // the slowest of them and not for each in turn. What is gathered,
+        // and which line's error is the answer, follow the lines' order,
+        // whichever answers first.
+        let durable = of_each(&self.sources, |source| {
+            self.durable_rules(source, index, key)
+        })
+        .await;
+        for (line, found) in durable.into_iter().enumerate() {
+            rules.extend(found?);
             rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
         }
         for (_, memory) in self.memories() {
@@ -4561,21 +4585,24 @@ impl<'a> QueryEnv<'a> {
                     frontier.push((entity, descriptor));
                 }
             }
-            let resolved =
-                try_join_all(frontier.into_iter().map(|(entity, descriptor)| async move {
-                    // The analysis reads premises and never plans, so
-                    // these bundles share the root's cache rather than
-                    // allocating one each.
-                    let bundle = self
-                        .resolve_bundle(
-                            &descriptor,
-                            root_bundle.plan_cache().clone(),
-                            &mut Vec::new(),
-                        )
-                        .await?;
-                    Ok::<_, EvaluationError>((entity, descriptor, bundle))
-                }))
-                .await?;
+            // Where several fail, the answer is the first concept's error,
+            // not the first to arrive.
+            let resolved = join_all(frontier.into_iter().map(|(entity, descriptor)| async move {
+                // The analysis reads premises and never plans, so
+                // these bundles share the root's cache rather than
+                // allocating one each.
+                let bundle = self
+                    .resolve_bundle(
+                        &descriptor,
+                        root_bundle.plan_cache().clone(),
+                        &mut Vec::new(),
+                    )
+                    .await?;
+                Ok::<_, EvaluationError>((entity, descriptor, bundle))
+            }))
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
             for (entity, descriptor, bundle) in resolved {
                 referenced(self, &mut derivations, &seen, &bundle, &mut queue).await?;
                 entries.push((entity, descriptor, bundle));
@@ -4667,7 +4694,7 @@ mod rule_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{Counting, test_repo};
+    use crate::helpers::{Counting, connect, test_repo};
     use crate::{Branch, Repository, Transaction};
     use dialog_corpus::Update as _;
     use dialog_credentials::Credential;
@@ -5162,36 +5189,56 @@ mod rule_tests {
 
     /// A query whose lines have no remote reads only local blocks, so
     /// there is nothing to warm ahead of it: it takes no hints, and
-    /// resolves the same.
+    /// resolves the same. The query is a join, whose second premise is
+    /// looked up for every row of the first: with a remote it leaves
+    /// hints, which is what makes the refusal worth pinning.
     #[dialog_common::test]
     async fn it_takes_no_hints_over_local_lines() -> anyhow::Result<()> {
-        let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let env = Counting::new(operator);
-        let branch = repo.branch("main").open().perform(&env).await?;
-        branch
-            .transaction()
-            .assert(
-                the!("org/person-name")
-                    .of("id:alice".parse::<Entity>()?)
-                    .is("Alice".to_string()),
-            )
-            .assert(employee_from_person())
-            .commit()
-            .publish()
-            .perform(&env)
-            .await?;
-        let branch = repo.branch("main").open().perform(&env).await?;
+        for remote in [false, true] {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let env = Counting::new(operator);
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let mut transaction = branch.transaction();
+            for index in 0..20 {
+                let of: Entity = format!("id:{index}").parse()?;
+                transaction = transaction
+                    .assert(the!("org/dept").of(of.clone()).is(format!("dept {index}")))
+                    .assert(the!("org/title").of(of).is(format!("title {index}")));
+            }
+            transaction.commit().publish().perform(&env).await?;
+            if remote {
+                // Never reached: every block the query reads is here.
+                let site = dialog_remote_s3::Address::builder("https://s3.us-east-1.amazonaws.com")
+                    .region("us-east-1")
+                    .bucket("bucket")
+                    .build()?;
+                let origin = connect("origin", site, repo.did(), &env).await?;
+                let upstream = origin.branch("main").open().perform(&env).await?;
+                branch.set_upstream(&upstream).perform(&env).await?;
+            }
+            let branch = repo.branch("main").open().perform(&env).await?;
 
-        env.reset();
-        let employees = query_employees(&branch, &env).await?;
-        assert!(
-            employees.contains(&"id:alice".parse()?),
-            "committed rule must resolve"
-        );
-        assert_eq!(env.count("Preload"), 0, "a local query forwards no hints");
-        let queue = Provider::<Speculation>::execute(&env, ()).await;
-        assert_eq!(queue.pending(), 0, "nothing was queued");
+            env.reset();
+            let mut terms = Parameters::new();
+            for name in ["this", "dept", "title"] {
+                terms.insert(name.into(), Term::var(name));
+            }
+            let staffed = ConceptQuery {
+                predicate: serde_json::from_value(serde_json::json!({ "with": {
+                    "dept": { "the": "org/dept", "as": "text:" },
+                    "title": { "the": "org/title", "as": "text:" }
+                }}))?,
+                terms,
+            };
+            let rows = branch.select(staffed).perform(&env).try_vec().await?;
+            assert_eq!(rows.len(), 20, "the join answers a row an entity");
+            assert_eq!(
+                env.count("Preload") > 0,
+                remote,
+                "hints are forwarded only by a query with somewhere to fetch from"
+            );
+        }
         Ok(())
     }
 
