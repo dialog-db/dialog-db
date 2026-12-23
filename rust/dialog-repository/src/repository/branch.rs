@@ -180,6 +180,8 @@ mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
 #[cfg(test)]
+mod relation_entry_tests;
+#[cfg(test)]
 mod report_tests;
 #[cfg(test)]
 mod reserved_names_tests;
