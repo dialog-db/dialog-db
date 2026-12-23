@@ -32,15 +32,34 @@ use std::sync::Arc;
 /// near 1, while pinning one attribute to a value collapses that scan's range
 /// to a narrow band and pushes the ratio well past this threshold.
 ///
-/// It weighs what a merge reads in excess against what the loop waits for.
-/// The entities a narrow scan admits are spread over the tree, so the loop
-/// reads about every leaf of the entity index for them, one after another
-/// where nothing is fetched ahead, while a merge reads one contiguous range
-/// of each attribute. A value that a third or a quarter of the entities hold
-/// is read in fewer round trips and blocks by the merge, on a cold replica of
-/// 1,000 to 30,000 entities; 4 is too low for the quarter. Above 6 a merge
-/// decodes a range many times as wide as what is asked for.
-const MERGE_COST_BALANCE: usize = 6;
+/// This is the ratio where the loop's probes are reads the narrow scan makes
+/// anyway (see [`checks_cells`]); where they are not, a merge pays for longer
+/// ([`MERGE_PROBE_BALANCE`]).
+const MERGE_COST_BALANCE: usize = 3;
+
+/// The ratio where the nested loop's probes read leaves nothing else reads.
+///
+/// The entities a narrow scan admits are spread over the tree, so probing
+/// them reads about every leaf of the entity index, one after another where
+/// nothing is fetched ahead, while a merge reads one contiguous range of each
+/// attribute. On a cold replica of 1,000 to 30,000 entities, a value that a
+/// quarter of them hold is read in fewer round trips and blocks by the merge,
+/// and 4 is too low for it. Above 6 a merge decodes a range many times as
+/// wide as what is asked for.
+const MERGE_PROBE_BALANCE: usize = 6;
+
+/// Whether `query`, reading `selector`, checks each fact it finds against the
+/// fact's cell: a scan of one value, or a range of them, under cardinality
+/// one. It reads the entity leaf of every fact it admits, and the other
+/// fields of that entity lie on the same leaf, so a nested loop probes them
+/// for nothing and a merge only adds a range to read.
+fn checks_cells(query: &DynamicAttributeQuery, selector: &Selector<Constrained>) -> bool {
+    matches!(query, DynamicAttributeQuery::Only(_))
+        && selector.entity().is_none()
+        && (selector.value().is_some()
+            || selector.value_lower().is_some()
+            || selector.value_upper().is_some())
+}
 
 /// An ordered sequence of [`Plan`] steps produced by the query planner.
 ///
@@ -467,23 +486,28 @@ impl Conjunction {
             };
         let mut min_size = u64::MAX;
         let mut max_size = 0u64;
-        for (_, selector) in selectors {
+        let mut balance = MERGE_COST_BALANCE as u64;
+        for (query, selector) in selectors {
             // A selector build failure or an unavailable estimate means
             // "range size unknown"; treat as maximally broad so an all-broad
             // join stays eligible and a genuinely selective one is never
             // wrongly merged on a missing estimate.
-            let size = match selector {
-                Ok(selector) => Provider::<Estimate>::execute(env, selector)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or(u64::MAX),
-                Err(_) => u64::MAX,
-            };
+            let checks = selector
+                .as_ref()
+                .is_ok_and(|selector| checks_cells(query, selector));
+            let size = estimate(selector).await;
+            // The narrowest scan is the one the loop would drive from.
+            if size < min_size {
+                balance = if checks {
+                    MERGE_COST_BALANCE as u64
+                } else {
+                    MERGE_PROBE_BALANCE as u64
+                };
+            }
             min_size = min_size.min(size);
             max_size = max_size.max(size);
         }
-        if min_size == 0 || max_size > min_size.saturating_mul(MERGE_COST_BALANCE as u64) {
+        if min_size == 0 || max_size > min_size.saturating_mul(balance) {
             return false;
         }
         for selector in optional {
@@ -937,6 +961,59 @@ mod tests {
             "with the name value pinned the name scan is selective and should fold"
         );
 
+        Ok(())
+    }
+
+    /// A value that a quarter of the entities hold: fields of cardinality
+    /// many merge, since the loop's probes would read entity leaves nothing
+    /// else reads. Fields of cardinality one fold, since the pinned scan
+    /// checks each fact against its cell and so reads those leaves anyway.
+    #[dialog_common::test]
+    async fn it_merges_for_longer_where_the_probes_are_reads_of_their_own() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut tx = branch.transaction();
+        for i in 0..2000 {
+            let entity: Entity = format!("id:thing-{i}").parse()?;
+            tx = tx
+                .assert(
+                    the!("thing/name")
+                        .of(entity.clone())
+                        .is(format!("name-{i}")),
+                )
+                .assert(the!("thing/role").of(entity).is(format!("role-{}", i % 4)));
+        }
+        tx.commit().publish().perform(&operator).await?;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        for (cardinality, merges) in [(Cardinality::Many, true), (Cardinality::One, false)] {
+            let scan = |the, value: &str, cause: &str| {
+                Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                    Term::from(the),
+                    Term::<Entity>::var("this"),
+                    Term::<Any>::var(value),
+                    Term::var(cause),
+                    Some(cardinality),
+                ))))
+            };
+            let plan = Planner::from(vec![
+                scan(the!("thing/name"), "name", "c1"),
+                scan(the!("thing/role"), "role", "c2"),
+            ])
+            .plan(&Environment::new())?;
+            let mut pinned = Match::new();
+            pinned.bind(
+                &Term::<Any>::var("role"),
+                Value::String("role-1".to_string()),
+            )?;
+            assert_eq!(
+                plan.scans_balanced_for(&pinned, &env).await,
+                merges,
+                "{cardinality:?}"
+            );
+        }
         Ok(())
     }
 
