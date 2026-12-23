@@ -1503,43 +1503,28 @@ async fn titles_after(
 /// Case 6's two titles in one layer, settled. `doc/title` written as
 /// case 6 writes it ([`title_at`], cardinality many) holds both values,
 /// neither succeeding the other, and the rule reads it under
-/// cardinality one, the attribute's default. A cardinality-one read of
-/// a cell whose claims none succeeds another, none versioned and none
-/// caused (a session layer's), elects by the value's hash
-/// ([`dialog_corpus::Value::tiebreak`]): the same value whatever order
-/// the claims were written in, on every visit. That is the read's
-/// defined election, not a fault. The read follows the newest write
-/// when the write is under cardinality one, which succeeds the title
-/// the layer holds.
+/// cardinality one, the attribute's default. Such a read answers what the
+/// later commit wrote, as it does in the primary, whichever the two are.
+/// A write under cardinality one succeeds the title the layer holds, and
+/// the read answers it alone.
 #[dialog_common::test]
-async fn q6_a_one_read_of_two_unsucceeded_titles_elects_by_value_hash() -> Result<()> {
+async fn q6_a_one_read_of_two_titles_answers_the_later_commit() -> Result<()> {
     let doc = entity("doc:1");
-    let elected = |one: &'static str, two: &'static str| {
-        let (one_hash, two_hash) = (
-            dialog_corpus::Value::String(one.into()).tiebreak(),
-            dialog_corpus::Value::String(two.into()).tiebreak(),
-        );
-        if one_hash > two_hash { one } else { two }
-    };
-    for (first, second) in [("A", "A2"), ("B", "B2")] {
+    for (first, second) in [("A", "A2"), ("A2", "A"), ("B", "B2"), ("B2", "B")] {
         let mut both = vec![row(&doc, first), row(&doc, second)];
         both.sort();
-        let winner = vec![row(&doc, elected(first, second))];
-        let in_order = titles_after(&[first, second], Cardinality::Many).await?;
-        let reversed = titles_after(&[second, first], Cardinality::Many).await?;
+        let later = vec![row(&doc, second)];
         assert_eq!(
-            (in_order, reversed),
-            ((both.clone(), winner.clone()), (both, winner)),
-            "(held, read) for {first} then {second}, then for {second} then {first}"
+            titles_after(&[first, second], Cardinality::Many).await?,
+            (both, later.clone()),
+            "{first} then {second}"
         );
         assert_eq!(
             titles_after(&[first, second], Cardinality::One).await?,
-            (vec![row(&doc, second)], vec![row(&doc, second)]),
+            (later.clone(), later),
             "written under cardinality one, {second} succeeds {first}"
         );
     }
-    // The pairs case 6 wrote elect as it observed: B2 over B, A over A2.
-    assert_eq!((elected("B", "B2"), elected("A", "A2")), ("B2", "A"));
     Ok(())
 }
 
