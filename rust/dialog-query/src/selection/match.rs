@@ -440,7 +440,20 @@ impl Match {
     /// was read from the layer the fact lies in. A variable several premises
     /// bind stands as the newest of their facts, so its standing does not
     /// depend on the order they are joined in.
+    #[inline]
     pub(crate) fn cite_variable_standing(&mut self, variable: &Arc<str>, standing: Standing) {
+        // A row that cites nothing yet, as each of a plain scan's: nothing
+        // to rank against, so nothing is looked up.
+        if self.standings.is_empty() && self.frame.is_none() {
+            self.standings.push((variable.clone(), standing));
+        } else {
+            self.cite_ranked(variable, standing);
+        }
+    }
+
+    /// [`cite_variable_standing`](Self::cite_variable_standing) on a row
+    /// that may cite `variable` already.
+    fn cite_ranked(&mut self, variable: &Arc<str>, standing: Standing) {
         match self.standing_entry(variable) {
             None => self.standings.push((variable.clone(), standing)),
             Some(held) if *held >= standing => self.read_from(standing.layer),
