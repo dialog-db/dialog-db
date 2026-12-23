@@ -213,6 +213,12 @@ impl Origin {
     }
 
     async fn publish(bodies: Bodies) -> Result<Self> {
+        Self::holding(HELD, bodies).await
+    }
+
+    /// [`publish`](Self::publish), with `rules` rules the operations do
+    /// not use.
+    async fn holding(rules: usize, bodies: Bodies) -> Result<Self> {
         let mut origin = Self::create().await?;
         let (operator, branch) = (&origin.operator, &origin.branch);
 
@@ -237,7 +243,7 @@ impl Origin {
 
         let mut held = Vec::new();
         let mut transaction = branch.transaction();
-        for index in 0..HELD {
+        for index in 0..rules {
             let when = premises(index, bodies);
             let to = format!("unrelated-{index}/name");
             let (entity, body);
@@ -286,6 +292,26 @@ impl Origin {
     /// holds none of the tree, fetching ahead or on demand only.
     async fn replica<S: PeerSpace>(
         &self,
+        peers: (Peer<S, Session>, Peer<S>),
+        ahead: bool,
+    ) -> Result<(
+        Replica<S>,
+        crate::Repository<dialog_credentials::Credential>,
+        Branch,
+    )> {
+        let (env, repository, branch) = self.connected(peers, ahead).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&env)
+            .await?
+            .context("the replica adopts the head")?;
+        Ok((env, repository, branch))
+    }
+
+    /// A replica on `session` that has not pulled yet: its first pull is
+    /// the one that adopts the head.
+    async fn connected<S: PeerSpace>(
+        &self,
         (session, peer): (Peer<S, Session>, Peer<S>),
         ahead: bool,
     ) -> Result<(
@@ -324,13 +350,7 @@ impl Origin {
                 .await
                 .set_budget(FetchBudget::ZERO);
         }
-        let env = Counting::new(session);
-        branch
-            .pull(Download::MinimalRanges)
-            .perform(&env)
-            .await?
-            .context("the replica adopts the head")?;
-        Ok((env, repository, branch))
+        Ok((Counting::new(session), repository, branch))
     }
 }
 
@@ -843,5 +863,67 @@ async fn it_fails_with_the_first_layers_error_whichever_arrives_first() -> Resul
         .try_vec()
         .await;
     assert_eq!(read.map(|rows| rows.len()).unwrap_err().to_string(), late);
+    Ok(())
+}
+
+/// The blocks and the bytes `replica` fetched.
+fn cost<S: PeerSpace>(replica: &Replica<S>) -> (usize, usize) {
+    let fetched = replica.fetched();
+    (fetched.len(), fetched.iter().map(|block| block.len()).sum())
+}
+
+/// How many more blocks an operation may fetch with ten times the rules:
+/// what a deeper tree adds. The few places an operation looks into share
+/// blocks in a small tree, and come apart in a larger one.
+const DEEPER: usize = 3;
+
+/// What an operation fetches does not follow how many rules the branch
+/// holds that it does not concern ("What a replica fetches" of
+/// specification 002): with ten times the rules it fetches [`DEEPER`] blocks more
+/// at most, and nowhere near ten times the bytes. The first pull, which
+/// adopts the head, fetches nothing of the tree at either size.
+///
+/// Every replica fetches ahead, which `it_fetches_no_unused_rule_ahead_that_demand_does_not`
+/// compares with one that does not.
+///
+/// The bytes grow somewhat, because a block that lists the blocks under it
+/// lists more of them until the tree gains a level.
+#[dialog_common::test]
+async fn it_fetches_no_more_for_more_rules_an_operation_does_not_concern() -> Result<()> {
+    for bodies in [Bodies::Inline, Bodies::Spilled] {
+        let few = Origin::holding(300, bodies).await?;
+        let many = Origin::holding(3000, bodies).await?;
+        for origin in [&few, &many] {
+            let (env, _, branch) = origin
+                .connected(test_session_with_peer().await, true)
+                .await?;
+            branch
+                .pull(Download::MinimalRanges)
+                .perform(&env)
+                .await?
+                .context("the replica adopts the head")?;
+            assert_eq!(cost(&env), (0, 0), "{bodies:?}: adopting a head");
+        }
+        for operation in Operation::ALL {
+            let mut costs = Vec::new();
+            for origin in [&few, &many] {
+                let (env, repository, branch) =
+                    origin.replica(test_session_with_peer().await, true).await?;
+                operation.prepare(&env, &branch).await?;
+                operation.moves(origin).await?;
+                env.reset();
+                operation.perform(&env, &repository, &branch).await?;
+                costs.push(cost(&env));
+            }
+            let [(blocks, bytes), (more_blocks, more_bytes)] = costs[..] else {
+                unreachable!("two origins");
+            };
+            assert!(
+                more_blocks <= blocks + DEEPER && more_bytes <= bytes * 3,
+                "{bodies:?}, {operation:?}: {blocks} blocks and {bytes} \
+                 bytes with 300 rules, {more_blocks} and {more_bytes} with 3,000"
+            );
+        }
+    }
     Ok(())
 }
