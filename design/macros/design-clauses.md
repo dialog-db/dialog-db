@@ -485,6 +485,26 @@ Measured that night, the three together (branch `spike/syntax-rules-combined`: t
 - On that branch the test of recorded identities fails for 19 forms, all of the two fixture files that are written differently on this base than where the record was taken; the other 375 are as recorded.
 - Two sessions took it from there that night: where the queries' time goes (`perf/syntax-rules-query-stage`), and matching a form pattern by one formula that runs today's matcher, for a comparison of coverage and speed (`spike/syntax-match-formula`).
 
+Built that night, after the slice (same branch, head `cfb2d99f`; 43 tests pass and one is ignored, rerun by the agent that wrote this, with the expander's own targets `core_form`, `inner_forms` and `rule_relations` unchanged and passing).
+- A form inside a form is asked of the engine and expanded in its place, as the expander does it: once the form around it is a core form, at any depth, never inside a quote, and the form around it is not asked again. Compared with the expander for the cases of `tests/inner_forms.rs` the lowering can say.
+- A variable only a template names is new at each use, and the same wherever and whenever the same form is compiled: `?due` becomes `?due-69846aa4cb25`, twelve hex digits of the reference of the written form, the place of the use in it and the step. Named once, it refuses the rule, as decided on 2026-12-22.
+- The whole of the repository's macro is written as fifteen rules on the engine: one fact for each assert, retract and derive of an `app/do`; an `induce` and a `deduce` that each gather with `distinct`; and `app/assert-each`, `app/retract-each`, `app/derive-each` and `app/derive`, each an expansion to an `app/do`. For every case of `tests/core_form.rs` but one the result equals the expander's with the fixture's rules, in either order of the rules. The one, ignored by name: a run of keyword pairs after the effects, which an engine list pattern cannot take.
+- A text that defines rules about syntax in this style and uses them is checked whole by one entry point beside `check` (`dialog_notation::syntax_rules::check`, asynchronous, hidden from the documentation), and gives the same analyzed forms and compiled rules as the same text with the uses written out by hand.
+- A rule leaves a shape to another by reading the form under `unless`: two rules for one operator are a conflict without it and compile with it. This is his "Conflict plus narrowing" on the engine.
+
+Its interim calls, each to confirm:
+
+| # | Call taken | The alternative |
+|---|---|---|
+| 18 | A form inside another that concludes a result (a claim, a deduction, an induction) is refused; it may conclude an expansion, an error or a warning. | Reading a result as premises of the form around it. This is the open point of the afternoon about a form among a rule's premises. |
+| 19 | The form around keeps its written spelling when a form inside it is replaced. | Giving the core form, which loses what a `concept` declares. |
+| 20 | A new variable's name is one a person could write, `?due-` and twelve hex digits. | A name with a mark no one can write, which the analyzer and the reading back of a value refuse today. The cost: two names could meet by 48 bits of a hash. |
+| 21 | In the entry point a rule is taken as a rule about syntax when it has a backtick or a `:syntax/…` relation, or concludes a relation such a rule reads. | A mark the author writes. As it is, a rule about data that concludes such a relation is taken as one about syntax. |
+| 22 | A rule's `unless` of a shape is told by the pattern's text, not the other rule's name. | Naming the rule one yields to, which he turned away from in the afternoon. |
+| 23 | An `app/do` with no effect is `Unknown`, where the fixture's rules give an empty `induce`. | A rule for it. |
+
+Not done in it: the prelude's steps are not counted toward the chain of 32; the driver has no budget of work beside the chain and the growth; what a rule says of a form made by a rule points at the whole written form.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
