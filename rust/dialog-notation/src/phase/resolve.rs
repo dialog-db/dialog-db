@@ -200,6 +200,16 @@ impl Unmarked {
             Unmarked::Within => Syntax::Blank,
         }
     }
+
+    /// The layer a read written `:in _` is given, every layer: said, in
+    /// a definition, as the layer the definition is read in fills a
+    /// member that says none. A direct read is read in no other.
+    fn every(self) -> Syntax {
+        match self {
+            Unmarked::Memory => Syntax::Blank,
+            Unmarked::Within => super::primitive::every(),
+        }
+    }
 }
 
 /// Resolve `core` through the claims `relations` declares: a fact it
@@ -407,7 +417,9 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
-                if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
+                if matches!(role, Role::Write | Role::Retract)
+                    && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
+                {
                     return Err((
                         member.written(&[Segment::Operator]),
                         Error::Unplaced(member.form.to_string()),
@@ -1748,7 +1760,10 @@ fn resolved(
                 )),
             ));
         }
-        at.clone()
+        match at {
+            Syntax::Blank => unmarked.every(),
+            at => at.clone(),
+        }
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),

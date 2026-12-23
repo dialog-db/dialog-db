@@ -559,9 +559,18 @@ impl Source {
 impl From<Branch> for Source {
     /// Pin `branch` at the head it stands at now (see [`Live::pin`]).
     fn from(branch: Branch) -> Self {
+        Self::from(Arc::new(branch))
+    }
+}
+
+impl From<Arc<Branch>> for Source {
+    /// Pin `branch` at the head it stands at now, over a handle its owner
+    /// keeps: a standing query reads its branch every poll without
+    /// copying it.
+    fn from(branch: Arc<Branch>) -> Self {
         let revision = branch.revision();
         Source {
-            held: Held::Branch(Arc::new(branch)),
+            held: Held::Branch(branch),
             revision,
         }
     }
