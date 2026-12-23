@@ -917,8 +917,10 @@ pub(crate) struct QueryEnv<'a> {
     /// as the query runs: a branch keeps its rule sets in its own cache,
     /// and a read of memory layers alone has no branch, so without this
     /// it would assemble a concept's rule set again for every row that
-    /// reads the concept. `None` where there is a line.
-    own: Option<SharedRuleCache>,
+    /// reads the concept. `None` where there is a line. Made when the
+    /// read first keeps a rule, so a read handed the cache its caller
+    /// keeps ([`QueryLayer::keeping`]) makes none to throw away.
+    own: Option<Arc<OnceLock<SharedRuleCache>>>,
     /// The plans a read with no line keeps with the rule sets in `own`,
     /// where its caller keeps them between queries
     /// ([`QueryLayer::keeping`]). `None` otherwise: each rule set such a
@@ -1042,7 +1044,7 @@ impl<'a> QueryEnv<'a> {
         shared: Report,
         reporting: bool,
     ) -> Self {
-        let own = sources.is_empty().then(SharedRuleCache::default);
+        let own = sources.is_empty().then(Arc::default);
         Self {
             sources,
             layered,
@@ -1068,7 +1070,7 @@ impl<'a> QueryEnv<'a> {
         if let Some(kept) = kept
             && self.sources.is_empty()
         {
-            self.own = Some(kept.rules);
+            self.own = Some(Arc::new(OnceLock::from(kept.rules)));
             self.plans = Some(kept.plans);
         }
         self
@@ -2669,7 +2671,10 @@ impl<'a> QueryEnv<'a> {
     fn kept_rules(&self) -> Option<SharedRuleCache> {
         match self.sources.first() {
             Some(source) => Some(source.as_view().rule_cache()),
-            None => self.own.clone(),
+            None => self
+                .own
+                .as_ref()
+                .map(|own| own.get_or_init(SharedRuleCache::default).clone()),
         }
     }
 
