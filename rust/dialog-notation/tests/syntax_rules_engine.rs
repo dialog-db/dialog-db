@@ -635,6 +635,32 @@ async fn a_rule_warns_about_a_form_that_stands() -> Result<()> {
     Ok(())
 }
 
+/// One form comes to a claim and a deduction, each concluded by a rule
+/// of its own: the claims are given before the deductions.
+#[dialog_common::test]
+async fn a_form_comes_to_a_claim_and_a_deduction() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/deduction* `(deduce ?head ?premise)) :name :app.kept/deduce
+  (?f :syntax/form `(app/kept ?relation ?head ?premise)))
+(deduce (?f :syntax/claim* `(claim (?relation any))) :name :app.kept/claim
+  (?f :syntax/form `(app/kept ?relation ?head ?premise)))"#;
+    let mut expanded = expanded(
+        rules,
+        &["(app/kept :item/seen (?i :item/seen true) (?i :item/tag* ?t))"],
+    )
+    .await?;
+    let made = expanded.remove(0)?;
+    let texts: Vec<String> = made.forms.iter().map(Syntax::to_string).collect();
+    assert_eq!(
+        texts,
+        [
+            "(claim (:item/seen any))",
+            "(deduce (?i :item/seen true) (?i :item/tag* ?t))"
+        ]
+    );
+    Ok(())
+}
+
 /// What the lowering cannot say yet is refused, naming it and saying
 /// that it is not yet supported on the engine: nothing is lowered to a
 /// rule that means something else.
@@ -730,17 +756,15 @@ fn nth(run: usize, at: usize) -> String {
     )
 }
 
-/// How many forms each measured run holds: 1, 10 and 100, or the numbers
-/// `SLICE_COUNTS` lists, `SLICE_COUNTS=1,10,100,1000`. A thousand forms
-/// are not measured unless asked for: the engine's time for them grows
-/// with the square of their number, and the run takes many minutes.
+/// How many forms each measured run holds: 1, 10, 100 and 1000, or the
+/// numbers `SLICE_COUNTS` lists, `SLICE_COUNTS=1,10`.
 fn counts() -> Vec<usize> {
     match std::env::var("SLICE_COUNTS") {
         Ok(listed) => listed
             .split(',')
             .filter_map(|count| count.trim().parse().ok())
             .collect(),
-        Err(_) => vec![1, 10, 100],
+        Err(_) => vec![1, 10, 100, 1000],
     }
 }
 
