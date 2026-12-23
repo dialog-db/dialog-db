@@ -246,31 +246,6 @@ async fn it_elects_again_when_a_definition_arrives() -> Result<()> {
     Ok(())
 }
 
-/// A claim says how its relation elects, by a type.
-#[dialog_common::test]
-fn it_takes_an_elector_in_a_written_claim() -> Result<()> {
-    let none: [&str; 0] = [];
-    for elector in ["max", "min"] {
-        let claim = format!("(claim (:app/latest {{:at ({elector} integer)}}) :my.app/latest)");
-        assert_eq!(refused("", &claim)?, none, "{claim}");
-    }
-    Ok(())
-}
-
-/// The cell of a relation keeps its newest value only, which need not be
-/// the greatest written, so a relation that elects by one is written by
-/// its definitions and never by an `assert`.
-#[dialog_common::test]
-fn it_refuses_a_write_of_a_relation_that_elects() -> Result<()> {
-    let claim = "(claim (:app/latest {:at (max integer)}) :my.app/latest)";
-    let said = refused(claim, "(assert (p:1 :app/latest {:at 4}))")?;
-    assert!(
-        said.iter().any(|said| said.contains(":app/latest")),
-        "{said:?}"
-    );
-    Ok(())
-}
-
 /// The bodies of the two rules stored for [`GREATEST`] before #1237, byte
 /// for byte: the one gathering the candidates, and the one reading the
 /// greatest of them.

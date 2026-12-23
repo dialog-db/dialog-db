@@ -40,6 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
@@ -51,7 +52,7 @@ use crate::Cardinality;
 use crate::attribute::{AttributeDescriptor, Relation, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor, serialize_field};
 use crate::constraint::{Constraint, Equality};
-use crate::corpus::{Entity, Value};
+use crate::corpus::{Composite, Entity, Value};
 use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
@@ -61,6 +62,7 @@ use crate::proposition::Proposition;
 use crate::reduce::{Aggregator, ReduceSpec};
 use crate::rule::canonical::Label;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
+use crate::selective::Selective;
 use crate::term::Term;
 use crate::types::{Any, Typed};
 
@@ -107,6 +109,76 @@ pub struct Write {
     /// match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold: Option<Fold>,
+    /// How the relation written elects one of its candidates, when the
+    /// write says so. It is said of the relation, not of this rule's rows:
+    /// the rule derives every candidate, and a read elects among those of
+    /// every rule concluding the relation (see [`Elect`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elect: Option<Elect>,
+}
+
+/// How a relation elects one of a cell's candidates by what they hold:
+/// the one with the greatest, or the least, value of `member`, or the
+/// greatest or least candidate itself where it names none.
+///
+/// Values rank by their own order, whatever values a type lists, a record
+/// without the member below every one that has it, and a tie falls to the
+/// newest, as the ordinary election does. In a keyed collection a cell is
+/// the entity and the key.
+///
+/// Stored beside the value, `{"is": {"at": ?t}, "elect": {"apply": "max",
+/// "member": "at"}}`, and absent from a write that names no elector, so
+/// such a write is spelled as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Elect {
+    /// Which end of the order is elected, `max` or `min`.
+    pub apply: Selective,
+    /// The member of the record ranked by, `None` to rank by the value
+    /// itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+}
+
+impl Elect {
+    /// The candidate holding the greatest value of `member`.
+    pub fn greatest(member: impl Into<String>) -> Self {
+        Elect {
+            apply: Selective::Max,
+            member: Some(member.into()),
+        }
+    }
+
+    /// The candidate holding the least value of `member`.
+    pub fn least(member: impl Into<String>) -> Self {
+        Elect {
+            apply: Selective::Min,
+            member: Some(member.into()),
+        }
+    }
+
+    /// What `value` is ranked by, `None` where it lacks the member.
+    pub(crate) fn rank(&self, value: &Value) -> Option<Value> {
+        let Some(member) = &self.member else {
+            return Some(value.clone());
+        };
+        // A map read from elsewhere may hold a key more than once: the
+        // value elected among them ranks it.
+        Composite::try_from(value.clone())
+            .ok()?
+            .get(&Value::String(member.clone()))
+            .into_iter()
+            .max_by(|a, b| self.apply.order(&[], a, b))
+    }
+
+    /// How two ranks order: `Greater` where `a` is elected over `b`,
+    /// `Equal` where the ranks do not decide.
+    pub(crate) fn order(&self, a: Option<&Value>, b: Option<&Value>) -> Ordering {
+        match (a, b) {
+            (Some(a), Some(b)) => self.apply.order(&[], a, b),
+            (a, b) => a.is_some().cmp(&b.is_some()),
+        }
+    }
 }
 
 /// A write's value as a fold over the matches of its group: `count`, how
@@ -200,7 +272,14 @@ impl Write {
             key: None,
             optional: false,
             fold: None,
+            elect: None,
         }
+    }
+
+    /// This write, of a relation that elects by `elect`.
+    pub fn electing(mut self, elect: Elect) -> Self {
+        self.elect = Some(elect);
+        self
     }
 
     /// This write, holding its value folded by `fold` over its group.
@@ -291,6 +370,14 @@ impl Write {
         matches!(&self.is, Pattern::Term(term) if term.is_blank())
     }
 
+    /// The refusal of this write's elector, for `reason`.
+    fn elects_nothing(&self, reason: &str) -> TypeError {
+        TypeError::WriteElect {
+            the: self.the().to_string(),
+            reason: reason.to_string(),
+        }
+    }
+
     /// Refuse a write whose terms no write can hold.
     fn check(&self, polarity: Polarity) -> Result<(), TypeError> {
         let the = || self.the().to_string();
@@ -331,6 +418,21 @@ impl Write {
             }
             if matches!(self.layer(), Some(Term::Variable { .. })) {
                 return refuse("needs a layer it names, and this one is a variable");
+            }
+        }
+        if let Some(elect) = &self.elect {
+            if polarity == Polarity::Retract {
+                return Err(
+                    self.elects_nothing("a retraction cannot: it takes back what a cell holds")
+                );
+            }
+            if !matches!(elect.apply, Selective::Max | Selective::Min) {
+                return Err(self.elects_nothing("is by `max` or `min`"));
+            }
+            if self.attribute.cardinality() != Cardinality::One {
+                return Err(self.elects_nothing(
+                    "a relation holding every value cannot: there is none to elect",
+                ));
             }
         }
         match &self.of {
@@ -457,6 +559,7 @@ impl Writes {
                 .then(|| Term::var(The::key_operand(name))),
             optional: field.is_optional(),
             fold: None,
+            elect: None,
         });
         match polarity {
             Polarity::Assert => Writes::asserting(writes),
@@ -689,6 +792,14 @@ impl Writes {
         }
         for (polarity, write) in self.iter() {
             write.check(polarity)?;
+            if write.elect.is_some() && kind == RuleKind::Inductive {
+                return Err(write.elects_nothing(
+                    "an induction cannot: it stores what it writes, and a cell keeps its newest",
+                ));
+            }
+            if write.elect.is_some() && self.folds() {
+                return Err(write.elects_nothing("a rule that folds a value cannot"));
+            }
         }
         self.check_cells()
     }
@@ -971,7 +1082,7 @@ fn untyped(term: &Term<Any>) -> Option<&str> {
 /// are spelled in the order of their values' variables' names.
 pub fn as_fields(writes: &[Write]) -> bool {
     writes.iter().enumerate().all(|(at, write)| {
-        if write.fold.is_some() {
+        if write.fold.is_some() || write.elect.is_some() {
             return false;
         }
         let Some(name) = write.is.as_term().and_then(untyped) else {
@@ -1071,6 +1182,7 @@ impl<'de> Visitor<'de> for ReadVisitor {
                 key,
                 optional: field.is_optional(),
                 fold: None,
+                elect: None,
             });
         }
         match listed {

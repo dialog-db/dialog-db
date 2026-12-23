@@ -141,6 +141,8 @@ mod dormancy_tests;
 #[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
+mod elector_tests;
+#[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
 mod head_type_tests;

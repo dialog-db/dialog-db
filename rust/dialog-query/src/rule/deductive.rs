@@ -37,7 +37,7 @@ use crate::rule::canonical::{
 };
 use crate::rule::reference;
 use crate::rule::source::{self, SourceMap};
-use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
+use crate::rule::write::{Borrowed, DeduceDescriptor, Elect, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
     compile_writes, compile_writes_internal, fmt_rule_schema,
@@ -808,6 +808,16 @@ impl DeductiveRule {
         self.origin.as_deref()
     }
 
+    /// How the relation this head concludes elects, when the write it
+    /// concludes says so.
+    pub(crate) fn write_elect(&self) -> Option<&Elect> {
+        let (rule, at) = match self.origin() {
+            Some(origin) => (&origin.rule, origin.at),
+            None => (self, 0),
+        };
+        rule.writes()?.assert.get(at)?.elect.as_ref()
+    }
+
     /// The layer the write this head concludes spells (`in:`), when it
     /// spells one: a constant, or a variable of the body. `None` for a
     /// write naming no layer, whose deduced facts lie where what they
@@ -1464,6 +1474,12 @@ impl DeductiveRule {
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
+            return Ok(None);
+        }
+        // Nor is a relation that elects by what its candidates hold: the
+        // cover elects the newest.
+        let elects = |writes: &Writes| writes.assert.iter().any(|write| write.elect.is_some());
+        if self.writes().is_some_and(elects) {
             return Ok(None);
         }
         // A field read in a variable layer (`in: ?where`) asks each row's

@@ -56,6 +56,16 @@ pub enum TypeError {
         reason: String,
     },
 
+    /// A write names an elector it cannot have: one is said by a
+    /// deduction, of a relation of cardinality one, and is `max` or `min`.
+    #[error("The write of {the} elects among the relation's values, which {reason}")]
+    WriteElect {
+        /// The relation written.
+        the: String,
+        /// Why the elector cannot be.
+        reason: String,
+    },
+
     /// A write's term is not one a write can hold: the entity a write
     /// is about is a variable or an entity, and a key a variable or a
     /// text.

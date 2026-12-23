@@ -205,6 +205,14 @@ fn write_reference(write: &Write) -> Option<Reference> {
         }
         terms.push((text("fold"), Type::MAP.map(folded)));
     }
+    // So is an elector.
+    if let Some(elect) = &write.elect {
+        let mut elected = vec![(text("apply"), text(elect.apply.name()))];
+        if let Some(member) = &elect.member {
+            elected.push((text("member"), text(member)));
+        }
+        terms.push((text("elect"), Type::MAP.map(elected)));
+    }
     // Keyed as `field_reference` keys a field of the attribute, with no
     // conformance: a write names none.
     let mut options = Vec::new();

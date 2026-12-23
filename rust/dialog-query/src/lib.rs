@@ -178,6 +178,8 @@ mod deduced_constant_tests;
 #[cfg(test)]
 mod deduced_writes_tests;
 #[cfg(test)]
+mod elect_write_tests;
+#[cfg(test)]
 mod fold_write_tests;
 
 /// A typed read of a relation a rule deduces, pinned as tests.

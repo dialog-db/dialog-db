@@ -14,6 +14,51 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a stored rule can say how its relation elects
+
+For [#1237](https://github.com/dialog-db/dialog-db/issues/1237).
+
+A deduction's write takes `elect` beside its value: `{"apply": "max",
+"member": "at"}` elects the candidate whose record holds the greatest `at`,
+`min` the least, and without a `member` the value itself is ranked. It is
+said of the relation. Every rule concluding the relation derives its
+candidates, and a read elects among all of them, those of a rule that names
+no elector included. The notation's `(max ?t)` in a head does not store it
+yet.
+
+What this changes for you:
+
+- `rule::write::Write` has a new public field, `elect: Option<Elect>`. A
+  `Write` built field by field needs `elect: None`.
+- `TypeError` has a new variant, `WriteElect`. An elector is refused in an
+  induction, in a retraction, beside a fold, for an aggregate other than
+  `max` and `min`, and on a relation that holds every value.
+- Values rank in their own order, whatever values a type lists. A record
+  without the member ranks below every one that has it, and a tie goes to
+  the newest.
+- Rules that name two electors of one relation, which a pull can bring
+  together, each elect among their own candidates. The ordinary election
+  then picks among those and the candidates of rules that name none.
+- An elector counts for a read only when the read's type reads what its rule
+  derives.
+- A rule that reads a relation it helps to elect, directly or through other
+  rules, is set aside and reported under `dialog.rule/quarantined`, as one
+  that negates what it derives is. Of the rules on the cycle the one
+  installed last is set aside.
+
+Why: the greatest of a relation's candidates was picked by one rule among
+its own, so a second rule of the relation was not compared with it.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and a rule that names no elector keeps its body and
+  its identity.
+- A rule that names one is stored in format 6. A release that does not read
+  that format, 0.5.0 included, sets the whole rule aside and reports it, so
+  the relation answers there without its candidates.
+- A peer's rule whose elector is refused here is set aside whole and reported
+  under `dialog.rule/invalid`.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).

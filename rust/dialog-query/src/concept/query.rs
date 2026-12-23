@@ -26,9 +26,11 @@ use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
+use crate::rule::analyzer::disjoint;
 use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::within::{LAYER, Within};
+use crate::rule::write::Elect;
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -46,7 +48,8 @@ use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::iter;
@@ -1640,6 +1643,12 @@ impl ConceptQuery {
             // Which conjunction of the plan reads the stored claims; each
             // other is an installed head's, whose write may spell a layer.
             let stored_first = rules.plans_implicit();
+            // A read of every candidate, or one picking among them itself,
+            // elects as it says and not as the relation does.
+            let mut electors = match ranking.is_none() && election.elects() {
+                true => Electors::of(&rules, [&declared, &lens]),
+                false => Electors::default(),
+            };
 
             // The survivors of an election no input row informed: an input
             // binding none of the query's variables asks the same question
@@ -1722,6 +1731,7 @@ impl ConceptQuery {
                     }
                 };
                 let mut candidates: Vec<Candidate> = Vec::new();
+                electors.ranks.clear();
                 for (index, conjunction) in conjunctions.into_iter().enumerate() {
                     // The installed head this conjunction evaluates, if it
                     // is not the stored scan's.
@@ -1781,6 +1791,7 @@ impl ConceptQuery {
                                     None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
                                 };
                                 lie_in(&mut standing, layer);
+                                let ranked = electors.rank(head, &value);
                                 candidates.push(Candidate {
                                     entity: encode_value_owned(&this),
                                     this,
@@ -1789,6 +1800,7 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced: true,
+                                    ranked,
                                     source: Source::Shared(shared.clone(), index),
                                 });
                             }
@@ -1842,6 +1854,7 @@ impl ConceptQuery {
                                         (standing, layer, true)
                                     }
                                 };
+                                let ranked = electors.rank(head, &value);
                                 candidates.push(Candidate {
                                     entity: encode_value_owned(&this),
                                     this,
@@ -1850,6 +1863,7 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced,
+                                    ranked,
                                     source: Source::Owned(row),
                                 });
                             }
@@ -1884,6 +1898,7 @@ impl ConceptQuery {
                         standing: folded.standing.clone(),
                         layer,
                         deduced: true,
+                        ranked: electors.rank(None, value),
                         source: Source::Folded,
                     });
                 }
@@ -1916,7 +1931,7 @@ impl ConceptQuery {
                 }
                 let survivors = match &ranking {
                     Some(ranking) => pick(candidates, ranking),
-                    None => elect(candidates, &election)?,
+                    None => elect(electors.elect(candidates)?, &election)?,
                 };
                 if independent {
                     unconditional = Some(survivors.clone());
@@ -2815,7 +2830,125 @@ struct Candidate {
     layer: Option<LayerId>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
+    /// Where its rank is kept, for a relation that elects by what its
+    /// candidates hold ([`Electors`]); beside `deduced`, so that a
+    /// candidate is no larger for it.
+    ranked: u32,
     source: Source,
+}
+
+/// How a relation elects by what its candidates hold, as the rules
+/// concluding it say ([`Elect`]).
+///
+/// Where they name one elector it ranks every candidate, whichever rule
+/// or write gave it. Where they name several, which a sync brings and the
+/// check refuses, each ranks the candidates of its own rules, and the
+/// ordinary election picks among those it elects and the candidates of
+/// the rules that name none.
+#[derive(Default)]
+struct Electors {
+    /// Each elector named, once.
+    named: Vec<Elect>,
+    /// The elector each rule a plan holds names, in the plan's order.
+    rules: Vec<Option<usize>>,
+    /// Of each candidate, the elector ranking it and what it is ranked by,
+    /// taken before the reader's type rounds the value.
+    ranks: Vec<(Option<usize>, Option<Value>)>,
+}
+
+impl Electors {
+    /// What `rules` say to a read through the types `reads`. A rule whose
+    /// body derives values of no type the read reads gives it no
+    /// candidate, and its elector does not count: the answer is the one it
+    /// would be were the rule skipped by its type (#1308).
+    fn of(rules: &ConceptRules, reads: [&Option<Kind>; 2]) -> Self {
+        let mut electors = Electors::default();
+        if rules
+            .installed()
+            .iter()
+            .all(|rule| rule.write_elect().is_none())
+        {
+            return electors;
+        }
+        for rule in rules.planned() {
+            let derives = rule
+                .conclusion()
+                .attribute_field()
+                .and_then(|(name, _)| rule.analysis().type_of(name))
+                .map(|kind| kind.clone().required().primitive_part());
+            let read = derives.is_none_or(|derives| {
+                reads.iter().copied().flatten().all(|kind| {
+                    disjoint(derives, kind.clone().required().primitive_part()).is_none()
+                })
+            });
+            let at = rule.write_elect().filter(|_| read).map(|elect| {
+                match electors.named.iter().position(|named| named == elect) {
+                    Some(at) => at,
+                    None => {
+                        electors.named.push(elect.clone());
+                        electors.named.len() - 1
+                    }
+                }
+            });
+            electors.rules.push(at);
+        }
+        electors
+    }
+
+    /// Keep what the candidate holding `value` is ranked by, given by the
+    /// rule at `head` of the plan, or stored or folded for `None`.
+    fn rank(&mut self, head: Option<usize>, value: &Value) -> u32 {
+        let by = match self.named.len() {
+            0 => return 0,
+            1 => Some(0),
+            _ => head.and_then(|at| self.rules.get(at).copied().flatten()),
+        };
+        self.ranks
+            .push((by, by.and_then(|at| self.named[at].rank(value))));
+        (self.ranks.len() - 1) as u32
+    }
+
+    /// Of `candidates`, the ones each elector elects in its cell, and the
+    /// ones none ranks, in the order they came.
+    fn elect(&self, candidates: Vec<Candidate>) -> Result<Vec<Candidate>, EvaluationError> {
+        if self.named.is_empty() {
+            return Ok(candidates);
+        }
+        let mut kept: Vec<Candidate> = Vec::new();
+        let mut at: HashMap<(usize, Vec<u8>), usize> = HashMap::new();
+        for candidate in candidates {
+            let (Some(by), rank) = &self.ranks[candidate.ranked as usize] else {
+                kept.push(candidate);
+                continue;
+            };
+            let key = match &candidate.key {
+                Some(key) => encode_value(key)?,
+                None => Vec::new(),
+            };
+            match at.entry((*by, cell(&candidate.entity, &key))) {
+                hash_map::Entry::Vacant(entry) => {
+                    entry.insert(kept.len());
+                    kept.push(candidate);
+                }
+                hash_map::Entry::Occupied(entry) => {
+                    let incumbent = &mut kept[*entry.get()];
+                    let (_, held) = &self.ranks[incumbent.ranked as usize];
+                    let elected = match self.named[*by].order(rank.as_ref(), held.as_ref()) {
+                        Ordering::Greater => true,
+                        Ordering::Less => false,
+                        Ordering::Equal => Cardinality::newer(
+                            (&candidate.value, candidate.standing.as_ref()),
+                            (&incumbent.value, incumbent.standing.as_ref()),
+                        ),
+                    };
+                    if elected {
+                        *incumbent = candidate;
+                    }
+                }
+            }
+        }
+        Ok(kept)
+    }
 }
 
 /// The parameter an attribute read binds whether a fact was deduced to,

@@ -866,6 +866,16 @@ fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<
         part(&mut bytes, fold.apply.to_string().as_bytes());
         term(&mut bytes, fold.by.as_ref())?;
     }
+    // An elector, in the same way.
+    if let Some(elect) = &write.elect {
+        bytes.push(7);
+        part(&mut bytes, elect.apply.name().as_bytes());
+        bytes.push(u8::from(elect.member.is_some()));
+        part(
+            &mut bytes,
+            elect.member.as_deref().unwrap_or_default().as_bytes(),
+        );
+    }
     Ok(bytes)
 }
 

@@ -758,6 +758,8 @@ struct RuleEdges {
     /// or the keyed collection whose entry `concept` is.
     bundle: Entity,
     edges: Vec<(Node, Polarity)>,
+    /// Whether the rule's write says how the relation elects.
+    elects: bool,
 }
 
 /// How the analysis tells the entries of a keyed collection apart.
@@ -949,6 +951,7 @@ impl<'a> Entries<'a> {
                     })
                     .chain(any.then(|| (Node::Any(whole.clone()), Polarity::Positive)))
                     .collect(),
+                elects: false,
             })
             .collect();
         wholes.sort_by(|a, b| a.concept.cmp(&b.concept));
@@ -993,9 +996,25 @@ struct Graph {
     index_of: HashMap<Node, usize>,
     adjacency: Vec<Vec<usize>>,
     component: Vec<usize>,
+    /// What a rule in force says elects by what its candidates hold.
+    elected: HashSet<Node>,
 }
 
 impl Graph {
+    /// How an edge of `polarity` reads `target`. A relation that elects by
+    /// what its candidates hold is read as a fold reads: which candidate
+    /// is elected is known once every one is derived, whichever rule
+    /// derives it. So no rule may read it on its own cycle, one that names
+    /// no elector itself included.
+    fn read(elected: &HashSet<Node>, target: &Node, polarity: Polarity) -> Polarity {
+        match polarity {
+            Polarity::Positive | Polarity::Electing { .. } if elected.contains(target) => {
+                Polarity::Aggregating
+            }
+            polarity => polarity,
+        }
+    }
+
     fn of(
         rules: &[RuleEdges],
         selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
@@ -1006,12 +1025,19 @@ impl Graph {
             .iter()
             .map(|node| (node.clone(), Vec::new()))
             .collect();
-        for rule in rules {
-            if rule
+        let in_force = |rule: &RuleEdges| {
+            !rule
                 .rule
                 .as_ref()
                 .is_some_and(|id| quarantined.iter().any(|set_aside| set_aside.rule == *id))
-            {
+        };
+        let elected: HashSet<Node> = rules
+            .iter()
+            .filter(|rule| rule.elects && in_force(rule))
+            .map(|rule| rule.concept.clone())
+            .collect();
+        for rule in rules {
+            if !in_force(rule) {
                 continue;
             }
             edges
@@ -1021,6 +1047,11 @@ impl Graph {
         }
         for (node, out) in selecting {
             edges.insert(node.clone(), out.clone());
+        }
+        if !elected.is_empty() {
+            for (target, polarity) in edges.values_mut().flatten() {
+                *polarity = Self::read(&elected, target, *polarity);
+            }
         }
 
         // Index the node set (keys plus any edge target) for Tarjan.
@@ -1055,6 +1086,7 @@ impl Graph {
             index_of,
             adjacency,
             component,
+            elected,
         }
     }
 
@@ -1077,11 +1109,12 @@ impl Graph {
                 continue;
             }
             for (target, polarity) in &rule.edges {
+                let polarity = Self::read(&self.elected, target, *polarity);
                 if polarity.tests_absence() && members.contains(target) {
                     tests.push(AbsenceTest {
                         owner: rule.rule.clone(),
                         target: target.clone(),
-                        polarity: *polarity,
+                        polarity,
                     });
                 }
             }
@@ -1248,6 +1281,7 @@ impl ProgramAnalysis {
                         concept: node,
                         bundle: entity.clone(),
                         edges: out,
+                        elects: rule.write_elect().is_some(),
                     });
                 }
             }
@@ -1281,6 +1315,7 @@ impl ProgramAnalysis {
                         concept: node.clone(),
                         bundle: entity.clone(),
                         edges: out,
+                        elects: rule.write_elect().is_some(),
                     });
                 }
             }
@@ -1408,6 +1443,7 @@ impl ProgramAnalysis {
             index_of,
             adjacency,
             component,
+            elected: _,
         } = graph;
 
         // A concept is recursive when its component has more than
