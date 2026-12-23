@@ -47,6 +47,7 @@ use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
@@ -169,6 +170,17 @@ fn read_as(kind: &Kind, value: &mut Value) -> bool {
             true
         }
         None => false,
+    }
+}
+
+/// `value` as `kind` reads it, for a comparison that leaves it as it is:
+/// `value` itself where there is no `kind`, or it does not read it.
+fn as_read<'a>(kind: Option<&Kind>, value: &'a Value) -> Cow<'a, Value> {
+    match kind {
+        Some(kind) if !(matches!(kind, Kind::Primitive(_)) && kind.admits(value)) => kind
+            .view(value.clone())
+            .map_or(Cow::Borrowed(value), Cow::Owned),
+        _ => Cow::Borrowed(value),
     }
 }
 
@@ -1071,6 +1083,7 @@ impl ConceptQuery {
                     true => fixpoint::hold(&mut table),
                     false => fixpoint::mark_repeats(&mut table),
                 }
+                let repeats = table.iter().any(|answer| answer.repeats);
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1078,8 +1091,16 @@ impl ConceptQuery {
                     // A number written out is met by what each row was read
                     // from, any other by what the row reads as.
                     let written = fixpoint::written_in(&input, &app.terms);
+                    // Two rows that read as one may both meet it, where a
+                    // type reads by places: they are one answer.
+                    let mut answered = (repeats && !written.is_empty()).then(HashSet::new);
                     for answer in table.iter() {
                         if let Some(merged) = fixpoint::met(answer, &input, &app.terms, &written)? {
+                            if let Some(answered) = &mut answered
+                                && !answered.insert(fixpoint::row_key(&answer.row))
+                            {
+                                continue;
+                            }
                             matched = true;
                             yield merged;
                         }
@@ -1458,10 +1479,16 @@ impl ConceptQuery {
                     Ok(Binding::Present(value)) => value,
                     _ => continue,
                 };
-                let value = match result.lookup(&Term::<Any>::var(ConceptDescriptor::VALUE)) {
+                let mut value = match result.lookup(&Term::<Any>::var(ConceptDescriptor::VALUE)) {
                     Ok(Binding::Present(value)) => value,
                     _ => continue,
                 };
+                if stored
+                    && let Some(kind) = &declared
+                    && elect.as_ref().is_some_and(Election::elects)
+                {
+                    read_as(kind, &mut value);
+                }
                 let identity = match result.lookup(&Term::<Any>::var(key_operand)) {
                     Ok(Binding::Present(key)) => encode_value(&key)?,
                     _ => Vec::new(),
@@ -1893,9 +1920,10 @@ impl ConceptQuery {
                         candidate.entity = cell(&candidate.entity, &apart);
                     }
                 }
+                let held = declared.as_ref().filter(|_| holds);
                 let survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking),
-                    None => elect(candidates, &election)?,
+                    Some(ranking) => pick(candidates, ranking, held),
+                    None => elect(candidates, &election, held)?,
                 };
                 if independent {
                     unconditional = Some(survivors.clone());
@@ -3135,6 +3163,8 @@ type Groups = BTreeMap<(usize, Vec<u8>), Vec<Entry<(Match, Arc<Match>, Option<(V
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
+    /// What the election compares: under one, the number as the field's
+    /// type reads it, also where `carrier` holds it as stored.
     value: Value,
     identity: Vec<u8>,
     carrier: T,
@@ -3279,8 +3309,10 @@ impl Election {
 }
 
 /// The candidate each entity's pick chooses among all of its
-/// candidates, in the order the entities were first seen.
-fn pick(candidates: Vec<Candidate>, ranking: &Ranking) -> Vec<Candidate> {
+/// candidates, in the order the entities were first seen. `held` is the
+/// type the candidates are ranked through where they hold their numbers as
+/// stored.
+fn pick(candidates: Vec<Candidate>, ranking: &Ranking, held: Option<&Kind>) -> Vec<Candidate> {
     let mut picked: Vec<Candidate> = Vec::new();
     let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
     for candidate in candidates {
@@ -3289,8 +3321,14 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking) -> Vec<Candidate> {
                 let incumbent = &picked[index];
                 if ranking.aggregate.prefers(
                     &ranking.listed,
-                    (&candidate.value, candidate.standing.as_ref()),
-                    (&incumbent.value, incumbent.standing.as_ref()),
+                    (
+                        &as_read(held, &candidate.value),
+                        candidate.standing.as_ref(),
+                    ),
+                    (
+                        &as_read(held, &incumbent.value),
+                        incumbent.standing.as_ref(),
+                    ),
                 ) {
                     picked[index] = candidate;
                 }
@@ -3307,13 +3345,20 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking) -> Vec<Candidate> {
 /// The candidates that survive the attribute's election under the
 /// field's cardinality: one per entity under one, every distinct value
 /// per entity under many.
+///
+/// `held` is the type of the field where the candidates hold their numbers
+/// as stored. The winner under one is the one an election of the numbers
+/// that type reads leaves, so a read elects alike on a cycle of rules and
+/// off it. Under many nothing is elected, and each number held is distinct.
 fn elect(
     candidates: Vec<Candidate>,
     election: &Election,
+    held: Option<&Kind>,
 ) -> Result<Vec<Candidate>, EvaluationError> {
     if candidates.len() <= 1 {
         return Ok(candidates);
     }
+    let held = held.filter(|_| election.elects());
     let mut order: Vec<Vec<u8>> = Vec::new();
     let mut groups: HashMap<Vec<u8>, Vec<Entry<Candidate>>> = HashMap::new();
     for candidate in candidates {
@@ -3330,7 +3375,7 @@ fn elect(
         }
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
-            value: candidate.value.clone(),
+            value: as_read(held, &candidate.value).into_owned(),
             identity,
             carrier: candidate,
         });

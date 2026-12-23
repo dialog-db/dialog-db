@@ -486,3 +486,49 @@ async fn it_tells_a_decimal_from_the_float_nearest_it_in_every_premise_order() -
     }
     Ok(())
 }
+
+/// Where a literal is not taken as the float nearest it, yet: a concept that
+/// ties it to a `float` read concludes the number as written, and a
+/// `coalesce` falls back to it so, and neither is then the 2^53 stored
+/// (named with #1281). A `deduce` of the concept's body concludes the float.
+#[dialog_common::test]
+async fn it_concludes_a_literal_as_written_in_a_concept_and_a_fallback() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/f", "y:1", Value::Float(9_007_199_254_740_992.0)),
+        ("xyz.a/t", "y:2", Value::String("q".into())),
+    ])
+    .await?;
+    let k = "9007199254740993";
+    let (_, said) = notebook
+        .submit(&format!(
+            "(claim (:a/t text) :xyz.a/t)\n(claim (:h/v* any) :xyz.h/v)\n\
+             (concept (?p :k/d {{:x ?p :v ?v}}) (?p :a/f ?v) (?v = {k}))\n\
+             (deduce (?p :h/v* ?v) (?p :a/f ?v) (?v = {k}))"
+        ))
+        .await?;
+    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
+    let fallback =
+        format!("(?p :a/t ?t) (?p :a/f (option ?o)) ({{:source ?o :fallback {k}}} coalesce ?x)");
+    let mut wrong = Vec::new();
+    for (body, expected) in [
+        ("(?p :h/v* 9007199254740992)".to_string(), set(&["y:1"])),
+        ("(?p :h/v* ?n) (?q :a/f ?n)".to_string(), set(&["y:1"])),
+        (format!("(?p :k/d {{:v {k}}})"), set(&["y:1"])),
+        ("(?p :k/d {:v 9007199254740992})".to_string(), set(&[])),
+        ("(?p :k/d {:v ?n}) (?q :a/f ?n)".to_string(), set(&[])),
+        (fallback.clone(), set(&["y:2"])),
+        (format!("{fallback} (?q :a/f ?x)"), set(&[])),
+    ] {
+        let (rows, said) = notebook.submit(&format!("(select {body})")).await?;
+        let refused: Vec<_> = said
+            .iter()
+            .filter_map(|said| said.refusal.as_ref())
+            .collect();
+        let found = subjects(&rows);
+        if found != expected || !refused.is_empty() {
+            wrong.push(format!("{body}: {rows:?}, not {expected:?}, {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}

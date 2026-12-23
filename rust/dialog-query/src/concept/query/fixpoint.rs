@@ -180,7 +180,7 @@ pub struct InMemoryAnswerTable {
 /// than through dag-cbor: the key is taken once per derived row, and the
 /// serializer's dispatch was a twentieth of a recursive rule's
 /// evaluation.
-fn row_key(row: &Row) -> Vec<u8> {
+pub(crate) fn row_key(row: &Row) -> Vec<u8> {
     let mut key = Vec::new();
     for (operand, value) in row {
         key.extend_from_slice(&(operand.len() as u32).to_be_bytes());
