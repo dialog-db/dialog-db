@@ -1045,21 +1045,108 @@ async fn it_reads_ahead_what_a_read_is_known_to_need() -> Result<()> {
     Ok(())
 }
 
-/// The blocks and the bytes `replica` fetched.
-fn spent<S: PeerSpace>(replica: &Replica<S>) -> (usize, usize) {
-    let fetched = replica.fetched();
-    (fetched.len(), fetched.iter().map(|block| block.len()).sum())
+/// The round trips and the blocks a commit into `the` takes on a fresh
+/// replica fetching ahead, after a read of `first` if there is one.
+async fn commit_cost(origin: &Origin, first: Option<&str>, the: &str) -> Result<(u64, usize)> {
+    let (env, _, branch) = origin.replica(test_session_with_peer().await, true).await?;
+    let env = env.in_rounds();
+    if let Some(first) = first {
+        read(&env, &branch, first).await?;
+    }
+    env.reset();
+    write(&env, &branch, the).await?;
+    Ok((env.rounds(), env.fetched().len()))
 }
 
-/// How many more blocks an operation may fetch with ten times the rules:
-/// what a deeper tree adds. The few places an operation looks into share
+/// A commit asks at once for what it is known to need: whether a rule
+/// derives what it writes and which rules read it, the cell it writes, the
+/// record of the revision it builds on and what that one holds of its
+/// origin. So a first commit takes a round trip for the root, where no read
+/// brought it, and one for each level of the tree under it, and then one
+/// for each level of the rules that read what it writes.
+#[dialog_common::test]
+async fn it_commits_in_the_round_trips_its_rules_take() -> Result<()> {
+    // For each relation, the round trips and the blocks of a commit that is
+    // the first thing done, and then of one after a read. Several rules
+    // lead from `stuff/name`, each found through the one before.
+    for (unused, bodies, expected) in [
+        (0, Bodies::Inline, [[(2, 3), (1, 1)]; 3]),
+        (FEW, Bodies::Inline, [[(2, 4), (1, 1)]; 3]),
+        (
+            HELD,
+            Bodies::Inline,
+            [[(2, 5), (1, 3)], [(5, 8), (3, 6)], [(2, 5), (1, 3)]],
+        ),
+        (
+            HELD,
+            Bodies::Spilled,
+            [[(2, 5), (1, 3)], [(4, 7), (2, 5)], [(2, 5), (1, 3)]],
+        ),
+    ] {
+        let origin = Origin::holding(unused, bodies).await?;
+        let relations = ["plain/name", "stuff/name", "signal/name"];
+        for (the, [cold, after]) in relations.into_iter().zip(expected) {
+            let commit = format!("a commit into {the} beside {unused} unused rules, {bodies:?}");
+            assert_eq!(commit_cost(&origin, None, the).await?, cold, "{commit}");
+            let first = Some("plain/name");
+            assert_eq!(
+                commit_cost(&origin, first, the).await?,
+                after,
+                "{commit}, after a read"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A cold commit through a stack looks up the rules of its durable layers
+/// together: over three layers it takes the round trips it takes over one.
+#[dialog_common::test]
+async fn it_commits_through_every_layer_at_once() -> Result<()> {
+    let one = Origin::layered(&LAYERS[..1]).await?;
+    let three = Origin::layered(&LAYERS).await?;
+    for (the, expected) in [("plain/name", 1), ("stuff/name", 5)] {
+        let mut rounds = Vec::new();
+        for origin in [&one, &three] {
+            let (env, _, branch) = origin.replica(test_session_with_peer().await, true).await?;
+            let env = env.in_rounds();
+            let stack = branch.stack().perform(&env).await?;
+            env.reset();
+            stack
+                .transaction()
+                .integrate(changes(text(the, "id:new", "new")?))
+                .commit()
+                .publish()
+                .perform(&env)
+                .await?;
+            rounds.push(env.rounds());
+        }
+        assert_eq!(
+            rounds,
+            [expected, expected],
+            "the rounds of a cold commit into {the} over one layer and over three"
+        );
+    }
+    Ok(())
+}
+
+/// The round trips, the blocks and the bytes `replica` fetched.
+fn spent<S: PeerSpace>(replica: &Replica<S>) -> (u64, usize, usize) {
+    let fetched = replica.fetched();
+    let bytes = fetched.iter().map(|block| block.len()).sum();
+    (replica.rounds(), fetched.len(), bytes)
+}
+
+/// How many more blocks an operation may fetch with ten times the rules, and
+/// how many more round trips it may take: what a deeper tree adds. The few places an operation looks into share
 /// blocks in a small tree, and come apart in a larger one.
 const DEEPER: usize = 3;
 
 /// What an operation fetches does not follow how many rules the branch
 /// holds that it does not concern ("What a replica fetches" of
-/// specification 002): with ten times the rules it fetches [`DEEPER`] blocks more
-/// at most, and nowhere near ten times the bytes. The first pull, which
+/// specification 002): with ten times the rules it fetches [`DEEPER`] blocks
+/// more at most, in as many more round trips at most, and nowhere near ten
+/// times the bytes. The first pull, which
 /// adopts the head, fetches nothing of the tree at either size.
 ///
 /// Every replica fetches ahead, which `it_fetches_no_unused_rule_ahead_that_demand_does_not`
@@ -1076,31 +1163,40 @@ async fn it_fetches_no_more_for_more_rules_an_operation_does_not_concern() -> Re
             let (env, _, branch) = origin
                 .connected(test_session_with_peer().await, true)
                 .await?;
+            let env = env.in_rounds();
             branch
                 .pull(Download::MinimalRanges)
                 .perform(&env)
                 .await?
                 .context("the replica adopts the head")?;
-            assert_eq!(spent(&env), (0, 0), "{bodies:?}: adopting a head");
+            assert_eq!(spent(&env), (0, 0, 0), "{bodies:?}: adopting a head");
         }
         for operation in Operation::ALL {
             let mut costs = Vec::new();
             for origin in [&few, &many] {
                 let (env, repository, branch) =
                     origin.replica(test_session_with_peer().await, true).await?;
+                let env = env.in_rounds();
                 operation.prepare(&env, &branch).await?;
                 operation.moves(origin).await?;
                 env.reset();
                 operation.perform(&env, &repository, &branch).await?;
                 costs.push(spent(&env));
             }
-            let [(blocks, bytes), (more_blocks, more_bytes)] = costs[..] else {
+            let [
+                (rounds, blocks, bytes),
+                (more_rounds, more_blocks, more_bytes),
+            ] = costs[..]
+            else {
                 unreachable!("two origins");
             };
             assert!(
-                more_blocks <= blocks + DEEPER && more_bytes <= bytes * 3,
-                "{bodies:?}, {operation:?}: {blocks} blocks and {bytes} \
-                 bytes with 300 rules, {more_blocks} and {more_bytes} with 3,000"
+                more_rounds <= rounds + DEEPER as u64
+                    && more_blocks <= blocks + DEEPER
+                    && more_bytes <= bytes * 3,
+                "{bodies:?}, {operation:?}: {rounds} round trips for {blocks} blocks and \
+                 {bytes} bytes with 300 rules, {more_rounds} for {more_blocks} and \
+                 {more_bytes} with 3,000"
             );
         }
     }

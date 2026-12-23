@@ -92,7 +92,8 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
 };
-use futures_util::{StreamExt as _, TryStreamExt, stream};
+use futures_util::future::join_all;
+use futures_util::{StreamExt as _, TryStreamExt, join, stream};
 
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
@@ -105,7 +106,7 @@ use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
 use crate::rules::error::{Derived, Held, set_aside_cell};
-use crate::rules::{Trigger, on_attr, reads_attr, source_attr, transient_attr};
+use crate::rules::{Trigger, derives_selector, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::durable::{Durables, Stood, Unread, read_failure};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Staged, TreeReference};
@@ -517,11 +518,20 @@ where
         // an assertion under one succeeds (see `note_held_claim`).
         let mut held_claims = Changes::new();
         let mut emitted_transients = Changes::new();
-        for entity in candidates {
-            if unsettled.contains(&entity) {
-                continue;
-            }
-            let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
+        candidates.retain(|entity| !unsettled.contains(entity));
+        // The candidates' bodies at once, each with whether it concludes a
+        // command. What one fails with is met in its turn, below.
+        let (dispatching, staged) = (&dispatch, &overlay);
+        let loaded: Vec<_> = stream::iter(candidates)
+            .map(|entity| async move {
+                let loaded = dispatching.candidate(&entity, staged, env).await;
+                (entity, loaded)
+            })
+            .buffered(LOOKUPS)
+            .collect()
+            .await;
+        for (entity, loaded) in loaded {
+            let Some((rule, transient_head)) = loaded? else {
                 continue;
             };
             // An effect whose trigger's claim is revoked is dormant: kept,
@@ -551,10 +561,6 @@ where
                     }
                 }
             }
-            let transient_head = dispatch
-                .is_transient(&rule.conclusion().this(), &overlay, env)
-                .await?;
-
             // Delta restriction: bind stimulus rows into the premises
             // they match and evaluate with those bindings fixed, so
             // cost follows the delta's join fan-out rather than
@@ -817,7 +823,7 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// kept. What the session
 /// layers and the lines' session overlays hold is scanned once per run,
 /// in memory, as [`held`](Self::held).
-struct Dispatch<'a> {
+pub(super) struct Dispatch<'a> {
     view: View<'a>,
     /// The line's rules root, or `None` for a line that holds no rule
     /// fact because it had no tree when its last rule fact changed.
@@ -985,30 +991,42 @@ impl StackContext {
     /// is settled ([`leave_out`](Self::leave_out)). `base` is the tree of
     /// the primary the commit builds on.
     ///
+    /// `elected` are the `on:` entities of what the commit writes under
+    /// cardinality one, whose deriving rules the settlement looks up next:
+    /// read here beside the others, and answered for there.
+    ///
     /// A block the commit never asks for is not looked for: a layer whose
     /// triggers do not read elsewhere is read and written as any other.
     pub(super) async fn probe<Env: RuleEnv>(
         &mut self,
         base: Option<&TreeReference>,
         keys: &[Entity],
+        elected: &[Entity],
         env: &Env,
     ) -> Result<(), CommitError> {
         // Once a claim of a layer at most: each pass looks every key up in
         // every layer or takes a tree out of the layers.
         'layers: loop {
+            // Every layer at once, each key of both indexes at once: none
+            // depends on another. The first layer in their order that does
+            // not read is the one left out, whichever answered first.
+            let mut looking = Vec::with_capacity(self.durables.len());
             for durable in &self.durables {
-                let Some(revision) = &durable.revision else {
-                    continue;
-                };
-                let line = Dispatch::resolve(durable.view_at(Some(revision)));
-                let looked = async {
-                    line.look_up(Trigger::Reads, keys, env).await?;
-                    line.look_up(Trigger::On, keys, env).await
-                };
-                let Err(error) = looked.await else {
-                    continue;
-                };
-                let layer = durable.layer.clone();
+                looking.push(async move {
+                    let view = durable.view_at(Some(durable.revision.as_ref()?));
+                    let line = Dispatch::resolve(view.clone());
+                    let (reads, on, _) = join!(
+                        line.look_up(Trigger::Reads, keys, env),
+                        line.look_up(Trigger::On, keys, env),
+                        // Read by the settlement next, which answers for it.
+                        derives(&view, elected, env),
+                    );
+                    let error = reads.and(on).err()?;
+                    Some((durable.layer.clone(), error))
+                });
+            }
+            let looked = join_all(looking).await;
+            for (layer, error) in looked.into_iter().flatten() {
                 if self.leave_out(&layer, &error, base, &[], env).await? {
                     continue 'layers;
                 }
@@ -1130,7 +1148,7 @@ static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
 
 /// How many rule lookups a dispatch waits on at once.
-const LOOKUPS: usize = 16;
+pub(super) const LOOKUPS: usize = 16;
 
 /// The trigger-index entities a round looks up for what it touched, each
 /// once.
@@ -1158,7 +1176,7 @@ impl<'a> Dispatch<'a> {
 
     /// Resolve the committed dispatch state of one line: the name of the
     /// rule facts it holds.
-    fn resolve(view: View<'a>) -> Dispatch<'a> {
+    pub(super) fn resolve(view: View<'a>) -> Dispatch<'a> {
         // A line with no commits has no committed rules.
         let rules = view
             .revision()
@@ -1182,22 +1200,22 @@ impl<'a> Dispatch<'a> {
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Vec<Entity>, Halted> {
-        let mut entities: Vec<Entity> = self
-            .look_up(trigger, keys, env)
-            .await?
+        // The slices at once; the first in their order that does not read
+        // is the one the dispatch fails with, whichever answered first.
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for (_, line) in &self.layers {
+            layers.push(line.look_up(trigger, keys, env));
+        }
+        let (primary, layers) = join!(self.look_up(trigger, keys, env), join_all(layers));
+        let mut entities: Vec<Entity> = primary?
             .into_iter()
             .filter(|entity| !overlay.removes(&None, entity))
             .collect();
-        for (layer, line) in &self.layers {
-            let found = match line.look_up(trigger, keys, env).await {
-                Ok(found) => found,
-                Err(error) => {
-                    return Err(Halted::Unread {
-                        layer: layer.clone(),
-                        error,
-                    });
-                }
-            };
+        for ((layer, _), found) in self.layers.iter().zip(layers) {
+            let found = found.map_err(|error| Halted::Unread {
+                layer: layer.clone(),
+                error,
+            })?;
             let holder = Some(layer.clone());
             entities.extend(
                 found
@@ -1222,7 +1240,7 @@ impl<'a> Dispatch<'a> {
     /// facts last changed is read, each key's one short range and as many
     /// at once as [`LOOKUPS`], so a commit that touches many relations
     /// waits as long as one that touches one.
-    async fn look_up<Env: RuleEnv>(
+    pub(super) async fn look_up<Env: RuleEnv>(
         &self,
         trigger: Trigger,
         keys: &[Entity],
@@ -1292,11 +1310,18 @@ impl<'a> Dispatch<'a> {
                 .filed(Trigger::Reads, &probes(&frontier), overlay, env)
                 .await?;
             frontier.clear();
-            for reader in readers {
-                if !followed.insert(reader.clone()) {
-                    continue;
-                }
-                let Some(body) = self.deductive(&reader, overlay, env).await? else {
+            // The bodies of a level at once: none of them says which other
+            // to read. They arrive in the order asked for, so the first
+            // that does not read is the one the dispatch fails with.
+            let readers: Vec<Entity> = readers
+                .into_iter()
+                .filter(|reader| followed.insert(reader.clone()))
+                .collect();
+            let mut bodies = stream::iter(readers)
+                .map(|reader| async move { self.deductive(&reader, overlay, env).await })
+                .buffered(LOOKUPS);
+            while let Some(body) = bodies.try_next().await? {
+                let Some(body) = body else {
                     continue;
                 };
                 for (_, field) in body.conclusion().with().iter() {
@@ -1358,6 +1383,24 @@ impl<'a> Dispatch<'a> {
             Ok(Hydrated::Inductive(rule)) => Some(rule),
             _ => None,
         })
+    }
+
+    /// The inductive rule at `entity`, as [`load`](Self::load) reads it,
+    /// and whether the concept it concludes is a command
+    /// ([`is_transient`](Self::is_transient)).
+    async fn candidate<Env: RuleEnv>(
+        &self,
+        entity: &Entity,
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<Option<(InductiveRule, bool)>, CommitError> {
+        let Some(rule) = self.load(entity, overlay, env).await? else {
+            return Ok(None);
+        };
+        let transient = self
+            .is_transient(&rule.conclusion().this(), overlay, env)
+            .await?;
+        Ok(Some((rule, transient)))
     }
 
     /// The `dialog.rule/source` bytes of `entity`: staged in the
@@ -1711,9 +1754,20 @@ pub(crate) fn induction_ignores(the: &str) -> bool {
         && !the.starts_with("dialog.concept/")
 }
 
+/// Read the rules filed under `keys` as deriving them, in the committed
+/// tree at `view`: what a settlement asks of every relation it writes
+/// ([`QueryEnv::rules_derive`]), for the blocks alone.
+pub(super) async fn derives<Env: RuleEnv>(view: &View<'_>, keys: &[Entity], env: &Env) {
+    let selectors: Vec<_> = keys.iter().map(derives_selector).collect();
+    let mut read = stream::iter(selectors)
+        .map(|selector| committed(view, selector, env))
+        .buffer_unordered(LOOKUPS);
+    while read.next().await.is_some() {}
+}
+
 /// Collect the facts a selector matches on the line's committed
 /// tree (no overlay — the cacheable slice).
-async fn committed<Env>(
+pub(super) async fn committed<Env>(
     view: &View<'_>,
     selector: Selector<Constrained>,
     env: &Env,

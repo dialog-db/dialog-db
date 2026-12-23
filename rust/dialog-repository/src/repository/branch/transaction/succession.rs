@@ -53,7 +53,8 @@ use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
     Match, Parameters, Standing, Term,
 };
-use futures_util::TryStreamExt;
+use futures_util::stream::FuturesOrdered;
+use futures_util::{StreamExt as _, TryStreamExt};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
@@ -103,8 +104,14 @@ pub(crate) async fn settle(
             }
         }
         if !unseen {
+            // Asked of all of them at once, and answered in the order they
+            // were written, up to the first that some rule derives.
+            let mut derived = FuturesOrdered::new();
             for the in relations {
-                if rules_derive(&line, the).await? {
+                derived.push_back(rules_derive(&line, the));
+            }
+            while let Some(derives) = derived.next().await {
+                if derives? {
                     unseen = true;
                     break;
                 }

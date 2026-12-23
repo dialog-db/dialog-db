@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### A commit looks up the rules it reaches, and no others
+### A commit looks up the rules it reaches, and no others, and asks at once for what it is known to need
 
 [#1315](https://github.com/dialog-db/dialog-db/pull/1315), for [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
 
@@ -22,23 +22,31 @@ A commit asks which rules watch or read the relations it touches. The first
 commit after a branch was opened, or after a pull brought another rule, read
 the relations every rule of the branch watches or reads to answer that. It
 now looks up the relations the commit touches, and those its rules derive.
+It also read one thing after another: those rules, the cells it writes and
+the record of the revision it builds on, and the same of one durable layer
+after another. None depends on another, so it now asks for them together.
 
 What this changes for you:
 
 - A first commit on a partial replica fetches as much on a branch of many
-  rules as on one of few. With 3,000 rules it does not concern, it fetches
-  the blocks it fetched with 300.
+  rules as on one of few, in fewer round trips. Beside 3,000 rules that a
+  fact does not concern, the first commit of it takes 2 round trips for 5
+  blocks (0.2 MB) where it took 8 for 43 (1.4 MB), and 1 for 3 after a read
+  where it took 6 for 40.
+- Through a stack it takes the round trips of its slowest layer: over three
+  layers of 300 rules, 1 where it took 8.
+- What it takes grows with the rules that lead on from what it writes, a
+  round trip or two for each that is found only through the one before.
+- A commit that turns out to change nothing can have fetched the record of
+  the revision it builds on, which it did not before.
 - A durable layer whose tree does not read is left out of a commit, and
   reported, if the commit looks up a rule in a block that does not read. A
   layer whose unreadable block the commit never needs is no longer reported
   by it. The next sync still reads all of it, and reports it.
-- A commit refused because a rule it fires asks a layer that does not read
-  whether a fact is there answers `UnreadLayer`, whichever round of its rules
-  met the block.
 
 Why: rules are filed under the relations they watch, so what a commit needs
 of them is a few short lookups. Reading them all made the first commit cost
-what the number of rules costs.
+what the number of rules costs, and reading in turn made it wait for each.
 
 ### Breaking: a read that looks up rules fetches the rules it reaches and not all of them, in fewer round trips
 

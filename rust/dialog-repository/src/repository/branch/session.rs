@@ -4275,12 +4275,14 @@ impl<'a> QueryEnv<'a> {
         }
         let selector = Index::Deriving.selector(&on);
         let manifest = &self.format().await?.manifest;
-        for (index, source) in self.sources.iter().enumerate() {
-            if !self
-                .durable_rule_entities(source, Index::Deriving, &on)
-                .await?
-                .is_empty()
-            {
+        // Every line at once, since no line's rules say whether to ask
+        // the next; answered in the order of the lines.
+        let mut lines = Vec::with_capacity(self.sources.len());
+        for source in self.sources.iter() {
+            lines.push(self.durable_rule_entities(source, Index::Deriving, &on));
+        }
+        for (index, rules) in join_all(lines).await.into_iter().enumerate() {
+            if !rules?.is_empty() {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);

@@ -19,6 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
+use super::ahead::Ahead;
 use super::induce::{Halted, induce, succession_in_own};
 use super::succession;
 use super::withdraw;
@@ -70,7 +71,7 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
 use dialog_query::query::Output as _;
-use dialog_query::rule::statement::Reach;
+use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::{AttributeQuery, Cardinality, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
@@ -875,7 +876,7 @@ impl TransactionCommit<&Branch> {
     ///
     /// Staging needs no publish capability; only
     /// [`TransactionBatch::publish`] does.
-    pub async fn perform<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
+    pub async fn perform<Env>(self, env: &Env) -> Result<TransactionBatch, CommitError>
     where
         Env: Provider<BlobSize>
             + Provider<BlobImport>
@@ -947,22 +948,11 @@ impl TransactionCommit<&Branch> {
             }
         }
 
-        // A durable layer whose tree does not read where this commit's own
-        // writes look its rules up is taken out of the layers the commit
-        // reads and builds on, before anything is settled: its claims are
-        // unread claims. One that does not read where a later round looks
-        // is found there, and the link is minted again without it, below.
-        let root = base.as_ref().map(|head| head.tree.clone());
-        if let Some(stack) = self.stack.as_mut() {
-            let keys = written_keys(&self.changes, &self.transients);
-            Box::pin(stack.probe(root.as_ref(), &keys, env)).await?;
-        }
-
         // The line staged commits mint on: the branch's own identity,
         // derived once here (memoized) so the batch's snapshot can carry
         // it for the links that follow.
         let authority = Identify.perform(env).await?;
-        let (line, _) = branch.commit_identity(authority.profile(), &authority.did());
+        let (line, origin) = branch.commit_identity(authority.profile(), &authority.did());
         let overlay = branch.overlay().clone();
         let retractions = overlay_retractions(&self.changes, &overlay);
 
@@ -975,32 +965,54 @@ impl TransactionCommit<&Branch> {
             None => vec![(session_layer(), overlay.clone())],
         };
         let written = written_layers(stack.as_ref(), &self.changes);
-        let mut remint = Remint::new(stack.as_ref(), self.changes, self.transients);
-        let minted = loop {
-            let (changes, transients) = remint.take();
-            let minted = Box::pin(mint_link(
-                View::at(Live::Branch(branch), base.as_ref()),
-                |profile, issuer| branch.commit_identity(profile, issuer),
-                changes,
-                transients,
-                self.allow_empty,
-                self.canonicalize,
-                None,
-                stack.as_ref(),
-                Vec::new(),
-                env,
-            ))
-            .await;
-            let (Err(Halted::Unread { layer, error }), Some(held)) = (&minted, stack.as_mut())
-            else {
-                break minted.map_err(Halted::into_error);
-            };
-            if !remint.can()
-                || !Box::pin(held.leave_out(layer, error, root.as_ref(), &[], env)).await?
-            {
-                break minted.map_err(Halted::into_error);
-            }
+        let root = base.as_ref().map(|head| head.tree.clone());
+        // What the commit reads of the primary whatever it finds there is
+        // asked for at once, beside the commit.
+        let ahead = Ahead {
+            view: View::at(Live::Branch(branch), base.as_ref()),
+            changes: self.changes.clone(),
+            transients: self.transients.clone(),
+            origin,
         };
+        let minting = async {
+            // A durable layer whose tree does not read where this commit's own
+            // writes look its rules up is taken out of the layers the commit
+            // reads and builds on, before anything is settled: its claims are
+            // unread claims. One that does not read where a later round looks
+            // is found there, and the link is minted again without it, below.
+            if let Some(stack) = stack.as_mut() {
+                let keys = written_keys(&self.changes, &self.transients);
+                let elected = elected_keys(&self.changes);
+                Box::pin(stack.probe(root.as_ref(), &keys, &elected, env)).await?;
+            }
+            let mut remint = Remint::new(stack.as_ref(), self.changes, self.transients);
+            Ok::<_, CommitError>(loop {
+                let (changes, transients) = remint.take();
+                let minted = Box::pin(mint_link(
+                    View::at(Live::Branch(branch), base.as_ref()),
+                    |profile, issuer| branch.commit_identity(profile, issuer),
+                    changes,
+                    transients,
+                    self.allow_empty,
+                    self.canonicalize,
+                    None,
+                    stack.as_ref(),
+                    Vec::new(),
+                    env,
+                ))
+                .await;
+                let (Err(Halted::Unread { layer, error }), Some(held)) = (&minted, stack.as_mut())
+                else {
+                    break minted.map_err(Halted::into_error);
+                };
+                if !remint.can()
+                    || !Box::pin(held.leave_out(layer, error, root.as_ref(), &[], env)).await?
+                {
+                    break minted.map_err(Halted::into_error);
+                }
+            })
+        };
+        let minted = ahead.beside(minting, env).await?;
         let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
             Ok(minted) => minted,
             Err(error) => {
@@ -1276,7 +1288,7 @@ impl Remint {
 
 /// The `on:` entities of the relations a link writes or dispatches, into
 /// whichever layer: what the first round of its induction looks up.
-fn written_keys(changes: &Staged, transients: &Changes) -> Vec<Entity> {
+pub(super) fn written_keys(changes: &Staged, transients: &Changes) -> Vec<Entity> {
     let staged = changes.log().iter().map(|(the, _, _)| the);
     let shares = changes.shares().iter().map(|(_, share)| share);
     let written = shares.chain(once(transients)).flat_map(facts);
@@ -1286,6 +1298,18 @@ fn written_keys(changes: &Staged, transients: &Changes) -> Vec<Entity> {
         .flat_map(|the| Reach::Relation(the.clone()).probes())
         .collect();
     keys.into_iter().collect()
+}
+
+/// The `on:` entities of the relations a link writes into the primary
+/// under cardinality one: those whose deriving rules its settlement looks
+/// up.
+pub(super) fn elected_keys(changes: &Staged) -> Vec<Entity> {
+    let elected = changes
+        .log()
+        .iter()
+        .filter(|(_, _, change)| change.elects());
+    let relations: BTreeSet<&CorpusRelation> = elected.map(|(the, _, _)| the).collect();
+    relations.into_iter().filter_map(on_entity).collect()
 }
 
 /// What a link that dispatched `dispatched`, whose rules wrote `induced`,

@@ -1,3 +1,4 @@
+mod ahead;
 mod batch;
 mod induce;
 #[cfg(test)]

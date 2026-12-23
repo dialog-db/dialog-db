@@ -519,6 +519,42 @@ mod tests {
             .collect::<Result<_, _>>()?)
     }
 
+    /// A stream that fails with `reason`, once it has been polled `waits`
+    /// times.
+    fn failing(reason: &'static str, waits: usize) -> FactStream<'static> {
+        let mut waits = waits;
+        Box::pin(stream::poll_fn(move |context| {
+            if waits > 0 {
+                waits -= 1;
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Some(Err(DialogCorpusError::InvalidValue(reason.into()))))
+        }))
+    }
+
+    /// Where several of the merged streams fail, the merge fails with the
+    /// error of the earliest of them in their order, whichever arrives
+    /// first and whatever a stream before them answers.
+    #[dialog_common::test]
+    async fn it_fails_with_the_earliest_streams_error() -> anyhow::Result<()> {
+        let row = || stream_of(vec![fact("id:a", "test/name", "Alice")]);
+        for (one, two) in [(0, 0), (0, 3), (3, 0), (2, 3), (3, 2)] {
+            let merged = merge_grouped(
+                vec![row(), failing("one", one), failing("two", two)],
+                Manifest::default(),
+                MergeKeys::Stored,
+                Order::Ascending,
+            );
+            let failed = merged.map(|row| row.map(|_| ())).next().await;
+            assert!(
+                matches!(&failed, Some(Err(DialogCorpusError::InvalidValue(reason))) if reason == "one"),
+                "the first failing after {one} polls and the second after {two}: {failed:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[dialog_common::test]
     async fn it_yields_empty_stream_when_no_inputs() -> anyhow::Result<()> {
         let merged = merge_grouped(
