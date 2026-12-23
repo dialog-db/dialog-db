@@ -15,7 +15,8 @@ use session::Notebook;
 const CLAIMS: &str = "
     (claim (:todo/title text) :app.todo/title)
     (claim (:todo/flag text) :app.todo/flag)
-    (claim (:todo/raw any) :app.todo/raw)";
+    (claim (:todo/raw any) :app.todo/raw)
+    (claim (:todo/plain any) :app.todo/plain)";
 
 /// `t:1` has a flag, in its record too; `t:2` has none in either; `t:3` has
 /// one in its record alone, and `t:4` one that its record lacks.
@@ -25,7 +26,8 @@ const TODOS: &str = r#"
     (assert (t:2 :todo/title "b")) (assert (t:2 :todo/raw {:x "b" :in {:x "b"}}))
     (assert (t:3 :todo/title "c")) (assert (t:3 :todo/raw {:x "c" :y "f" :in {:y "f"}}))
     (assert (t:4 :todo/title "d")) (assert (t:4 :todo/flag "f"))
-    (assert (t:4 :todo/raw {:x "d" :in {:x "d"}}))"#;
+    (assert (t:4 :todo/raw {:x "d" :in {:x "d"}}))
+    (assert (t:1 :todo/plain {:x "a" :y "f"})) (assert (t:2 :todo/plain {:x "b"}))"#;
 
 /// What `:c/read` answers where its body is `premises`, once for each
 /// order of them; every order answers alike.
@@ -55,6 +57,14 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
 }
 
 const FIRST: &str = r#"(t:1 :c/read {:x "a" :y "f"})"#;
+
+/// Every todo, the ones with no flag without the member.
+const ALL: [&str; 4] = [
+    FIRST,
+    r#"(t:2 :c/read {:x "b"})"#,
+    r#"(t:3 :c/read {:x "c"})"#,
+    r#"(t:4 :c/read {:x "d" :y "f"})"#,
+];
 
 /// Each spelling of a premise that reads the member, beside an optional read
 /// of its variable: the member written with no type and with one, a member of
@@ -91,23 +101,172 @@ async fn it_requires_a_member_a_premise_reads() -> Result<()> {
 /// that is built is without the member that is missing.
 #[dialog_common::test]
 async fn it_builds_a_record_without_a_missing_member() -> Result<()> {
-    let all = [
-        FIRST,
-        r#"(t:2 :c/read {:x "b"})"#,
-        r#"(t:3 :c/read {:x "c"})"#,
-        r#"(t:4 :c/read {:x "d" :y "f"})"#,
-    ];
     let optional = "(?t :todo/flag (option ?y))";
     let rows = answers("{:x ?x :y ?y}", &["(?t :todo/title ?x)", optional]).await?;
-    assert_eq!(rows, all);
+    assert_eq!(rows, ALL);
     let bound = ["(?t :todo/title ?x)", optional, "(?r = {:x ?x :y ?y})"];
-    assert_eq!(answers("?r", &bound).await?, all);
+    assert_eq!(answers("?r", &bound).await?, ALL);
     let twice = [
         "(?t :todo/title ?x)",
         optional,
         "(?r = {:x ?x :y ?y})",
         "(?s = ?r)",
     ];
-    assert_eq!(answers("?s", &twice).await?, all);
+    assert_eq!(answers("?s", &twice).await?, ALL);
+    Ok(())
+}
+
+/// A record that is built and then looked up is read: a subject whose stored
+/// record holds no member is not found by one that names it, as it is not by
+/// the pattern written in the read's place.
+#[dialog_common::test]
+async fn it_requires_a_member_of_a_record_it_looks_up() -> Result<()> {
+    let optional = ["(?t :todo/title ?x)", "(?t :todo/flag (option ?y))"];
+    for looked_up in [
+        &["(?t :todo/plain {:x ?x :y ?y})"][..],
+        &["(?r = {:x ?x :y ?y})", "(?t :todo/plain ?r)"],
+    ] {
+        let mut premises = optional.to_vec();
+        premises.extend(looked_up);
+        let rows = answers("{:x ?x :y ?y}", &premises).await?;
+        assert_eq!(rows, [FIRST], "{looked_up:?}");
+    }
+    Ok(())
+}
+
+/// A rule may conclude the variable itself where a premise requires it.
+#[dialog_common::test]
+async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(TODOS).await?;
+    notebook
+        .submit(
+            "(claim (:todo/copy text) :app.todo/copy)
+             (deduce (?t :todo/copy (text ?y))
+               (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
+        )
+        .await?;
+    let rows = notebook.submit("(select (?t :todo/copy ?v))").await?.0;
+    assert_eq!(rows, [r#"(t:1 :todo/copy "f")"#]);
+    Ok(())
+}
+
+/// Numbers that are the same every run (splitmix64).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % bound as u64) as usize
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for at in (1..items.len()).rev() {
+            items.swap(at, self.below(at + 1));
+        }
+    }
+}
+
+/// A premise that sets two sides equal, the one or the other first.
+fn equal(dice: &mut Dice, one: &str, other: &str) -> String {
+    match dice.below(2) {
+        0 => format!("({one} = {other})"),
+        _ => format!("({other} = {one})"),
+    }
+}
+
+/// `inner` inside `wrappers`, a map or a list each, the innermost first.
+/// Any level may be held by a variable, one or a chain of them, that a
+/// premise in `premises` sets equal to it. `name` starts each variable.
+fn nested(
+    dice: &mut Dice,
+    inner: &str,
+    wrappers: &[&str],
+    name: &str,
+    premises: &mut Vec<String>,
+) -> String {
+    let mut value = inner.to_string();
+    let mut variables = 0;
+    for level in 0..=wrappers.len() {
+        for _ in 0..dice.below(3) {
+            let variable = format!("?{name}{variables}");
+            variables += 1;
+            premises.push(equal(dice, &variable, &value));
+            value = variable;
+        }
+        if let Some(wrapper) = wrappers.get(level) {
+            value = wrapper.replace('_', &value);
+        }
+    }
+    value
+}
+
+/// A record reached through other records, through lists, through the two
+/// sides of one `=` and through chains of them is read, as it is where a
+/// pattern stands beside it: it has to hold the member. The same premises
+/// where nothing gives the record build it, and keep every row.
+#[dialog_common::test]
+async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()> {
+    const WRAPPERS: [&str; 5] = [
+        "{:a _}",
+        "[_]",
+        r#"{:a "k" :b _}"#,
+        r#"["k" _]"#,
+        "{:a [_]}",
+    ];
+    let mut dice = Dice(1262);
+    for program in 0..240 {
+        let given = program % 2 == 0;
+        // A read of the field through a concept keeps no row without it
+        // (#1262), so what is built reads the relation.
+        let mut premises = match dice.below(2) {
+            _ if !given => vec![
+                "(?t :todo/title ?x)".into(),
+                "(?t :todo/flag (option ?y))".into(),
+            ],
+            0 => vec![
+                "(?t :todo/title ?x)".into(),
+                "(?t :todo/flag (option ?y))".into(),
+            ],
+            _ => vec!["(?t :c/opt {:x ?x :y (option ?y)})".to_string()],
+        };
+        if given {
+            premises.push("(?t :todo/raw ?r)".into());
+        }
+        let wrappers: Vec<&str> = (0..dice.below(4))
+            .map(|_| WRAPPERS[dice.below(WRAPPERS.len())])
+            .collect();
+        let whole = nested(&mut dice, "?r", &wrappers, "p", &mut premises);
+        let pattern = if given {
+            "{:x ?a :y ?y :in ?i}"
+        } else {
+            "{:x ?x :y ?y}"
+        };
+        let parts = nested(&mut dice, pattern, &wrappers, "q", &mut premises);
+        premises.push(equal(&mut dice, &whole, &parts));
+        dice.shuffle(&mut premises);
+        let body = premises.join(" ");
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(TODOS).await?;
+        notebook
+            .submit(
+                "(concept (?t :c/opt {:x ?x :y (option ?y)})
+                   (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
+            )
+            .await?;
+        notebook
+            .submit(&format!("(concept (?t :c/read {{:x ?x :y ?y}}) {body})"))
+            .await?;
+        let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+        rows.sort();
+        let expected: &[&str] = if given { &[FIRST] } else { &ALL };
+        assert_eq!(rows, expected, "{body}");
+    }
     Ok(())
 }
