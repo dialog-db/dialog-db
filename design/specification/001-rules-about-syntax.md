@@ -334,9 +334,12 @@ once where any value would do. Each of the 5 was put right from the text of the
 error alone. No rule was accepted and wrong. The trial does not show that the
 check catches a misspelt name, because no run misspelt one.
 
-Open: renaming a variable in a rule changes the name that each use derives, and
-so the identity of every rule that the expansion gave. The premise it replaces
-had a hint apart from the variable's name, which did not have this.
+Renaming a variable in a rule changes the name that each use derives, and so
+the identity of every rule that the expansion gave. The premise it replaces had
+a hint apart from the variable's name, which did not have this. Irakli, on
+2026-12-23: "I don't have case for changing around so I'd keep it simpler until
+we need it". Read by the agent as: no hint apart from the name, and no other
+mark or declaration, until a case needs one.
 
 Open: how the name is derived today. The implementation names the variable by
 its own name and a number, the least that no variable of the top-level form
