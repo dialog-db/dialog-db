@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>steady scrolling over a query</title>
+<style>
+  body { margin: 0; font: 15px/20px sans-serif; }
+  h2 { margin: 0; height: 40px; }
+  steady-scroll { height: 800px; width: 600px; border: 1px solid #ccc; }
+  steady-scroll::part(above), steady-scroll::part(below) {
+    background: repeating-linear-gradient(#fff 0 60px, #f2f2f2 60px 61px);
+  }
+  .row { padding: 6px 12px; border-bottom: 1px solid #eee; }
+  .row b { margin-right: 6px; }
+  .row img { display: block; }
+</style>
+<div id="app"></div>
+<!-- The chat of `examples/steady_chat`, its database as wasm in the page,
+     or in a worker with `?worker=1`. `rows=` is the channel's length. -->
+<script type="module">
+  import "/steady-scroll.js";
+  import { mount } from "/applier.js";
+  customElements.define("late-picture", class extends HTMLElement {
+    static observedAttributes = ["of"];
+    attributeChangedCallback(_, old, of) {
+      if (old === of) return;
+      this.replaceChildren();
+      if (!of) return;
+      const image = document.createElement("img");
+      image.src = `/picture/${of}?${performance.now()}`;
+      this.append(image);
+    }
+  });
+  const options = new URLSearchParams(location.search);
+  let ask;
+  if (options.get("worker")) {
+    const worker = new Worker("/chat-worker.js", { type: "module" });
+    const waiting = new Map();
+    let next = 0;
+    worker.onmessage = ({ data }) => {
+      const { done, failed } = waiting.get(data.id);
+      waiting.delete(data.id);
+      data.error ? failed(new Error(data.error)) : done(data.answer);
+    };
+    ask = (request) => new Promise((done, failed) => {
+      waiting.set(++next, { done, failed });
+      worker.postMessage({ id: next, request: JSON.stringify(request) });
+    });
+  } else {
+    const wasm = await import("/pkg/steady_chat.js");
+    await wasm.default();
+    ask = async (request) => dialogChat(JSON.stringify(request));
+  }
+  const root = document.getElementById("app");
+  const steps = (window.steps = []);
+  // As the next frame is painted: see `probe.js`.
+  const painted = () => new Promise((done) => {
+    const observer = new IntersectionObserver(() => { observer.disconnect(); done(performance.now()); });
+    observer.observe(root);
+  });
+  // One request at a time, each answer drawn before the next is asked.
+  let queue = Promise.resolve();
+  const send = (request, at = performance.now()) => (queue = queue.then(async () => {
+    const asked = performance.now();
+    const text = await ask(request);
+    const answered = performance.now();
+    const { ops, ...took } = JSON.parse(text);
+    if (ops) applier.apply(ops);
+    const applied = performance.now();
+    const shown = await painted();
+    steps.push({ ...took, ops: ops?.length, wait: asked - at, ask: answered - asked, apply: applied - answered, whole: shown - at });
+    return took;
+  }).catch((error) => { (window.failures ??= []).push(String(error)); }));
+  const applier = mount(root, (fired) => send({ fired }));
+  window.ask = send;
+  const begun = performance.now();
+  await send({ open: Number(options.get("rows") || 10000) });
+  window.opened = performance.now() - begun;
+  window.list = document.querySelector("steady-scroll");
+</script>

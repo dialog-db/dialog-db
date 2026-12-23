@@ -21,14 +21,14 @@
 //   of             the name of the list; another name starts again
 //
 // How it holds still. Two empty boxes stand for the rows not drawn. When
-// the drawn rows change, by the window moving or by a row growing, a row
-// in view is found in the layout before the change, and the box above is
+// the drawn rows change, by the window moving or by a row growing, the row
+// in the middle of the view is found in the layout before the change, and the box above is
 // sized so that the row is at the offset it had. So the scroll position is
-// not written while a scroll is under way: writing it fights the wheel's
-// animation and moves the thumb from under the pointer. The boxes then
-// differ from what the average says, and are set right, with the scroll
-// position, once the scroll has ended, or sooner where the box above or
-// below would run out.
+// not written while a scroll is under way: writing it moves the thumb from
+// under a pointer that drags it, and cuts short a scroll the browser
+// animates (the wheel alone bears it). The boxes then differ from what the
+// average says, and are set right, with the scroll position, once the
+// scroll has ended, or sooner where the box above or below would run out.
 
 const STYLE = `
   :host { display: block; overflow-y: auto; overflow-anchor: none; }
@@ -64,8 +64,6 @@ export class SteadyScroll extends HTMLElement {
   // the scroll position to them.
   #ended = false;
   #at = 0;
-  #up = false;
-  #row = null;
   #asked = null;
   #askedAt = 0;
   #retry = 0;
@@ -101,6 +99,7 @@ export class SteadyScroll extends HTMLElement {
     this.addEventListener("scrollend", this);
     this.addEventListener("pointerdown", this);
     this.addEventListener("keydown", this);
+    this.addEventListener("wheel", this, { passive: true });
     window.addEventListener("pointerup", this, true);
     window.addEventListener("pointermove", this, true);
     this.#soon();
@@ -125,6 +124,9 @@ export class SteadyScroll extends HTMLElement {
   }
 
   handleEvent(event) {
+    // A button let go outside the window may never be said: any other
+    // way of scrolling says it.
+    if (event.type === "wheel" || event.type === "keydown") this.#held = false;
     if (event.type === "scroll") this.#scrolled();
     else if (event.type === "scrollend") {
       this.#scrolling = false;
@@ -139,7 +141,7 @@ export class SteadyScroll extends HTMLElement {
     } else if (event.type === "pointerdown") {
       // On the scrollbar, which is past the content's box.
       this.#held = event.target === this && event.offsetX >= this.clientWidth;
-    } else if (this.#held && (event.type === "pointerup" || event.buttons === 0)) {
+    } else if (event.type !== "wheel" && this.#held && (event.type === "pointerup" || event.buttons === 0)) {
       this.#held = false;
       this.#scrolling = false;
       this.settle();
@@ -153,6 +155,9 @@ export class SteadyScroll extends HTMLElement {
     this.#due = true;
     queueMicrotask(() => {
       this.#due = false;
+      // The rows or the counts were written: what was asked is answered.
+      // A row that grew, or a scroll, answers nothing.
+      this.#askedAt = 0;
       if (this.isConnected) this.settle();
     });
   }
@@ -171,10 +176,8 @@ export class SteadyScroll extends HTMLElement {
     const at = this.scrollTop;
     if (at === this.#at) return; // its own write
     if (at < this.#at - 2) this.#follows = false; // not a rounding of the end
-    this.#up = at < this.#at;
     this.#at = at;
     this.#scrolling = true;
-    this.#keep(at);
     const { rows, before, after, above, below, total } = this.#was;
     const end = at + this.clientHeight;
     this.#ended = end >= total - 2;
@@ -231,20 +234,19 @@ export class SteadyScroll extends HTMLElement {
     return total - below + (after ? Math.min(1, past / after) * below : 0);
   }
 
-  // The row to hold still: the one held before, while it is in view, for
-  // the reader was already looking at it. One that left over the top gives
-  // way to the first row whose top is in view, one that left over the
-  // bottom to the last. So a row that comes into view grows away from what
-  // was being read. `drawn` holds the rows there still are.
-  #keep(at, was = this.#was, drawn = null) {
-    const end = at + this.clientHeight;
-    const rows = was.rows.filter(
-      (row) => (!drawn || drawn.has(row.element)) && row.top + row.height > at && row.top < end,
-    );
-    const tops = rows.filter((row) => row.top >= at);
-    const held = tops.find((row) => row.element === this.#row);
-    const kept = held || (this.#up ? tops.at(-1) : tops[0]) || rows[0];
-    this.#row = kept ? kept.element : null;
+  // The row to hold still, of those drawn before and after a change: the
+  // one whose top is nearest the middle of the view. A row out of view
+  // that grows then moves nothing in view. One in view has to move
+  // something, and moves the smaller part: what is above it, up, where it
+  // stands above the middle, and what is below it, down, where below.
+  #keep(at, was, drawn) {
+    const middle = at + this.clientHeight / 2;
+    let kept;
+    for (const row of was.rows) {
+      if (row.top + row.height <= at || row.top >= at + this.clientHeight) continue;
+      if (!drawn.has(row.element)) continue;
+      if (!kept || Math.abs(row.top - middle) < Math.abs(kept.top - middle)) kept = row;
+    }
     return kept;
   }
 
@@ -259,8 +261,8 @@ export class SteadyScroll extends HTMLElement {
     const was = this.#was;
     // Rows that left make the content shorter, and the browser would clip
     // the scroll position before it is read: the box below is made more
-    // than long enough first.
-    this.below.style.height = `${was.total + this.clientHeight}px`;
+    // than long enough first, before anything that asks for the layout.
+    this.below.style.height = `${was.total + 10_000}px`;
     const at = this.scrollTop;
     const view = this.clientHeight;
     if (this.clientWidth !== this.#width) {
@@ -359,9 +361,6 @@ export class SteadyScroll extends HTMLElement {
     this.#ended = this.#at + view >= this.#was.total - 2;
     this.stats.spent += performance.now() - started;
 
-    if (this.#asked && (was.before !== before || was.rows.length !== rows.length || !kept)) {
-      this.#askedAt = 0;
-    }
     this.#ask();
   }
 

@@ -3,6 +3,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 const here = path.dirname(new URL(import.meta.url).pathname);
+const TYPES = { ".js": "text/javascript", ".wasm": "application/wasm" };
 export function serve(port = 0) {
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, "http://x");
@@ -16,9 +17,16 @@ export function serve(port = 0) {
       }, 200 + ((n * 131) % 1300));
       return;
     }
-    const file = path.join(here, url.pathname === "/" ? "page.html" : path.basename(url.pathname));
+    const name = path.basename(url.pathname);
+    // The chat's wasm, as `wasm-bindgen --target web` writes it, and the
+    // page's applier.
+    const file =
+      url.pathname === "/" ? path.join(here, "page.html")
+      : url.pathname.startsWith("/pkg/") ? path.join(here, "../../../../target/steady-chat", name)
+      : url.pathname === "/applier.js" ? path.join(here, "../../src/applier.js")
+      : path.join(here, name);
     if (!fs.existsSync(file)) return response.writeHead(404).end();
-    response.writeHead(200, { "content-type": file.endsWith(".js") ? "text/javascript" : "text/html" });
+    response.writeHead(200, { "content-type": TYPES[path.extname(file)] || "text/html" });
     response.end(fs.readFileSync(file));
   });
   return new Promise((done) => server.listen(port, "127.0.0.1", () => done(server)));

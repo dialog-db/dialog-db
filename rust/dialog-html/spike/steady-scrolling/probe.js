@@ -43,8 +43,8 @@
     probe.on = true;
     watch();
   };
-  // The frames, with how far the reader's row, the first whose top is in
-  // view, moved since the frame before, and how much of it no scroll says.
+  // The frames, with how far the row nearest the middle of the view
+  // moved since the frame before, and how much of it no scroll says.
   probe.stop = () => {
     probe.on = false;
     const frames = probe.frames;
@@ -60,7 +60,8 @@
       if (!i) continue;
       const was = frames[i - 1];
       out.thumb = Math.max(out.thumb, Math.abs(was.tall - frames[i].tall));
-      const kept = [...was.seen].find(([n, [top]]) => top >= 0 && seen.has(n));
+      const middle = ([, [top]]) => Math.abs(top - high / 2);
+      const [kept] = [...was.seen].filter(([n]) => seen.has(n)).sort((a, b) => middle(a) - middle(b));
       if (!kept) { out.jumps += 1; continue; }
       const dy = seen.get(kept[0])[0] - kept[1][0];
       out.moved += dy;

@@ -4,10 +4,9 @@ import { serve } from "./serve.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const server = await serve();
 const base = `http://127.0.0.1:${server.address().port}/`;
-const smooth = process.env.SMOOTH === "1";
 const browser = await chromium.launch({
   ignoreDefaultArgs: ["--hide-scrollbars"],
-  args: ["--disable-features=OverlayScrollbar", ...(smooth ? ["--enable-smooth-scrolling"] : [])],
+  args: ["--disable-features=OverlayScrollbar"],
 });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const round = (n) => Math.round(n * 100) / 100;
@@ -40,11 +39,6 @@ async function wheel(page, by, notches, pause) {
   for (let i = 0; i < notches; i++) {
     const a = await view(page);
     await page.mouse.wheel(0, by);
-    if (smooth) await page.evaluate(() => new Promise((done) => {
-      const l = document.querySelector("steady-scroll");
-      const t = setTimeout(done, 600);
-      l.addEventListener("scrollend", () => { clearTimeout(t); done(); }, { once: true });
-    }));
     await frame(page); await frame(page);
     if (pause) await wait(pause);
     const b = await view(page);
@@ -57,6 +51,24 @@ async function wheel(page, by, notches, pause) {
   return { notches, ends, unseen, worst: round(Math.max(0, ...off)), over1px: off.filter((d) => d > 1).length, compared: off.length };
 }
 const checks = {
+  // One long scroll, as a touchpad makes it, with a step in every frame: the row nearest the
+  // middle, frame by frame, against the way it was asked to go.
+  async glide(query = "") {
+    const out = {};
+    for (const [name, start, y] of [["up", 5000, 9000], ["down", 5000, -9000], ["nearTheTop", 120, 5000]]) {
+      const page = await open(`?start=${start}${query}`);
+      const client = await page.context().newCDPSession(page);
+      await wait(1500);
+      await page.evaluate(() => { probe.start(); });
+      await client.send("Input.synthesizeScrollGesture", { x: 300, y: 400, yDistance: y, speed: 3000, gestureSourceType: "mouse" });
+      await wait(300);
+      const frames = await page.evaluate(() => { const f = probe.frames.length, r = probe.stop(); return { frames: f, moved: r.moved, blank: r.blank }; });
+      const { writes } = await stats(page);
+      out[name] = { asked: y, moved: round(frames.moved), frames: frames.frames, blank: frames.blank, writes };
+      await page.close();
+    }
+    return out;
+  },
   async wheel(query = "") {
     const page = await open("?follow" + query);
     const up = await wheel(page, -300, 200, 0);
