@@ -312,8 +312,8 @@ impl Match {
     }
 
     /// Every standing this row cites, its own first, then its frames'
-    /// innermost first. A name the row and a frame both cite is cited
-    /// once as the row sees it: the first occurrence.
+    /// innermost first. A name the row and a frame both cite stands as the
+    /// newest of them ([`standing_entry`](Self::standing_entry)).
     fn standings(&self) -> impl Iterator<Item = &(Arc<str>, Standing)> {
         self.standings
             .iter()
@@ -423,11 +423,21 @@ impl Match {
         }
     }
 
-    /// The standing cited for `variable`, as this row sees it.
+    /// The standing cited for `variable`, as this row sees it: the newest
+    /// of its own and its frames'.
     fn standing_entry(&self, variable: &str) -> Option<&Standing> {
-        self.standings()
-            .find(|(name, _)| **name == *variable)
-            .map(|(_, standing)| standing)
+        // A list holds a name once.
+        let mut newest = probe(&self.standings, variable);
+        let mut next = self.frame.as_deref();
+        while let Some(frame) = next {
+            if let Some(standing) = probe(&frame.standings, variable)
+                && newest.is_none_or(|held| held < standing)
+            {
+                newest = Some(standing);
+            }
+            next = frame.parent.as_deref();
+        }
+        newest
     }
 
     /// Adopt what `other`, a result leaving a nested scope, was derived
@@ -440,8 +450,10 @@ impl Match {
                 self.claims.push((name.clone(), claim.clone()));
             }
         }
+        // The row's own are asked alone: one its frame holds as new costs
+        // an entry here, and what is asked of a row is the newest of all.
         if let Some(newest) = other.newest()
-            && self.newest().is_none_or(|held| held < newest)
+            && !self.standings.iter().any(|(_, held)| held >= newest)
         {
             self.standings.push((READ.clone(), newest.clone()));
         }
@@ -474,41 +486,26 @@ impl Match {
         if self.standings.is_empty() && self.frame.is_none() {
             self.standings.push((variable.clone(), standing));
         } else {
-            self.cite_ranked(variable, standing);
+            self.cite_ranked(variable, &standing);
         }
     }
 
     /// [`cite_variable_standing`](Self::cite_variable_standing) on a row
-    /// that may cite `variable` already.
-    fn cite_ranked(&mut self, variable: &Arc<str>, standing: Standing) {
-        let own = self.standings.iter().position(|(name, _)| name == variable);
-        let held = match own {
-            Some(at) => Some(&self.standings[at].1),
-            None => {
-                let mut next = self.frame.as_deref();
-                loop {
-                    let Some(frame) = next else { break None };
-                    if let Some(held) = probe(&frame.standings, variable) {
-                        break Some(held);
-                    }
-                    next = frame.parent.as_deref();
-                }
-            }
+    /// that cites something already. Ranked against what the row itself
+    /// holds: what a frame holds, which other rows share, stays there and is
+    /// ranked where the standing is asked for
+    /// ([`standing_entry`](Self::standing_entry)), which few rows are.
+    fn cite_ranked(&mut self, variable: &Arc<str>, standing: &Standing) {
+        let own = self.standings.iter_mut().find(|(name, _)| name == variable);
+        let Some((_, held)) = own else {
+            self.standings.push((variable.clone(), standing.clone()));
+            return;
         };
-        let layer = match held {
-            Some(held) if *held >= standing => standing.layer,
-            held => {
-                let layer = held.and_then(|held| held.layer);
-                match own {
-                    Some(at) => self.standings[at].1 = standing,
-                    // Cited on a frame, which other rows share, or not at
-                    // all: the row's own is what it sees.
-                    None => self.standings.push((variable.clone(), standing)),
-                }
-                layer
-            }
+        let older = match *held < *standing {
+            true => mem::replace(held, standing.clone()).layer,
+            false => standing.layer,
         };
-        self.read_from(layer);
+        self.read_from(older);
     }
 
     /// The standing of the fact that bound `variable`, when a scan did:
@@ -688,9 +685,7 @@ impl Match {
             }
         }
         // Two rows of one scope: a variable both bind stands as the newer.
-        for (name, standing) in other.standings() {
-            self.cite_variable_standing(name, standing.clone());
-        }
+        other.each_standing(|name, standing| self.cite_ranked(name, standing));
         if self.caller.is_none() {
             self.caller = other.caller.clone();
         }
