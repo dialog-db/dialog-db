@@ -1,5 +1,5 @@
 //! A recursion follows a chain of facts however long it is, and one that
-//! makes values without end is refused (#1307).
+//! makes values without end is stopped (#1307).
 //!
 //! A chain takes a round of the recursion for each of its facts, and a peer
 //! writes as many facts as it likes. In each case the rules and the facts
@@ -17,7 +17,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
-use dialog_query::{ConceptConclusion, ConceptQuery, EvaluationError, Parameters, Term};
+use dialog_query::{ConceptConclusion, ConceptQuery, Parameters, Term};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 
@@ -241,8 +241,8 @@ async fn chain_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
 }
 
 /// A recursion a peer wrote that counts without end, by itself or by going
-/// round a cycle of facts, is refused, and every other read answers and a
-/// commit lands as before.
+/// round a cycle of facts, is answered without the rule that counts, and
+/// every other read answers and a commit lands as before.
 async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let length = 1_200;
     let repo = test_repo(session, peer).await;
@@ -257,17 +257,15 @@ async fn endless_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     arrive(&branch, session, arrived).await?;
     branch.refresh(session).await?;
 
+    let started = BTreeSet::from([(link(0).to_string(), 0)]);
     for the in ["l/count", "l/far"] {
         let selected = branch
             .query()
             .select(asking(the)?)
             .perform(session)
             .try_vec()
-            .await;
-        assert!(
-            matches!(selected, Err(EvaluationError::FixpointDivergence { .. })),
-            "{the}"
-        );
+            .await?;
+        assert_eq!(rows(&selected), started, "{the}");
     }
 
     let mut subscription = branch.subscribe(asking("l/to")?);
@@ -308,17 +306,17 @@ async fn it_follows_a_chain_of_any_length_on_a_filesystem_branch() -> Result<()>
 }
 
 #[dialog_common::test]
-async fn it_refuses_a_recursion_without_end_on_a_volatile_branch() -> Result<()> {
+async fn it_stops_a_recursion_without_end_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     endless_scenario(&session, &peer).await
 }
 
 /// Native only: the web has no filesystem. The web run of
-/// `it_refuses_a_recursion_without_end_on_a_volatile_branch` pins the same
+/// `it_stops_a_recursion_without_end_on_a_volatile_branch` pins the same
 /// scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_recursion_without_end_on_a_filesystem_branch() -> Result<()> {
+async fn it_stops_a_recursion_without_end_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     endless_scenario(&session, &peer).await

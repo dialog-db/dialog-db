@@ -6,7 +6,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
-use crate::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
+use crate::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Unsettled};
 use dialog_capability::Provider;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -423,6 +423,11 @@ impl Provider<SetAside> for RuleRegistry {
     async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
         Ok(false)
     }
+}
+
+#[dialog_capability::provider]
+impl Provider<Unsettled> for RuleRegistry {
+    async fn execute(&self, _: Unsettled) {}
 }
 
 impl Provider<AsideEpoch> for RuleRegistry {

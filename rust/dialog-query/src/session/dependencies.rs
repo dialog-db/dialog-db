@@ -228,6 +228,14 @@ pub enum QuarantineReason {
         /// The type this rule gives it.
         found: Type,
     },
+    /// The rule makes values without end over the facts there are, so an
+    /// evaluation of its recursion left it out
+    /// ([`Unsettled`](crate::source::Unsettled)). Other facts may let it
+    /// answer.
+    Unsettled {
+        /// The concepts of the recursion, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl Quarantine {
@@ -236,7 +244,7 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
-            QuarantineReason::Unlike { .. } => None,
+            QuarantineReason::Unlike { .. } | QuarantineReason::Unsettled { .. } => None,
         }
     }
 }

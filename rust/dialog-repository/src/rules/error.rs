@@ -125,6 +125,16 @@ pub enum RuleError {
         /// The concepts the read went round, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and makes values without end over the facts the
+    /// branch holds: the last read of the recursion it is part of left it
+    /// out, and answered what the other rules derive. It lifts once the
+    /// facts let the recursion end, and a read finds that.
+    Unsettled {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The concepts of the recursion, sorted.
+        cycle: Vec<Entity>,
+    },
     /// The rule compiles, and types a relation another rule the branch
     /// holds derives otherwise than that rule, which stands before it:
     /// the program analysis sets it aside, and the rule standing first
@@ -158,6 +168,7 @@ impl RuleError {
             RuleError::Needs { .. } => "needs",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
+            RuleError::Unsettled { .. } => "unsettled",
             RuleError::Unlike { .. } => "unlike",
         }
     }
@@ -172,6 +183,7 @@ impl RuleError {
             self,
             RuleError::Cycle { .. }
                 | RuleError::ReadsItself { .. }
+                | RuleError::Unsettled { .. }
                 | RuleError::Unlike { .. }
                 | RuleError::Needs { .. }
         )
@@ -184,7 +196,7 @@ impl RuleError {
         // (`ProgramAnalysis::set_aside_over`); a typing is no cycle.
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. } => cycle.clone(),
-            QuarantineReason::Unlike { .. } => Vec::new(),
+            QuarantineReason::Unlike { .. } | QuarantineReason::Unsettled { .. } => Vec::new(),
         };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
@@ -230,6 +242,7 @@ impl RuleError {
             RuleError::IllTyped { reason } => Some(format!("undecodable: {reason}")),
             RuleError::Cycle { .. }
             | RuleError::ReadsItself { .. }
+            | RuleError::Unsettled { .. }
             | RuleError::Unlike { .. }
             | RuleError::Needs { .. } => None,
             own => Some(own.to_string()),
@@ -241,6 +254,10 @@ impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
+                concept: quarantine.concept.clone(),
+                cycle: cycle.clone(),
+            },
+            QuarantineReason::Unsettled { cycle } => RuleError::Unsettled {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
             },
@@ -310,6 +327,17 @@ impl Display for RuleError {
                 write!(
                     f,
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
+                )
+            }
+            RuleError::Unsettled { concept, cycle } => {
+                write!(f, "a recursion through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    " does not end with the rule concluding {concept}, which makes new values \
+                     without end over the facts there are, so the rule is left out"
                 )
             }
             RuleError::Unlike {

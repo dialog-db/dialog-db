@@ -56,7 +56,7 @@ pub(crate) mod source;
 
 use crate::report::Entry;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
@@ -618,6 +618,13 @@ struct RuleCacheInner {
     /// that began before it assembles its rule sets with the rule still
     /// in them ([`RuleCache::learned_at`]).
     learned: Vec<(RuleKey, Vec<(u64, Quarantine)>)>,
+    /// The rules each recursion was last evaluated without, over layers
+    /// holding these rule facts, as it does not end with them: by the
+    /// concepts of the recursion. Told by each evaluation of one that may
+    /// not end, and only reported: the next evaluation judges anew, over
+    /// the facts it reads. In memory only, as `learned` is, and kept for the
+    /// newest few keys.
+    unsettled: Vec<(RuleKey, BTreeMap<Vec<Entity>, Vec<Quarantine>>)>,
     /// The relations, by their `on:` entities, whose rules this branch's
     /// program analysis is not shown: a test's stand-in for a cycle the
     /// analysis does not see (see [`hide_from_analysis`]).
@@ -1001,6 +1008,47 @@ impl RuleCache {
     pub(crate) fn carry_rules_root(&self, previous: Root, root: Root) {
         let rules = self.rules_root(previous);
         self.inner.write().rules_root = Some((root, rules));
+    }
+
+    /// Every rule a recursion over layers holding the rule facts `key` names
+    /// was last evaluated without, as it does not end with it.
+    pub(crate) fn unsettled(&self, key: &RuleKey) -> Vec<Quarantine> {
+        self.inner
+            .read()
+            .unsettled
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, recursions)| recursions.values().flatten().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether any rule was left out so, over any layers.
+    pub(crate) fn unsettled_any(&self) -> bool {
+        !self.inner.read().unsettled.is_empty()
+    }
+
+    /// Note that the recursion through `component` was evaluated without
+    /// `rules`, over layers holding the rule facts `key` names.
+    pub(crate) fn unsettle(&self, key: RuleKey, component: Vec<Entity>, rules: Vec<Quarantine>) {
+        let mut inner = self.inner.write();
+        let at = inner.unsettled.iter().position(|(at, _)| *at == key);
+        if rules.is_empty() {
+            if let Some(at) = at {
+                inner.unsettled[at].1.remove(&component);
+                if inner.unsettled[at].1.is_empty() {
+                    inner.unsettled.remove(at);
+                }
+            }
+            return;
+        }
+        let at = at.unwrap_or_else(|| {
+            if inner.unsettled.len() == SPELLINGS {
+                inner.unsettled.remove(0);
+            }
+            inner.unsettled.push((key, BTreeMap::new()));
+            inner.unsettled.len() - 1
+        });
+        inner.unsettled[at].1.insert(component, rules);
     }
 
     /// Every rule set aside over layers holding the rule facts `key`

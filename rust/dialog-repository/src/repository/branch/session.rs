@@ -31,7 +31,9 @@ use dialog_query::rule::statement::{Reach, on_entity};
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
+use dialog_query::source::{
+    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Unsettled,
+};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -2897,6 +2899,35 @@ impl Provider<AsideEpoch> for QueryEnv<'_> {
 }
 
 #[dialog_capability::provider]
+impl Provider<Unsettled> for QueryEnv<'_> {
+    /// Kept for `dialog.rule/quarantined` and `dialog.rule/error` to answer,
+    /// and said in the read's report, as a rule set aside is. The key is
+    /// named only where there is something to note or to take back.
+    async fn execute(&self, input: Unsettled) {
+        let Unsettled { component, rules } = input;
+        let skipped = LeftOut::of(
+            rules
+                .iter()
+                .map(|quarantine| Entry::RuleSkipped {
+                    rule: quarantine.rule.clone(),
+                    concludes: quarantine.concept.clone(),
+                    reason: RuleError::from(quarantine),
+                })
+                .collect(),
+        );
+        if let Some(source) = self.sources.first() {
+            let cache = source.as_view().rule_cache();
+            if !rules.is_empty() || cache.unsettled_any() {
+                cache.unsettle(self.rule_key(), component, rules);
+            }
+        }
+        if let Some(skipped) = &skipped {
+            Box::pin(self.report_skipped(skipped)).await;
+        }
+    }
+}
+
+#[dialog_capability::provider]
 impl Provider<SetAside> for QueryEnv<'_> {
     /// Set aside a rule of the cycle `met` names, which a read went
     /// round and the program analysis did not see: the rule
@@ -3387,6 +3418,7 @@ impl<'a> QueryEnv<'a> {
         let rows: Vec<Fact> = quarantined
             .into_iter()
             .chain(self.learned())
+            .chain(self.unsettled())
             .map(|quarantine| Fact {
                 the: QUARANTINED.clone(),
                 of: quarantine.rule,
@@ -3657,8 +3689,22 @@ impl<'a> QueryEnv<'a> {
                 RuleError::reads_itself(&quarantine),
             ));
         }
+        for quarantine in self.unsettled() {
+            errors.push((quarantine.rule.clone(), RuleError::from(&quarantine)));
+        }
         errors.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(errors)
+    }
+
+    /// Every rule the last read of a recursion left out, as it does not end
+    /// with it ([`Unsettled`]), over the rule facts the layers hold.
+    fn unsettled(&self) -> Vec<Quarantine> {
+        match self.sources.first() {
+            Some(source) if source.as_view().rule_cache().unsettled_any() => {
+                source.as_view().rule_cache().unsettled(&self.rule_key())
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Every rule set aside because a read went round a cycle through it

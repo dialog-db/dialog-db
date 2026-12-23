@@ -249,11 +249,25 @@ fn flow(bodies: &[Body<'_>]) -> Flow {
     flow
 }
 
-/// The growing operands of each of `members` concepts on a cycle of rules
-/// `bodies` (see the [module](self)). Empty for each where every recursion
-/// through them ends by itself.
-pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<str>>> {
-    let mut growing = vec![BTreeSet::new(); members];
+/// What makes values without end on a cycle of rules.
+#[derive(Default)]
+pub(super) struct Growing {
+    /// The growing operands of each concept of the cycle (see the
+    /// [module](self)). Empty for each where every recursion through them
+    /// ends by itself.
+    pub(super) operands: Vec<BTreeSet<Arc<str>>>,
+    /// The rules that make a value out of one that may come from it. A
+    /// recursion without them ends by itself.
+    pub(super) makers: BTreeSet<usize>,
+}
+
+/// What of `members` concepts on a cycle of rules `bodies` is growing, and
+/// the rules it grows by.
+pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Growing {
+    let mut growing = Growing {
+        operands: vec![BTreeSet::new(); members],
+        makers: BTreeSet::new(),
+    };
     if !bodies.iter().any(|body| body.base.iter().any(makes)) {
         return growing;
     }
@@ -261,11 +275,18 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<s
     // A step that makes a value, on a way round to itself, makes values
     // without end, and so does every node a value goes on to from there.
     let round = components(&flow.next);
+    let endless = |(from, to): &&(usize, usize)| round[*from] == round[*to];
+    let making: HashSet<usize> = flow
+        .making
+        .iter()
+        .filter(endless)
+        .map(|(at, _)| *at)
+        .collect();
     let mut reached = vec![false; flow.next.len()];
     let mut ahead: Vec<usize> = flow
         .making
         .iter()
-        .filter(|(from, to)| round[*from] == round[*to])
+        .filter(endless)
         .map(|(_, to)| *to)
         .collect();
     while let Some(at) = ahead.pop() {
@@ -274,10 +295,14 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Vec<BTreeSet<Arc<s
         }
     }
     for (node, at) in flow.nodes {
-        if let Node::Operand(member, operand) = node
-            && reached[at]
-        {
-            growing[member].insert(operand);
+        match node {
+            Node::Operand(member, operand) if reached[at] => {
+                growing.operands[member].insert(operand);
+            }
+            Node::Variable(rule, _) | Node::Making(rule, _) if making.contains(&at) => {
+                growing.makers.insert(rule);
+            }
+            _ => {}
         }
     }
     growing
@@ -441,7 +466,7 @@ mod tests {
                     occurrences: vec![(0, &terms)],
                     base: &base,
                 };
-                growing(1, &[body])[0]
+                growing(1, &[body]).operands[0]
                     .iter()
                     .map(ToString::to_string)
                     .collect()
@@ -523,6 +548,7 @@ mod tests {
         };
         let growing_x = |bodies: &[Body<'_>]| -> Vec<bool> {
             growing(2, bodies)
+                .operands
                 .iter()
                 .map(|operands| operands.contains("x"))
                 .collect()
