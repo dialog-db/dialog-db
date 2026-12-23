@@ -28,13 +28,13 @@ What this changes for you:
 
 - A cold read over large values finishes over HTTP/1.1 in a browser. Nothing
   changes natively, where a client opens the connections it needs.
-- At most 16 MB of bodies are taken for readers that have not come back. Past
-  that a body waits in the browser: any number of up to 2 MB, and five larger
-  ones a host. Only one past all of these is given up and asked for again when
-  its reader comes back, one request more. A reader that waits for its answers
-  asks for each once, however large they are.
-- A block read that is dropped ends its request, in a browser and natively.
-  The site kept it, and with it a connection.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it. So what is held for readers that are away can reach 16 MB and sixteen
+  objects more, in each thread.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
 - In a browser, `dialog_effects::blob::Read` answers once the whole body is
   there, not with its headers. Its reader gave the body as one chunk before
   as well.
