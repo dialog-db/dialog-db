@@ -1517,7 +1517,8 @@ later change builds.
 
 ### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
 
-Fixes [#1264](https://github.com/dialog-db/dialog-db/issues/1264) and
+[#1301](https://github.com/dialog-db/dialog-db/pull/1301), which fixes
+[#1264](https://github.com/dialog-db/dialog-db/issues/1264) and
 [#1265](https://github.com/dialog-db/dialog-db/issues/1265).
 
 A premise is read by an entity, by the entity a layer is, by a symbol, by
