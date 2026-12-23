@@ -1422,6 +1422,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             && let [entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))] =
                 operand.items.as_slice()
         {
+            // A name, `(retract :k/w)`, is no rule's entity.
+            if let Some(name) = entity.as_label() {
+                let error = crate::Error::ByName(name.to_string(), relations.rules_named(name));
+                phased.refuse(at, tree, (vec![Segment::Item(0)], error));
+                continue;
+            }
             phased.primitive.insert(
                 at,
                 vec![super::apply(crate::compile::UNRULED, vec![entity.clone()])],
