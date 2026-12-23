@@ -979,13 +979,11 @@ async fn it_commits_beside_a_held_ring_on_the_filesystem() -> Result<()> {
 }
 
 /// A rule that says a tag counting `n` also counts `n + 1`, so that a tag
-/// with any count has every greater one and no evaluation of it ends:
-/// of every entry of `doc.tags`, or of the entry `a` alone.
-fn counting_up(every: bool) -> Result<DeductiveRule> {
-    let the = match every {
-        true => json!({ "domain": "doc.tags", "keyed": "dictionary" }),
-        false => json!("doc.tags/a"),
-    };
+/// with any count has every greater one and no evaluation of it ends: of
+/// what the rule deriving `cell` concludes.
+fn counting_up(cell: Cell) -> Result<DeductiveRule> {
+    let the = cell.concludes();
+    let every = the.is_object();
     let premise = match every {
         true => the.clone(),
         false => json!({ "symbol:": the }),
@@ -1024,6 +1022,191 @@ fn count(the: &str, n: u128) -> Result<Changes> {
     }
     .assert(&mut changes);
     Ok(changes)
+}
+
+/// What `line` answers for the one field `the` names, single-valued, of
+/// `doc:1`.
+async fn newest<S: PeerSpace>(
+    line: &Line,
+    env: &Peer<S, Session>,
+    (the, kind): (Json, &str),
+) -> Result<Vec<Value>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::from(entity("doc:1")).into());
+    terms.insert("tag".into(), Term::var("tag"));
+    let read = ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": { "tag": {
+            "the": the, "as": kind, "cardinality": "one"
+        } } }))?,
+        terms,
+    };
+    let query = match line {
+        Line::Branch(branch) => branch.query(),
+        Line::Stack(stack) => stack.query(),
+    };
+    Ok(tags(query.select(read).perform(env).try_vec().await?))
+}
+
+/// Why `line` says it set the rule `rule` aside, once for each reason.
+async fn set_aside_for<S: PeerSpace>(
+    line: &Line,
+    env: &Peer<S, Session>,
+    rule: Entity,
+) -> Result<Vec<Value>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::from(rule).into());
+    terms.insert("tag".into(), Term::var("tag"));
+    let read = ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": { "tag": {
+            "the": "dialog.rule/set-aside", "as": "Text", "cardinality": "many"
+        } } }))?,
+        terms,
+    };
+    let query = match line {
+        Line::Branch(branch) => branch.query(),
+        Line::Stack(stack) => stack.query(),
+    };
+    Ok(tags(query.select(read).perform(env).try_vec().await?))
+}
+
+/// A cell can hold values of two types, and a rule that never settles over
+/// the one leaves reads of the other as they were. A write is not lost for
+/// it: the value written is what a read answers next, though the cell stores
+/// it already under a newer conclusion of another rule, and no stored claim
+/// is withdrawn. The rule that raised is the one reported, not the rule
+/// beside it.
+async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for (cell, stacked, by_rule) in programs() {
+        for (is, left) in [("u", &["u"][..]), ("w", &["u", "w"])] {
+            let context = format!("{cell:?}, stacked {stacked}, by a rule {by_rule}, {is}");
+            let line = line(&peers, cell, stacked).await?;
+            let the = cell.relation()?.to_string();
+            let write = async |is: &str| match by_rule {
+                true => line.dispatch(env, cell.command(is)).await,
+                false => line.commit(env, one(&the, is)?).await,
+            };
+            write("u").await?;
+            line.commit(env, one("doc/label", "v")?).await?;
+            line.commit(env, count(&the, 1)?).await?;
+            let raising = counting_up(cell)?;
+            let mut installs = Changes::new();
+            raising.clone().assert(&mut installs);
+            line.commit(env, installs).await?;
+            assert_eq!(line.read(env, cell).await?, text("v"), "{context}");
+
+            if !by_rule {
+                let staged = line.staged(env, cell, one(&the, is)?).await?;
+                assert_eq!(staged, text(is), "staged: {context}");
+            }
+            write(is).await?;
+            assert_eq!(line.read(env, cell).await?, text(is), "{context}");
+            let mut held: Vec<_> = left.iter().flat_map(|is| text(is)).collect();
+            held.push(Value::UnsignedInt(1));
+            assert_eq!(line.stored(env, cell).await?, held, "{context}");
+            assert_eq!(set_aside_for(&line, env, raising.this()).await?.len(), 1);
+            let beside = cell.deriving()?.this();
+            assert_eq!(set_aside_for(&line, env, beside).await?, [], "{context}");
+
+            // A transaction that writes twice leaves what it wrote last.
+            let mut twice = one(&the, "z")?;
+            twice.merge(one("doc/title", "Groceries")?);
+            let Line::Branch(branch) = &line else {
+                continue;
+            };
+            branch
+                .transaction()
+                .assert(twice)
+                .assert(one(&the, "a")?)
+                .commit()
+                .publish()
+                .perform(env)
+                .await?;
+            branch.refresh(env).await?;
+            assert_eq!(line.read(env, cell).await?, text("a"), "{context}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_beside_a_rule_that_raises_over_another_type() -> Result<()> {
+    writes_beside_a_rule_that_raises_over_another_type(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_beside_a_rule_that_raises_over_another_type_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let peers = filesystem_session_with_peer(root.path()).await?;
+    writes_beside_a_rule_that_raises_over_another_type(peers).await
+}
+
+/// Two rules a command fires, each writing its own value into one cell that
+/// holds both, settle: every command lands and no rule is set aside. Each
+/// command turns the cell to the value it does not read as, whichever rule
+/// was installed first, and as it does where the cell holds one value alone.
+async fn settles_two_rules_writing_one_cell<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for layer in ["memory:", "memory:notes"] {
+        let writing = |is: &str| -> Result<InductiveRule> {
+            Ok(serde_json::from_value(json!({
+                "assert!": { "with": { "tag": {
+                    "the": "doc/tag", "as": "Text", "cardinality": "one", "in": layer
+                } } },
+                "when": [
+                    {
+                        "assert": { "with": {
+                            "target": { "the": "cmd.write/target", "as": "Entity" }
+                        } },
+                        "where": { "this": var("command"), "target": var("this") }
+                    },
+                    { "assert": "==", "where": { "this": var("tag"), "is": is } }
+                ]
+            }))?)
+        };
+        for (held, turned) in [
+            (&["q"][..], ["p", "q", "p"]),
+            (&["p", "q"], ["p", "q", "p"]),
+            (&["p"], ["q", "p", "q"]),
+            (&["q", "p"], ["q", "p", "q"]),
+        ] {
+            for order in [["p", "q"], ["q", "p"]] {
+                let context = format!("{layer} holding {held:?}, installed {order:?}");
+                let stack = holding(&peers, layer, held).await?;
+                let line = Line::Stack(stack.clone());
+                for is in order {
+                    line.commit(env, installing(&[writing(is)?])).await?;
+                }
+                for is in turned {
+                    line.dispatch(env, command("w")).await?;
+                    assert_eq!(
+                        line.read(env, Cell::Attribute).await?,
+                        text(is),
+                        "{context}"
+                    );
+                }
+                assert_eq!(stack.set_aside(), [], "{context}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_settles_two_rules_writing_one_cell() -> Result<()> {
+    settles_two_rules_writing_one_cell(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_settles_two_rules_writing_one_cell_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    settles_two_rules_writing_one_cell(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// What `branch` answers for the one field `the` names, of `this`.
@@ -1067,21 +1250,25 @@ fn counting() -> Result<InductiveRule> {
 
 /// A replica can hold a rule that never finishes, because a peer wrote it
 /// and sync brought it here. Such a rule must not stop anyone from writing:
-/// every write lands as if the rule concluded nothing, and the replica says
-/// which rule it wrote without, and why.
+/// every write lands, as a claim beside those the replica stores, and the
+/// replica says which rule it wrote without, and why. Once the rule is
+/// withdrawn, a read answers what was written last.
 async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
-    for (every, pulled) in [(true, false), (true, true), (false, false), (false, true)] {
-        let context = format!("of every tag {every}, pulled {pulled}");
+    for (cell, pulled) in [Cell::Entry, Cell::Named]
+        .into_iter()
+        .flat_map(|cell| [(cell, false), (cell, true)])
+    {
+        let context = format!("{cell:?}, pulled {pulled}");
         let repo = test_repo(&peers.0, &peers.1).await;
         let branch = repo.branch("main").open().perform(env).await?;
         let line = Line::Branch(Box::new(branch.clone()));
         line.commit(env, one("doc/title", "Groceries")?).await?;
 
         // The rule arrives, from this replica or from a peer.
-        let rule = counting_up(every)?;
+        let rule = counting_up(cell)?;
         let mut installs = Changes::new();
         rule.clone().assert(&mut installs);
         counting()?.assert(&mut installs);
@@ -1124,27 +1311,38 @@ async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
         HeldCaches::of(env).release(&repo.did());
         let reopened = repo.branch("main").load().perform(env).await?;
         for branch in [&branch, &reopened] {
-            for (the, is) in [("doc.tags/a", 3), ("doc.tags/b", 1)] {
+            for (the, counted) in [("doc.tags/a", &[1, 2, 3][..]), ("doc.tags/b", &[1])] {
                 let written = Selector::new().the(the.parse()?).of(entity("doc:1"));
                 let rows = branch.claims().select(written).perform(env).await?;
                 let rows: Vec<_> = rows.try_collect().await?;
-                assert_eq!(rows.len(), 1, "{context}: {the}");
-                assert_eq!(rows[0].to_owned()?.is, Value::UnsignedInt(is), "{context}");
+                let mut held = Vec::new();
+                for row in rows {
+                    held.push(row.to_owned()?.is);
+                }
+                held.sort_by_key(|value| format!("{value:?}"));
+                let counted: Vec<_> = counted.iter().map(|n| Value::UnsignedInt(*n)).collect();
+                assert_eq!(held, counted, "{context}: {the}");
             }
             let title = answers(branch, env, (json!("doc/title"), "Text"), entity("doc:1")).await?;
             assert_eq!(title, text("Groceries"), "{context}");
 
             // A read of the tags still fails: it asks for what the rule
             // concludes, which has no end.
-            let tags = match every {
-                true => json!({ "domain": "doc.tags", "keyed": "dictionary" }),
-                false => json!("doc.tags/a"),
-            };
-            let read = answers(branch, env, (tags, "integer:"), entity("doc:1")).await;
+            let tags = (cell.concludes(), "integer:");
+            let read = answers(branch, env, tags, entity("doc:1")).await;
             assert!(
                 matches!(read, Err(EvaluationError::FixpointDivergence { .. })),
                 "{context}: {read:?}"
             );
+        }
+
+        // Without the rule, the last count written is what a read answers.
+        let mut withdrawn = Changes::new();
+        rule.retract(&mut withdrawn);
+        line.commit(env, withdrawn).await?;
+        for (the, last) in [("doc.tags/a", 3), ("doc.tags/b", 1)] {
+            let count = newest(&line, env, (json!(the), "integer:")).await?;
+            assert_eq!(count, vec![Value::SignedInt(last)], "{context}: {the}");
         }
     }
     Ok(())

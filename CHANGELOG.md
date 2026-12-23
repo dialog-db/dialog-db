@@ -272,9 +272,11 @@ What this changes for you:
 
 - The value written is what a read answers next, staged and landed.
 - A rule deriving what is written stops no write. Where evaluating it raises
-  an error (a rule that never settles, `n + 1` for every `n`, is one), the
-  write lands as if the rule concluded nothing, and `dialog.rule/set-aside`
-  of the rule says why in `session:`. Before, a write of an attribute such a
+  an error (a rule that never settles, `n + 1` for every `n`, is one), what a
+  read answers is not known, so the write lands as a claim of its own and
+  withdraws none the store holds: values written before stay stored beneath
+  it. `dialog.rule/set-aside` of the rule that raised says why in `session:`.
+  Before, a write of an attribute such a
   rule derives failed with `CommitError::Read`. A read of what the rule
   derives fails as before, and a block or a layer that cannot be read still
   fails the commit.

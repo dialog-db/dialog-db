@@ -71,7 +71,8 @@ use std::fmt::Display;
 ///
 /// Answers beside the settled writes the rules set aside, each with why:
 /// one that raises an error where the write is settled against what it
-/// concludes stops no write, which settles as if it concluded nothing.
+/// concludes stops no write, which lands as a claim of its own (see
+/// [`Concluded`]).
 #[tracing::instrument(skip_all, name = "settle")]
 pub(crate) async fn settle(
     composite: Composite,
@@ -240,7 +241,7 @@ impl ReadSettlement {
                 let mut cell = Cell::over(claims);
                 for (earlier_the, earlier_of, earlier) in &log[..index] {
                     if earlier_the == the && earlier_of == of {
-                        let written = cell.stage(earlier, &[], self.edition)?;
+                        let written = cell.stage(earlier, &Concluded::default(), self.edition)?;
                         cell.settled.extend(written);
                     }
                 }
@@ -250,7 +251,7 @@ impl ReadSettlement {
                 raised.set_aside(&mut self.aside);
             }
             let cell = self.cells.get_mut(&key).expect("cell loaded above");
-            for written in cell.stage(change, &concluded.candidates, self.edition)? {
+            for written in cell.stage(change, &concluded, self.edition)? {
                 self.derives.gained(the, &written);
                 self.prefix.apply_change(the, of, &written);
                 cell.settled.push(written);
@@ -361,14 +362,14 @@ pub(crate) async fn resolve_against(
             .filter(|value| claims.iter().any(|claim| claim.value == **value))
             .collect();
         let mut cell = Cell::over(claims);
-        for raised in concluded.raised {
-            match raised.error {
+        for raised in &concluded.raised {
+            match &raised.error {
                 EvaluationError::FixpointDivergence { .. } => raised.set_aside(aside),
-                error => return Err(CommitError::Read(error)),
+                error => return Err(CommitError::Read(error.clone())),
             }
         }
         for change in &list {
-            let written = cell.write(change, &concluded.candidates, edition)?;
+            let written = cell.write(change, &concluded, edition)?;
             if let Change::Assert(value, cardinality) = change
                 && cardinality.elects()
                 && !written.is_empty()
@@ -672,18 +673,25 @@ async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, C
 }
 
 /// What the rules deriving a cell conclude for it.
+///
+/// Where one raised an error, what a read of the cell answers is not known:
+/// not that it is the value written, nor which claim is the newest. A write
+/// then lands as a claim of its own and withdraws none the store holds. A
+/// claim too many changes no answer, as the write is the newest; a write
+/// taken for one the cell holds already would be lost.
 #[derive(Default)]
 struct Concluded {
     /// Every candidate they offer.
     candidates: Vec<Candidate>,
-    /// The reads of them that raised an error, and offer nothing.
+    /// The rules that raised an error, and offer nothing.
     raised: Vec<Raised>,
 }
 
-/// A read of what rules conclude for a cell that raised an error of theirs
-/// or of the data they read, not of the store.
+/// What rules deriving a cell raised: an error of theirs or of the data they
+/// read, not of the store.
 struct Raised {
-    /// The rules read.
+    /// The rule that raises it, or every rule deriving the relation where
+    /// none raises it without the others.
     rules: Vec<Entity>,
     /// The relation or keyed collection they conclude.
     concludes: The,
@@ -751,10 +759,29 @@ async fn derived_candidates(
                 };
                 let concludes = field.the().clone();
                 let rules = match Reach::of(&concludes).on_entity() {
-                    Some(on) => view
-                        .rules_deriving(&on)
-                        .await
-                        .map_err(|error| failed(&error))?,
+                    Some(on) => {
+                        let rules = view
+                            .rules_deriving(&on)
+                            .await
+                            .map_err(|error| failed(&error))?;
+                        let known = concluded.raised.len();
+                        if rules.len() > 1 {
+                            for rule in &rules {
+                                let alone = view.alone(&on, rule);
+                                if let Err(error) = Box::pin(candidates_of(&alone, &read)).await? {
+                                    concluded.raised.push(Raised {
+                                        rules: vec![rule.clone()],
+                                        concludes: concludes.clone(),
+                                        error,
+                                    });
+                                }
+                            }
+                        }
+                        if concluded.raised.len() > known {
+                            continue;
+                        }
+                        rules
+                    }
                     None => Vec::new(),
                 };
                 concluded.raised.push(Raised {
@@ -855,10 +882,10 @@ impl Cell {
     fn stage(
         &mut self,
         change: &Change,
-        derived: &[Candidate],
+        concluded: &Concluded,
         edition: Edition,
     ) -> Result<Vec<Change>, CommitError> {
-        let written = self.write(change, derived, edition)?;
+        let written = self.write(change, concluded, edition)?;
         if let Change::Assert(value, _) = change
             && !written.is_empty()
             && !self.restaged.contains(value)
@@ -883,12 +910,13 @@ impl Cell {
     /// the elected claim when it is one and adds its value, or adds
     /// nothing when the claim elected reads as the value already. A value
     /// both claimed and derived stands twice, and where the two stand
-    /// equal the claim is elected.
+    /// equal the claim is elected. Where a rule raised an error, the
+    /// election is among the claims this commit writes alone.
     /// Returns what the write settles to.
     fn write(
         &mut self,
         change: &Change,
-        derived: &[Candidate],
+        concluded: &Concluded,
         edition: Edition,
     ) -> Result<Vec<Change>, CommitError> {
         // A staged claim stands as a reader sees it: at the commit's
@@ -916,11 +944,25 @@ impl Cell {
                 // written value's stratum: a claim of another is a claim
                 // of another relation, which the write succeeds none of.
                 let stratum = value.stratum();
+                // What the rest of the cell reads as is not known where a
+                // rule raised (see [`Concluded`]). The commit's own claims
+                // are: all stand at its edition, where a later write of it
+                // succeeds an earlier one or the tie falls to the value.
+                let known = concluded.raised.is_empty();
+                let own = |candidate: &Candidate| {
+                    candidate.claim
+                        && candidate
+                            .standing
+                            .as_ref()
+                            .and_then(|standing| standing.version)
+                            .is_some_and(|(stands, _)| stands == edition)
+                };
                 let elected = elected(
                     self.live
                         .iter()
-                        .chain(derived)
-                        .filter(|candidate| candidate.value.stratum() == stratum),
+                        .chain(&concluded.candidates)
+                        .filter(|candidate| candidate.value.stratum() == stratum)
+                        .filter(|candidate| known || own(candidate)),
                 )
                 .map(|elected| (elected.value.clone(), elected.claim));
                 // The read returns a claim the written value already reads
@@ -1073,7 +1115,7 @@ mod tests {
         let mut cell = super::Cell::over(Vec::new());
         for value in [200u32, 300] {
             let change = Change::Assert(Value::UnsignedInt(value.into()), Cardinality::One);
-            let written = cell.write(&change, &[], edition)?;
+            let written = cell.write(&change, &super::Concluded::default(), edition)?;
             cell.settled.extend(written);
         }
         assert_eq!(
