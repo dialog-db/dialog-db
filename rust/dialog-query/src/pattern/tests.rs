@@ -465,6 +465,179 @@ fn it_writes_the_last_items_of_a_list_under_after() {
     }
 }
 
+/// A run that is a pattern matches every item between the first and the
+/// last by it, and binds each of its variables to the list of what it
+/// took of each: nested, a list of lists.
+#[dialog_common::test]
+fn it_takes_every_item_of_a_run_apart_by_one_pattern() {
+    let pair = |key: &str, value: &str| -> Value {
+        Composite::list([text(key), text(value)])
+            .expect("a list")
+            .into()
+    };
+    let texts = |items: &[&str]| -> Value {
+        Composite::list(items.iter().map(|item| text(item)))
+            .expect("a list")
+            .into()
+    };
+    let list: Value = Composite::list([text("head"), pair("a", "1"), pair("b", "2"), text("end")])
+        .expect("a list")
+        .into();
+    let pairs = Pattern::List(
+        ListPattern::new([var("head")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("end")]),
+    );
+    let row = unify(&pairs, &list).expect("matches");
+    assert_eq!(row.value_of("head"), Some(&text("head")));
+    assert_eq!(row.value_of("end"), Some(&text("end")));
+    assert_eq!(row.value_of("keys"), Some(&texts(&["a", "b"])));
+    assert_eq!(row.value_of("values"), Some(&texts(&["1", "2"])));
+    // No item between: each variable holds the empty list.
+    let short: Value = Composite::list([text("head"), text("end")])
+        .expect("a list")
+        .into();
+    let row = unify(&pairs, &short).expect("matches");
+    assert_eq!(row.value_of("keys"), Some(&texts(&[])));
+    // One item that is no pair: the list is not matched.
+    let odd: Value = Composite::list([text("head"), pair("a", "1"), text("b"), text("end")])
+        .expect("a list")
+        .into();
+    assert!(unify(&pairs, &odd).is_none());
+    // A variable written twice in the pattern takes one value of an item.
+    let twins =
+        Pattern::List(ListPattern::new([]).with_each(Pattern::list([var("both"), var("both")])));
+    let same: Value = Composite::list([pair("a", "a"), pair("b", "b")])
+        .expect("a list")
+        .into();
+    assert_eq!(
+        unify(&twins, &same).expect("matches").value_of("both"),
+        Some(&texts(&["a", "b"]))
+    );
+    let differ: Value = Composite::list([pair("a", "a"), pair("b", "c")])
+        .expect("a list")
+        .into();
+    assert!(unify(&twins, &differ).is_none());
+    // A run inside the pattern of a run: a list of lists.
+    let nested = Pattern::List(ListPattern::new([]).with_each(Pattern::List(
+        ListPattern::new([var("firsts")]).with_run(Term::var("others")),
+    )));
+    let row = unify(&nested, &same).expect("matches");
+    assert_eq!(row.value_of("firsts"), Some(&texts(&["a", "b"])));
+    assert_eq!(
+        row.value_of("others"),
+        Some(
+            &Composite::list([texts(&["a"]), texts(&["b"])])
+                .expect("a list")
+                .into()
+        )
+    );
+    // A constant for each item: every item is it.
+    let all = |item: &str| {
+        Pattern::List(ListPattern::new([]).with_each(Pattern::Term(Term::Constant(text(item)))))
+    };
+    assert!(unify(&all("a"), &texts(&["a", "a"])).is_some());
+    assert!(unify(&all("a"), &texts(&["a", "b"])).is_none());
+    // One variable for each item is the run bound to it.
+    assert_eq!(
+        ListPattern::new([]).with_each(var("run")),
+        ListPattern::new([]).with_run(Term::var("run"))
+    );
+}
+
+/// Built, a run that is a pattern is the pattern once for each place of
+/// the lists its variables hold, and what it took apart it builds back.
+/// Lists of different lengths, a variable that holds no list, and a
+/// pattern that names no variable make no value.
+#[dialog_common::test]
+fn it_builds_an_item_for_each_place_of_the_lists_a_run_holds() {
+    let texts = |items: &[&str]| -> Value {
+        Composite::list(items.iter().map(|item| text(item)))
+            .expect("a list")
+            .into()
+    };
+    let pairs = Pattern::List(
+        ListPattern::new([var("head")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("end")]),
+    );
+    let pair = |key: &str, value: &str| -> Value {
+        Composite::list([text(key), text(value)])
+            .expect("a list")
+            .into()
+    };
+    let list: Value = Composite::list([text("head"), pair("a", "1"), pair("b", "2"), text("end")])
+        .expect("a list")
+        .into();
+    let row = unify(&pairs, &list).expect("matches");
+    assert_eq!(pairs.build(&row), Some(list));
+    let bound = |keys: Value, values: Value| {
+        let mut row = Match::new();
+        row.bind(&Term::var("head"), text("head")).expect("binds");
+        row.bind(&Term::var("end"), text("end")).expect("binds");
+        row.bind(&Term::var("keys"), keys).expect("binds");
+        row.bind(&Term::var("values"), values).expect("binds");
+        row
+    };
+    assert_eq!(
+        pairs.build(&bound(texts(&[]), texts(&[]))),
+        Some(
+            Composite::list([text("head"), text("end")])
+                .expect("a list")
+                .into()
+        )
+    );
+    assert_eq!(pairs.build(&bound(texts(&["a", "b"]), texts(&["1"]))), None);
+    assert_eq!(pairs.build(&bound(texts(&["a"]), texts(&["1", "2"]))), None);
+    assert_eq!(pairs.build(&bound(text("a"), texts(&["1"]))), None);
+    let fixed =
+        Pattern::List(ListPattern::new([]).with_each(Pattern::Term(Term::Constant(text("a")))));
+    assert_eq!(fixed.build(&Match::new()), None);
+    // No row says how long such a run is: like a blank, the pattern is
+    // no constant and is never bound.
+    assert!(fixed.has_blank());
+    assert!(!fixed.is_constant());
+    assert!(!fixed.is_bound(&Match::new().environment()));
+    assert!(!pairs.has_blank());
+}
+
+/// A run that is a pattern is written under `each`, in place of `...`,
+/// and read back the same; `each` beside `...`, beside a map, or
+/// holding one variable is refused.
+#[dialog_common::test]
+fn it_writes_the_pattern_of_a_run_under_each() {
+    let pattern = Pattern::List(
+        ListPattern::new([var("first")])
+            .with_each(Pattern::list([var("keys"), var("values")]))
+            .with_after([var("last")]),
+    );
+    let written = serde_json::json!({ "match": {
+        "list": [{ "?": { "name": "first" } }],
+        "each": { "list": [{ "?": { "name": "keys" } }, { "?": { "name": "values" } }] },
+        "after": [{ "?": { "name": "last" } }]
+    } });
+    assert_eq!(serde_json::to_value(&pattern).expect("is written"), written);
+    assert_eq!(
+        serde_json::from_value::<Pattern>(written).expect("is read"),
+        pattern
+    );
+    assert_eq!(
+        pattern.to_string(),
+        "[?first, ...each [?keys, ?values], ?last]"
+    );
+    assert_eq!(pattern.variables(), vec!["first", "keys", "values", "last"]);
+    for refused in [
+        serde_json::json!({ "match": { "list": [], "...": { "?": {} }, "each": { "list": [] } } }),
+        serde_json::json!({ "match": { "map": [], "each": { "list": [] } } }),
+        serde_json::json!({ "match": { "list": [], "each": { "?": { "name": "run" } } } }),
+    ] {
+        assert!(
+            serde_json::from_value::<Pattern>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
 /// A pattern that holds a blank is not a value, and neither is one
 /// whose rest holds a key it names or is not a map.
 #[dialog_common::test]

@@ -498,3 +498,150 @@ async fn a_write_builds_a_list_that_ends_with_its_last_items() -> anyhow::Result
     );
     Ok(())
 }
+
+/// A map of text keys and values, as a line of an order is.
+fn line(sku: &str, count: i128) -> Value {
+    Value::Composite(
+        Composite::map([
+            (Value::String("sku".into()), Value::String(sku.into())),
+            (Value::String("count".into()), Value::SignedInt(count)),
+        ])
+        .expect("a map"),
+    )
+}
+
+/// A read whose value is a list pattern with a pattern for each item of
+/// its run binds each variable of that pattern to a list: of every
+/// line of an order, its sku and its count, in the order of the lines.
+/// An order one line of which is no such record is passed over, and an
+/// order of no lines has the empty list of each.
+#[dialog_common::test]
+async fn a_read_takes_a_part_of_each_item_of_a_list() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let order = Entity::new()?;
+    let empty = Entity::new()?;
+    let odd = Entity::new()?;
+    let lines = |lines: Vec<Value>| Value::Composite(Composite::list(lines).expect("a list"));
+    assert_claims(
+        &branch,
+        &operator,
+        vec![
+            (
+                "app/lines",
+                order.clone(),
+                lines(vec![line("nut", 4), line("bolt", 2), line("nut", 1)]),
+            ),
+            ("app/lines", empty.clone(), lines(Vec::new())),
+            (
+                "app/lines",
+                odd.clone(),
+                lines(vec![line("nut", 4), Value::String("a note".into())]),
+            ),
+        ],
+    )
+    .await?;
+    let read = |the: &str, value: &str| {
+        json!({
+            "deduce": [{ "attribute": { "the": the }, "of": var("x"), "is": var(value) }],
+            "when": [{
+                "assert": { "the": { "symbol:": "app/lines" }, "cardinality": "many" },
+                "where": {
+                    "of": var("x"),
+                    "is": { "match": {
+                        "list": [],
+                        "each": { "map": [
+                            [text("sku"), var("skus")],
+                            [text("count"), var("counts")]
+                        ] }
+                    } }
+                }
+            }]
+        })
+    };
+    let sorted = |mut rows: Vec<(Entity, Value)>| {
+        rows.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        rows
+    };
+    assert_eq!(
+        concluded(&branch, &operator, read("app/skus", "skus"), "app/skus").await?,
+        sorted(vec![
+            (order.clone(), list_of(&["nut", "bolt", "nut"])),
+            (empty.clone(), list_of(&[])),
+        ])
+    );
+    let counts = |counts: &[i128]| {
+        Value::Composite(
+            Composite::list(counts.iter().map(|count| Value::SignedInt(*count))).expect("a list"),
+        )
+    };
+    assert_eq!(
+        concluded(
+            &branch,
+            &operator,
+            read("app/counts", "counts"),
+            "app/counts"
+        )
+        .await?,
+        sorted(vec![(order, counts(&[4, 2, 1])), (empty, counts(&[]))])
+    );
+    Ok(())
+}
+
+/// A rule builds a list by a pattern written once for each place of the
+/// lists its variables hold: the lines of an order from its skus and
+/// its counts. Lists of different lengths make no list, and the rule
+/// concludes nothing of that order.
+#[dialog_common::test]
+async fn a_write_builds_an_item_for_each_place_of_its_lists() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let order = Entity::new()?;
+    let uneven = Entity::new()?;
+    let counts = |counts: &[i128]| {
+        Value::Composite(
+            Composite::list(counts.iter().map(|count| Value::SignedInt(*count))).expect("a list"),
+        )
+    };
+    assert_claims(
+        &branch,
+        &operator,
+        vec![
+            ("app/skus", order.clone(), list_of(&["nut", "bolt"])),
+            ("app/counts", order.clone(), counts(&[4, 2])),
+            ("app/skus", uneven.clone(), list_of(&["nut", "bolt"])),
+            ("app/counts", uneven.clone(), counts(&[4])),
+        ],
+    )
+    .await?;
+    let rule = json!({
+        "deduce": [{ "attribute": { "the": "app/lines" }, "of": var("x"), "is": var("lines") }],
+        "when": [
+            { "assert": { "the": { "symbol:": "app/skus" }, "cardinality": "many" },
+              "where": { "of": var("x"), "is": var("skus") } },
+            { "assert": { "the": { "symbol:": "app/counts" }, "cardinality": "many" },
+              "where": { "of": var("x"), "is": var("counts") } },
+            { "assert": "==",
+              "where": {
+                  "this": var("lines"),
+                  "is": { "match": {
+                      "list": [],
+                      "each": { "map": [
+                          [text("sku"), var("skus")],
+                          [text("count"), var("counts")]
+                      ] }
+                  } }
+              } }
+        ]
+    });
+    assert_eq!(
+        concluded(&branch, &operator, rule, "app/lines").await?,
+        vec![(
+            order,
+            Value::Composite(Composite::list([line("nut", 4), line("bolt", 2)]).expect("a list"))
+        )]
+    );
+    Ok(())
+}

@@ -360,8 +360,15 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
         }
         Pattern::List(list) => {
             let mut shape = vec![(text("list:"), parts(list.items())?)];
-            if let Some(run) = list.run() {
-                shape.push((text("run"), term_reference(run)?));
+            // A run that is a pattern is named by the pattern, in
+            // place of the blank that stands for what it takes.
+            match list.each() {
+                Some(each) => shape.push((text("each"), pattern_reference(each)?)),
+                None => {
+                    if let Some(run) = list.run() {
+                        shape.push((text("run"), term_reference(run)?));
+                    }
+                }
             }
             // The last items, written only where there are some, so
             // that a pattern with none is named as it was before.
