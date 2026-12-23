@@ -17,6 +17,10 @@ use super::Selection;
 pub mod hydration;
 mod layers;
 pub use layers::Layers;
+mod places;
+pub(crate) use places::one_a_place;
+#[cfg(feature = "count-rows")]
+pub use places::rows_built;
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;

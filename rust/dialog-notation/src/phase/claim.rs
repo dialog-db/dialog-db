@@ -69,7 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
-use super::{Refusal, is_type_word, member, option, typed};
+use super::{Refusal, is_type_word, member, option, typed, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +316,39 @@ impl Type {
         }
     }
 
+    /// Whether each type written in `value`, `(text ?x)`, itself or a
+    /// member's, is exactly the one declared where it stands: of several
+    /// claims that hold a value written so, it names this one. `None`
+    /// where `value` writes no type.
+    fn named(&self, value: &Syntax) -> Option<bool> {
+        if let Some(inner) = option(value) {
+            return self.named(inner);
+        }
+        if let Some((written, _)) = written_type(value) {
+            return Some(match self {
+                Type::Any => written == "any",
+                Type::Keyword => written == "keyword",
+                Type::Word(word) => word == written,
+                Type::Enum(_) | Type::Record(_) | Type::Keyed { .. } => false,
+            });
+        }
+        let Syntax::Map(entries) = value else {
+            return None;
+        };
+        entries
+            .iter()
+            .filter_map(|(key, value)| match self {
+                Type::Record(members) => {
+                    let name = member(key)?;
+                    let (_, field) = members.iter().find(|(known, _)| known == name)?;
+                    field.kind.named(value)
+                }
+                Type::Keyed { value: kind, .. } => kind.named(value),
+                _ => None,
+            })
+            .reduce(|one, other| one && other)
+    }
+
     /// Why `value`, a term or a record written where a value of this
     /// type stands, does not fit it; `None` where it does. A variable
     /// or `_` fits anything, `(option …)` what it holds, and a typed
@@ -327,6 +360,10 @@ impl Type {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
         }
+        if let Some(("any", _)) = written_type(value) {
+            return (*self != Type::Any)
+                .then(|| format!("{value} is typed any, and the value is {}", self.form()));
+        }
         if let Some((word, _)) = typed(value) {
             return match self.word() {
                 None if matches!(self, Type::Any) => None,
@@ -336,7 +373,8 @@ impl Type {
                     None
                 }
                 _ => Some(format!(
-                    "{value} is typed {word}, and the value is {}",
+                    "{value} is typed {}, and the value is {}",
+                    written_type(value).map_or(word, |(written, _)| written),
                     self.form()
                 )),
             };
@@ -1644,7 +1682,9 @@ impl Relations {
     ///
     /// A name of one claim that the use does not fit is refused saying
     /// why; one of several, by naming them all. A use that fits more
-    /// than one is refused, naming those it fits. The refusal says which
+    /// than one is the one's whose types it writes, `(text ?x)`
+    /// ([`Type::named`]), and is refused where it writes none, naming those
+    /// it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
     ///
     /// A retraction, `retracts`, of a value the one claim of `name` does
@@ -1684,14 +1724,25 @@ impl Relations {
                     several.iter().map(|claim| claim.signature()).collect(),
                 ),
             )),
-            (several, _) => Err((
-                None,
-                Error::Several(
-                    written,
-                    several.iter().map(|claim| claim.signature()).collect(),
-                    "type its value, `(text ?x)`, or write a constant of one type".into(),
-                ),
-            )),
+            (several, _) => {
+                // A type written is the claim's of exactly that type:
+                // `(text ?x)` is held by a claim of `any` too.
+                let mut named = several
+                    .iter()
+                    .copied()
+                    .filter(|claim| claim.value.named(value) == Some(true));
+                if let (Some(one), None) = (named.next(), named.next()) {
+                    return Ok(one);
+                }
+                Err((
+                    None,
+                    Error::Several(
+                        written,
+                        several.iter().map(|claim| claim.signature()).collect(),
+                        "type its value, `(text ?x)`, or write a constant of one type".into(),
+                    ),
+                ))
+            }
         }
     }
 

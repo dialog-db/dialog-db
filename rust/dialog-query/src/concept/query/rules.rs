@@ -596,6 +596,7 @@ impl ConceptRules {
             binds,
             env: scope.clone(),
             checks: None,
+            placed: false,
         }
     }
 }

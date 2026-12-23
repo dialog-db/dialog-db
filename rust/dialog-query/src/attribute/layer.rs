@@ -11,6 +11,8 @@
 //! In a term they are told apart by the kind the blank carries, an entity
 //! or none, which no layer a read names has.
 
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::corpus::Type as ValueType;
@@ -39,13 +41,17 @@ pub fn every_layer() -> Term<Entity> {
 /// deduces in every layer it lies in. No rule is written or stored with
 /// one: the blank carries a kind no layer has.
 pub(crate) fn each_place() -> Term<Entity> {
-    Term::blank().with_kind(Type::from(ValueType::Boolean).optional())
+    EACH_PLACE.clone()
 }
+
+/// [`each_place`], made once: every step of a body is asked for it.
+static EACH_PLACE: LazyLock<Term<Entity>> =
+    LazyLock::new(|| Term::blank().with_kind(Type::from(ValueType::Boolean).optional()));
 
 /// Whether a read in `layer` answers once for each place
 /// ([`each_place`]).
 pub(crate) fn by_place(layer: &Term<Entity>) -> bool {
-    matches!(layer, Term::Variable { name: None, .. }) && *layer == each_place()
+    matches!(layer, Term::Variable { name: None, .. }) && *layer == *EACH_PLACE
 }
 
 /// Whether a read in `layer` says nothing of its layer.

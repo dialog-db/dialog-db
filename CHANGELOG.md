@@ -72,6 +72,41 @@ What this changes for you:
 Why: the innermost level's groups and the rows they fold are the same query,
 and a subscription kept, and asked, each of them.
 
+### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
+
+[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
+[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
+
+A short name may be claimed over several attributes, each of a type, and a
+read of it says which it means by the type of its value, `(?t :c/v*
+(text ?v))`. A claim of `keyword` or `any` could not be named so, as
+neither word was taken around a variable.
+
+What this changes for you:
+
+- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
+  member of its record, in a select, a rule, a concept and an effect.
+  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
+  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
+  and no `:is` of the core form, where it would say nothing, and a member of
+  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
+  is.
+- Of several claims a typed read fits, the one whose type is exactly the
+  one written is read: `(text ?v)` reads the claim of `text` beside one of
+  `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
+  Each was refused, `Error::Several`, and nothing told the two apart. A
+  read that writes no type is refused as before.
+- A claim added later can change what the same text means. With a claim of
+  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
+  name too, it reads that one. A rule installed before keeps the claim it was
+  written with, and the same `deduce` written again is another rule beside
+  it, so both answer until the first is retracted.
+- The rule is the one that reads the same claim by a name of its own, so
+  no identity is new and none moves.
+
+Why: what a claim may declare, a read has to be able to name, or the claim
+cannot be read once its name is shared.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
@@ -1094,9 +1129,10 @@ however many definitions (#1298):
 ```
 
 Both answer `7` in both layers. A read that names no layer, or is written
-`:in _`, answers it once, and a fold counts it once. What a value stands by
-is the newest of its derivations. A deduction that lies in no one layer is
-reported only where its value is answered in none.
+`:in _`, answers it once, and a fold counts it once. A definition of many
+members costs a row for each layer, not one for each choice of layers. What
+a value stands by is the newest of its derivations. A deduction that lies in
+no one layer is reported only where its value is answered in none.
 
 A definition that reads a relation derived on a cycle of rules is still
 placed by one derivation of each row: the newest, then the one read from
@@ -1104,7 +1140,9 @@ the fewest layers, then by the names of the layers. It can answer a value in
 one layer where the value could be deduced in another too: with `:n/u* 7`
 in `memory:a` and `memory:b` beneath a recursion, one of the two. The order
 of rules and members never decides which, but where the two facts are of
-one edition the hashes of their versions do. #1148 has what is left.
+one edition the hashes of their versions do. A version is stored with its
+fact, so replicas that synced the same layers answer alike. #1148 has what
+is left.
 
 A value a fold computes, `(count ?x)` say, is none of the facts it was
 computed from. Read `:in ?layer` it is answered in the primary, whatever
@@ -1141,6 +1179,8 @@ What this changes for you:
   `dialog_query::source::{LeaveOut, Unplaced}` are new, and a `Scope`, an
   environment queries run in, provides `LeaveOut`. One with nowhere to
   report does nothing with it.
+- `dialog_query::Conjunction` has a new public field, `placed`, which code
+  that builds one by hand has to give.
 
 Why: which layers a deduction cites is data, and one entity's facts,
 which a peer may have written, must not stop a read from answering the

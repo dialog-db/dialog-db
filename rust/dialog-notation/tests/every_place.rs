@@ -15,7 +15,8 @@ use dialog_notation::live::{Live, Standing};
 use dialog_notation::{Analyzer, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
-use dialog_repository::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
+use dialog_query::rows_built;
+use dialog_repository::{Branch, CommitError, Download, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
 struct Replica<E = Peer<VolatileSpace, Session>> {
@@ -374,7 +375,8 @@ impl Rule {
     }
 }
 
-/// Three definitions, each of one or two rules over those before it.
+/// Three definitions, each of one or two rules over those before it, of
+/// one to six members.
 fn generated(random: &mut Random) -> Vec<Rule> {
     let mut rules = Vec::new();
     for (head, read) in [
@@ -383,15 +385,15 @@ fn generated(random: &mut Random) -> Vec<Rule> {
         ("h/k*", &["n/w*", "h/i*", "h/j*", "h/j*"][..]),
     ] {
         for _ in 0..1 + random.below(2) {
-            let mut some = |least: usize| -> Vec<&'static str> {
-                (0..least + random.below(2))
+            let mut some = |least: usize, more: usize| -> Vec<&'static str> {
+                (0..least + random.below(more + 1))
                     .map(|_| read[random.below(read.len())])
                     .collect()
             };
             rules.push(Rule {
                 head,
-                value: some(1),
-                beside: some(0),
+                value: some(1, 3),
+                beside: some(0, 2),
             });
         }
     }
@@ -621,7 +623,323 @@ async fn it_places_a_recursive_row_by_one_derivation_on_the_filesystem() -> Resu
     places_a_recursion_by_one_derivation(replica, ["memory:a", "memory:b"]).await
 }
 
+/// A definition of `members` members, each `:in _`, the relation of each
+/// written with `star`, and all but the first optional where `optional`
+/// says.
+struct Wide {
+    members: usize,
+    star: &'static str,
+    optional: bool,
+}
+
+impl Wide {
+    fn text(&self) -> String {
+        let Wide { members, star, .. } = self;
+        let mut text = String::new();
+        let mut fields = String::new();
+        let mut body = String::new();
+        for at in 0..*members {
+            text += &format!("(claim (:n/m{at}{star} natural) :app.n/m{at})\n");
+            fields += &format!(" :f{at} ?x{at}");
+            body += &match self.optional && at > 0 {
+                true => format!(" (?t :n/m{at}{star} (option ?x{at}) :in _)"),
+                false => format!(" (?t :n/m{at}{star} ?x{at} :in _)"),
+            };
+        }
+        format!("{text}(concept (?t :k/card{star} {{{fields}}}){body})")
+    }
+
+    /// The write of the whole of `record` into `layer`.
+    fn write(&self, record: &str, layer: &str) -> String {
+        (0..self.members)
+            .map(|at| {
+                let star = self.star;
+                format!("(assert ({record} :n/m{at}{star} {at} :in {layer}))\n")
+            })
+            .collect()
+    }
+
+    fn select(&self) -> String {
+        format!("(select (?t :k/card{} {{:f0 ?x}} :in ?l))", self.star)
+    }
+
+    /// The row of `record`, which prints every field, by name.
+    fn row(&self, record: &str) -> String {
+        let mut fields: Vec<String> = (0..self.members).map(|at| format!(":f{at} {at}")).collect();
+        fields.sort();
+        format!("({record} :k/card{} {{{}}})", self.star, fields.join(" "))
+    }
+
+    /// The most rows joining the members may build for one record over
+    /// `layers` layers: each member, the rows of the ones before it (one a
+    /// layer, one of the primary, and one of several) in each layer.
+    fn bound(&self, layers: usize) -> usize {
+        self.members * (layers + 2) * layers
+    }
+}
+
+/// A record held whole in each layer of `layers`, read `:in ?l` by a
+/// definition of 16 and of 32 members: a row a layer, and no more rows
+/// built than the members times what the layers allow, asked anew and at
+/// each poll of a read kept current. A row for each choice of layers would
+/// be `2^32`.
+async fn builds_rows_by_member(layers: &[&str], star: &'static str, optional: bool) -> Result<()> {
+    for members in [16, 32] {
+        let wide = Wide {
+            members,
+            star,
+            optional,
+        };
+        let said = format!("{members} members {star:?} over {layers:?}, optional {optional}");
+        let mut replica = Replica::open(&wide.text()).await?;
+        let mut kept = replica.keep(&wide.select())?;
+        kept.poll(&replica.operator).await?;
+        let mut held = Vec::new();
+        for (at, layer) in layers.iter().enumerate() {
+            replica.write(&wide.write("n:1", layer)).await?;
+            let before = rows_built();
+            if let Some(rows) = kept.poll(&replica.operator).await? {
+                held = rows.iter().map(ToString::to_string).collect();
+            }
+            let built = rows_built() - before;
+            assert!(
+                built <= 2 * wide.bound(at + 1),
+                "poll {at} built {built}: {said}"
+            );
+            assert_eq!(held, vec![wide.row("n:1"); at + 1], "kept: {said}");
+        }
+        let before = rows_built();
+        let rows = replica.rows(&wide.select()).await?;
+        let built = rows_built() - before;
+        assert_eq!(rows, held, "{said}");
+        assert!(
+            (members..=wide.bound(layers.len())).contains(&built),
+            "{built} built, {} allowed: {said}",
+            wide.bound(layers.len())
+        );
+        assert_eq!(replica.left_out(&wide.select()).await?, 0, "{said}");
+    }
+    Ok(())
+}
+
+/// See [`builds_rows_by_member`]: stored members of one value and of many,
+/// ones that may be missing, over two layers and four.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_a_record_several_layers_hold() -> Result<()> {
+    let two = [":memory", "memory:a"];
+    let four = [":memory", "memory:a", "memory:b", ":session"];
+    for layers in [&two[..], &four[..]] {
+        for star in ["", "*"] {
+            for optional in [false, true] {
+                builds_rows_by_member(layers, star, optional).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Several records are joined over all of them, each by its own rows.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_each_of_several_records() -> Result<()> {
+    let wide = Wide {
+        members: 24,
+        star: "",
+        optional: false,
+    };
+    let mut replica = Replica::open(&wide.text()).await?;
+    let records = ["n:1", "n:2", "n:3", "n:4", "n:5"];
+    for layer in ["memory:a", "memory:b"] {
+        let writes: String = records.iter().map(|each| wide.write(each, layer)).collect();
+        replica.write(&writes).await?;
+    }
+    let before = rows_built();
+    let rows = replica.rows(&wide.select()).await?;
+    let built = rows_built() - before;
+    let expected: Vec<String> = records
+        .iter()
+        .flat_map(|record| vec![wide.row(record); 2])
+        .collect();
+    assert_eq!(rows, expected);
+    assert!(built <= records.len() * wide.bound(2), "{built} built");
+    Ok(())
+}
+
+/// A commit whose effect reads a wide record two layers hold, `:in ?l`,
+/// lands, and builds rows by member.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_in_a_commit_with_an_effect() -> Result<()> {
+    let wide = Wide {
+        members: 32,
+        star: "",
+        optional: false,
+    };
+    let mut replica = Replica::open(&format!(
+        "{}
+(claim (:n/seen* natural) :app.n/seen)
+(effect (?t :k/card {{:f0 ?x}} :in ?l) :name :app/seen (assert (?t :n/seen* ?x)))",
+        wide.text()
+    ))
+    .await?;
+    for layer in [":memory", "memory:a"] {
+        let before = rows_built();
+        replica.write(&wide.write("n:1", layer)).await?;
+        let built = rows_built() - before;
+        assert!(built <= 8 * wide.bound(2), "{layer}: {built} built");
+    }
+    let seen = replica.rows("(select (?t :n/seen* ?x))").await?;
+    assert_eq!(seen, ["(n:1 :n/seen* 0)"]);
+    Ok(())
+}
+
+/// A peer copies a record this replica holds in the primary into two
+/// layers: once pulled, the read answers it in each, and builds rows by
+/// member. The peers are two branches of one repository.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_a_record_a_peer_copies() -> Result<()> {
+    let wide = Wide {
+        members: 32,
+        star: "",
+        optional: false,
+    };
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let ours = repo.branch("ours").open().perform(&operator).await?;
+    let theirs = repo.branch("theirs").open().perform(&operator).await?;
+    let mut mine = Replica::over(operator.clone(), ours.clone(), &wide.text()).await?;
+    mine.write(&wide.write("n:1", ":memory")).await?;
+    theirs.set_upstream(&ours).perform(&operator).await?;
+    theirs
+        .pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    let mut peer = Replica::over(operator.clone(), theirs.clone(), &wide.text()).await?;
+    for layer in ["memory:a", "memory:b"] {
+        peer.write(&wide.write("n:1", layer)).await?;
+    }
+    ours.set_upstream(&theirs).perform(&operator).await?;
+    ours.pull(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    ours.refresh(&operator).await?;
+    mine.stack = ours.stack().perform(&operator).await?;
+    let before = rows_built();
+    let rows = mine.rows(&wide.select()).await?;
+    let built = rows_built() - before;
+    assert_eq!(rows, vec![wide.row("n:1"); 3]);
+    assert!(built <= wide.bound(3), "{built} built");
+    Ok(())
+}
+
+/// A definition over two readings of the one before it, twelve deep, each
+/// of a fact two layers hold: what a definition answers is kept to one row
+/// for each place too, or its readers would multiply what it multiplied.
+#[dialog_common::test]
+async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
+    const DEPTH: usize = 12;
+    let mut text = String::from(
+        "(claim (:n/u* natural) :app.n/u)\n(concept (?t :d/c0* {:x ?x :y ?y}) (?t :n/u* ?x :in _) (?t :n/u* ?y :in _))\n",
+    );
+    for at in 1..=DEPTH {
+        let below = at - 1;
+        text += &format!(
+            "(concept (?t :d/c{at}* {{:x ?x :y ?y}}) (?t :d/c{below}* {{:x ?x :y ?y}} :in _) (?t :d/c{below}* {{:x ?y :y ?x}} :in _))\n"
+        );
+    }
+    let mut replica = Replica::open(&text).await?;
+    for layer in ["memory:a", "memory:b"] {
+        replica
+            .write(&format!("(assert (n:1 :n/u* 7 :in {layer}))"))
+            .await?;
+    }
+    let select = format!("(select (?t :d/c{DEPTH}* {{:x ?x}} :in ?l))");
+    let row = format!("(n:1 :d/c{DEPTH}* {{:x 7 :y 7}})");
+    assert_eq!(replica.rows(&select).await?, [row.clone(), row]);
+    Ok(())
+}
+
+/// Pull what the other peer pushed, the layers' trees with it, and push.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn synced(replica: &Replica) -> Result<()> {
+    replica
+        .stack
+        .sync(Download::MinimalRanges)
+        .perform(&replica.operator)
+        .await?;
+    Ok(())
+}
+
+/// Two peers, each with a store of its own, that have synced the same
+/// layers answer alike, also where a definition over a
+/// recursion answers in one of two layers (#1148): the version that breaks
+/// the tie between two facts of one edition is stored with the fact, so
+/// every replica breaks it alike. The facts are committed both by the first
+/// peer, or one by each. The keys differ each time, so the tie falls either
+/// way. The second peer is read again from its store opened afresh.
+///
+/// Native only, since its peers sync through a local S3 server; what one
+/// replica answers is covered on the web by
+/// `it_places_a_recursive_row_by_one_derivation_until_1148`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[dialog_common::test]
+async fn it_answers_alike_on_two_synced_peers(
+    s3: dialog_remote_s3::helpers::S3Address,
+) -> Result<()> {
+    let text = recursive();
+    for round in 0..12 {
+        let (operator, branch, subject) = support::s3::joined(&s3, None).await?;
+        let mut first = Replica::over(operator, branch, &text).await?;
+        synced(&first).await?;
+        let (operator, branch, _) = support::s3::joined(&s3, Some(subject)).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+        let mut second = Replica {
+            stack: branch.stack().perform(&operator).await?,
+            operator,
+            branch,
+            analyzer: first.analyzer.clone(),
+        };
+        synced(&second).await?;
+        first.write("(assert (n:1 :n/u* 7 :in memory:a))").await?;
+        let other = "(assert (n:1 :n/u* 7 :in memory:b))";
+        if round % 2 == 0 {
+            first.write(other).await?;
+        } else {
+            second.write(other).await?;
+        }
+        for _ in 0..2 {
+            synced(&first).await?;
+            synced(&second).await?;
+        }
+        let opened = Replica {
+            stack: second.branch.stack().perform(&second.operator).await?,
+            operator: second.operator.clone(),
+            branch: second.branch.clone(),
+            analyzer: second.analyzer.clone(),
+        };
+        let stored = "(select (?t :n/u* ?x :in ?l))";
+        assert_eq!(first.rows(stored).await?.len(), 2);
+        assert_eq!(second.rows(stored).await?.len(), 2);
+        for way in 0..4 {
+            for relation in [format!("h/j{way}*"), format!("h/k{way}*")] {
+                let rows = first.rows(&each(&relation)).await?;
+                assert_eq!(rows.len(), 1, "{round}: {rows:?}");
+                assert_eq!(second.rows(&each(&relation)).await?, rows, "{round}");
+                assert_eq!(
+                    opened.rows(&each(&relation)).await?,
+                    rows,
+                    "{round}, afresh"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
+    #[cfg(feature = "integration-tests")]
+    pub mod s3;
 }
