@@ -3127,7 +3127,7 @@ const COLLECTED: &str = "/";
 
 /// Whether `derivations` holds a rule deriving `the`: a relation by its
 /// name, a keyed collection by the half of its domain.
-fn derives(derivations: &HashSet<String>, the: &The) -> bool {
+fn derives(derivations: &HashSet<Arc<str>>, the: &The) -> bool {
     match the {
         The::Relation(relation) => derivations.contains(relation.as_str()),
         The::Collection { .. } => derives_entries(derivations, &Reach::of(the)),
@@ -3136,7 +3136,7 @@ fn derives(derivations: &HashSet<String>, the: &The) -> bool {
 
 /// Whether `derivations` holds a rule concluding entries of the keyed
 /// collection `reach` is in: the half of the domain it is in.
-fn derives_entries(derivations: &HashSet<String>, reach: &Reach) -> bool {
+fn derives_entries(derivations: &HashSet<Arc<str>>, reach: &Reach) -> bool {
     reach
         .half()
         .and_then(|half| half.on_entity())
@@ -3181,9 +3181,9 @@ impl QueryEnv<'_> {
     /// line. It is recorded as no read of the query's: what a read of a
     /// relation demands is its own `derives` key (see
     /// [`DerivesRelation`]).
-    async fn gather_derivations(&self) -> Result<HashSet<String>, EvaluationError> {
+    async fn gather_derivations(&self) -> Result<HashSet<Arc<str>>, EvaluationError> {
         let selector = Selector::new().the(derives_attr());
-        let mut relations: HashSet<String> = builtin_derived().clone();
+        let mut relations: HashSet<Arc<str>> = builtin_derived().clone();
         let mut take = |facts: Vec<Fact>| {
             for fact in facts {
                 if let Value::Entity(on) = &fact.is
@@ -3194,10 +3194,10 @@ impl QueryEnv<'_> {
                     if let Some((domain, half)) = relation.split_once('/')
                         && half.starts_with('_')
                     {
-                        relations.insert(format!("{domain}/"));
-                        relations.insert(COLLECTED.to_string());
+                        relations.insert(format!("{domain}/").into());
+                        relations.insert(COLLECTED.into());
                     }
-                    relations.insert(relation.to_string());
+                    relations.insert(relation.into());
                 }
             }
         };

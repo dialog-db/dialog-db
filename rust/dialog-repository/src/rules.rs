@@ -307,13 +307,13 @@ pub(crate) fn builtin_derives(on: &Entity) -> bool {
 
 /// The relations a built-in rule derives, by name: what every set of
 /// [`Derivations`] holds whatever the layers hold.
-pub(crate) fn builtin_derived() -> &'static HashSet<String> {
-    static RELATIONS: OnceLock<HashSet<String>> = OnceLock::new();
+pub(crate) fn builtin_derived() -> &'static HashSet<Arc<str>> {
+    static RELATIONS: OnceLock<HashSet<Arc<str>>> = OnceLock::new();
     RELATIONS.get_or_init(|| {
         builtin_rules()
             .iter()
             .flat_map(derives_entities)
-            .filter_map(|on| derived_relation(&on).map(str::to_string))
+            .filter_map(|on| derived_relation(&on).map(Arc::from))
             .collect()
     })
 }
@@ -728,7 +728,7 @@ pub(crate) enum Learned {
 /// staged `dialog.rule/derives` claim names, on any layer, and every
 /// relation a built-in rule derives. A relation outside it is read as
 /// written, with no rule asked for.
-pub(crate) type Derivations = Arc<HashSet<String>>;
+pub(crate) type Derivations = Arc<HashSet<Arc<str>>>;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.

@@ -297,9 +297,9 @@ impl ReadSettlement {
 /// reads as settles to nothing, and the claim it reads is noted as
 /// asserted in `held_claims`: the round asserted a claim that holds.
 ///
-/// Answers the facts the writes under one assert that a read of the view
-/// does not return. Each is news even where the view holds a claim of it,
-/// an older one: the write makes it the newest.
+/// Answers the facts the writes under one assert that the view holds and a
+/// read of it does not return, an older claim of each being held. Each is
+/// news all the same: the write makes it the newest.
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
@@ -313,13 +313,24 @@ pub(crate) async fn resolve_against(
     let edition = view.pending_edition();
     for (the, of) in cells {
         let list = head.take_cell(&the, &of);
-        let mut cell = Cell::over(claims_of(view, &the, &of).await?);
+        let claims = claims_of(view, &the, &of).await?;
+        // The values written that the view holds already.
+        let held: Vec<&Value> = list
+            .iter()
+            .filter_map(|change| match change {
+                Change::Assert(value, _) => Some(value),
+                Change::Retract(_) => None,
+            })
+            .filter(|value| claims.iter().any(|claim| claim.value == **value))
+            .collect();
+        let mut cell = Cell::over(claims);
         let derived = derived_candidates(view, &the, &of).await?;
         for change in &list {
             let written = cell.write(change, &derived, edition)?;
             if let Change::Assert(value, cardinality) = change
                 && cardinality.elects()
                 && !written.is_empty()
+                && held.contains(&value)
             {
                 news.push(Fact {
                     the: the.clone(),
