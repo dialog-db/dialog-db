@@ -5,7 +5,7 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::merge_join::left_merge_join;
+use crate::merge_join::{left_merge_join, sorted};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Selection};
 use crate::type_system::Type as Kind;
@@ -626,17 +626,7 @@ impl Conjunction {
                     })
                 });
 
-                // A value the row binds where a scan reads through a sized
-                // float pins the scan to the interval of stored numbers
-                // reading as it: several values, the scan's rows sorted on
-                // them and not on the entity a merge joins on (#1071).
-                let pinned = run.iter().any(|row| {
-                    scans
-                        .iter()
-                        .any(|scan| matches!(scan, MergeInput::Scan(scan) if scan.pinned_by(row)))
-                });
-
-                if !balanced || !free || pinned {
+                if !balanced || !free {
                     // A selective attribute is pinned: the nested-loop fold
                     // reads fewer blocks by driving from the narrow scan.
                     let run = stream::iter(run.into_iter().map(Ok));
@@ -678,6 +668,16 @@ impl Conjunction {
                         }
                     }
 
+                    let variable = variable.clone();
+                    // The key reads a scanned entity in place: ordering rows
+                    // by an encoding of a materialized entity built one, and
+                    // hashed its URI, for every row of every input.
+                    let key = Arc::new(move |m: &Match| m.join_key(&variable));
+                    let key = {
+                        let key = key.clone();
+                        move |m: &Match| key(m)
+                    };
+
                     // Each scan seeded from the incoming row so any
                     // caller-supplied bindings resolve into the scan's
                     // constants; the shared join variable stays free and
@@ -688,7 +688,20 @@ impl Conjunction {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                                let rows = (**scan).clone().evaluate_within(
+                                    env,
+                                    seeded,
+                                    descent.clone(),
+                                );
+                                // A value the row binds may name a range of
+                                // numbers, whose rows are in value order and
+                                // not in that of the entity a merge joins on
+                                // (#1071, #1320).
+                                if scan.pinned_by(&base) {
+                                    Box::pin(sorted(rows, key.clone()))
+                                } else {
+                                    rows
+                                }
                             }
                             MergeInput::Relation(query, narrowing) => Box::pin(
                                 query.clone().evaluate_proved(
@@ -701,16 +714,6 @@ impl Conjunction {
                             ),
                         });
                     }
-
-                    let variable = variable.clone();
-                    // The key reads a scanned entity in place: ordering rows
-                    // by an encoding of a materialized entity built one, and
-                    // hashed its URI, for every row of every input.
-                    let key = Arc::new(move |m: &Match| m.join_key(&variable));
-                    let key = {
-                        let key = key.clone();
-                        move |m: &Match| key(m)
-                    };
 
                     let merged: Pin<Box<dyn Selection + 'a>> = if optional.is_empty() {
                         Box::pin(multi_merge_join(inputs, key))
