@@ -27,8 +27,15 @@ use dialog_notation::{Syntax, read};
 /// How many times each measurement runs.
 const RUNS: usize = 201;
 
-/// The median time of `work`, in microseconds.
+/// How many times each measurement runs before it is timed.
+const WARM: usize = 20;
+
+/// The median time of `work`, in microseconds, after [`WARM`] runs that
+/// are not timed.
 fn median(mut work: impl FnMut()) -> f64 {
+    for _ in 0..WARM {
+        work();
+    }
     let mut times: Vec<f64> = (0..RUNS)
         .map(|_| {
             let start = Instant::now();
