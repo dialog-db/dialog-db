@@ -406,6 +406,33 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
         .collect()
 }
 
+/// The concepts the edges of `rule` lead to ([`rule_edges`]) that a premise
+/// reads under a type, each with the type.
+fn typed_reads(rule: &DeductiveRule) -> Vec<(Entity, Type)> {
+    let mut reads = Vec::new();
+    let mut read = |target: &ConceptDescriptor| {
+        if let Some(kind) = read_type(target) {
+            reads.push((ProgramAnalysis::node(target), kind));
+        }
+    };
+    for premise in rule.analysis().premises() {
+        let query = match premise {
+            Premise::Assert(Proposition::Concept(query))
+            | Premise::Unless(Negation(Proposition::Concept(query))) => {
+                read(&query.predicate);
+                continue;
+            }
+            Premise::Assert(Proposition::Attribute(query))
+            | Premise::Unless(Negation(Proposition::Attribute(query))) => query,
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+            _ => continue,
+        };
+        let edges = attribute_edges(query, Polarity::Positive);
+        edges.iter().flatten().for_each(|(target, ..)| read(target));
+    }
+    reads
+}
+
 /// The edges of an attribute premise, read under `polarity`: one to its
 /// relation's attribute concept where it names a relation, which the
 /// read gathers derived candidates of as that concept does, and one to
@@ -859,6 +886,8 @@ struct RuleEdges<'a> {
     /// concludes and reads under a type is read from it where its node
     /// is on a cycle ([`Graph::typed_recursion`]).
     source: Option<&'a DeductiveRule>,
+    /// What [`read_types`](RuleEdges::read_types) answers, once asked.
+    read_under: OnceCell<Vec<(Node, Type)>>,
 }
 
 impl RuleEdges<'_> {
@@ -885,19 +914,20 @@ impl RuleEdges<'_> {
 
     /// Each relation the rule reads under a type, with the type. A read
     /// whose edge is left out of the graph is none here.
-    fn read_types(&self) -> Vec<(Node, Type)> {
-        let Some(source) = self.source else {
-            return Vec::new();
-        };
-        rule_edges(source)
-            .into_iter()
-            .filter_map(|(target, _, _)| {
-                let kind = read_type(&target)?;
-                let node = Node::Concept(ProgramAnalysis::node(&target));
-                let drawn = self.edges.iter().any(|(read, _)| *read == node);
-                drawn.then_some((node, kind))
-            })
-            .collect()
+    fn read_types(&self) -> &[(Node, Type)] {
+        self.read_under.get_or_init(|| {
+            let Some(source) = self.source else {
+                return Vec::new();
+            };
+            typed_reads(source)
+                .into_iter()
+                .filter_map(|(target, kind)| {
+                    let node = Node::Concept(target);
+                    let drawn = self.edges.iter().any(|(read, _)| *read == node);
+                    drawn.then_some((node, kind))
+                })
+                .collect()
+        })
     }
 }
 
@@ -1121,6 +1151,7 @@ impl<'a> Entries<'a> {
             .map(|(whole, (entries, any))| RuleEdges {
                 of_installed: false,
                 identity: OnceCell::new(),
+                read_under: OnceCell::new(),
                 installed: Installed::Builtin,
                 held: &[],
                 concept: Node::Concept(whole.clone()),
@@ -1339,7 +1370,7 @@ impl Graph {
         let twice: HashSet<usize> = given
             .iter()
             .filter(|(_, types)| types.iter().any(|kind| *kind != types[0]))
-            .map(|(relation, _)| self.component[self.index_of[relation]])
+            .map(|(relation, _)| self.component[*relation])
             .collect();
         if twice.is_empty() {
             return Vec::new();
@@ -1361,13 +1392,13 @@ impl Graph {
                 let index = self.index_of.get(node).copied();
                 index.filter(|index| self.component[*index] == component)
             };
-            let typed = rule.read_types().into_iter();
+            let typed = rule.read_types().iter();
             let added = Added {
                 concludes,
                 under: rule.concluded_type(),
                 reads: rule.edges.iter().filter_map(|(to, _)| near(to)).collect(),
                 typed: typed
-                    .filter_map(|(to, kind)| Some((near(&to)?, kind)))
+                    .filter_map(|(to, kind)| Some((near(to)?, *kind)))
                     .collect(),
             };
             match rule.rule() {
@@ -1465,7 +1496,7 @@ impl Graph {
             .collect()
     }
 
-    /// Each type a relation on a cycle is given, by the relation's node:
+    /// Each type a relation on a cycle is given, by the place of its node:
     /// by each rule concluding it under one, and
     /// by each premise reading it under one in a rule, or a concept's
     /// selecting read, on the same cycle. A rule `set_aside` names is left
@@ -1475,7 +1506,7 @@ impl Graph {
         rules: &[RuleEdges<'_>],
         selecting_typed: &[(Node, Node, Type)],
         set_aside: &dyn Fn(&RuleEdges<'_>) -> bool,
-    ) -> BTreeMap<Node, Vec<Type>> {
+    ) -> BTreeMap<usize, Vec<Type>> {
         let mut size = vec![0usize; self.nodes.len()];
         for &component in &self.component {
             size[component] += 1;
@@ -1485,7 +1516,7 @@ impl Graph {
         let cyclic = |index: usize| {
             size[self.component[index]] > 1 || self.adjacency[index].contains(&index)
         };
-        let mut given: BTreeMap<Node, Vec<Type>> = BTreeMap::new();
+        let mut given: BTreeMap<usize, Vec<Type>> = BTreeMap::new();
         for rule in rules {
             let Some(&at) = self.index_of.get(&rule.concept) else {
                 continue;
@@ -1495,15 +1526,12 @@ impl Graph {
             }
             let component = self.component[at];
             if let Some(kind) = rule.concluded_type() {
-                given.entry(rule.concept.clone()).or_default().push(kind);
+                given.entry(at).or_default().push(kind);
             }
             for (node, kind) in rule.read_types() {
-                if self
-                    .index_of
-                    .get(&node)
-                    .is_some_and(|&index| self.component[index] == component)
-                {
-                    given.entry(node).or_default().push(kind);
+                let to = self.index_of.get(node).copied();
+                if let Some(to) = to.filter(|to| self.component[*to] == component) {
+                    given.entry(to).or_default().push(*kind);
                 }
             }
         }
@@ -1513,7 +1541,7 @@ impl Graph {
                 continue;
             };
             if cyclic(at) && self.component[at] == self.component[to] {
-                given.entry(target.clone()).or_default().push(*kind);
+                given.entry(to).or_default().push(*kind);
             }
         }
         given
@@ -1530,13 +1558,18 @@ impl Graph {
         // The relations of one cycle share the list of its concepts: a
         // list each would take the square of the cycle's length.
         let mut cycles: HashMap<usize, Arc<[Entity]>> = HashMap::new();
+        let mut given: Vec<(&Node, Vec<Type>)> = given
+            .into_iter()
+            .map(|(relation, types)| (&self.nodes[relation], types))
+            .collect();
+        given.sort_by_key(|(relation, _)| *relation);
         given
             .into_iter()
             .map(|(relation, types)| {
-                let component = self.component[self.index_of[&relation]];
+                let component = self.component[self.index_of[relation]];
                 let cycle = cycles
                     .entry(component)
-                    .or_insert_with(|| self.shown_with(&relation).into());
+                    .or_insert_with(|| self.shown_with(relation).into());
                 TypedCycle {
                     cycle: cycle.clone(),
                     given: types.into_iter().collect(),
@@ -1735,6 +1768,7 @@ impl<'a, 'w> Edges<'a, 'w> {
                     rules.push(RuleEdges {
                         of_installed: position >= implicit,
                         identity: OnceCell::new(),
+                        read_under: OnceCell::new(),
                         installed,
                         held,
                         concept: node,
@@ -1776,6 +1810,7 @@ impl<'a, 'w> Edges<'a, 'w> {
                     rules.push(RuleEdges {
                         of_installed: position >= implicit,
                         identity: OnceCell::new(),
+                        read_under: OnceCell::new(),
                         installed,
                         held,
                         concept: node.clone(),
@@ -2053,8 +2088,10 @@ impl ProgramAnalysis {
                 if typed.is_empty() {
                     break graph;
                 }
+                // Without them no cycle is typed twice, and there is none
+                // that was not there with them.
                 quarantined.extend(typed);
-                continue;
+                break Graph::of(&rules, &selecting, &quarantined, &concluded);
             };
             let members: HashSet<&Node> = cycle.iter().collect();
             let live = |rule: &RuleEdges<'_>| -> Option<Entity> {
