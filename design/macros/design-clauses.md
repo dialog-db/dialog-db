@@ -731,6 +731,10 @@ First account of the engine alone (#1407; branch `feat/syntax-rules-engine-alone
 - For him: two rules that conclude "a" and "b" of a relation holding one value elect "b" and say nothing, in both ways.
 - The fixture files as they are written are rules of today's expander, with `:syntax/expansion*`, which the driver refuses in both ways; it is their port that is compared. The star on an expansion is still open between what he decided on 2026-12-22 and what the driver takes.
 
+Run that evening by the agent that wrote this:
+- Every target of `dialog-notation` on `perf/syntax-rules-read-many` at `3875f962`: 1,483 tests passed, 7 ignored, 1 failed, which is `syntax_identity` for the 19 forms that differ on this base. So the change to the check every document goes through breaks no test of the crate. The gates and the browser build are still not run on it.
+- On `feat/syntax-rules-engine-alone` at `9f6d1e9f`: `syntax_differential` passes; `syntax_rules_engine` passes 52 as it is and 45 of 52 with `SYNTAX_EVAL=engine`, as its session said. The seven are the port, the keyword pairs after the effects, two bounds on matching, and the two that report costs and refusals.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
