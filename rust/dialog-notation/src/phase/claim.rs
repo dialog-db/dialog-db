@@ -373,7 +373,8 @@ impl Type {
                     None
                 }
                 _ => Some(format!(
-                    "{value} is typed {word}, and the value is {}",
+                    "{value} is typed {}, and the value is {}",
+                    written_type(value).map_or(word, |(written, _)| written),
                     self.form()
                 )),
             };

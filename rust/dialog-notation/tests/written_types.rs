@@ -156,3 +156,58 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
     }
     Ok(())
 }
+
+/// The message `text` is refused with beside `claims`.
+fn said(claims: &str, text: &str) -> Result<(Option<Error>, String)> {
+    let mut analyzer = Analyzer::new()?;
+    check(&mut analyzer, claims);
+    let checked = check(&mut analyzer, text);
+    let refused = checked.refusals().next();
+    refused
+        .map(|refused| (refused.refusal.clone(), refused.message.clone()))
+        .ok_or_else(|| anyhow!("{text} is not refused"))
+}
+
+/// A refusal of a typed read says the type as it was written: `keyword`,
+/// not the entity a keyword is, and `(option (any ?v))` whole.
+#[dialog_common::test]
+fn it_says_the_type_as_written() -> Result<()> {
+    let claims = "(claim (:s/v* text) :xyz.s/v)
+        (claim (:s/r* {:n text :v (option any)}) :xyz.s/r)";
+    let (refused, message) = said(claims, "(select (?t :s/v* (keyword ?v)))")?;
+    assert!(matches!(refused, Some(Error::Refused(_))), "{refused:?}");
+    assert!(message.contains("is typed keyword, and"), "{message}");
+    let read = "(select (?t :s/r* {:n ?n :v (option (any ?v))}))";
+    let (refused, message) = said(claims, read)?;
+    assert!(
+        matches!(refused, Some(Error::Unsupported(_))),
+        "{refused:?}"
+    );
+    assert!(message.contains("(option (any ?v)): a member"), "{message}");
+    Ok(())
+}
+
+/// A claim of the type written, added later, is the one the same text
+/// reads: the rule installed before keeps the claim it was written with,
+/// and the text written again is a second rule beside it.
+#[dialog_common::test]
+async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
+    let rule = "(deduce (?t :out/v* ?v) (?t :s/v* (text ?v)))";
+    let read = "(select (?t :out/v* ?v))";
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit("(claim (:s/v* any) :xyz.s/any) (claim (:out/v* any) :xyz.out/v)")
+        .await?;
+    notebook.submit(rule).await?;
+    notebook.submit("(assert (t:1 :s/v* \"any\"))").await?;
+    notebook
+        .submit("(claim (:s/v* text) :xyz.s/text) (claim (:s/text* text) :xyz.s/text)")
+        .await?;
+    notebook.submit("(assert (t:1 :s/text* \"text\"))").await?;
+    assert_eq!(notebook.submit(read).await?.0, ["(t:1 :out/v* \"any\")"]);
+    notebook.submit(rule).await?;
+    let mut both = notebook.submit(read).await?.0;
+    both.sort();
+    assert_eq!(both, ["(t:1 :out/v* \"any\")", "(t:1 :out/v* \"text\")"]);
+    Ok(())
+}

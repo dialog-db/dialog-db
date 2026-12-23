@@ -26,15 +26,23 @@ neither word was taken around a variable.
 
 What this changes for you:
 
-- `(keyword ?v)` and `(any ?v)` are taken wherever `(text ?v)` is, as the
-  value of a fact and as a member of its record, in a select, a rule, a
-  concept and an effect. `(keyword ?v)` types `?v` as the entity a keyword
-  is, and `(any ?v)` says nothing of it: each chooses a claim.
+- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
+  member of its record, in a select, a rule, a concept and an effect.
+  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
+  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
+  and no `:is` of the core form, where it would say nothing, and a member of
+  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
+  is.
 - Of several claims a typed read fits, the one whose type is exactly the
   one written is read: `(text ?v)` reads the claim of `text` beside one of
   `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
   Each was refused, `Error::Several`, and nothing told the two apart. A
   read that writes no type is refused as before.
+- A claim added later can change what the same text means. With a claim of
+  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
+  name too, it reads that one. A rule installed before keeps the claim it was
+  written with, and the same `deduce` written again is another rule beside
+  it, so both answer until the first is retracted.
 - The rule is the one that reads the same claim by a name of its own, so
   no identity is new and none moves.
 
