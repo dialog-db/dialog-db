@@ -31,7 +31,16 @@ use std::sync::Arc;
 /// all-broad concept join — every attribute a full entity range — has a ratio
 /// near 1, while pinning one attribute to a value collapses that scan's range
 /// to a narrow band and pushes the ratio well past this threshold.
-const MERGE_COST_BALANCE: usize = 3;
+///
+/// It weighs what a merge reads in excess against what the loop waits for.
+/// The entities a narrow scan admits are spread over the tree, so the loop
+/// reads about every leaf of the entity index for them, one after another
+/// where nothing is fetched ahead, while a merge reads one contiguous range
+/// of each attribute. A value that a third or a quarter of the entities hold
+/// is read in fewer round trips and blocks by the merge, on a cold replica of
+/// 1,000 to 30,000 entities; 4 is too low for the quarter. Above 6 a merge
+/// decodes a range many times as wide as what is asked for.
+const MERGE_COST_BALANCE: usize = 6;
 
 /// An ordered sequence of [`Plan`] steps produced by the query planner.
 ///
