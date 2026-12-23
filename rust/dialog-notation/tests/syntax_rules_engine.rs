@@ -730,6 +730,406 @@ fn what_cannot_be_lowered_yet_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// `(app/overdue ?t)` stands for a fact.
+const OVERDUE: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+  (?f :syntax/form `(app/overdue ?t)))"#;
+
+/// The same as today's expander is told it (`tests/inner_forms.rs`).
+const OVERDUE_TODAY: &str = "(deduce {:when #{(?f :syntax/form `(app/overdue ?t))} \
+     :assert #{(?f :syntax/expansion* `(?t :todo/overdue true))} :name :app/overdue})";
+
+/// The members of each set of the core form `form` is, as text, each set
+/// in order: its premises, what must not hold, what it concludes and
+/// what it retracts. A form written as the notation spells a rule is
+/// brought to its core form by the notation's own rules.
+fn sets(form: &Syntax) -> Result<[Vec<String>; 4]> {
+    let core = phase::Rules::prelude()
+        .expand(form)
+        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
+        .with_context(|| format!("{form} is no core form"))?;
+    let shown = |members: &[phase::Member]| {
+        let mut shown: Vec<String> = members
+            .iter()
+            .map(|member| member.form.to_string())
+            .collect();
+        shown.sort();
+        shown
+    };
+    Ok([
+        shown(&core.when),
+        shown(&core.unless),
+        shown(&core.assert),
+        shown(&core.retract),
+    ])
+}
+
+/// What today's expander makes of `form` with the rules `today` beside
+/// the notation's own: the sets of its core form.
+fn todays_sets(today: &[&str], form: &str) -> Result<[Vec<String>; 4]> {
+    let mut rules = phase::Rules::prelude();
+    for rule in today {
+        rules
+            .define(&tree(rule)?)
+            .map_err(|(_, error)| anyhow::anyhow!("{error}"))?;
+    }
+    let core = rules
+        .expand(&tree(form)?)
+        .map_err(|(_, error)| anyhow::anyhow!("{error}"))?
+        .with_context(|| format!("{form} is no core form"))?;
+    sets(&core.form())
+}
+
+/// A form a rule takes, written among the premises of a rule, is
+/// expanded in its place: the head and the other premises are as
+/// written. It is what today's expander gives.
+#[dialog_common::test]
+async fn a_form_among_the_premises_is_expanded_in_its_place() -> Result<()> {
+    let form = "(deduce (?t :app/late true) (?t :todo/title ?x) (app/overdue ?t))";
+    let mut expanded = expanded(OVERDUE, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/overdue"]);
+    let [made] = expanded.forms.as_slice() else {
+        bail!("{} forms", expanded.forms.len());
+    };
+    assert_eq!(
+        sets(made)?,
+        [
+            vec![
+                "(?t :todo/overdue true)".to_string(),
+                "(?t :todo/title ?x)".to_string()
+            ],
+            vec![],
+            vec!["(?t :app/late true)".to_string()],
+            vec![]
+        ],
+        "{made}"
+    );
+    assert_eq!(sets(made)?, todays_sets(&[OVERDUE_TODAY], form)?);
+    Ok(())
+}
+
+/// A form inside is expanded at any depth: under `unless`, and in
+/// markup, in a head as in a premise. Two forms inside one form are each
+/// expanded in their own place.
+#[dialog_common::test]
+async fn a_form_inside_is_expanded_at_any_depth() -> Result<()> {
+    let form = "(deduce (?t :app/on-time true) (?t :todo/title ?x) (unless (app/overdue ?t)))";
+    let made = one(OVERDUE, form).await?;
+    let [when, unless, ..] = sets(&made)?;
+    assert_eq!(when, ["(?t :todo/title ?x)"]);
+    assert_eq!(unless, ["(?t :todo/overdue true)"]);
+    assert_eq!(sets(&made)?, todays_sets(&[OVERDUE_TODAY], form)?);
+
+    let badge = r#"(deduce (?f :syntax/expansion `[:span {:class "badge"} ?text]) :name :app/badge
+  (?f :syntax/form `(app/badge ?text)))"#;
+    let badge_today = "(deduce {:when #{(?f :syntax/form `(app/badge ?text))} \
+         :assert #{(?f :syntax/expansion* `[:span {:class \"badge\"} ?text])} :name :app/badge})";
+    let form = "(deduce (?t :app/row {:html [:li (app/badge ?x) [:b (app/badge \"new\")]]}) \
+                (?t :todo/title ?x))";
+    let mut expanded = expanded(badge, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/badge", "app/badge"]);
+    let made = &expanded.forms[0];
+    assert_eq!(
+        sets(made)?[2],
+        ["(?t :app/row {:html [:li [:span {:class \"badge\"} ?x] \
+          [:b [:span {:class \"badge\"} \"new\"]]]})"]
+    );
+    assert_eq!(sets(made)?, todays_sets(&[badge_today], form)?);
+    Ok(())
+}
+
+/// Two different forms inside one form, each by a rule of its own.
+#[dialog_common::test]
+async fn two_forms_inside_one_form_are_each_expanded() -> Result<()> {
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(?t :todo/title ?title)) :name :app/titled
+  (?f :syntax/form `(app/titled ?t ?title)))"#
+    );
+    let form = "(deduce (?t :app/late ?x) (app/titled ?t ?x) (app/overdue ?t))";
+    let mut expanded = expanded(&rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/titled", "app/overdue"]);
+    let [when, ..] = sets(&expanded.forms[0])?;
+    assert_eq!(when, ["(?t :todo/overdue true)", "(?t :todo/title ?x)"]);
+    Ok(())
+}
+
+/// What is quoted is data: a form inside a quote, or inside the backtick
+/// of a rule about syntax, is not expanded where it stands.
+#[dialog_common::test]
+async fn a_form_inside_a_quote_is_not_expanded() -> Result<()> {
+    let quoted = "(deduce (?t :app/code '(app/overdue ?t)) (?t :todo/title ?x))";
+    let rule = "(deduce (?f :syntax/expansion `(deduce (?t :app/late true) (app/overdue ?t))) \
+                :name :app/late (?f :syntax/form `(app/late (app/overdue ?t))))";
+    let both = "(deduce (?t :app/code '(app/overdue ?t)) (app/overdue ?t))";
+    let mut expanded = expanded(OVERDUE, &[quoted, rule, both]).await?;
+    for written in [quoted, rule] {
+        let expanded = expanded.remove(0)?;
+        assert!(expanded.through.is_empty(), "{:?}", expanded.through);
+        assert_eq!(expanded.forms, [tree(written)?]);
+    }
+    // Beside a form that is expanded, the quoted one stays.
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/overdue"]);
+    let [when, _, assert, _] = sets(&expanded.forms[0])?;
+    assert_eq!(when, ["(?t :todo/overdue true)"]);
+    assert_eq!(assert, ["(?t :app/code '(app/overdue ?t))"]);
+    Ok(())
+}
+
+/// A form inside that expands to a form a rule takes is expanded again
+/// in its place, and the forms inside what it expands to after it. It is
+/// what today's expander gives, through the same rules in the same
+/// order.
+#[dialog_common::test]
+async fn a_form_inside_is_expanded_until_no_rule_takes_it() -> Result<()> {
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(app/overdue ?t)) :name :app/stale
+  (?f :syntax/form `(app/stale ?t)))
+(deduce (?f :syntax/expansion `(unless ?a ?b)) :name :app/neither
+  (?f :syntax/form `(app/neither ?a ?b)))"#
+    );
+    let today = [
+        OVERDUE_TODAY,
+        "(deduce {:when #{(?f :syntax/form `(app/stale ?t))} \
+         :assert #{(?f :syntax/expansion* `(app/overdue ?t))} :name :app/stale})",
+        "(deduce {:when #{(?f :syntax/form `(app/neither ?a ?b))} \
+         :assert #{(?f :syntax/expansion* `(unless ?a ?b))} :name :app/neither})",
+    ];
+    let form = "(deduce (?t :app/fine true) (?t :todo/title ?x) \
+                (app/neither (app/stale ?t) (?t :todo/done true)))";
+    let mut expanded = expanded(&rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(
+        expanded.through,
+        ["app/neither", "app/stale", "app/overdue"]
+    );
+    let made = &expanded.forms[0];
+    assert_eq!(
+        sets(made)?[1],
+        ["(?t :todo/done true)", "(?t :todo/overdue true)"]
+    );
+    assert_eq!(sets(made)?, todays_sets(&today, form)?);
+    Ok(())
+}
+
+/// The form around a form inside is not asked about again: a rule takes
+/// a form as its author wrote it, or as an expansion wrote it, and never
+/// as the expansion of one of its parts left it. As today's expander.
+#[dialog_common::test]
+async fn the_form_around_a_form_inside_is_not_asked_about_again() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/expansion `(?a :app/total ?b)) :name :app/total
+  (?f :syntax/form `(app/total (app/cost ?a ?b))))
+(deduce (?f :syntax/expansion `(app/cost ?x 1)) :name :app/price
+  (?f :syntax/form `(app/price ?x)))"#;
+    let today = [
+        "(deduce {:when #{(?f :syntax/form `(app/total (app/cost ?a ?b)))} \
+         :assert #{(?f :syntax/expansion* `(?a :app/total ?b))} :name :app/total})",
+        "(deduce {:when #{(?f :syntax/form `(app/price ?x))} \
+         :assert #{(?f :syntax/expansion* `(app/cost ?x 1))} :name :app/price})",
+    ];
+    // As a premise, the part is expanded in place, and the form around
+    // it stays as that left it.
+    let premise = "(deduce (?x :app/known true) (app/total (app/price ?x)))";
+    let mut expanded = expanded(rules, &[premise]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/price"]);
+    assert_eq!(
+        sets(&expanded.forms[0])?[0],
+        ["(app/total (app/cost ?x 1))"]
+    );
+    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, premise)?);
+    // Written as the rule's pattern has it, the rule takes it.
+    let written = "(deduce (?x :app/known true) (app/total (app/cost ?x 1)))";
+    let made = one(rules, written).await?;
+    assert_eq!(sets(&made)?[0], ["(?x :app/total 1)"]);
+    assert_eq!(sets(&made)?, todays_sets(&today, written)?);
+    Ok(())
+}
+
+/// A rule reads the parts of its form as written: the rule for the form
+/// around applies, and the rule for the form inside does not. And what
+/// an expansion left in place is expanded afterwards. As today's
+/// expander.
+#[dialog_common::test]
+async fn a_form_is_expanded_before_the_forms_inside_it() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/expansion `(deduce (thing:1 :app/seen ?x))) :name :app/outer
+  (?f :syntax/form `(app/outer (app/inner ?x))))
+(deduce (?f :syntax/expansion `(thing:1 :app/inner ?x)) :name :app/inner
+  (?f :syntax/form `(app/inner ?x)))"#;
+    let today = [
+        "(deduce {:when #{(?f :syntax/form `(app/outer (app/inner ?x)))} \
+         :assert #{(?f :syntax/expansion* `(deduce (thing:1 :app/seen ?x)))} :name :app/outer})",
+        "(deduce {:when #{(?f :syntax/form `(app/inner ?x))} \
+         :assert #{(?f :syntax/expansion* `(thing:1 :app/inner ?x))} :name :app/inner})",
+    ];
+    let form = "(app/outer (app/inner 1))";
+    let mut expanded = expanded(rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/outer"]);
+    assert_eq!(sets(&expanded.forms[0])?[2], ["(thing:1 :app/seen 1)"]);
+    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
+
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(deduce ?head ?premise)) :name :app/when-late
+  (?f :syntax/form `(app/when-late ?head ?premise)))"#
+    );
+    let today = [
+        OVERDUE_TODAY,
+        "(deduce {:when #{(?f :syntax/form `(app/when-late ?head ?premise))} \
+         :assert #{(?f :syntax/expansion* `(deduce ?head ?premise))} :name :app/when-late})",
+    ];
+    let form = "(app/when-late (?t :app/late true) (app/overdue ?t))";
+    let mut expanded = self::expanded(&rules, &[form]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(expanded.through, ["app/when-late", "app/overdue"]);
+    assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/overdue true)"]);
+    assert_eq!(sets(&expanded.forms[0])?, todays_sets(&today, form)?);
+    Ok(())
+}
+
+/// A premise of an `effect` is expanded once the effect is its core
+/// form, and a form inside what is no core form is left alone. As
+/// today's expander.
+#[dialog_common::test]
+async fn only_a_core_form_is_looked_into() -> Result<()> {
+    let rules = r#"(deduce (?f :syntax/expansion `(?t :todo/done false)) :name :app/open
+  (?f :syntax/form `(app/open ?t)))"#;
+    let today = ["(deduce {:when #{(?f :syntax/form `(app/open ?t))} \
+         :assert #{(?f :syntax/expansion* `(?t :todo/done false))} :name :app/open})"];
+    let form = "(effect (?todo :todo/toggle! {}) :name :app.todo/flip \
+                (app/open ?todo) (assert (?todo :todo/done true)))";
+    let made = one(rules, form).await?;
+    assert_eq!(made.applies(), Some("induce"), "{made}");
+    let [when, _, assert, _] = sets(&made)?;
+    assert_eq!(
+        when,
+        ["(?todo :todo/done false)", "(?todo :todo/toggle! {})"]
+    );
+    assert_eq!(assert, ["(?todo :todo/done true)"]);
+    assert_eq!(sets(&made)?, todays_sets(&today, form)?);
+
+    for left in [
+        "(select (?t :todo/title ?x) (app/open ?t))",
+        "(retract (effect :todo/toggle! :name :app.todo/flip))",
+    ] {
+        let mut expanded = expanded(rules, &[left]).await?;
+        let expanded = expanded.remove(0)?;
+        assert!(expanded.through.is_empty(), "{left}");
+        assert_eq!(expanded.forms, [tree(left)?], "{left}");
+    }
+    Ok(())
+}
+
+/// The bounds hold through the forms inside a form. Each form inside
+/// takes its own chain of steps, so more of them than one chain may take
+/// steps are all taken; one that comes back to a form it was is a cycle,
+/// one that never ends is refused at the limit of steps, and one that
+/// grows is refused when the written form has grown past its bound.
+#[dialog_common::test]
+async fn the_bounds_hold_through_the_forms_inside() -> Result<()> {
+    let rules = format!(
+        r#"{OVERDUE}
+(deduce (?f :syntax/expansion `(app/again [?t])) :name :app/again
+  (?f :syntax/form `(app/again ?t)))
+(deduce (?f :syntax/expansion `(app/same ?t)) :name :app/same
+  (?f :syntax/form `(app/same ?t)))
+(deduce (?f :syntax/expansion `(app/wide [?t ?t ?t ?t])) :name :app/wide
+  (?f :syntax/form `(app/wide ?t)))"#
+    );
+    let many: String = (0..48)
+        .map(|at| format!("(app/overdue ?t{at})"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let made = one(&rules, &format!("(deduce (thing:1 :app/all true) {many})")).await?;
+    let [when, ..] = sets(&made)?;
+    assert_eq!(when.len(), 48);
+    assert!(when.contains(&"(?t47 :todo/overdue true)".to_string()));
+
+    let written = "(deduce (thing:1 :app/all true) (app/same ?t))";
+    let error = refusal(&rules, written).await?;
+    assert!(
+        matches!(&error, Error::Cycle(form, through)
+            if *form == tree(written)?.to_string() && through == &["app/same".to_string()]),
+        "{error:?}"
+    );
+
+    let written = "(deduce (thing:1 :app/all true) (app/again ?t))";
+    let error = refusal(&rules, written).await?;
+    let Error::Endless(endless) = &error else {
+        bail!("{error:?}");
+    };
+    assert_eq!(endless.form, tree(written)?.to_string());
+    assert!(
+        endless
+            .past
+            .contains("the limit of 32 rewrites per input form"),
+        "{}",
+        endless.past
+    );
+    assert_eq!(endless.through.len(), 33, "{:?}", endless.through);
+
+    let error = refusal(&rules, "(deduce (thing:1 :app/all true) (app/wide ?t))").await?;
+    let Error::Endless(endless) = &error else {
+        bail!("{error:?}");
+    };
+    assert!(endless.past.contains("syntax nodes"), "{}", endless.past);
+    assert!(endless.through.len() < 10, "{:?}", endless.through);
+    Ok(())
+}
+
+/// A form inside that its rules conclude a result of is refused: a
+/// claim, an induction or a deduction is what a form written on its own
+/// stands for. An error a rule concludes about a form inside refuses the
+/// form around it, and a warning is said of it.
+#[dialog_common::test]
+async fn what_a_rule_concludes_about_a_form_inside() -> Result<()> {
+    let rules = r#"
+(deduce (?f :syntax/induction* `(induce {:assert #{(?who :greeting/text "hi")}})) :name :app/greet
+  (?f :syntax/form `(app/greet ?who)))
+(deduce (?f :syntax/error* "app/never stands for nothing") :name :app/never
+  (?f :syntax/form `(app/never ?x)))
+(deduce (?f :syntax/expansion `(?t :todo/done false)) :name :app/open
+  (?f :syntax/form `(app/open ?t)))
+(deduce (?f :syntax/warning* "app/open is the old word for app/pending") :name :app/open-is-old
+  (?f :syntax/form `(app/open ?t)))"#;
+    let error = refusal(rules, "(deduce (?p :app/greeted true) (app/greet ?p))").await?;
+    let Error::Refused(why) = &error else {
+        bail!("{error:?}");
+    };
+    for part in [
+        "(app/greet ?p) is written inside (deduce ",
+        "a result of it",
+        "`:syntax/expansion`",
+    ] {
+        assert!(why.contains(part), "{why}");
+    }
+
+    let error = refusal(rules, "(deduce (?p :app/x true) (unless (app/never ?p)))").await?;
+    let Error::Refused(why) = &error else {
+        bail!("{error:?}");
+    };
+    assert!(
+        why.starts_with("(app/never ?p): ") && why.contains("app/never stands for nothing"),
+        "{why}"
+    );
+
+    let mut expanded = expanded(rules, &["(deduce (?t :app/todo true) (app/open ?t))"]).await?;
+    let expanded = expanded.remove(0)?;
+    assert_eq!(
+        expanded.warnings,
+        ["app/open is the old word for app/pending"]
+    );
+    assert_eq!(sets(&expanded.forms[0])?[0], ["(?t :todo/done false)"]);
+    Ok(())
+}
+
 fn ms(duration: Duration) -> String {
     format!("{:.3}", duration.as_secs_f64() * 1000.0)
 }

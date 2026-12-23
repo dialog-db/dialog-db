@@ -29,6 +29,30 @@
 //! ([`STEPS`](crate::phase::expand::STEPS)), and how large it may grow,
 //! the bounds today's expander holds a form to, refused with its errors.
 //!
+//! # Forms inside a form
+//!
+//! A form is expanded before the forms inside it. Once a written form
+//! has come to the forms it stands for, each of them that is a core
+//! form, a rule or a write, is looked into: a form inside it whose word
+//! a rule takes, among its premises, under `unless`, in its head or in
+//! markup, is asked about in the next round, with the whole forms of
+//! that round. What the rules conclude about a form inside means:
+//!
+//! - an expansion stands in the form's place, the form around it and
+//!   every other part as they were, and is asked about again;
+//! - nothing leaves the form as it stands, for the compiler to take or
+//!   to refuse, and the forms inside it are asked about;
+//! - an error refuses the written form, and a warning is said of it;
+//! - a result, a claim, an induction or a deduction, is refused: it is
+//!   what a form written on its own stands for.
+//!
+//! The form around a form inside is not asked about again once that
+//! form is expanded, and nothing inside a quote or a backtick is
+//! expanded. A form of the notation's own spelling, `(deduce head
+//! premise…)`, is brought to its core form by the notation's own rules
+//! first, and is given as that core form where a form inside it was
+//! expanded; a form with no such form inside is given as it was written.
+//!
 //! Two rules that conclude different expansions of one form, or
 //! different results by one relation, are refused naming both: which of
 //! them stands is their authors' to say. A form its rules conclude both
