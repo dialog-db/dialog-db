@@ -31,7 +31,9 @@ use dialog_query::rule::statement::{Reach, on_entity};
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
+use dialog_query::source::{
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
+};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -73,7 +75,7 @@ use crate::schema::{
 };
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
-use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
+use crate::{Branch, Ephemeral, Moment, RemoteSite, Row, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use dialog_query::rule::source::{
     SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
@@ -229,12 +231,14 @@ impl Composite {
     /// one of a fact it does not hold hides the fact beneath it. `false`
     /// when the composite holds no such layer, and the share is to be
     /// read as a staged layer.
-    pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes) -> bool {
+    ///
+    /// The rows of `share` are written at `written`.
+    pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes, written: Moment) -> bool {
         if let Some((_, memory)) = self.memories.iter_mut().find(|(held, _)| held == layer) {
             if !self.unshared.iter().any(|(held, _)| held == layer) {
                 self.unshared.push((layer.clone(), memory.clone()));
             }
-            *memory = memory.extending(share.clone());
+            *memory = memory.extending_at(share.clone(), written);
             return true;
         }
         // A stack, whose composite holds its own layer, `session:`,
@@ -250,15 +254,15 @@ impl Composite {
             let created = Ephemeral::new();
             self.unshared.push((layer.clone(), created.clone()));
             self.memories
-                .push((layer.clone(), created.extending(share.clone())));
+                .push((layer.clone(), created.extending_at(share.clone(), written)));
             return true;
         }
         if *layer != session_layer() {
             return false;
         }
         let extended = match (&self.session, self.sources.first()) {
-            (Some(session), _) => session.extending(share.clone()),
-            (None, Some(source)) => source.overlay().extending(share.clone()),
+            (Some(session), _) => session.extending_at(share.clone(), written),
+            (None, Some(source)) => source.overlay().extending_at(share.clone(), written),
             (None, None) => return false,
         };
         self.session = Some(extended);
@@ -1075,18 +1079,6 @@ impl<'a> QueryEnv<'a> {
             .any(|(layer, _)| *layer == session_layer())
     }
 
-    /// The primary's session store when it is read as
-    /// [`session:`](crate::SESSION), live: the first line's overlay.
-    /// `None` for a read over no line, and for one through a stack, whose
-    /// own layer is `session:`, a memory layer read with the ticks
-    /// applied.
-    pub(crate) fn session_store(&self) -> Option<&Ephemeral> {
-        if self.holds_own_layer() {
-            return None;
-        }
-        self.sources.first().map(|_| self.line_overlay(0))
-    }
-
     /// The session overlay of the line at `index`: the first line's as
     /// the writes read with it leave it, when they share it (see
     /// [`Composite::session`]), else the line's own, live.
@@ -1279,6 +1271,18 @@ impl<'a> QueryEnv<'a> {
         if self.reporting {
             self.shared.record(entry);
         }
+    }
+
+    /// The deductions the reads of this environment left out so far for
+    /// lying in no one layer.
+    pub(crate) fn unplaced(&self) -> impl Iterator<Item = Unplaced> {
+        self.shared
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Unplaced(unplaced) => Some(unplaced),
+                _ => None,
+            })
     }
 
     /// Report `skipped`, the rules a concept's rule set left out. A rule
@@ -1889,14 +1893,6 @@ impl<'a> QueryEnv<'a> {
     ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
         let order = W::ORDER;
         async move {
-            // The rows an in-memory store gives, in key order, run in
-            // `order`.
-            let ordered = |mut rows: Vec<Fact>| {
-                if order == Order::Descending {
-                    rows.reverse();
-                }
-                rows
-            };
             if input.attribute() == Some(&*QUARANTINED) {
                 let rows = Box::pin(self.select_quarantined(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
@@ -2030,12 +2026,14 @@ impl<'a> QueryEnv<'a> {
             // *beneath* it, never its own. Pushed only when it has rows,
             // for the same reason the per-query stream is below. An
             // overlay row is the newest fact of its cell: it stands past
-            // the edition the next commit mints, above every committed row
-            // and every staged write, so a cardinality-one read elects it,
-            // until the session takes it back.
+            // every edition a commit mints, above every committed row of
+            // every line and every staged write, so a cardinality-one read
+            // elects it, until the session takes it back. It stands there
+            // whatever is committed after it, so what a subscription keeps
+            // of it is not outdated by a commit.
+            //
             // The edition the next commit mints, found only for a read that
-            // meets an overlay or staged row: it reads the first line's
-            // revision.
+            // meets a staged row: it reads the first line's revision.
             let minted = Cell::new(None);
             let pending = || {
                 minted.get().unwrap_or_else(|| {
@@ -2044,23 +2042,9 @@ impl<'a> QueryEnv<'a> {
                     edition
                 })
             };
-            // Past every line's head, not only the first's: a join reads
-            // lines of different lengths, and an overlay row is newer than
-            // every committed row of every line it is read beside. Found
-            // only for a read that meets an overlay row, since it reads
-            // every line's revision.
             // One window for every in-memory store this read meets, so the
             // key range is built once, and not at all when they are empty.
             let window = Window::new(&input);
-            let mut session = None;
-            let newest = || {
-                self.sources
-                    .iter()
-                    .filter_map(|source| source.revision())
-                    .map(|revision| revision.edition.successor())
-                    .fold(pending(), |newest, edition| newest.max(edition))
-                    .successor()
-            };
             for (index, line) in format.lines.iter().enumerate() {
                 let Some(layer) = layer(&|| self.overlay_layer(index)) else {
                     continue;
@@ -2071,14 +2055,13 @@ impl<'a> QueryEnv<'a> {
                 if rows.is_empty() {
                     continue;
                 }
-                let session = *session.get_or_insert_with(newest);
                 // Each row says which layer it lies in, unless it is the
                 // primary's, as a read binding `in` would name it.
                 let stamp = Some(self.overlay_layer(index)).filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
+                    ordered(rows, order)
                         .into_iter()
-                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
+                        .map(move |row| Ok(session_row(row, stamp.as_ref()))),
                 ));
                 sessions.push(filter_hidden(
                     rows,
@@ -2099,12 +2082,11 @@ impl<'a> QueryEnv<'a> {
                 if rows.is_empty() {
                     continue;
                 }
-                let session = *session.get_or_insert_with(newest);
                 let stamp = Some(name.clone()).filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
+                    ordered(rows, order)
                         .into_iter()
-                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
+                        .map(move |row| Ok(session_row(row, stamp.as_ref()))),
                 ));
                 // Filtered with what is staged for this layer alone: a
                 // retraction staged for the primary, or for another layer,
@@ -2131,9 +2113,9 @@ impl<'a> QueryEnv<'a> {
                 if !overlay.is_empty() {
                     let at = session_layer();
                     changes.push(Box::pin(stream::iter(
-                        ordered(overlay)
+                        ordered(overlay, order)
                             .into_iter()
-                            .map(move |fact| Ok(FactView::from(fact).in_layer(at.clone()))),
+                            .map(move |row| Ok(FactView::from(row.fact).in_layer(at.clone()))),
                     )));
                     layers.extend(layer.map(|layer| (Group::Changes, layer)));
                 }
@@ -2164,7 +2146,7 @@ impl<'a> QueryEnv<'a> {
                 let pending = pending();
                 let stamp = store.layer().cloned().filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
+                    ordered(rows, order)
                         .into_iter()
                         .map(move |fact| Ok(pending_in(fact, pending, stamp.as_ref()))),
                 ));
@@ -2275,6 +2257,25 @@ fn laid_row(row: &FactView) -> bool {
 /// not the primary (see [`FactView::in_layer`]).
 fn pending_in(fact: Fact, edition: Edition, layer: Option<&Entity>) -> FactView {
     let view = FactView::pending(fact, edition);
+    match layer {
+        Some(layer) => view.in_layer(layer.clone()),
+        None => view,
+    }
+}
+
+/// The rows an in-memory store gives, in key order, run in `order`.
+fn ordered<T>(mut rows: Vec<T>, order: Order) -> Vec<T> {
+    if order == Order::Descending {
+        rows.reverse();
+    }
+    rows
+}
+
+/// A row of a session layer: [`pending_in`] past every edition a commit
+/// mints, at its place among the rows of the session layers (see
+/// [`Moment`]).
+fn session_row(row: Row, layer: Option<&Entity>) -> FactView {
+    let view = FactView::pending_in_order(row.fact, Edition::LATEST, row.written.count());
     match layer {
         Some(layer) => view.in_layer(layer.clone()),
         None => view,
@@ -2896,6 +2897,19 @@ impl Provider<AsideEpoch> for QueryEnv<'_> {
     }
 }
 
+impl Provider<LeaveOut> for QueryEnv<'_> {
+    /// Reports what a read left out for lying in no one layer
+    /// ([`Entry::Unplaced`]). Kept whether or not this environment's query
+    /// reports: a commit reads it back once its rules fired, and says it
+    /// as it says what else it set aside.
+    fn execute(&self, left_out: BTreeSet<Unplaced>) -> Resume<'_, ()> {
+        for unplaced in left_out {
+            self.shared.record(Entry::Unplaced(unplaced));
+        }
+        Resume::now(())
+    }
+}
+
 #[dialog_capability::provider]
 impl Provider<SetAside> for QueryEnv<'_> {
     /// Set aside a rule of the cycle `met` names, which a read went
@@ -3291,7 +3305,7 @@ impl QueryEnv<'_> {
     /// assembles afresh, to compare with what a cache served, without
     /// that work joining the demand or the reads of what is served.
     #[cfg(test)]
-    fn isolated(&self) -> Self {
+    pub(crate) fn isolated(&self) -> Self {
         let mut isolated = self.clone();
         isolated.demand = None;
         isolated.reporting = false;
