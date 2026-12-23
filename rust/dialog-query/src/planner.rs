@@ -7,7 +7,7 @@ mod plan;
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::categorize;
-pub use fit::{Check, Checks};
+pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
 pub use plan::*;
 
@@ -232,7 +232,7 @@ impl Planner {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 _ => None,
             };
-            let checks = fit.step(&premise, |name| step_env.contains(name));
+            fit.step(&premise, |name| step_env.contains(name));
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -242,7 +242,6 @@ impl Planner {
                     ranges: shared.clone(),
                     viewed,
                     narrowing,
-                    checks,
                 },
             ));
         }
@@ -259,7 +258,7 @@ impl Planner {
             cost,
             binds,
             env,
-            checks: concludes.then(|| fit.conclusion()).flatten(),
+            checks: fit.finish(concludes),
         })
     }
 

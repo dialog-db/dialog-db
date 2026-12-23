@@ -543,8 +543,8 @@ pub struct AttributeQueryOnly {
 impl AttributeQueryOnly {
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
-        self.query.slots()
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        self.query.each_slot(visit)
     }
 
     /// Whether `other` reads what this query reads, bound as it binds

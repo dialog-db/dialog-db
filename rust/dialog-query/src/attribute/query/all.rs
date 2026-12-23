@@ -556,7 +556,7 @@ impl AttributeQueryAll {
 
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         let AttributeQueryAll {
             the,
             of,
@@ -571,13 +571,11 @@ impl AttributeQueryAll {
             ranged: _,
             exact: _,
         } = self;
-        vec![
-            Slot::new("the", ValueDataType::Symbol, the),
-            Slot::new("of", ValueDataType::Entity, of),
-            Slot::new("cause", ValueDataType::Bytes, cause),
-            Slot::new("in", ValueDataType::Entity, self.layer()),
-            Slot::new("deduced", ValueDataType::Boolean, self.deduced()),
-        ]
+        visit(Slot::new("the", ValueDataType::Symbol, the));
+        visit(Slot::new("of", ValueDataType::Entity, of));
+        visit(Slot::new("cause", ValueDataType::Bytes, cause));
+        visit(Slot::new("in", ValueDataType::Entity, self.layer()));
+        visit(Slot::new("deduced", ValueDataType::Boolean, self.deduced()));
     }
 
     /// How this scan binds the rows it reads, decided once per scan: a

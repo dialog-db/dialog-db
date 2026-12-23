@@ -10,7 +10,6 @@
 //! puts a [`Check`] on the steps that need one and on no other. A row that
 //! fails a check matches nothing.
 
-use super::Plan;
 use crate::attribute::query::all::CAUSE;
 use crate::concept::query::ConceptQuery;
 use crate::corpus::Type as ValueType;
@@ -31,7 +30,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     /// The variable.
-    variable: String,
+    variable: Arc<str>,
     /// The type of the values the slot takes.
     needs: ValueType,
     /// Whether the slot is the entity read or written about, which has to
@@ -44,7 +43,7 @@ impl Check {
     /// The check of `variable` as the entity a rule concludes about.
     pub(crate) fn subject(variable: &str) -> Self {
         Check {
-            variable: variable.to_string(),
+            variable: variable.into(),
             needs: ValueType::Entity,
             subject: true,
         }
@@ -53,9 +52,9 @@ impl Check {
     /// The check of the variable `slot` holds, if it holds one.
     pub(crate) fn of(slot: &Slot<'_>) -> Option<Self> {
         Some(Check {
-            variable: slot.variable?.to_string(),
+            variable: slot.variable?.clone(),
             needs: slot.needs,
-            subject: matches!(slot.name, "of" | "this"),
+            subject: subject(slot),
         })
     }
 
@@ -72,10 +71,41 @@ impl Check {
     }
 }
 
-/// The checks of a step or of a body, `None` for the most that need none.
+/// The checks of one step, `None` for the most that need none.
+type Checks = Option<Arc<Vec<Check>>>;
+
+/// What a plan checks of the values its slots hold.
 ///
-/// Held by every step, and most hold none, so it is one pointer wide.
-pub type Checks = Option<Arc<Vec<Check>>>;
+/// Held once by a plan, and by none that checks nothing, rather than by
+/// each of its steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanChecks {
+    /// The checks of each step, in the order of the steps.
+    steps: Vec<Checks>,
+    /// The checks of every step together.
+    all: Checks,
+    /// Of the body of a rule, that of the entity it concludes about where
+    /// the body may bind it to what is none: no fact is about such a value,
+    /// so the row concludes nothing.
+    conclusion: Checks,
+}
+
+impl PlanChecks {
+    /// The checks of the step at `index`.
+    pub(crate) fn step(&self, index: usize) -> Checks {
+        self.steps.get(index).cloned().flatten()
+    }
+
+    /// The checks of every step together.
+    pub(crate) fn all(&self) -> Checks {
+        self.all.clone()
+    }
+
+    /// The check of the entity the whole body concludes about.
+    pub(crate) fn conclusion(&self) -> Checks {
+        self.conclusion.clone()
+    }
+}
 
 /// The rows of `selection` that every one of `checks` admits.
 pub(crate) fn fitting<'a>(
@@ -88,18 +118,6 @@ pub(crate) fn fitting<'a>(
             selection.try_filter(move |row| ready(checks.iter().all(|check| check.admits(row)))),
         ),
     }
-}
-
-/// The checks of every step of `steps`.
-pub(crate) fn all(steps: &[Plan]) -> Checks {
-    shared(
-        steps
-            .iter()
-            .filter_map(|step| step.header().checks.as_deref())
-            .flatten()
-            .cloned()
-            .collect(),
-    )
 }
 
 /// `checks`, shared by every evaluation of the plan.
@@ -128,43 +146,43 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
         ) {
             return None;
         }
-        for slot in proposition.slots() {
-            let Some(check) = Check::of(&slot) else {
-                continue;
+        let mut agree = true;
+        proposition.each_slot(&mut |slot| {
+            let Some(name) = slot.variable else {
+                return;
             };
-            if !proven(proposition, &slot) {
-                return None;
+            agree &= proven(proposition, &slot);
+            match slots.iter_mut().find(|known| known.variable == *name) {
+                Some(known) => {
+                    agree &= known.needs == slot.needs;
+                    known.subject |= subject(&slot);
+                }
+                None => slots.extend(Check::of(&slot)),
             }
-            match slots
-                .iter_mut()
-                .find(|known| known.variable == check.variable)
-            {
-                Some(known) if known.needs != check.needs => return None,
-                Some(known) => known.subject |= check.subject,
-                None => slots.push(check),
-            }
+        });
+        if !agree {
+            return None;
         }
     }
     // Whether a variable bound to a value of `one` type, or of any, is no
     // slot's, or that of a slot which takes the type.
-    let fits = |name: &str, one: Option<ValueType>| {
+    let fits = |name: &str, one: &dyn Fn() -> Option<ValueType>| {
         slots
             .iter()
-            .all(|slot| slot.variable != name || one == Some(slot.needs))
+            .all(|slot| *slot.variable != *name || one() == Some(slot.needs))
     };
     for proposition in premises.iter().filter_map(positive) {
         let fit = match proposition {
-            Proposition::Attribute(query) => query
-                .is()
-                .name()
-                .is_none_or(|name| fits(name, value_type(query.is(), types.get(name).cloned()))),
+            Proposition::Attribute(query) => query.is().name().is_none_or(|name| {
+                fits(name, &|| value_type(query.is(), types.get(name).cloned()))
+            }),
             Proposition::Concept(query) => {
                 !query.terms.has_shapes()
                     && query.terms.iter().all(|(parameter, term)| {
                         parameter == "this"
-                            || term
-                                .name()
-                                .is_none_or(|name| fits(name, field_type(query, parameter, term)))
+                            || term.name().is_none_or(|name| {
+                                fits(name, &|| field_type(query, parameter, term))
+                            })
                     })
             }
             _ => false,
@@ -194,7 +212,7 @@ pub(crate) fn unsure(typed: &Typed, occurrence: &ConceptQuery) -> Vec<Check> {
         .iter()
         .flatten()
         .filter(|check| {
-            let name = Some(check.variable.as_str());
+            let name = Some(&*check.variable);
             (name != entity || check.needs != ValueType::Entity)
                 && occurrence.terms.iter().any(|(_, term)| term.name() == name)
         })
@@ -220,7 +238,11 @@ pub(crate) enum Fit {
     Typed { open: bool },
     /// The variables the steps so far, and the caller, are known to have
     /// bound to values of one type.
-    Stepwise(HashMap<String, ValueType>),
+    Stepwise {
+        known: HashMap<Arc<str>, ValueType>,
+        /// The checks of each step so far.
+        steps: Vec<Vec<Check>>,
+    },
 }
 
 impl Fit {
@@ -240,29 +262,42 @@ impl Fit {
         {
             let known = slots
                 .iter()
-                .any(|slot| slot.variable == "this" && slot.needs == ValueType::Entity);
+                .any(|slot| &*slot.variable == "this" && slot.needs == ValueType::Entity);
             return Fit::Typed {
                 open: !known && !entity("this"),
             };
         }
-        Fit::Stepwise(
-            subjects
+        Fit::Stepwise {
+            known: subjects
                 .iter()
                 .filter(|name| bound(name))
-                .map(|name| (name.to_string(), ValueType::Entity))
+                .map(|name| (Arc::from(*name), ValueType::Entity))
                 .collect(),
-        )
+            steps: Vec::new(),
+        }
     }
 
-    /// The checks `premise` needs where the variables `bound` tells are
-    /// bound.
-    pub(crate) fn step(&mut self, premise: &Premise, bound: impl Fn(&str) -> bool) -> Checks {
-        let Fit::Stepwise(known) = self else {
-            return None;
+    /// Take `premise` as the next step, where the variables `bound` tells
+    /// are bound.
+    pub(crate) fn step(&mut self, premise: &Premise, bound: impl Fn(&str) -> bool) {
+        let Fit::Stepwise { known, steps } = self else {
+            return;
         };
+        steps.push(Self::checks(known, premise, bound));
+    }
+
+    /// The checks `premise` needs after steps that leave `known`, which it
+    /// adds what it proves to.
+    fn checks(
+        known: &mut HashMap<Arc<str>, ValueType>,
+        premise: &Premise,
+        bound: impl Fn(&str) -> bool,
+    ) -> Vec<Check> {
         // A premise under `unless` checks each slot for itself, and binds
         // nothing.
-        let proposition = positive(premise)?;
+        let Some(proposition) = positive(premise) else {
+            return Vec::new();
+        };
         let slots = proposition.slots();
         let mut checks = Vec::new();
         for slot in &slots {
@@ -277,14 +312,16 @@ impl Fit {
             if let Some(name) = slot.variable
                 && proven(proposition, slot)
             {
-                known.insert(name.to_string(), slot.needs);
+                known.insert(name.clone(), slot.needs);
             }
         }
         let mut value = |term: &Term<Any>, one: Option<ValueType>| {
-            if let Some(name) = term.name()
+            if let Term::Variable {
+                name: Some(name), ..
+            } = term
                 && let Some(one) = one
             {
-                known.entry(name.to_string()).or_insert(one);
+                known.entry(name.clone()).or_insert(one);
             }
         };
         match proposition {
@@ -298,16 +335,30 @@ impl Fit {
             }
             _ => {}
         }
-        shared(checks)
+        checks
     }
 
-    /// The check of the entity the whole body concludes about.
-    pub(crate) fn conclusion(self) -> Checks {
-        let open = match self {
-            Fit::Typed { open } => open,
-            Fit::Stepwise(known) => known.get("this") != Some(&ValueType::Entity),
+    /// What the plan of the steps taken checks, `None` for nothing. With
+    /// `concludes`, that includes the entity a rule concludes about.
+    pub(crate) fn finish(self, concludes: bool) -> Option<Arc<PlanChecks>> {
+        let (open, steps) = match self {
+            Fit::Typed { open } => (open, Vec::new()),
+            Fit::Stepwise { known, steps } => {
+                (known.get("this") != Some(&ValueType::Entity), steps)
+            }
         };
-        open.then(|| Arc::new(vec![Check::subject("this")]))
+        let conclusion = match concludes && open {
+            true => shared(vec![Check::subject("this")]),
+            false => None,
+        };
+        let all = shared(steps.iter().flatten().cloned().collect());
+        (conclusion.is_some() || all.is_some()).then(|| {
+            Arc::new(PlanChecks {
+                steps: steps.into_iter().map(shared).collect(),
+                all,
+                conclusion,
+            })
+        })
     }
 }
 
@@ -319,11 +370,16 @@ fn positive(premise: &Premise) -> Option<&Proposition> {
     }
 }
 
+/// Whether `slot` is the entity a premise reads about.
+fn subject(slot: &Slot<'_>) -> bool {
+    matches!(slot.name, "of" | "this")
+}
+
 /// Whether a row `proposition` yields holds a value of its type in `slot`.
 /// An attribute read binds every slot. An optional read, and a concept with
 /// an optional field, may leave any but the entity absent.
 fn proven(proposition: &Proposition, slot: &Slot<'_>) -> bool {
-    matches!(proposition, Proposition::Attribute(_)) || matches!(slot.name, "of" | "this")
+    matches!(proposition, Proposition::Attribute(_)) || subject(slot)
 }
 
 /// The one type of the values `query` binds `term` to under `parameter`,
@@ -352,7 +408,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Check, Checks, all};
+    use super::{Check, Checks};
     use crate::corpus::Type as ValueType;
     use crate::rule::DeduceDescriptor;
     use crate::{DeductiveRule, Environment};
@@ -395,10 +451,14 @@ mod tests {
             checks
                 .iter()
                 .flat_map(|checks| checks.iter())
-                .map(|check| check.variable.clone())
+                .map(|check| check.variable.to_string())
                 .collect()
         };
-        Ok((names(all(&plan.steps)), names(plan.checks)))
+        let checks = plan.checks.as_deref();
+        Ok((
+            names(checks.and_then(|checks| checks.all())),
+            names(checks.and_then(|checks| checks.conclusion())),
+        ))
     }
 
     /// A join through a field declared to be an entity checks nothing, with
@@ -485,7 +545,7 @@ mod tests {
     fn it_admits_the_one_cause_alone() -> Result<()> {
         use crate::{Match, Term, Value};
         let check = Check {
-            variable: "cause".to_string(),
+            variable: "cause".into(),
             needs: ValueType::Bytes,
             subject: false,
         };

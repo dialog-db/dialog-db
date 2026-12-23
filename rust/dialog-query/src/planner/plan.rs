@@ -1,4 +1,4 @@
-use super::fit::{Check, Checks};
+use super::fit::Check;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -63,10 +63,6 @@ pub struct Header {
     /// once when the plan step is built; `None` in the common case so
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
-    /// The variables an earlier step or the caller may bind to a value a
-    /// slot of this step does not take. `None` for most steps, which are
-    /// then evaluated as they are.
-    pub checks: Checks,
 }
 
 /// The ranges a rule's comparisons give the reads among its premises. One
