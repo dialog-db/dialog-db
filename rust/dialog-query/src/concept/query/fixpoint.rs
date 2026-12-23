@@ -71,7 +71,6 @@ use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
 use futures_util::TryStreamExt;
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -96,8 +95,8 @@ pub struct Answer {
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
-    /// The layers but the primary the derivation the row stands by was
-    /// read from ([`InMemoryAnswerTable`] says which that is).
+    /// The layers but the primary the row was read from, by the
+    /// derivations that lie where it does ([`InMemoryAnswerTable`]).
     pub layers: Layers,
     /// The other values of the row's own cell its derivations read, by
     /// identity key: what the row displaces as a candidate for the
@@ -128,15 +127,25 @@ impl Answer {
             .is_gt()
     }
 
-    /// Stand by `derived`, another derivation of this row, where it
-    /// [`supersedes`](Self::supersedes) this one, and displace what it
-    /// does either way.
-    fn take(&mut self, derived: Answer) {
-        if derived.supersedes(self) {
+    /// Whether `other` lies where this does: in the same one layer, in the
+    /// primary alone, or, each read from several, in no one layer.
+    fn lies_with(&self, other: &Answer) -> bool {
+        self.layers == other.layers || (self.layers.are_several() && other.layers.are_several())
+    }
+
+    /// Add `derived`, another derivation of this row that
+    /// [`lies_with`](Self::lies_with) this one: the row stands as the newer,
+    /// and was read from the layers of, and displaces what is displaced by,
+    /// either. Whether a row derived from this one could differ for it.
+    fn take(&mut self, derived: Answer) -> bool {
+        let read = self.layers.clone();
+        self.layers.adopt(&derived.layers);
+        let newer = derived.standing > self.standing;
+        if newer {
             self.standing = derived.standing;
-            self.layers = derived.layers;
         }
         self.displaced.extend(derived.displaced);
+        newer || read != self.layers
     }
 }
 
@@ -146,10 +155,10 @@ impl Answer {
 /// scans.
 pub trait AnswerTable {
     /// Stage a freshly derived row. Returns `true` when the row is new,
-    /// or known but now stands newer than any earlier derivation of it, or
-    /// as new and read from layers preferred to those it was read from
-    /// (the newer standing must reach the rows derived from it, so the
-    /// row re-enters the delta); `false` otherwise. What a known row
+    /// or known but now stands newer than any earlier derivation of it
+    /// lying where this one does, or lies where none did (which must
+    /// reach the rows derived from it, so the row re-enters the delta);
+    /// `false` otherwise. What a known row
     /// displaces grows by what this derivation displaced either way:
     /// nothing derived from the row reads it, so it need not re-enter
     /// the delta for that.
@@ -173,17 +182,44 @@ pub trait AnswerTable {
 /// so rows are deduplicated by their [`row_key`] and stored in sorted
 /// maps for deterministic iteration.
 ///
-/// A row stands by one of its derivations. Where two were read from
-/// different layers, which one it stands by when another row reads it
-/// depends on the round each was derived in, so a table maintained from
-/// changes could differ from one built from the facts as they are. Such a
-/// table is `contested`, and is built again rather than maintained.
+/// A row is held once for each place a derivation of it lies: the primary
+/// alone, one layer, or no one layer, for all read from several. Each is
+/// joined with, so what a row derived from it could be is never lost to
+/// the derivation the row itself stands by, and what a table holds does
+/// not depend on the order its rows were derived in: one maintained from
+/// changes is the one built from the facts as they are. The places are
+/// at most the layers read and two, however many derivations there are.
 #[derive(Debug, Default)]
 pub struct InMemoryAnswerTable {
-    contested: bool,
-    total: HashMap<Entity, BTreeMap<Vec<u8>, Answer>>,
-    delta: HashMap<Entity, BTreeMap<Vec<u8>, Answer>>,
-    staged: HashMap<Entity, BTreeMap<Vec<u8>, Answer>>,
+    /// Whether the last round derived a row no round before it had.
+    grew: bool,
+    total: Rows,
+    delta: Rows,
+    staged: Rows,
+}
+
+/// The rows of each concept, by [`row_key`], each once for each place it
+/// lies.
+type Rows = HashMap<Entity, BTreeMap<Vec<u8>, Vec<Answer>>>;
+
+/// The derivation a row held in `places` stands by
+/// ([`Answer::supersedes`]), displacing what any of them does.
+fn stands_by(places: &[Answer]) -> Option<Answer> {
+    let mut places = places.iter();
+    let mut chosen = places.next()?;
+    let mut displaced = Vec::new();
+    for place in places {
+        let other = match place.supersedes(chosen) {
+            true => mem::replace(&mut chosen, place),
+            false => place,
+        };
+        displaced.push(&other.displaced);
+    }
+    let mut answer = chosen.clone();
+    for others in displaced {
+        answer.displaced.extend(others.iter().cloned());
+    }
+    Some(answer)
 }
 
 /// The identity of a row: each operand's name and value's
@@ -209,58 +245,82 @@ fn row_key(row: &Row) -> Vec<u8> {
 }
 
 impl InMemoryAnswerTable {
-    /// [`AnswerTable::total`], borrowed: the rounds read every table
-    /// once per rule and copied every row each time.
+    /// Every row derived for the concept so far, once for each place it
+    /// lies: what a rule reading the concept joins with.
     fn total_rows(&self, concept: &Entity) -> Vec<&Answer> {
         self.total
             .get(concept)
-            .map(|rows| rows.values().collect())
+            .map(|rows| rows.values().flatten().collect())
             .unwrap_or_default()
     }
 
-    /// [`AnswerTable::delta`], borrowed.
+    /// [`total_rows`](Self::total_rows) of the previous round.
     fn delta_rows(&self, concept: &Entity) -> Vec<&Answer> {
         self.delta
             .get(concept)
-            .map(|rows| rows.values().collect())
+            .map(|rows| rows.values().flatten().collect())
             .unwrap_or_default()
+    }
+
+    /// Remove a row from the total (DRed's over-delete step), wherever it
+    /// lies. Between evaluations the delta and staging areas are drained,
+    /// so the total is the only place a retained row lives.
+    fn remove(&mut self, concept: &Entity, row: &Row) {
+        if let Some(rows) = self.total.get_mut(concept) {
+            rows.remove(&row_key(row));
+        }
     }
 }
 
 impl AnswerTable for InMemoryAnswerTable {
-    fn insert(&mut self, concept: &Entity, answer: Answer) -> bool {
+    fn insert(&mut self, concept: &Entity, mut answer: Answer) -> bool {
         let key = row_key(&answer.row);
-        if let Some(known) = self
+        let known = self
             .total
             .get_mut(concept)
             .and_then(|rows| rows.get_mut(&key))
-        {
-            self.contested |= known.layers != answer.layers;
-            if !answer.supersedes(known) {
-                known.displaced.extend(answer.displaced);
+            .and_then(|places| places.iter_mut().find(|known| known.lies_with(&answer)));
+        if let Some(known) = known {
+            let mut raised = known.clone();
+            if !raised.take(answer) {
+                *known = raised;
                 return false;
             }
+            answer = raised;
         }
-        match self.staged.entry(concept.clone()).or_default().entry(key) {
-            Entry::Vacant(slot) => {
-                slot.insert(answer);
-                true
-            }
-            Entry::Occupied(mut slot) => {
-                self.contested |= slot.get().layers != answer.layers;
-                slot.get_mut().take(answer);
+        let staged = self
+            .staged
+            .entry(concept.clone())
+            .or_default()
+            .entry(key)
+            .or_default();
+        match staged.iter_mut().find(|staged| staged.lies_with(&answer)) {
+            Some(staged) => {
+                staged.take(answer);
                 false
+            }
+            None => {
+                staged.push(answer);
+                true
             }
         }
     }
 
     fn advance(&mut self) -> bool {
         self.delta = mem::take(&mut self.staged);
+        self.grew = false;
         for (concept, rows) in &self.delta {
-            self.total.entry(concept.clone()).or_default().extend(
-                rows.iter()
-                    .map(|(key, answer)| (key.clone(), answer.clone())),
-            );
+            let total = self.total.entry(concept.clone()).or_default();
+            for (key, raised) in rows {
+                let places = total.entry(key.clone()).or_default();
+                self.grew |= places.is_empty();
+                for answer in raised {
+                    match places.iter_mut().find(|known| known.lies_with(answer)) {
+                        Some(known) => *known = answer.clone(),
+                        None => places.push(answer.clone()),
+                    }
+                }
+            }
         }
         self.delta.values().any(|rows| !rows.is_empty())
     }
@@ -268,26 +328,15 @@ impl AnswerTable for InMemoryAnswerTable {
     fn total(&self, concept: &Entity) -> Vec<Answer> {
         self.total
             .get(concept)
-            .map(|rows| rows.values().cloned().collect())
+            .map(|rows| rows.values().filter_map(|row| stands_by(row)).collect())
             .unwrap_or_default()
     }
 
     fn delta(&self, concept: &Entity) -> Vec<Answer> {
         self.delta
             .get(concept)
-            .map(|rows| rows.values().cloned().collect())
+            .map(|rows| rows.values().filter_map(|row| stands_by(row)).collect())
             .unwrap_or_default()
-    }
-}
-
-impl InMemoryAnswerTable {
-    /// Remove a row from the total (DRed's over-delete step).
-    /// Between evaluations the delta and staging areas are drained,
-    /// so the total is the only place a retained row lives.
-    fn remove(&mut self, concept: &Entity, row: &Row) {
-        if let Some(rows) = self.total.get_mut(concept) {
-            rows.remove(&row_key(row));
-        }
     }
 }
 
@@ -990,7 +1039,10 @@ where
 {
     let mut rounds = 0;
     while table.advance() {
-        rounds += 1;
+        // A round that only raises rows known already is one of finitely
+        // many: a row lies in finitely many places, and stands as one of
+        // the facts there are.
+        rounds += usize::from(table.grew);
         if rounds > MAX_ROUNDS {
             return Err(EvaluationError::FixpointDivergence {
                 concept: root.to_string(),
@@ -1465,7 +1517,8 @@ where
                         .occurrences
                         .iter()
                         .map(|occurrence| {
-                            table.total(&ProgramAnalysis::node(&occurrence.predicate))
+                            let node = ProgramAnalysis::node(&occurrence.predicate);
+                            table.total_rows(&node).into_iter().cloned().collect()
                         })
                         .collect();
                     for combination in Combinations::new(choices.iter().map(Vec::len).collect()) {
@@ -1519,13 +1572,12 @@ where
 ///    they matched (occurrences reading the *pre-deletion* totals),
 ///    and suspicion cascades through occurrence positions until
 ///    closed. All suspects are removed.
-/// 2. **Re-derive.** Each suspect is checked for a surviving
-///    derivation: its head operands bind the rule body, occurrences
+/// 2. **Re-derive.** Each suspect is checked for surviving
+///    derivations: its head operands bind the rule body, occurrences
 ///    read the *post-removal* table, base premises read the current
-///    store. Survivors re-insert; passes repeat until stable, so
-///    chains re-derive bottom-up.
+///    store. Survivors re-insert.
 /// 3. **Insert.** The ordinary delta rounds propagate the
-///    re-insertions.
+///    re-insertions, which derives the suspects that rest on them.
 ///
 /// Sound only when no single rule body could have consumed more
 /// than one deleted thing at once — one body position is the delta,
@@ -1760,34 +1812,16 @@ where
         }
     }
 
-    // Phase 2: re-derive survivors, bottom-up until stable.
-    loop {
-        let mut rederived = false;
-        for member in members.values() {
-            let entity = ProgramAnalysis::node(&member.descriptor);
-            let Some(rows) = suspects.get(&entity) else {
-                continue;
-            };
-            let mut survived: Vec<Vec<u8>> = Vec::new();
-            for (key, row) in rows {
-                if let Some(answer) = derivable(member, row, table, env, descent).await? {
-                    table.insert(&entity, answer);
-                    survived.push(key.clone());
-                    rederived = true;
-                }
+    // Phase 2: re-derive each suspect from the rows that are none. One
+    // that rests on another suspect is derived from it in phase 3.
+    for (entity, rows) in &suspects {
+        let Some(member) = members.get(entity) else {
+            continue;
+        };
+        for row in rows.values() {
+            for answer in derivable(member, row, table, env, descent).await? {
+                table.insert(entity, answer);
             }
-            if !survived.is_empty() {
-                // Promote the survivors immediately so this pass's
-                // later checks (and the next pass) see them.
-                table.advance();
-                let bucket = suspects.get_mut(&entity).expect("bucket exists");
-                for key in survived {
-                    bucket.remove(&key);
-                }
-            }
-        }
-        if !rederived {
-            break;
         }
     }
 
@@ -1796,24 +1830,22 @@ where
     Ok(Some(()))
 }
 
-/// Whether a suspect row still has a derivation: bind its head
-/// operands into each rule body (occurrences read the current
-/// table, base premises the current store) and check whether any
-/// result projects back to the row. A row that does stands as the
-/// newest of its surviving derivations, and displaces what any of them
-/// does, which every derivation is read for: the one it stood by may
-/// be the one deleted.
+/// The derivations a suspect row still has: bind its head operands into
+/// each rule body (occurrences read the current table, base premises the
+/// current store) and keep every result that projects back to the row.
+/// Every one is read, not the first: the one the row stood by may be the
+/// one deleted.
 async fn derivable<'a, Env>(
     member: &Member,
     row: &Row,
-    table: &mut InMemoryAnswerTable,
+    table: &InMemoryAnswerTable,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Option<Answer>, EvaluationError>
+) -> Result<Vec<Answer>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
-    let mut derived: Option<Answer> = None;
+    let mut derived = Vec::new();
     for split in &member.rules {
         let mut seed = Match::eager();
         let mut seed_scope = Environment::new();
@@ -1832,60 +1864,32 @@ where
             continue;
         }
 
-        let choices: Vec<Vec<Answer>> = split
+        // The body is joined from the head outwards, so a row of the table
+        // is read where the premises before it lead to it.
+        let totals: Vec<Vec<&Answer>> = split
             .occurrences
             .iter()
-            .map(|occurrence| table.total(&ProgramAnalysis::node(&occurrence.predicate)))
+            .map(|occurrence| table.total_rows(&ProgramAnalysis::node(&occurrence.predicate)))
             .collect();
-        let combinations: Vec<Vec<usize>> = if split.occurrences.is_empty() {
-            vec![Vec::new()]
-        } else {
-            Combinations::new(choices.iter().map(Vec::len).collect()).collect()
-        };
-        for combination in combinations {
-            let mut matched = seed.clone();
-            let mut scope = seed_scope.clone();
-            let mut compatible = true;
-            for (index, (occurrence, row_index)) in
-                split.occurrences.iter().zip(&combination).enumerate()
-            {
-                let bound = &choices[index][*row_index];
-                if !bind_occurrence(&mut matched, occurrence, bound) {
-                    compatible = false;
-                    break;
-                }
-                for (_, term) in occurrence.terms.iter() {
-                    if let Some(name) = term.name() {
-                        scope.add(name);
-                    }
-                }
-            }
-            if !compatible {
-                continue;
-            }
-            let rows = collect_rule_rows(
-                member,
-                split,
-                split.base.clone(),
-                matched,
-                &scope,
-                env,
-                descent,
-            )
-            .await?;
-            for candidate in rows {
-                if candidate.row != *row {
-                    continue;
-                }
-                match &mut derived {
-                    None => derived = Some(candidate),
-                    Some(held) => {
-                        table.contested |= held.layers != candidate.layers;
-                        held.take(candidate);
-                    }
-                }
-            }
-        }
+        let complete = join_rest(
+            member,
+            split,
+            split.base.clone(),
+            (0..split.occurrences.len()).collect(),
+            &totals,
+            vec![seed],
+            seed_scope,
+            &mut Vec::new(),
+            env,
+            descent,
+        )
+        .await?;
+        derived.extend(
+            complete
+                .iter()
+                .filter_map(|complete| answer_complete(member, split, complete))
+                .filter(|candidate| candidate.row == *row),
+        );
     }
     Ok(derived)
 }
@@ -1950,7 +1954,7 @@ impl Continuation {
         let prior = self.table.lock().expect("fixpoint table lock").take();
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
-            Some(mut table) if has_changes && !table.contested => {
+            Some(mut table) if has_changes => {
                 let retracted = if self.deletions.is_empty() {
                     Some(())
                 } else {
@@ -1972,8 +1976,7 @@ impl Continuation {
                 }
             }
             _ => None,
-        }
-        .filter(|(table, _)| !table.contested);
+        };
         let (table, rows) = match maintained {
             Some(outcome) => outcome,
             None => {

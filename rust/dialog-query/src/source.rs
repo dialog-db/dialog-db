@@ -126,7 +126,8 @@ pub struct Unplaced {
     /// The relation deduced.
     pub relation: String,
     /// The layers each was read from but the primary, in the order of
-    /// their names.
+    /// their names: of a row of a recursion, those of every derivation of
+    /// it that lies in no one layer.
     pub layers: Vec<crate::Entity>,
 }
 

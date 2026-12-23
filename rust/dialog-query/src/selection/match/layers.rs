@@ -45,6 +45,12 @@ impl Layers {
         }
     }
 
+    /// Whether these are two layers or more, which have no order: what was
+    /// read from them lies in none.
+    pub(crate) fn are_several(&self) -> bool {
+        matches!(self.0, Held::Several(_))
+    }
+
     pub(crate) fn as_slice(&self) -> &[LayerId] {
         match &self.0 {
             Held::None => &[],

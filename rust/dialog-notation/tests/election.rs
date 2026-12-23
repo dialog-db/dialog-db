@@ -1467,6 +1467,74 @@ impl Kept {
     }
 }
 
+/// A kept recursion is carried on from what changed, though one of its rows
+/// is deduced from two sets of layers: what a poll reads does not grow with
+/// the recursion. In a program that reads every layer, a row witnessed in
+/// two; in one naming no layer, a chain a session's one edge opens a second
+/// path through. The change is a leaf of the chain, or a row beside it.
+#[dialog_common::test]
+async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<()> {
+    const CLAIMS: &str = "(claim (:n/w* text) :app.n/w)
+(claim (:n/z* integer) :app.n/z)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* text) :demo.h/r)";
+    const EVERY: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))";
+    const PLAIN: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u) (?u :h/r* ?x))";
+    const SELECT: &str = "(select (?t :h/r* ?x))";
+    for (rules, beside) in [
+        (EVERY, "(assert (n:0 :n/z* 2 :in :session))"),
+        (PLAIN, "(assert (n:20 :n/next* n:0 :in :session))"),
+    ] {
+        let mut reads = Vec::new();
+        for size in [40, 160] {
+            let mut replica = Replica::open(&format!("{CLAIMS}\n{rules}")).await?;
+            let mut text = format!("(assert (n:0 :n/w* \"v\")) (assert (n:0 :n/z* 1)) {beside}");
+            for at in 1..size {
+                text += &format!("(assert (n:{at} :n/next* n:{}))", at - 1);
+            }
+            replica.write(&text).await?;
+            let mut kept = Kept::open(&replica, SELECT).await?;
+            let query = check(&mut replica.analyzer.clone(), SELECT)
+                .steps()
+                .iter()
+                .find_map(|step| match step {
+                    Step::Query(query) => Some(query.select.clone()),
+                    _ => None,
+                })
+                .context("a query")?;
+            let mut counted = replica.stack.subscription(query).counting();
+            counted.poll(&replica.operator).await?;
+            let mut read = Vec::new();
+            for write in [
+                "(assert (n:9000 :n/next* n:0))",
+                "(retract (n:9000 :n/next* n:0))",
+                "(assert (n:9001 :n/w* \"u\")) (assert (n:9001 :n/z* 1))",
+                "(retract (n:9001 :n/w* \"u\"))",
+            ] {
+                replica.write(write).await?;
+                let before = counted.rows_read().context("it counts")?;
+                let moved = counted.poll(&replica.operator).await?;
+                assert!(moved.is_some(), "{size}: {write} moves a row");
+                read.push(counted.rows_read().context("it counts")? - before);
+                kept.poll(&replica).await?;
+                assert_eq!(kept.held, replica.rows(SELECT).await?, "{size}: {write}");
+            }
+            reads.push(read);
+        }
+        // A retraction finds the row it takes in the table, and reads what
+        // else could derive it, which here is nothing.
+        for read in &reads {
+            assert!(
+                read[0] > 0 && read.iter().all(|read| *read <= 8),
+                "{rules}: {reads:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A member said to read every layer, `:in _`, beside one reading what a
 /// cycle of rules derives, which reads every layer too: the definition
 /// holds within whichever layer it is read in. `n:1` is named in one
