@@ -52,16 +52,16 @@ impl Binding<'_> {
     }
 }
 
-/// The symbol that stands before what takes the parts not named. In
-/// syntax held after a backtick the reader gives it and the form after
-/// it as one node, `(... form)` ([`crate::Form::rest`]), which is what a
-/// pattern is matched by and a template filled by here ([`rest_of`]);
-/// among a map's entries it is a key, and what it applies to its value.
-/// Anywhere else the reader gives it no meaning.
+/// The symbol that stands before what takes the parts not named. The
+/// reader gives it and the form after it as one node, `(... form)`
+/// ([`crate::Form::rest`]), wherever they are written: it is what a
+/// pattern is matched by and a template filled by here ([`rest_of`]),
+/// and what every other stage reads. Among a map's entries it is a key,
+/// and what it applies to its value.
 pub const REST: &str = "...";
 
 /// The form `...` applies to, where `part` is `... form`, the one node
-/// the reader gives for the two after a backtick.
+/// the reader gives for the two.
 pub(crate) fn rest_of(part: &Syntax) -> Option<&Syntax> {
     match part {
         Syntax::Application(operator, operand) if dots(operator) && operand.terms.is_empty() => {
@@ -83,62 +83,6 @@ pub(crate) fn rest(form: Syntax) -> Syntax {
             ..Parameters::default()
         },
     )
-}
-
-/// `tree` with each `...` and the form after it, where they stand as
-/// two parts of a list, of a set or of a call, made the one node the
-/// reader gives for them after a backtick ([`rest`]); `...` with nothing
-/// after it is `... _`. A tree read after a backtick holds none, and is
-/// given back as it is. It is for syntax a rule about syntax holds
-/// outside a backtick: what a formula over syntax is given and gives.
-pub(crate) fn noded(tree: &Syntax) -> Syntax {
-    fn run(parts: &[Syntax]) -> Vec<Syntax> {
-        let mut made = Vec::with_capacity(parts.len());
-        let mut at = 0;
-        while let Some(part) = parts.get(at) {
-            match dots(part) {
-                true => {
-                    made.push(rest(parts.get(at + 1).map_or(Syntax::Blank, noded)));
-                    at += 2;
-                }
-                false => {
-                    made.push(noded(part));
-                    at += 1;
-                }
-            }
-        }
-        made
-    }
-    match tree {
-        Syntax::Tuple(items) => Syntax::Tuple(run(items)),
-        Syntax::Map(entries) if crate::select::is_set(tree) => {
-            let members: Vec<Syntax> = entries.iter().map(|(_, member)| member.clone()).collect();
-            Syntax::Map(
-                run(&members)
-                    .into_iter()
-                    .map(|member| (Syntax::Reference(String::new()), member))
-                    .collect(),
-            )
-        }
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, value)| (noded(key), noded(value)))
-                .collect(),
-        ),
-        Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(noded(operator)),
-            Parameters {
-                items: run(&operand.items),
-                terms: operand
-                    .terms
-                    .iter()
-                    .map(|(label, term)| (label.clone(), noded(term)))
-                    .collect(),
-            },
-        ),
-        leaf => leaf.clone(),
-    }
 }
 
 /// What the named parts a `... ?name` took are kept under: a key no

@@ -137,8 +137,9 @@ impl Form {
     }
 
     /// `... form`: `...` with the form it applies to, as one node, the
-    /// application of `...` to it. The reader gives it for `...` in
-    /// syntax held after a backtick.
+    /// application of `...` to it. The reader gives it wherever `...`
+    /// is written, except as a map's key, where it is a key with its
+    /// value.
     pub fn rest(form: Form) -> Self {
         Form::application(Form::symbol(REST), vec![Part::Bare(form)])
     }
@@ -576,14 +577,15 @@ fn is_number(token: &str) -> bool {
         })
 }
 
-/// The form at `at`. `held` says it stands after a backtick, in syntax
-/// a rule about syntax holds: there `...` is read with the form it
-/// applies to, as one node ([`Form::rest`]).
+/// The form at `at`. `word` says it stands where a name is written, a
+/// map's key or the head of a call: there `...` is the word alone.
+/// Anywhere else it is read with the form it applies to, as one node
+/// ([`Form::rest`]).
 fn form(
     tokens: &[Token],
     at: &mut usize,
     depth: usize,
-    held: bool,
+    word: bool,
 ) -> Result<(Form, Mark), Misread> {
     // Where the text ends and a form was to come: after a parameter name, or as
     // what is applied.
@@ -623,7 +625,7 @@ fn form(
         "[" => {
             let mut items = Vec::new();
             while tokens.get(*at).ok_or_else(ended)?.text != "]" {
-                let (item, inside) = form(tokens, at, depth + 1, held)?;
+                let (item, inside) = form(tokens, at, depth + 1, false)?;
                 items.push(item);
                 mark.parts.push(inside);
             }
@@ -684,7 +686,7 @@ fn form(
                         // `...` among a map's entries is a key, and what
                         // follows it its value: the two are one entry
                         // as they are.
-                        let (key, inside) = form(tokens, at, depth + 1, held && next.text != REST)?;
+                        let (key, inside) = form(tokens, at, depth + 1, next.text == REST)?;
                         // A type word stands bare as a key where a
                         // claim types a keyed collection, `{text entity}`.
                         if let Some(name) = key.field_name()
@@ -711,7 +713,7 @@ fn form(
                     entries.push((key, Form::Blank));
                     break;
                 }
-                let (value, inside) = form(tokens, at, depth + 1, held)?;
+                let (value, inside) = form(tokens, at, depth + 1, false)?;
                 mark.parts.push(inside);
                 entries.push((key, value));
             }
@@ -723,7 +725,7 @@ fn form(
         // that a rule about syntax holds, its pattern or its expansion
         // (specification 001, "Patterns and expansions").
         "'" | "`" => {
-            let (quoted, inside) = form(tokens, at, depth + 1, held || token.raw == "`")?;
+            let (quoted, inside) = form(tokens, at, depth + 1, false)?;
             let word = match token.raw.as_str() {
                 "`" => crate::primitive::QUASIQUOTE,
                 _ => "quote",
@@ -746,10 +748,8 @@ fn form(
             // `(... form)` written out is the node `... form` is sugar
             // for: its head is the word, and takes nothing.
             let word = tokens.get(*at).is_some_and(|next| next.text == REST);
-            let (head, inside) = form(tokens, at, depth + 1, held && !word)?;
+            let (head, inside) = form(tokens, at, depth + 1, word)?;
             mark.parts.push(inside);
-            // `(quasiquote form)` holds its form as a backtick does.
-            let held = held || head == Form::symbol(crate::primitive::QUASIQUOTE);
             let mut parts = Vec::new();
             loop {
                 let next = tokens.get(*at).ok_or_else(ended)?;
@@ -759,14 +759,14 @@ fn form(
                 match label(&next.text) {
                     Some(name) => {
                         *at += 1;
-                        let (part, inside) = form(tokens, at, depth + 1, held)?;
+                        let (part, inside) = form(tokens, at, depth + 1, false)?;
                         mark.parts.push(inside);
                         mark.labels
                             .push(Some((next.span.start, next.comments.clone())));
                         parts.push(Part::Named(name.to_string(), part));
                     }
                     None => {
-                        let (part, inside) = form(tokens, at, depth + 1, held)?;
+                        let (part, inside) = form(tokens, at, depth + 1, false)?;
                         mark.parts.push(inside);
                         mark.labels.push(None);
                         parts.push(Part::Bare(part));
@@ -830,7 +830,7 @@ fn form(
             let mut entries = Vec::new();
             while tokens.get(*at).ok_or_else(ended)?.text != "}" {
                 let start = tokens[*at].span;
-                let (member, inside) = form(tokens, at, depth + 1, held)?;
+                let (member, inside) = form(tokens, at, depth + 1, false)?;
                 if member == Form::Blank {
                     return Err((
                         Error::Read(
@@ -884,11 +884,11 @@ fn form(
                 token.span,
             ));
         }
-        // After a backtick, `...` takes the form after it: `... ?rest` is
+        // `...` takes the form after it: `... ?rest` is
         // `(... ?rest)`, one node, as `'x` is `(quote x)`. With nothing
         // after it in its collection it takes `_`: `...` is `... _`.
         // Written with no space, `...?rest`, it is the same node.
-        dotted if held && dotted.starts_with(REST) => {
+        dotted if !word && dotted.starts_with(REST) => {
             let joined = &dotted[REST.len()..];
             let takes = tokens.get(*at).is_some_and(|next| {
                 !matches!(next.text.as_str(), ")" | "]" | "}") && label(&next.text).is_none()
@@ -902,7 +902,7 @@ fn form(
                         ..Mark::default()
                     },
                 ),
-                (true, true) => form(tokens, at, depth + 1, held)?,
+                (true, true) => form(tokens, at, depth + 1, false)?,
                 (true, false) => (
                     Form::Blank,
                     Mark {
@@ -1139,20 +1139,20 @@ mod tests {
         assert_eq!(rest[0].to_string(), "{:of ?t ... ?rest}");
     }
 
-    /// Outside a backtick the reader gives `...` no meaning: it is a
-    /// symbol, a part among the parts of a list and a key among the keys
-    /// of a struct. After one it is read with the form after it
-    /// (`it_reads_the_dots_and_what_follows_as_one_node_after_a_backtick`).
+    /// Among the parts of a call `...` and the form after it are one
+    /// part, with or without a backtick before them
+    /// (`it_reads_the_dots_and_what_follows_as_one_node`); among the keys
+    /// of a struct `...` is a key, and what follows it its value. With
+    /// nothing after it, it applies to `_`, and is printed so.
     #[test]
-    fn it_reads_three_dots_as_a_symbol() {
+    fn it_reads_three_dots_as_a_part_of_a_call_and_a_key_of_a_struct() {
         let forms =
             read("(form ?head ... ?more) {:author ?who ... ?others} (todo ?t ...)").unwrap();
         assert_eq!(
             forms[0].bare(),
             vec![
                 &Form::Variable("head".into()),
-                &Form::symbol("..."),
-                &Form::Variable("more".into())
+                &Form::rest(Form::Variable("more".into())),
             ]
         );
         let Form::Map(entries) = &forms[1] else {
@@ -1160,13 +1160,13 @@ mod tests {
         };
         assert_eq!(entries[1].0, Form::symbol("..."));
         assert_eq!(entries[1].1, Form::Variable("others".into()));
-        assert_eq!(forms[2].bare().last(), Some(&&Form::symbol("...")));
+        assert_eq!(forms[2].bare().last(), Some(&&Form::rest(Form::Blank)));
         assert_eq!(
             forms.iter().map(Form::to_string).collect::<Vec<_>>(),
             vec![
                 "(form ?head ... ?more)",
                 "{:author ?who ... ?others}",
-                "(todo ?t ...)"
+                "(todo ?t ... _)"
             ]
         );
     }
@@ -1290,12 +1290,13 @@ mod tests {
         ));
     }
 
-    /// After a backtick, `...` and the form after it are one node, the
-    /// application of `...` to the form, whatever the form is and with or
-    /// without a space between; `...` with nothing after it in its
-    /// collection applies to `_`. It is printed `... form`, one way.
+    /// `...` and the form after it are one node, the application of
+    /// `...` to the form, whatever the form is, with or without a space
+    /// between, and with or without a backtick before them; `...` with
+    /// nothing after it in its collection applies to `_`. It is printed
+    /// `... form`, one way.
     #[dialog_common::test]
-    fn it_reads_the_dots_and_what_follows_as_one_node_after_a_backtick() {
+    fn it_reads_the_dots_and_what_follows_as_one_node() {
         let held = |text: &str| -> Form {
             let forms = read(text).unwrap();
             let [Form::Application(head, parts)] = forms.as_slice() else {
@@ -1347,6 +1348,8 @@ mod tests {
             assert_eq!(form.to_string(), printed, "{text}");
             // What is printed reads back as the same form.
             assert_eq!(held(&format!("`{printed}")), form, "{text}");
+            // With no backtick before it, it is the same form.
+            assert_eq!(read(&text[1..]).unwrap(), vec![form], "{text}");
         }
         // A list and a set alike: one member, and a part may follow it.
         let Form::Vector(items) = held("`[... ?a ?last]") else {
@@ -1374,10 +1377,19 @@ mod tests {
             entries[1],
             (Form::symbol("..."), Form::Variable("rest".into()))
         );
-        // Outside a backtick the reader gives `...` no meaning.
-        let bare = read("(f ?a ... ?rest)").unwrap();
-        assert_eq!(bare[0].bare().len(), 3);
-        assert_eq!(bare[0].bare()[1], &Form::symbol("..."));
+        // A premise, a list a fact's value is matched by and a set
+        // hold the same node.
+        let bare = read("(f ?a ... ?rest) [?a ... ?rest] #{?a ... ?rest}").unwrap();
+        let rest = Form::rest(Form::Variable("rest".into()));
+        assert_eq!(bare[0].bare(), vec![&Form::Variable("a".into()), &rest]);
+        assert_eq!(
+            bare[1],
+            Form::Vector(vec![Form::Variable("a".into()), rest.clone()])
+        );
+        let Form::Map(members) = &bare[2] else {
+            panic!("a set");
+        };
+        assert_eq!(members[1].1, rest);
     }
 
     /// A backtick before a form is `(quasiquote form)` to the reader, and

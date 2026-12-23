@@ -729,15 +729,7 @@ impl Rule {
                 ),
                 other => other.clone(),
             };
-            // A formula's input and output stand outside a backtick, so
-            // the reader left their `...` a part of its own: it is made
-            // the one node a template is filled by and a pattern matched
-            // by.
-            Some((
-                crate::pattern::noded(input),
-                name.to_string(),
-                crate::pattern::noded(&output),
-            ))
+            Some((input.clone(), name.to_string(), output.clone()))
         };
         for premise in &core.when {
             if let Some(formula) = formula_in(&premise.form) {

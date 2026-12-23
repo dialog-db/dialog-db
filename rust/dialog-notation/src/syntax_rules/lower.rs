@@ -281,8 +281,7 @@ fn kept(kind: &str, mut fields: Vec<(&str, Syntax)>) -> Syntax {
 /// The list of `items`, and what takes the items after them.
 fn list(mut items: Vec<Syntax>, rest: Option<Syntax>) -> Syntax {
     if let Some(rest) = rest {
-        items.push(Syntax::Reference(REST.into()));
-        items.push(rest);
+        items.push(self::rest(rest));
     }
     Syntax::Tuple(items)
 }

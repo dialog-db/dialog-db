@@ -391,15 +391,9 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
         // A vector of rows, the whole of a read placed in markup, is no
         // element: the lay-out refuses it, `Unplaced`, naming what it is.
         Syntax::Tuple(items) if items.first().is_some_and(is_repeat) => None,
-        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(at, item)| match item {
-            Syntax::Reference(name) if name == crate::pattern::REST => {
-                let next = items
-                    .get(at + 1)
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                Some(ShapeError::Malformed(
-                    format!("... {next}").trim_end().to_string(),
-                ))
+        Syntax::Tuple(items) => items.iter().find_map(|item| match item {
+            _ if crate::pattern::rest_of(item).is_some() => {
+                Some(ShapeError::Malformed(item.to_string()))
             }
             _ => unplaceable(item),
         }),
