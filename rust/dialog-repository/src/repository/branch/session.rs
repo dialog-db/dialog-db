@@ -5202,14 +5202,17 @@ impl<'a> QueryEnv<'a> {
         }
         let alone = lines.len() == 1 && layers.is_empty();
 
-        let mut queue: Vec<Arc<str>> = own.every().cloned().collect();
-        let mut seen: hashbrown::HashSet<Arc<str>> = hashbrown::HashSet::new();
+        // Most rules lead from one name and to one or two.
+        let mut queue: Vec<Arc<str>> = Vec::with_capacity(3 * own.size());
+        queue.extend(own.every().cloned());
+        let mut seen: hashbrown::HashSet<Arc<str>> =
+            hashbrown::HashSet::with_capacity(3 * own.size());
         let mut waited = false;
         loop {
             while !queue.is_empty() {
                 queue.retain(|name| seen.insert(name.clone()));
                 let frontier = take(&mut queue);
-                let mut missing = Vec::new();
+                let mut missing = Vec::with_capacity(frontier.len());
                 for (line, held) in lines.iter().enumerate() {
                     let names = frontier.iter().filter(|name| !held.graph.looked(name));
                     missing.extend(names.map(|name| (line, name.clone())));
@@ -5262,8 +5265,9 @@ impl<'a> QueryEnv<'a> {
                 break;
             }
             waited = true;
-            let mut waiting = Vec::new();
-            let mut concluded: hashbrown::HashSet<&str> = hashbrown::HashSet::new();
+            let mut waiting = Vec::with_capacity(own.size());
+            let mut concluded: hashbrown::HashSet<&str> =
+                hashbrown::HashSet::with_capacity(own.size());
             for name in own.concluded().filter(|name| concluded.insert(name)) {
                 let stays = |rule: &Entity| !leaving(rule);
                 let held = lines.iter().map(|line| &*line.graph);

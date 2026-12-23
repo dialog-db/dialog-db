@@ -119,6 +119,11 @@ async fn costs<S: PeerSpace>(
 /// rules: a level more of it, on each of the few keys looked up.
 const DEEPER: u64 = 4;
 
+/// How many trees of one size are measured, the least of what they cost
+/// counting. Where a tree is cut follows the identities it is written by,
+/// which are new in each, and one in fifty stands a level taller.
+const TREES: usize = 3;
+
 /// The rules of the chain a commit reaches: each is a key looked up and a
 /// body read, each in a leaf of its own at most.
 const CHAIN: u64 = 5;
@@ -133,26 +138,30 @@ const CHAIN: u64 = 5;
 async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
     let mut beside = Vec::new();
     for held in [60, 600] {
-        let mut replicas = Vec::new();
-        for _ in 0..5 {
-            replicas.push(test_session_with_peer().await);
+        let mut least = u64::MAX;
+        for _ in 0..TREES {
+            let mut replicas = Vec::new();
+            for _ in 0..5 {
+                replicas.push(test_session_with_peer().await);
+            }
+            let costs = costs(test_session_with_peer().await, replicas, held).await?;
+            let more = |of: Fetched| of.blocks.saturating_sub(costs.fact.blocks);
+            assert!(
+                more(costs.chained) <= costs.read.blocks,
+                "{held}: {:?} beside {:?}, a read {:?}",
+                costs.chained,
+                costs.fact,
+                costs.read
+            );
+            assert!(
+                costs.chained.blocks <= costs.apart.blocks + 2 * CHAIN,
+                "{held}: the chain costs what it is long: {:?} beside {:?}",
+                costs.chained,
+                costs.apart
+            );
+            least = least.min(more(costs.apart).max(more(costs.any)));
         }
-        let costs = costs(test_session_with_peer().await, replicas, held).await?;
-        let more = |of: Fetched| of.blocks.saturating_sub(costs.fact.blocks);
-        assert!(
-            more(costs.chained) <= costs.read.blocks,
-            "{held}: {:?} beside {:?}, a read {:?}",
-            costs.chained,
-            costs.fact,
-            costs.read
-        );
-        assert!(
-            costs.chained.blocks <= costs.apart.blocks + 2 * CHAIN,
-            "{held}: the chain costs what it is long: {:?} beside {:?}",
-            costs.chained,
-            costs.apart
-        );
-        beside.push(more(costs.apart).max(more(costs.any)));
+        beside.push(least);
     }
     assert!(
         beside[1] <= beside[0] + DEEPER,

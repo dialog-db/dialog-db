@@ -117,7 +117,7 @@ impl RuleEdit {
     ) -> Option<Vec<(Entity, Self)>> {
         let source = source_attr();
         let indexes = [derives_attr(), reads_attr()];
-        let mut edits: Vec<(&Entity, Option<Self>)> = Vec::new();
+        let mut edits: Vec<(&Entity, Option<Self>)> = Vec::with_capacity(own.size());
         // The rules an index was written of before their body was met.
         let mut indexed: Vec<&Entity> = Vec::new();
         let mut shared = Shared::default();
@@ -156,12 +156,10 @@ impl RuleEdit {
         if !indexed.is_empty() {
             return None;
         }
+        let mut done = Vec::with_capacity(edits.len());
         let edits = edits.into_iter();
-        Some(
-            edits
-                .filter_map(|(of, edit)| Some((of.clone(), edit?)))
-                .collect(),
-        )
+        done.extend(edits.filter_map(|(of, edit)| Some((of.clone(), edit?))));
+        Some(done)
     }
 }
 
@@ -284,7 +282,16 @@ impl RuleGraph {
     pub(crate) fn written(rules: &[DeductiveRule]) -> Self {
         let mut shared = Shared::default();
         let written = |rule: &DeductiveRule| (rule.this(), RuleEdit::written(rule, &mut shared));
-        Self::default().carried(rules.iter().map(written))
+        let mut graph = Self::default();
+        // Most rules conclude one relation and read one or two.
+        graph.written.rules.reserve(rules.len());
+        graph.written.from.reserve(rules.len());
+        graph.written.to.reserve(2 * rules.len());
+        for (rule, edit) in rules.iter().map(written) {
+            graph.edit(rule, edit);
+        }
+        graph.fold();
+        graph
     }
 
     /// The names of `rule`, where it is held.
@@ -306,6 +313,11 @@ impl RuleGraph {
             let edit = RuleEdit::held(judged, &mut shared)?;
             Some((rule, edit))
         }))
+    }
+
+    /// How many rules are held, those withdrawn of the base among them.
+    pub(crate) fn size(&self) -> usize {
+        self.base.rules.len() + self.written.rules.len()
     }
 
     /// Whether every rule concluding `name` is held.
@@ -440,7 +452,7 @@ impl RuleGraph {
                 let again = last.replace(rule) == Some(rule);
                 !again && matches!(edit, RuleEdit::Written(_)) && own.names(rule).is_some()
             });
-            if written && edits.len() == own.base.rules.len() + own.written.rules.len() {
+            if written && edits.len() == own.size() {
                 return Some(Self {
                     asked: self.asked.clone(),
                     asking: self.asking.clone(),
@@ -656,8 +668,8 @@ pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
             .chain([builtin(), own])
             .collect(),
     );
-    let mut starts: HashSet<&str> = HashSet::new();
-    let mut derived: Vec<&Arc<str>> = Vec::new();
+    let mut starts: HashSet<&str> = HashSet::with_capacity(own.size());
+    let mut derived: Vec<&Arc<str>> = Vec::with_capacity(own.size());
     for names in [&*own.base, &own.written] {
         for rule in names.rules.values() {
             starts.extend(rule.concludes.iter().map(|name| &**name));
@@ -666,7 +678,7 @@ pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     }
     // A rule waiting for what one of these concludes may be in force once
     // it is written, and one waiting for what that one concludes.
-    let mut met: HashSet<&str> = HashSet::new();
+    let mut met: HashSet<&str> = HashSet::with_capacity(own.size());
     while let Some(name) = derived.pop() {
         if !met.insert(name) {
             continue;

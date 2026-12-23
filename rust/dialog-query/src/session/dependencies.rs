@@ -666,10 +666,12 @@ impl Naming<'_> {
 
     /// The name of one half of `domain`, as the rule indexes spell it.
     fn half(&mut self, domain: &str, shape: NameShape) -> Arc<str> {
+        let half = half_name(shape);
         self.spelling.clear();
+        self.spelling.reserve(domain.len() + 1 + half.len());
         self.spelling.push_str(domain);
         self.spelling.push('/');
-        self.spelling.push_str(half_name(shape));
+        self.spelling.push_str(half);
         (self.share)(&self.spelling)
     }
 
