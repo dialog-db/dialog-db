@@ -158,7 +158,9 @@ chain is exact: a round trip is what a user waits for, and one more is the
 change's; shaped profiles, and a `none` run under
 another seed, gate their lazy-join and download totals loosely, and every
 profile gates duplicate fetches per phase (see the `dialog_soak::compare`
-module docs). The nightly `soak:sync` arm runs this against the
+module docs). A phase or a report on one side only, a report with no phases
+and a phase that no longer counts its round trips fail by name; the files of
+a profile the sweep did not run are left alone. The nightly `soak:sync` arm runs this against the
 checked-in baseline under `soak/baseline` with random seeds, so variance
 is still exercised there. The pull-request workflow's `Replication gate`
 job (`soak:gate`) runs the `none` profile alone, under the fixed seed,

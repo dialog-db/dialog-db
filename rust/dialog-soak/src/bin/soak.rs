@@ -168,7 +168,7 @@ struct CompareArgs {
 
     /// The first directory is another commit's sweep, not the baseline
     /// files: reports on one side only, or seeded differently, are
-    /// reported rather than skipped or failed.
+    /// reported rather than failed.
     #[arg(long)]
     base: bool,
 
@@ -320,6 +320,12 @@ fn main() -> Result<ExitCode> {
             if comparison.passed() {
                 println!("\nno regressions");
                 return Ok(ExitCode::SUCCESS);
+            }
+            if !comparison.missing.is_empty() {
+                println!("\n{} on one side only:", comparison.missing.len());
+                for line in &comparison.missing {
+                    println!("  {line}");
+                }
             }
             println!(
                 "\n{} regression(s) over {:.0}% threshold{}:",
