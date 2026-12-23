@@ -15,6 +15,8 @@ use dialog_notation::live::{Live, Standing};
 use dialog_notation::{Analyzer, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+use dialog_repository::Download;
 use dialog_repository::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -621,7 +623,89 @@ async fn it_places_a_recursive_row_by_one_derivation_on_the_filesystem() -> Resu
     places_a_recursion_by_one_derivation(replica, ["memory:a", "memory:b"]).await
 }
 
+/// Pull what the other peer pushed, the layers' trees with it, and push.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+async fn synced(replica: &Replica) -> Result<()> {
+    replica
+        .stack
+        .sync(Download::MinimalRanges)
+        .perform(&replica.operator)
+        .await?;
+    Ok(())
+}
+
+/// Two peers, each with a store of its own, that have synced the same
+/// layers answer alike, also where a definition over a
+/// recursion answers in one of two layers (#1148): the version that breaks
+/// the tie between two facts of one edition is stored with the fact, so
+/// every replica breaks it alike. The facts are committed both by the first
+/// peer, or one by each. The keys differ each time, so the tie falls either
+/// way. The second peer is read again from its store opened afresh.
+///
+/// Native only, since its peers sync through a local S3 server; what one
+/// replica answers is covered on the web by
+/// `it_places_a_recursive_row_by_one_derivation_until_1148`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[dialog_common::test]
+async fn it_answers_alike_on_two_synced_peers(
+    s3: dialog_remote_s3::helpers::S3Address,
+) -> Result<()> {
+    let text = recursive();
+    for round in 0..12 {
+        let (operator, branch, subject) = support::s3::joined(&s3, None).await?;
+        let mut first = Replica::over(operator, branch, &text).await?;
+        synced(&first).await?;
+        let (operator, branch, _) = support::s3::joined(&s3, Some(subject)).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+        let mut second = Replica {
+            stack: branch.stack().perform(&operator).await?,
+            operator,
+            branch,
+            analyzer: first.analyzer.clone(),
+        };
+        synced(&second).await?;
+        first.write("(assert (n:1 :n/u* 7 :in memory:a))").await?;
+        let other = "(assert (n:1 :n/u* 7 :in memory:b))";
+        if round % 2 == 0 {
+            first.write(other).await?;
+        } else {
+            second.write(other).await?;
+        }
+        for _ in 0..2 {
+            synced(&first).await?;
+            synced(&second).await?;
+        }
+        let opened = Replica {
+            stack: second.branch.stack().perform(&second.operator).await?,
+            operator: second.operator.clone(),
+            branch: second.branch.clone(),
+            analyzer: second.analyzer.clone(),
+        };
+        let stored = "(select (?t :n/u* ?x :in ?l))";
+        assert_eq!(first.rows(stored).await?.len(), 2);
+        assert_eq!(second.rows(stored).await?.len(), 2);
+        for way in 0..4 {
+            for relation in [format!("h/j{way}*"), format!("h/k{way}*")] {
+                let rows = first.rows(&each(&relation)).await?;
+                assert_eq!(rows.len(), 1, "{round}: {rows:?}");
+                assert_eq!(second.rows(&each(&relation)).await?, rows, "{round}");
+                assert_eq!(
+                    opened.rows(&each(&relation)).await?,
+                    rows,
+                    "{round}, afresh"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
+    #[cfg(feature = "integration-tests")]
+    pub mod s3;
 }

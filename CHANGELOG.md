@@ -1046,7 +1046,9 @@ the fewest layers, then by the names of the layers. It can answer a value in
 one layer where the value could be deduced in another too: with `:n/u* 7`
 in `memory:a` and `memory:b` beneath a recursion, one of the two. The order
 of rules and members never decides which, but where the two facts are of
-one edition the hashes of their versions do. #1148 has what is left.
+one edition the hashes of their versions do. A version is stored with its
+fact, so replicas that synced the same layers answer alike. #1148 has what
+is left.
 
 A value a fold computes, `(count ?x)` say, is none of the facts it was
 computed from. Read `:in ?layer` it is answered in the primary, whatever
