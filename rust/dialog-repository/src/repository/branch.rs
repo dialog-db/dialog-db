@@ -129,6 +129,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_merge_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod derived_optional_tests;
@@ -237,6 +239,8 @@ mod typed_recursion_tests;
 mod typed_rules_tests;
 #[cfg(test)]
 mod undecodable_tests;
+#[cfg(test)]
+mod unfit_value_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
 
