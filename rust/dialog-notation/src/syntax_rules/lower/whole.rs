@@ -786,7 +786,11 @@ impl Lowering {
 
     /// The pattern over a list of nodes `parts` say, in order.
     fn parts(&mut self, parts: Vec<&Syntax>, of: &Syntax) -> Result<Syntax, Error> {
-        let Run { before, rest } = run(parts, of)?;
+        let Run {
+            before,
+            rest,
+            after,
+        } = run(parts);
         let rest = match rest {
             None => None,
             Some(None | Some(Syntax::Blank)) => Some(Syntax::Blank),
@@ -801,10 +805,14 @@ impl Lowering {
             }
         };
         let mut items = Vec::new();
+        let mut last = Vec::new();
         for part in before {
             items.push(self.pattern(part)?);
         }
-        Ok(list(items, rest))
+        for part in after {
+            last.push(self.pattern(part)?);
+        }
+        Ok(ended(items, rest, last))
     }
 
     /// The pattern over the value of the node `node` says.
@@ -830,8 +838,8 @@ impl Lowering {
                 ))
             }
             Syntax::Map(entries) if crate::select::is_set(node) => {
-                let Run { before, rest } =
-                    run(entries.iter().map(|(_, member)| member).collect(), node)?;
+                let Run { before, rest, .. } =
+                    run(entries.iter().map(|(_, member)| member).collect()).closed(node)?;
                 let entries = match (before.as_slice(), rest) {
                     // The set of one member, which is no blank: the
                     // empty set is kept as one of a blank member.
@@ -1083,7 +1091,7 @@ impl Lowering {
                     true => Vec::new(),
                     false => entries.iter().map(|(_, member)| member).collect(),
                 };
-                let Run { before, rest } = run(parts, node)?;
+                let Run { before, rest, .. } = run(parts).closed(node)?;
                 let entries = match (before.is_empty(), rest) {
                     (true, Some(Some(rest))) => self.spliced(
                         rest,
@@ -1147,7 +1155,11 @@ impl Lowering {
         holds: &[Holds],
         of: &Syntax,
     ) -> Result<Syntax, Error> {
-        let Run { before, rest } = run(parts, of)?;
+        let Run {
+            before,
+            rest,
+            after,
+        } = run(parts);
         let rest = match rest {
             Some(Some(rest)) => Some(self.spliced(rest, holds, of)?),
             Some(None) => {
@@ -1161,7 +1173,11 @@ impl Lowering {
         for part in before {
             items.push(self.template(part)?);
         }
-        Ok(list(items, rest))
+        let mut last = Vec::new();
+        for part in after {
+            last.push(self.template(part)?);
+        }
+        Ok(ended(items, rest, last))
     }
 
     /// The variable after `...` in a template, where what it holds can
@@ -1190,5 +1206,17 @@ impl Lowering {
                  holds no parts,"
             ))),
         }
+    }
+}
+
+/// The list of `items`, what takes the items after them, and the `last`
+/// items, written after that.
+fn ended(items: Vec<Syntax>, rest: Option<Syntax>, last: Vec<Syntax>) -> Syntax {
+    match list(items, rest) {
+        Syntax::Tuple(mut items) => {
+            items.extend(last);
+            Syntax::Tuple(items)
+        }
+        other => other,
     }
 }

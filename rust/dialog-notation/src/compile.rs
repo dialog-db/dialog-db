@@ -2149,8 +2149,9 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The list `items` are: `... ?run` after the first of them takes
+    /// the ones after them, as a list, and the items written after that
+    /// are the last of the list, `[?first ... ?between ?last]`.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
@@ -2158,21 +2159,23 @@ fn shape(
         open: bool,
     ) -> Result<Pattern, Error> {
         let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
+        let mut last = Vec::new();
         let run = match items.iter().position(|item| dots(item)) {
-            Some(at) if at + 2 == items.len() => {
-                let taken = rest(items[at + 1], name)?;
-                items.truncate(at);
-                Some(taken)
-            }
             Some(at) if at + 1 == items.len() => {
                 items.truncate(at);
                 Some(name(None))
             }
-            Some(_) => {
-                return Err(Error::Refused(format!(
-                    "{node}: `...` stands after the items of a list, with what takes \
-                     the ones after them"
-                )));
+            Some(at) => {
+                let taken = rest(items[at + 1], name)?;
+                last = items.split_off(at + 2);
+                if let Some(again) = last.iter().find(|item| dots(item)) {
+                    return Err(Error::Refused(format!(
+                        "{node}: `{again}` stands twice in a list: one run takes the items \
+                         between its first and its last"
+                    )));
+                }
+                items.truncate(at);
+                Some(taken)
             }
             None => None,
         };
@@ -2182,9 +2185,17 @@ fn shape(
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
-        Ok(match run {
+        let list = match run {
             Some(run) => list.with_run(run),
             None => list,
+        };
+        Ok(match last.is_empty() {
+            true => list,
+            false => list.with_after(
+                last.into_iter()
+                    .map(|item| walk(item, name, open))
+                    .collect::<Result<Vec<_>, Error>>()?,
+            ),
         }
         .into())
     }

@@ -260,11 +260,6 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// The engine's patterns over a list take the items after the ones
-/// named, and nothing after those: `[... ?rest ?last]` in a pattern, and
-/// in a template.
-const PART_AFTER_REST: &str = "1. a part written after `... rest`";
-
 /// A pattern names several members of one set, with `...` or without:
 /// each is a `collection/member` of the same entries, and nothing says
 /// that two of them are different members, nor that no member is left.
@@ -325,57 +320,55 @@ const GAPS: &[(&str, &str)] = &[
         "a_form_that_costs_too_much_to_match_is_refused_alone#1",
         SET_SEVERAL_MEMBERS,
     ),
-    ("it_reports_what_the_port_costs#1", PART_AFTER_REST),
-    ("it_reports_what_the_port_costs#2", PART_AFTER_REST),
-    ("it_reports_what_the_port_costs#3", PART_AFTER_REST),
-    ("it_reports_what_the_port_costs#4", PART_AFTER_REST),
-    ("it_reports_what_the_port_costs#5", PART_AFTER_REST),
-    ("it_reports_what_the_port_costs#6", PART_AFTER_REST),
+    ("it_reports_what_the_port_costs#1", REPEATED_PATTERN),
+    ("it_reports_what_the_port_costs#2", REPEATED_PATTERN),
+    ("it_reports_what_the_port_costs#3", REPEATED_PATTERN),
+    ("it_reports_what_the_port_costs#4", REPEATED_PATTERN),
+    ("it_reports_what_the_port_costs#5", REPEATED_PATTERN),
+    ("it_reports_what_the_port_costs#6", REPEATED_PATTERN),
     ("own/formula/supplied-in-rule/rules", WORDING),
     ("own/keys/left-out", SET_REST_READ),
     ("own/keys/pairs-after-parts", REPEATED_PATTERN),
     ("own/rest/each-part", REPEATED_TEMPLATE),
-    ("own/rest/part-after", PART_AFTER_REST),
     ("own/rest/pattern-each-part", REPEATED_PATTERN),
     ("own/same/sets/0", SAME_BY_VALUE),
     ("own/set/all-members-no-rest", SET_SEVERAL_MEMBERS),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
     ("own/set/rest-read", SET_REST_READ),
     ("own/set/two-members-named", SET_SEVERAL_MEMBERS),
-    ("own/template/part-after-rest", PART_AFTER_REST),
     ("own/template/repeated-part", REPEATED_TEMPLATE),
     ("own/ways/several", SET_SEVERAL_MEMBERS),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#1",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#2",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_port_of_the_core_form_gives_what_todays_expander_gives#1",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_port_of_the_core_form_gives_what_todays_expander_gives#2",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#10",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#11",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#12",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "the_port_of_the_core_form_lowers_a_rule_to_a_rule#13",
-        PART_AFTER_REST,
+        REPEATED_PATTERN,
     ),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
@@ -405,7 +398,7 @@ const GAPS: &[(&str, &str)] = &[
         "what_a_rule_may_not_mean_is_refused_by_name#9/rules",
         WORDING,
     ),
-    ("what_the_engine_could_not_say_is_said#1", PART_AFTER_REST),
+    ("what_the_engine_could_not_say_is_said#1", REPEATED_PATTERN),
     ("what_the_engine_could_not_say_is_said#12", REST_TWO_KINDS),
     ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#2", REPEATED_PATTERN),

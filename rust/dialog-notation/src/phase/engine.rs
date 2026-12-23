@@ -735,6 +735,10 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
             items.extend(rest(list.run())?);
+            // The last items stand after what takes the ones between.
+            for last in list.after() {
+                items.push(shape(last)?);
+            }
             Ok(Syntax::Tuple(items))
         }
     }

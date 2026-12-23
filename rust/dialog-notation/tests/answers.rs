@@ -142,6 +142,12 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
             "(select (?x :t/num ?n :t/tags [\"a\" ?second ... ?rest]))",
             vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
         ),
+        // Items written after the run are the last of the list.
+        (
+            "(select (?x :t/num 7 :t/tags [\"a\" ... ?between \"c\"]))",
+            vec![r#"(x:1 :t/num 7 :t/tags ["a" "b" "c"])"#],
+        ),
+        ("(select (?x :t/num 7 :t/tags [... _ \"a\"]))", vec![]),
         (
             "(select (?x :t/rec {:name ?n :c (option ?c)} :t/rec _))",
             vec![

@@ -299,28 +299,40 @@ fn fact(subject: &Syntax, relation: &str, value: Syntax) -> Syntax {
 }
 
 /// The members of a set or the parts of a list as a pattern and a
-/// template read them: the parts before `...`, and what follows it,
-/// `Some(None)` where nothing does.
+/// template read them: the parts before `...`, what follows it,
+/// `Some(None)` where nothing does, and the parts written after that,
+/// the last ones.
 struct Run<'a> {
     before: Vec<&'a Syntax>,
     rest: Option<Option<&'a Syntax>>,
+    after: Vec<&'a Syntax>,
 }
 
-/// `parts` as a run. `...` stands last but for what takes the parts not
-/// named.
-fn run<'a>(parts: Vec<&'a Syntax>, of: &Syntax) -> Result<Run<'a>, Error> {
+impl Run<'_> {
+    /// This run where nothing may be written after `... rest`.
+    fn closed(self, of: &Syntax) -> Result<Self, Error> {
+        match self.after.is_empty() {
+            true => Ok(self),
+            false => Err(unsupported(format!(
+                "{of}: a part written after `... rest`"
+            ))),
+        }
+    }
+}
+
+/// `parts` as a run.
+fn run<'a>(parts: Vec<&'a Syntax>) -> Run<'a> {
     match parts.iter().position(|part| dots(part)) {
-        None => Ok(Run {
+        None => Run {
             before: parts,
             rest: None,
-        }),
-        Some(at) if at + 2 >= parts.len() => Ok(Run {
+            after: Vec::new(),
+        },
+        Some(at) => Run {
             rest: Some(parts.get(at + 1).copied()),
+            after: parts.get(at + 2..).unwrap_or_default().to_vec(),
             before: parts[..at].to_vec(),
-        }),
-        Some(_) => Err(unsupported(format!(
-            "{of}: a part written after `... rest`"
-        ))),
+        },
     }
 }
 
@@ -1683,7 +1695,7 @@ impl Lowering {
                     true => Vec::new(),
                     false => entries.iter().map(|(_, member)| member).collect(),
                 };
-                let Run { before, rest } = run(parts, node)?;
+                let Run { before, rest, .. } = run(parts).closed(node)?;
                 let entries = match (before.is_empty(), rest) {
                     (true, Some(Some(rest))) => self.spliced(
                         rest,
@@ -1748,7 +1760,7 @@ impl Lowering {
         holds: &[Holds],
         of: &Syntax,
     ) -> Result<Syntax, Error> {
-        let Run { before, rest } = run(parts, of)?;
+        let Run { before, rest, .. } = run(parts).closed(of)?;
         let rest = match rest {
             Some(Some(rest)) => Some(self.spliced(rest, holds, of)?),
             Some(None) => {
