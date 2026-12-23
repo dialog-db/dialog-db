@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use super::{
     Binding, Bindings, COPY, Order, PairOf, Repeated, Run, absent, bind, burn, burn_bindings,
     burn_bulk, burn_copy, burn_held, dots, entry, exhausted, gather, is_set, key_label, leaf,
-    matches_in, members_of, rank, repeat, row_key, same, split, struct_call,
+    matches_in, members_of, rank, repeat, rest_of, row_key, same, split, struct_call,
 };
 use crate::syntax::Syntax;
 
@@ -100,12 +100,11 @@ pub(crate) fn choosy(pattern: &Syntax) -> bool {
                 || operand.terms.values().any(choosy)
         }
         Syntax::Map(entries) if crate::select::is_set(pattern) => {
-            let mut after_dots = false;
-            entries.iter().any(|(_, member)| {
-                let rest = std::mem::replace(&mut after_dots, dots(member));
-                // A member after `...` is the rest, with one way unless
-                // it has a choice inside; any other is a choice.
-                !dots(member) && (!rest || choosy(member))
+            // A member `... form` is the rest, with one way unless the
+            // form has a choice inside; any other is a choice.
+            entries.iter().any(|(_, member)| match rest_of(member) {
+                Some(rest) => choosy(rest),
+                None => true,
             })
         }
         Syntax::Map(entries) => entries
@@ -217,16 +216,11 @@ fn ways<'t>(tree: &'t Syntax, pattern: &Syntax, bindings: Bindings<'t>, order: O
             }
             // The named parts the pattern does not name, as the matcher
             // takes them: by the first rest that is a variable or `_`.
-            let mut taker = None;
-            for (at, part) in named.items.iter().enumerate() {
-                if dots(part) {
-                    let rest = named.items.get(at + 1).unwrap_or(&Syntax::Blank);
-                    if matches!(rest, Syntax::Variable(_) | Syntax::Blank) {
-                        taker = Some(rest);
-                        break;
-                    }
-                }
-            }
+            let taker = named
+                .items
+                .iter()
+                .filter_map(rest_of)
+                .find(|rest| matches!(rest, Syntax::Variable(_) | Syntax::Blank));
             let mut extra: BTreeMap<String, Cow<'t, Syntax>> = BTreeMap::new();
             for (label, item) in &operand.terms {
                 if named.terms.contains_key(label) {
@@ -320,13 +314,10 @@ fn entries<'t>(
     let mut needed = 0;
     let mut at = 0;
     while at < after.len() {
-        match dots(&after[at]) {
-            true => at += 2,
-            false => {
-                needed += 1;
-                at += 1;
-            }
+        if rest_of(&after[at]).is_none() {
+            needed += 1;
         }
+        at += 1;
     }
     let from = before.len();
     let mut at = from;
@@ -627,9 +618,12 @@ mod tests {
     use super::*;
     use crate::pattern::bounded;
 
+    /// The tree `text` reads as after a backtick, as a pattern of a
+    /// rule about syntax is read: `...` and the form after it one node.
     fn tree(text: &str) -> Syntax {
-        let forms = crate::read(text).expect("text that reads");
-        Syntax::try_from(forms.first().expect("one form")).expect("a tree")
+        let forms = crate::read(&format!("`{text}")).expect("text that reads");
+        let held = Syntax::try_from(forms.first().expect("one form")).expect("a tree");
+        held.operand().expect("a backtick's form").items[0].clone()
     }
 
     /// Each way `pattern` matches `form`, as what the variables `names`

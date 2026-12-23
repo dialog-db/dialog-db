@@ -52,10 +52,94 @@ impl Binding<'_> {
     }
 }
 
-/// The symbol that stands before what takes the parts not named. The
-/// reader gives it no meaning: it is read here, where a pattern is
-/// matched and a template filled.
+/// The symbol that stands before what takes the parts not named. In
+/// syntax held after a backtick the reader gives it and the form after
+/// it as one node, `(... form)` ([`crate::Form::rest`]), which is what a
+/// pattern is matched by and a template filled by here ([`rest_of`]);
+/// among a map's entries it is a key, and what it applies to its value.
+/// Anywhere else the reader gives it no meaning.
 pub const REST: &str = "...";
+
+/// The form `...` applies to, where `part` is `... form`, the one node
+/// the reader gives for the two after a backtick.
+pub(crate) fn rest_of(part: &Syntax) -> Option<&Syntax> {
+    match part {
+        Syntax::Application(operator, operand) if dots(operator) && operand.terms.is_empty() => {
+            match operand.items.as_slice() {
+                [form] => Some(form),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `... form` as the one node it is read as ([`rest_of`]).
+pub(crate) fn rest(form: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(Syntax::Reference(REST.into())),
+        Parameters {
+            items: vec![form],
+            ..Parameters::default()
+        },
+    )
+}
+
+/// `tree` with each `...` and the form after it, where they stand as
+/// two parts of a list, of a set or of a call, made the one node the
+/// reader gives for them after a backtick ([`rest`]); `...` with nothing
+/// after it is `... _`. A tree read after a backtick holds none, and is
+/// given back as it is. It is for syntax a rule about syntax holds
+/// outside a backtick: what a formula over syntax is given and gives.
+pub(crate) fn noded(tree: &Syntax) -> Syntax {
+    fn run(parts: &[Syntax]) -> Vec<Syntax> {
+        let mut made = Vec::with_capacity(parts.len());
+        let mut at = 0;
+        while let Some(part) = parts.get(at) {
+            match dots(part) {
+                true => {
+                    made.push(rest(parts.get(at + 1).map_or(Syntax::Blank, noded)));
+                    at += 2;
+                }
+                false => {
+                    made.push(noded(part));
+                    at += 1;
+                }
+            }
+        }
+        made
+    }
+    match tree {
+        Syntax::Tuple(items) => Syntax::Tuple(run(items)),
+        Syntax::Map(entries) if crate::select::is_set(tree) => {
+            let members: Vec<Syntax> = entries.iter().map(|(_, member)| member.clone()).collect();
+            Syntax::Map(
+                run(&members)
+                    .into_iter()
+                    .map(|member| (Syntax::Reference(String::new()), member))
+                    .collect(),
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (noded(key), noded(value)))
+                .collect(),
+        ),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(noded(operator)),
+            Parameters {
+                items: run(&operand.items),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (label.clone(), noded(term)))
+                    .collect(),
+            },
+        ),
+        leaf => leaf.clone(),
+    }
+}
 
 /// What the named parts a `... ?name` took are kept under: a key no
 /// variable has, since the name holds the parts with no parameter name.
@@ -65,10 +149,10 @@ pub(crate) fn row_key(name: &str) -> String {
 
 /// A run of parts as a pattern and a template read it.
 struct Run<'a, P = Syntax> {
-    /// The parts before `...`.
+    /// The parts before the first `... form`.
     before: &'a [P],
-    /// What follows `...`, which each part not named has to match.
-    /// `...` with nothing after it is `... _`.
+    /// The form of that `... form`, which each part not named has to
+    /// match.
     rest: Option<&'a Syntax>,
     /// The parts after that.
     after: &'a [P],
@@ -77,28 +161,22 @@ struct Run<'a, P = Syntax> {
 /// `parts` as a run, burning one for each part it looks at for `...`
 /// ([`burn`]): `None` where the budget ran out.
 fn split<P: Borrow<Syntax>>(parts: &[P]) -> Option<Run<'_, P>> {
-    const BLANK: &Syntax = &Syntax::Blank;
-    let mut at = None;
-    for (index, part) in parts.iter().enumerate() {
+    for (at, part) in parts.iter().enumerate() {
         if !burn(1) {
             return None;
         }
-        if dots(part.borrow()) {
-            at = Some(index);
-            break;
+        if let Some(rest) = rest_of(part.borrow()) {
+            return Some(Run {
+                before: &parts[..at],
+                rest: Some(rest),
+                after: &parts[at + 1..],
+            });
         }
     }
-    Some(match at {
-        None => Run {
-            before: parts,
-            rest: None,
-            after: &[],
-        },
-        Some(at) => Run {
-            before: &parts[..at],
-            rest: Some(parts.get(at + 1).map_or(BLANK, Borrow::borrow)),
-            after: parts.get(at + 2..).unwrap_or_default(),
-        },
+    Some(Run {
+        before: parts,
+        rest: None,
+        after: &[],
     })
 }
 
@@ -230,13 +308,10 @@ fn entries<'t>(
         if !burn(1) {
             return None;
         }
-        match dots(&after[at]) {
-            true => at += 2,
-            false => {
-                needed += 1;
-                at += 1;
-            }
+        if rest_of(&after[at]).is_none() {
+            needed += 1;
         }
+        at += 1;
     }
     // The pattern's pair is copied; the keyed parts are read two at a
     // time where they stand.
@@ -1592,18 +1667,14 @@ pub fn matches_in<'t>(
             }
             // The first rest that is a variable or `_` takes the named
             // parts: a run of entries, `... {?key ?value}`, takes none.
-            // `...` with nothing after it is `... _`.
             let mut taker = None;
-            for (at, part) in named.items.iter().enumerate() {
+            for part in &named.items {
                 if !burn(1) {
                     return None;
                 }
-                if dots(part) {
-                    let rest = named.items.get(at + 1).unwrap_or(&Syntax::Blank);
-                    if matches!(rest, Syntax::Variable(_) | Syntax::Blank) {
-                        taker = Some(rest);
-                        break;
-                    }
+                if let Some(rest @ (Syntax::Variable(_) | Syntax::Blank)) = rest_of(part) {
+                    taker = Some(rest);
+                    break;
                 }
             }
             // The parts the pattern does not name are looked for, and
@@ -1802,26 +1873,21 @@ fn fill_run(
     fresh: &str,
     order: Order,
 ) -> Result<Vec<Syntax>, Error> {
-    const BLANK: &Syntax = &Syntax::Blank;
     let mut filled = Vec::new();
-    let mut at = 0;
-    while let Some(template) = templates.get(at) {
+    for template in templates {
         burn_or_spent(burn(1))?;
-        if dots(template) {
-            let repeated = templates.get(at + 1).unwrap_or(BLANK);
-            match entry(repeated).ok_or_else(spent)? {
-                Some(entry) => {
-                    for (key, value) in fill_entries(entry, scope, fresh, order)? {
-                        filled.push(key);
-                        filled.push(value);
-                    }
-                }
-                None => fill_repeat(repeated, scope, fresh, &mut filled, order)?,
-            }
-            at += 2;
-        } else {
+        let Some(repeated) = rest_of(template) else {
             filled.push(fill_scoped(template, scope, fresh, order)?);
-            at += 1;
+            continue;
+        };
+        match entry(repeated).ok_or_else(spent)? {
+            Some(entry) => {
+                for (key, value) in fill_entries(entry, scope, fresh, order)? {
+                    filled.push(key);
+                    filled.push(value);
+                }
+            }
+            None => fill_repeat(repeated, scope, fresh, &mut filled, order)?,
         }
     }
     Ok(filled)
@@ -1946,11 +2012,7 @@ pub(crate) fn named_part(label: &str, item: &Syntax) -> Error {
 
 /// Every `... p` of a run: each `p`.
 fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
-    parts
-        .iter()
-        .enumerate()
-        .filter(|(_, part)| dots(part))
-        .filter_map(|(at, _)| parts.get(at + 1))
+    parts.iter().filter_map(rest_of)
 }
 
 /// `template` with every variable the bindings hold replaced by what it
@@ -2142,15 +2204,9 @@ fn fill_scoped(
                     .terms
                     .insert(label.clone(), fill_scoped(item, scope, fresh, order)?);
             }
-            for (at, part) in operand.items.iter().enumerate() {
+            for part in &operand.items {
                 burn_or_spent(burn(1))?;
-                let taken = match dots(part) {
-                    true => operand
-                        .items
-                        .get(at + 1)
-                        .and_then(|rest| taken_row(rest, scope.bindings)),
-                    false => None,
-                };
+                let taken = rest_of(part).and_then(|rest| taken_row(rest, scope.bindings));
                 for (label, item) in taken.into_iter().flatten() {
                     burn_or_spent(burn(1 + label.len()) && burn_copy(item))?;
                     if filled
@@ -2219,8 +2275,12 @@ mod tests {
     use super::*;
     use crate::parse;
 
+    /// The tree `text` reads as after a backtick, as a pattern and a
+    /// template of a rule about syntax are read: `...` and the form
+    /// after it one node.
     fn one(text: &str) -> Syntax {
-        parse(text).unwrap().remove(0)
+        let held = parse(&format!("`{text}")).unwrap().remove(0);
+        held.operand().unwrap().items[0].clone()
     }
 
     fn rewrite(tree: &str, pattern: &str, template: &str) -> Option<String> {
@@ -2722,6 +2782,73 @@ mod tests {
             )
             .as_deref(),
             Some("[0 a 1 2]")
+        );
+    }
+
+    /// A pattern kept as a value keeps its meaning: `... ?others` is one
+    /// node, so the order a set's members are kept in cannot part `...`
+    /// from the form it applies to. The pattern read back from its value
+    /// binds what the pattern as written binds, a set's members tried in
+    /// either order.
+    #[dialog_common::test]
+    fn it_keeps_what_a_pattern_means_when_the_pattern_is_kept_as_a_value() {
+        let held = |text: &str| parse(text).unwrap().remove(0);
+        let forms = [
+            "(app/do {:effect #{(assert 1) (retract 2) (assert 3)} :when #{(a) (b)}})",
+            "(app/do {:effect #{(retract 2)} :when #{(a)}})",
+            "(app/do {:effect #{(assert 7)}})",
+            "(app/do {:effect #{} :when #{(a)}})",
+            "(app/other 1)",
+        ];
+        for pattern in [
+            "`(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})",
+            "`(app/do {:effect #{... ?others (assert ?fact)} ... ?keys})",
+            "`(app/do {:effect #{... (assert ?fact)} :when #{... ?premise}})",
+            "`(app/do {:effect #{?one ...} ... ?keys})",
+            "`(app/do {:effect #{... ?all}})",
+        ] {
+            let written = held(pattern);
+            let value = written.value().expect("a pattern is kept as a value");
+            let read = Syntax::try_from(&value).expect("its value reads back");
+            // Read back it is the pattern a backtick holds, `...` and
+            // its form one member of the set.
+            let pattern_of = |quoted: &Syntax| quoted.operand().unwrap().items[0].clone();
+            let (written, read) = (pattern_of(&written), pattern_of(&read));
+            let mut matched = 0;
+            for form in forms {
+                let form = one(form);
+                for order in [Order::Ranked, Order::Written] {
+                    let before = matches_in(&form, &written, Bindings::new(), order);
+                    let after = matches_in(&form, &read, Bindings::new(), order);
+                    assert_eq!(after, before, "{pattern} of {form} in {order:?}");
+                    let every_before = every::every(&form, &written, order).unwrap();
+                    let every_after = every::every(&form, &read, order).unwrap();
+                    assert_eq!(
+                        every_after, every_before,
+                        "{pattern} of {form} in {order:?}"
+                    );
+                    matched += usize::from(after.is_some());
+                }
+            }
+            assert!(matched > 0, "{pattern} matches a form");
+        }
+        // The two parts the reader gave before are parted by the order a
+        // value keeps a set in: what the one node is for.
+        let parted = Syntax::Map(vec![
+            (Syntax::Reference(String::new()), one("(assert ?fact)")),
+            (
+                Syntax::Reference(String::new()),
+                Syntax::Reference(REST.into()),
+            ),
+            (
+                Syntax::Reference(String::new()),
+                Syntax::Variable("others".into()),
+            ),
+        ]);
+        let read = Syntax::try_from(&parted.value().unwrap()).unwrap();
+        assert_ne!(
+            read, parted,
+            "a set is kept in the order of its members' bytes"
         );
     }
 }

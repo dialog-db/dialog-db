@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: after a backtick, `...` and the form after it are one node
+
+After a backtick, in the syntax a rule about syntax holds (its pattern, its
+expansion), the reader gives `...` and the form it applies to as one node,
+the application of `...` to that form, the way it gives `'x` as `(quote x)`:
+`... ?rest`, `... {?key ?value}` and `... (assert ?fact)` are each one part
+of their list, set or call. Whitespace between the two is allowed and not
+needed (`...?rest`), and `...` with nothing after it in its collection is
+`... _`. Nothing written has to be respelled. It is printed `... form`, and
+`...` alone `... _`.
+
+Before, `...` was a part of its own and meant something by the part after
+it. A value keeps a set in the order of its members' bytes, so a pattern
+with a set, `#{(assert ?fact) ... ?others}`, kept as a value and read back,
+had `...` and `?others` apart and matched other forms.
+
+What this changes for you:
+
+- `Form` and `Syntax` of syntax after a backtick: a list, set or call there
+  holds `(... form)` as one part where it held `...` and `form` as two.
+  `Form::rest` makes the node and `Form::as_rest` reads it.
+- Among a map's entries `...` is a key and what follows it its value, one
+  entry, as before. Outside a backtick the reader gives `...` no meaning, as
+  before: a premise, a claim and a view's markup read as they did.
+- A formula over syntax among a rule's premises is written outside a
+  backtick, so its `...` is still read as two parts and made the node when
+  the rule is read. A set with a rest there is not safe to keep as a value.
+- `(... form)` written out after a backtick is the same node.
+
+Why: a pattern is to be held as a quasi-quoted form, a value, not as text,
+and a value has to mean what the text meant.
+
 ### A read with no line can keep its rule sets between queries
 
 `KeptRules` (`dialog-repository`) holds the rule sets and plans a read with
@@ -11004,6 +11036,19 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A stored form that holds `...` after a backtick, a rule about syntax with
+  `...` in a list, a set or a call of its pattern or its expansion, has
+  another value, and so another entity, when this release reads its text.
+  Nothing stored is rewritten. A replica that holds such a form as a value
+  written by an older release reads it back with `...` a part of its own,
+  which this release's matcher no longer reads as a rest: the rule has to
+  be evaluated again from its text. An older release reads the node this
+  one writes as a call of `...`, not as a rest. No migration is written; one
+  would re-read each rule about syntax from its text, write its forms
+  under their new entities and retract the facts about the old ones. From
+  the stored value alone a list and a call can be converted, their order
+  being kept, but a set cannot where it holds more than `...` and one
+  member, since which member followed `...` is what the value lost.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
   rows or a rule's storage written by hand under an earlier release, or a
