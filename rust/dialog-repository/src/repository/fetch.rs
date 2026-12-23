@@ -924,6 +924,15 @@ mod tests {
         /// Under `seed`, when one is given, every identity the origin
         /// mints is the seed's, so its tree is the same in every run.
         async fn publish(seed: Option<&Seed>, rule: Option<&DeductiveRule>) -> Result<Self> {
+            Self::holding(seed, rule, 40).await
+        }
+
+        /// The same, with `per` entities a round.
+        async fn holding(
+            seed: Option<&Seed>,
+            rule: Option<&DeductiveRule>,
+            per: usize,
+        ) -> Result<Self> {
             use crate::SiteAddress;
             use dialog_effects::credential::prelude::*;
             use dialog_effects::storage::{Directory, Location};
@@ -979,7 +988,7 @@ mod tests {
                     .perform(&operator)
                     .await?;
             }
-            for batch in rounds(4, 40)? {
+            for batch in rounds(4, per)? {
                 source
                     .transaction()
                     .integrate(batch)
@@ -1376,6 +1385,66 @@ mod tests {
         );
 
         assert_read_is_local(&env, &replica, "b/name").await
+    }
+
+    /// How many blocks one hint for `extent` of `selector` fetches on a
+    /// replica that holds nothing of the tree, its root among them.
+    async fn fetched_by(
+        origin: &Origin,
+        selector: Selector<Constrained>,
+        extent: Extent,
+    ) -> Result<u64> {
+        let (env, replica) = origin.replica().await?;
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        queue.preload(PreloadRequest {
+            selector,
+            extent,
+            likelihood: Likelihood::Likely,
+        });
+        let erased: &Erased = &env;
+        let mut driver = Driven::new(
+            stream::pending::<()>(),
+            vec![Source::from(replica)],
+            erased,
+            queue,
+        );
+        drive_to_idle(&mut driver).await;
+        drop(driver);
+        Ok(env.count("hydrate::Hydrate"))
+    }
+
+    /// A hint for a range where it lies together fetches the one block that
+    /// holds it, and none where the root shows that it lies in several: it
+    /// costs the root and a block at most, however much the range holds. One
+    /// for the edges fetches the blocks at the two ends alone.
+    #[dialog_common::test]
+    async fn it_fetches_no_more_of_a_range_than_a_hint_asks_for() -> Result<()> {
+        let wide = || Selector::new().of_starting_with("");
+        let narrow = || {
+            Selector::new()
+                .the(the!("b/name").into())
+                .of("id:1".parse::<Entity>().expect("an entity"))
+        };
+        let origin = Origin::holding(Some(&Seed::new(COLD_SEED)), None, 400).await?;
+        let mut found = Vec::new();
+        for extent in [Extent::Whole, Extent::Edges, Extent::Together] {
+            found.push((
+                extent,
+                fetched_by(&origin, wide(), extent).await?,
+                fetched_by(&origin, narrow(), extent).await?,
+            ));
+        }
+        assert_eq!(
+            found,
+            [
+                (Extent::Whole, 13, 2),
+                (Extent::Edges, 3, 2),
+                (Extent::Together, 1, 2),
+            ],
+            "the blocks fetched of a range that takes many leaves, and of one \
+             that lies in one, the root counted"
+        );
+        Ok(())
     }
 
     /// A driver dropped while its walk waits on the remote hands the hint

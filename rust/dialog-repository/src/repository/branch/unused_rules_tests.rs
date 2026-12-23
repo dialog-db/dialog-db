@@ -18,7 +18,7 @@ use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{
     Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Statement as _,
-    Value,
+    Update as _, Value,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -35,8 +35,13 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Failing, connect, reachable_blocks};
-use crate::{Branch, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress};
+use crate::helpers::{Counting, Failing, arrive, connect, reachable_blocks};
+use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
+use crate::rules::{derives_attr, source_attr};
+use crate::{
+    Branch, Download, Entry, LayerDeclaration, LayerType, RepositoryExt as _, RuleError,
+    SiteAddress,
+};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -213,6 +218,12 @@ impl Origin {
     }
 
     async fn publish(bodies: Bodies) -> Result<Self> {
+        Self::holding(HELD, bodies).await
+    }
+
+    /// The same, of a branch that holds `unused` rules nothing here
+    /// reaches.
+    async fn holding(unused: usize, bodies: Bodies) -> Result<Self> {
         let mut origin = Self::create().await?;
         let (operator, branch) = (&origin.operator, &origin.branch);
 
@@ -237,7 +248,7 @@ impl Origin {
 
         let mut held = Vec::new();
         let mut transaction = branch.transaction();
-        for index in 0..HELD {
+        for index in 0..unused {
             let when = premises(index, bodies);
             let to = format!("unrelated-{index}/name");
             let (entity, body);
@@ -727,8 +738,11 @@ impl Origin {
 
 /// A cold read of a stack looks rules up in its durable layers together,
 /// and reads the first facts of each together: over three layers it takes
-/// the round trips it takes over one, two and then two for each rule on the
-/// way to a stored relation, fetching ahead or on demand only.
+/// the round trips it takes over one.
+///
+/// On demand it takes two for a stored relation, and two for each rule on
+/// the way to one. Fetching ahead it takes one less: it asks for the facts
+/// beside the rules, and not once it knows that none derives them.
 #[dialog_common::test]
 async fn it_reads_every_layer_at_once() -> Result<()> {
     let one = Origin::layered(&LAYERS[..1]).await?;
@@ -739,6 +753,7 @@ async fn it_reads_every_layer_at_once() -> Result<()> {
         (link(CHAIN), 6),
     ] {
         for ahead in [false, true] {
+            let expected = expected - u64::from(ahead);
             let mut rounds = Vec::new();
             for origin in [&one, &three] {
                 let peers = test_session_with_peer().await;
@@ -753,11 +768,6 @@ async fn it_reads_every_layer_at_once() -> Result<()> {
                     .try_vec()
                     .await?;
                 assert_eq!(rows.len(), 40, "fixture: {the} answers a row an entity");
-                eprintln!(
-                    "SAY {the} {ahead} {} rounds {} blocks",
-                    env.rounds(),
-                    env.fetched().len()
-                );
                 rounds.push(env.rounds());
             }
             assert_eq!(
@@ -848,5 +858,181 @@ async fn it_fails_with_the_first_layers_error_whichever_arrives_first() -> Resul
         .try_vec()
         .await;
     assert_eq!(read.map(|rows| rows.len()).unwrap_err().to_string(), late);
+    Ok(())
+}
+
+/// Bodies that are no rule, one a layer, each under the index of
+/// `plain/name`: what a peer can write that no commit here takes. The first
+/// layer holds [`A_LAYER`] rules beside its own, so on a cold replica it
+/// answers after the second, and its body's name sorts after the second's.
+async fn with_a_broken_rule_a_layer(broken: &[(&str, Entity)]) -> Result<Origin> {
+    let origin = Origin::create().await?;
+    let (operator, branch) = (&origin.operator, &origin.branch);
+    let mut transaction = branch.transaction();
+    for (layer, _) in broken {
+        transaction = transaction.assert(LayerDeclaration::new(layer.parse()?, LayerType::Branch));
+    }
+    transaction
+        .integrate([text("plain/name", "id:0", "0")?].into_iter().collect())
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+
+    let mut pointers = Changes::new();
+    for (at, (layer, rule)) in broken.iter().enumerate() {
+        let donor = origin
+            .repository
+            .branch(format!("donor-{at}"))
+            .open()
+            .perform(operator)
+            .await?;
+        let mut written = Changes::new();
+        if at == 0 {
+            for index in 0..A_LAYER {
+                let name = format!("{at}-{index}/name");
+                copy(&format!("source-{name}"), &format!("unrelated-{name}"))?.assert(&mut written);
+            }
+        }
+        written.associate(
+            source_attr(),
+            rule.clone(),
+            Value::Bytes(vec![1, 2, 3]),
+            Cardinality::One,
+        );
+        written.associate(
+            derives_attr(),
+            rule.clone(),
+            Value::Entity("on:plain/name".parse()?),
+            Cardinality::Many,
+        );
+        arrive(&donor, operator, written).await?;
+        donor.refresh(operator).await?;
+        let minted = donor.revision().context("the donor has a revision")?;
+        pointers.associate(
+            branch_revision_attr(),
+            layer.parse()?,
+            revision_entity(&minted),
+            Cardinality::One,
+        );
+        pointers.associate(
+            branch_tree_attr(),
+            layer.parse()?,
+            tree_value(&minted.tree),
+            Cardinality::One,
+        );
+    }
+    arrive(branch, operator, pointers).await?;
+    branch.refresh(operator).await?;
+    branch
+        .push()
+        .perform(operator)
+        .await?
+        .context("the push ships the branch and its layers")?;
+    Ok(origin)
+}
+
+/// The rules a read leaves out are reported in the order of the layers that
+/// hold them, whichever layer answers first.
+#[dialog_common::test]
+async fn it_reports_the_rules_left_out_in_the_order_of_their_layers() -> Result<()> {
+    let broken = [
+        (LAYERS[0], "rule:z".parse::<Entity>()?),
+        (LAYERS[1], "rule:a".parse::<Entity>()?),
+    ];
+    let origin = with_a_broken_rule_a_layer(&broken).await?;
+    for ahead in [false, true] {
+        let (env, _, branch) = origin
+            .replica(test_session_with_peer().await, ahead)
+            .await?;
+        let env = env.in_rounds();
+        let stack = branch.stack().perform(&env).await?;
+        let layer = stack.query();
+        let answer = layer.select(query("plain/name")?).perform(&env);
+        let report = answer.report();
+        assert_eq!(answer.try_vec().await?.len(), 1, "the stored fact answers");
+        let left_out: Vec<Entity> = report
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::RuleSkipped {
+                    rule,
+                    reason: RuleError::Undecodable { .. },
+                    ..
+                } => Some(rule),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            left_out,
+            broken.each_ref().map(|(_, rule)| rule.clone()),
+            "fetching ahead: {ahead}"
+        );
+    }
+    Ok(())
+}
+
+/// Rules nothing here reaches, few enough that the bodies of all the rules
+/// lie in one block, and enough that the tree is more than its root.
+const FEW: usize = 20;
+
+/// How many round trips and blocks a cold read of `the` takes on a branch
+/// with no layer, which holds `held` rules it does not use, on a fresh
+/// replica fetching ahead or not.
+async fn cost(origin: &Origin, the: &str, ahead: bool) -> Result<(u64, usize)> {
+    let (env, _, branch) = origin
+        .replica(test_session_with_peer().await, ahead)
+        .await?;
+    let env = env.in_rounds();
+    env.reset();
+    read(&env, &branch, the).await?;
+    Ok((env.rounds(), env.fetched().len()))
+}
+
+/// A cold read on a branch with no layer asks at once for what it is known
+/// to need: the facts beside the rules, and, where the bodies of all the
+/// rules lie in one block, that block beside the lookup that tells which is
+/// wanted. So it takes a round trip less than one on demand.
+///
+/// The body block is a guess, and the one price of it: a read that no rule
+/// derives fetches that block and does not use it. Where the bodies lie in
+/// several blocks nothing is guessed, and reading ahead fetches the blocks
+/// that reading on demand does.
+#[dialog_common::test]
+async fn it_reads_ahead_what_a_read_is_known_to_need() -> Result<()> {
+    let relations = ["plain/name".to_string(), link(1), link(CHAIN)];
+    // For each relation, the round trips and the blocks on demand, and then
+    // fetching ahead.
+    for (unused, bodies, expected) in [
+        (0, Bodies::Inline, [[(2, 2), (2, 2)]; 3]),
+        (
+            FEW,
+            Bodies::Inline,
+            [[(2, 2), (2, 3)], [(3, 3), (2, 3)], [(3, 3), (2, 3)]],
+        ),
+        (
+            HELD,
+            Bodies::Inline,
+            [[(3, 3), (2, 3)], [(5, 5), (4, 5)], [(6, 6), (5, 6)]],
+        ),
+        (
+            HELD,
+            Bodies::Spilled,
+            [[(3, 3), (2, 3)], [(5, 5), (4, 5)], [(6, 6), (5, 6)]],
+        ),
+    ] {
+        let origin = Origin::holding(unused, bodies).await?;
+        let mut found = Vec::new();
+        for the in &relations {
+            found.push([
+                cost(&origin, the, false).await?,
+                cost(&origin, the, true).await?,
+            ]);
+        }
+        assert_eq!(
+            found, expected,
+            "cold reads of {relations:?} beside {unused} unused rules, {bodies:?}"
+        );
+    }
     Ok(())
 }
