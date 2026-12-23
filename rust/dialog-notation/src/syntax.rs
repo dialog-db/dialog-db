@@ -601,7 +601,7 @@ pub fn tagged(name: &str, tag: &str) -> String {
 /// given twice is found by among many, without comparing it with each.
 pub(crate) fn numbered(form: &Syntax) -> u64 {
     fn walk(node: &Syntax, state: &mut std::collections::hash_map::DefaultHasher) {
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hash;
         std::mem::discriminant(node).hash(state);
         match node {
             Syntax::Application(operator, operand) => {

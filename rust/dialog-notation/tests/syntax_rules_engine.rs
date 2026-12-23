@@ -15,13 +15,18 @@
 //! the rules of `fixtures/core-form.clj` are written here with the
 //! fixture's own patterns and templates and checked form for form.
 //!
-//! The two timing tests print lines that start with `SLICE ` (`SLICE
-//! port ` for the fifteen rules of the core form) and assert nothing
-//! about time:
+//! The timing tests print lines that start with `SLICE ` (`SLICE port `
+//! for the fifteen rules of the core form, `SLICE rules=` for a text of
+//! many rules) and assert nothing about time:
 //!
 //! ```text
 //! CARGO_INCREMENTAL=0 cargo test -p dialog-notation --test syntax_rules_engine -- --nocapture
 //! ```
+//!
+//! `SLICE_COUNTS=1,10` sets how many forms the first two hold,
+//! `SLICE_RULES=50,400` how many rules the third reads, and
+//! `SLICE_LATER=20` how many forms it compiles one at a time after the
+//! first two.
 
 #![allow(deprecated)]
 
