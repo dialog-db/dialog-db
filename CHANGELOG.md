@@ -1951,7 +1951,9 @@ What this changes for you:
 - A value several premises read is of the cases each of them lists, in a
   rule and in a concept's member, whatever order the premises and the
   cases are in: read by `[:done :todo]` and by `[:done]` it is `:done`.
-  A concept of such a member was refused.
+  A concept of such a member was refused. The same holds of a listing
+  beside a `keyword` or an `entity`: it is a case of the listing. The
+  member may be missing only where every read of it may be.
 - Two definitions of a concept whose members list the same cases in
   other orders are one record, where the second was refused,
   `Error::Unlike`. A concept derives into a claim declared for it that

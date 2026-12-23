@@ -423,3 +423,63 @@ fn it_does_not_take_two_claims_of_one_attribute_for_two_reads() -> Result<()> {
     }
     Ok(())
 }
+
+/// A concept that derives into a claim a document declares has one verdict
+/// in either order of the premises that read its member, whatever types
+/// they read it as and whatever the claim types it.
+#[dialog_common::test]
+fn it_judges_a_concept_of_a_declared_claim_alike_in_any_order() -> Result<()> {
+    let names = ["v", "again", "done", "over", "side", "huge", "k", "e"];
+    let listed = listings(&[":done", ":todo"]);
+    for declared in ["any", "[:done]", "[:huge]", "keyword", "entity"]
+        .into_iter()
+        .chain(listed.iter().map(String::as_str))
+    {
+        let claims = format!(
+            "{} (claim (:k/r* {{:a {declared}}}) :xyz.k/r)",
+            read_claims("[:done :todo]")
+        );
+        for (at, one) in names.iter().enumerate() {
+            for other in &names[at + 1..] {
+                let [first, second] = [(one, other), (other, one)].map(|(one, other)| {
+                    refusal(
+                        &claims,
+                        &format!(
+                            "(concept (?x :k/r* {{:a ?v}}) (?x :c/{one}* ?v) (?x :c/{other}* ?v))"
+                        ),
+                    )
+                });
+                let (first, second) = (first?, second?);
+                assert_eq!(
+                    first.as_ref().map(std::mem::discriminant),
+                    second.as_ref().map(std::mem::discriminant),
+                    "{declared} {one} {other}: {first:?} {second:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A member one of whose reads may be missing and another requires is there
+/// (#1077), so a concept of both is taken in either order, inferring its
+/// claim or deriving into a declared one, and is one record.
+#[dialog_common::test]
+fn it_requires_a_member_a_read_requires_in_any_order() -> Result<()> {
+    let write = "(concept (?x :k/r* {:a ?v}) (?x :c/done* ?v))";
+    for declared in ["", "(claim (:k/r* {:a [:done]}) :xyz.k/r)"] {
+        let claims = format!("{} {declared}", read_claims("[:done :todo]"));
+        for reads in [
+            ["(?x :c/v* (option ?v))", "(?x :c/done* ?v)"],
+            ["(?x :c/v* ?v)", "(?x :c/done* (option ?v))"],
+            ["(?x :c/k* (option ?v))", "(?x :c/done* ?v)"],
+        ] {
+            for order in orders(&reads) {
+                let concept = format!("(concept (?x :k/r* {{:a ?v}}) {})", order.join(" "));
+                let refused = refusal(&claims, &format!("{concept} {write}"))?;
+                assert!(refused.is_none(), "{declared} {concept}: {refused:?}");
+            }
+        }
+    }
+    Ok(())
+}

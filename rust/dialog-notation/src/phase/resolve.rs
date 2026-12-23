@@ -2047,6 +2047,17 @@ pub(crate) fn nearest(value: &Syntax, kind: &Type) -> Syntax {
     }
 }
 
+/// Whether a member that reads of several types of an entity bind, a
+/// listing and a `keyword` among them, may be missing.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Missing {
+    /// Where every one of them may be: a value some read requires is there
+    /// (#1077), whatever order they are written in.
+    Every,
+    /// Where the first written may be, as every other member is said to be.
+    First,
+}
+
 /// The members of a concept's record, typed as `when`, the concept's
 /// body resolved, types the variables each holds: what
 /// [`Relations::concept`] declares. A variable a fact of the body reads
@@ -2058,6 +2069,7 @@ pub(crate) fn concept_members(
     when: &[Premise],
     written: &[Member],
     relations: &Relations,
+    missing: Missing,
 ) -> Vec<(String, Field)> {
     // What the body's reads say first, as before; then what a read that
     // elects says of its variable, so a member only an election reads is
@@ -2067,7 +2079,7 @@ pub(crate) fn concept_members(
     let elected: Vec<Member> = written.iter().filter_map(unelected).collect();
     let mut known = claimed(written, relations, Claim::value);
     known.extend(claimed(&elected, relations, Claim::value));
-    let mut members = typed_members(head, when, known);
+    let mut members = typed_members(head, when, known, missing);
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
 }
@@ -3375,8 +3387,11 @@ fn typed_members(
     head: &Syntax,
     when: &[Premise],
     known: Vec<(String, Type, bool)>,
+    missing: Missing,
 ) -> Vec<(String, Field)> {
     let mut known = known;
+    // What the claims say, before what the premises are resolved to.
+    let claims = known.len();
     fn learn(value: &Syntax, optional: bool, known: &mut Vec<(String, Type, bool)>) {
         if let Some(inner) = option(value) {
             return learn(inner, true, known);
@@ -3426,7 +3441,19 @@ fn typed_members(
             // is refused ([`mistyped`], [`disjoint_member`]).
             let found = variable.and_then(|variable| {
                 let kinds = read_as(variable, &known);
-                let (_, _, bound_optional) = known.iter().find(|(name, _, _)| name == variable)?;
+                let (_, first, bound_optional) =
+                    known.iter().find(|(name, _, _)| name == variable)?;
+                // A value read as `any` first, and then by a listing or a
+                // keyword, is one of `any`: the type is part of what the
+                // concept's rule is, and a stored one is held to it
+                // (#1295 is to give both orders one type).
+                if *first == Type::Any
+                    && kinds
+                        .iter()
+                        .any(|kind| matches!(kind, Type::Enum(_) | Type::Keyword))
+                {
+                    return Some((Type::Any, *bound_optional));
+                }
                 let kind = super::view::holding(&kinds)
                     .or_else(|| {
                         kinds
@@ -3437,7 +3464,23 @@ fn typed_members(
                     .map(|kind| {
                         super::claim::common(std::slice::from_ref(&kind)).unwrap_or(kind)
                     })?;
-                Some((kind, *bound_optional))
+                let mut entities: Vec<&Type> = Vec::new();
+                for (name, kind, _) in &known[..claims] {
+                    if name == variable
+                        && kind.word() == Some("entity")
+                        && !entities.contains(&kind)
+                    {
+                        entities.push(kind);
+                    }
+                }
+                let bound_optional = match missing {
+                    Missing::Every if entities.len() > 1 => known
+                        .iter()
+                        .filter(|(name, _, _)| name == variable)
+                        .all(|(_, _, optional)| *optional),
+                    _ => *bound_optional,
+                };
+                Some((kind, bound_optional))
             });
             let (kind, bound_optional) = match (found, value) {
                 (Some(found), _) => found,

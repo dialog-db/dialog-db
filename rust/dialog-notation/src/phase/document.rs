@@ -718,7 +718,7 @@ fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relat
             let Some(head) = core.assert.first() else {
                 return;
             };
-            let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+            let members = members_of(name, &head.form, &when, &core.when, relations);
             match relations.concept_claim(name, &Type::Record(members)) {
                 Some(claim) => claim.the.clone(),
                 None => return,
@@ -763,7 +763,7 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
-    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+    let members = members_of(name, &head.form, &when, &core.when, relations);
     let read_as = resolve::members_read_as(&head.form, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
@@ -803,6 +803,44 @@ fn declare_concept(
             )))
         }
         None => Ok(None),
+    }
+}
+
+/// The members of the record `head` concludes for the concept `name`
+/// ([`resolve::concept_members`]). One that derives into a claim the
+/// document declares, `(option any)` a member of it, is taken as well where
+/// only its first read of that member says it may be missing, as it was
+/// before reads of several types were met.
+fn members_of(
+    name: &str,
+    head: &Syntax,
+    when: &[super::Premise],
+    written: &[super::Member],
+    relations: &Relations,
+) -> Vec<(String, super::claim::Field)> {
+    let members = |missing| resolve::concept_members(head, when, written, relations, missing);
+    let every = members(resolve::Missing::Every);
+    if relations.declared(name).iter().all(|claim| claim.concept)
+        || relations.has_concept(name, &Type::Record(every.clone()))
+    {
+        return every;
+    }
+    let first = members(resolve::Missing::First);
+    // Only a claim of `any` was derived into so before.
+    let taken = relations
+        .concept_claim(name, &Type::Record(first.clone()))
+        .is_some_and(|claim| match &claim.value {
+            Type::Record(fields) => every.iter().zip(&first).all(|((name, one), (_, other))| {
+                one.optional == other.optional
+                    || fields
+                        .iter()
+                        .any(|(field, of)| field == name && of.kind == Type::Any)
+            }),
+            _ => true,
+        });
+    match taken {
+        true => first,
+        false => every,
     }
 }
 
