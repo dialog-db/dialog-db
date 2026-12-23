@@ -146,22 +146,24 @@ async fn stands_past_every_commit<S: PeerSpace>(
         ours.overlay().assert(says(&head, held)?)?;
         answers!(kept, ours, session, [head, next], held, "in the overlay");
 
-        // Commits of another value, each of a later edition.
+        // Commits of another value, each of a later edition, of the entity
+        // that leads to the overlay's: one of the overlay's own would have
+        // the overlay's fact read again.
         for at in 0..4 {
-            commit(&ours, session, says(&head, &format!("ours-{at}"))?).await?;
+            commit(&ours, session, says(&next, &format!("ours-{at}"))?).await?;
             answers!(kept, ours, session, [head, next], held, "ours committed");
         }
 
         // A longer line of theirs, pulled into ours, which both diverged.
         for at in 0..12 {
-            commit(&theirs, session, says(&head, &format!("theirs-{at}"))?).await?;
+            commit(&theirs, session, says(&next, &format!("theirs-{at}"))?).await?;
         }
         ours.pull(crate::Download::MinimalRanges)
             .from(&theirs)
             .perform(session)
             .await?;
         answers!(kept, ours, session, [head, next], held, "theirs merged");
-        commit(&ours, session, says(&head, "merged")?).await?;
+        commit(&ours, session, says(&next, "merged")?).await?;
         answers!(kept, ours, session, [head, next], held, "after the merge");
 
         // The overlay's fact committed, and dropped from the overlay: it
