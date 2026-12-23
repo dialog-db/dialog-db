@@ -21,6 +21,7 @@ use crate::pattern;
 use crate::proposition::Proposition;
 use crate::rule::types::TypeEnv;
 use crate::schema::{RANGE_SCAN_COST, Requirement};
+use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::{Environment, Premise};
 use core::mem;
@@ -91,6 +92,26 @@ impl Planner {
     /// prerequisites can never be satisfied by the others.
     pub fn plan(self, scope: &Environment) -> Result<Conjunction, TypeError> {
         self.plan_about(scope, Given::Entities(&[]), false)
+    }
+
+    /// [`plan`](Self::plan) for the one row `seed`, which binds what `scope`
+    /// tells. `None` where it holds a value that a premise reads by and
+    /// cannot take, so that it matches nothing.
+    pub fn plan_seeded(
+        self,
+        scope: &Environment,
+        seed: &Match,
+    ) -> Result<Option<Conjunction>, TypeError> {
+        if let Some(types) = &self.types
+            && !fit::fits(types.typed_slots(), seed)
+        {
+            return Ok(None);
+        }
+        let given = match self.types {
+            Some(_) => Given::Fitting,
+            None => Given::Entities(&[]),
+        };
+        self.plan_about(scope, given, false).map(Some)
     }
 
     /// [`plan`](Self::plan), where the scope binds its variables to values

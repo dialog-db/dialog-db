@@ -57,7 +57,7 @@ use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
 use crate::parameters::Parameters;
-use crate::planner::fit::Given;
+use crate::planner::fit::{self, Check, Given};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -485,7 +485,26 @@ struct SplitRule {
     /// derives: a cell it binds is one the conclusion may displace
     /// ([`displaced_by`]).
     own: Vec<bool>,
+    /// For each occurrence, the slots of the body that a row of it may bind
+    /// to a value they do not take (see [`fit::unsure`]). None for most.
+    unsure: Vec<Vec<Check>>,
     base: Vec<Premise>,
+}
+
+impl SplitRule {
+    /// Bind the occurrence at `index` from a table row, as
+    /// [`bind_occurrence`] does. `false` too where the row holds a value
+    /// that a premise of the body reads by and cannot take.
+    fn bind(&self, matched: &mut Match, index: usize, answer: &Answer) -> bool {
+        bind_occurrence(matched, &self.occurrences[index], answer)
+            && self.unsure[index].iter().all(|check| check.admits(matched))
+    }
+
+    /// Whether `seed`, bound from a new fact or a row to derive again, holds
+    /// only values that the premises of the body can take.
+    fn takes(&self, seed: &Match) -> bool {
+        fit::fits(self.rule.analysis().types.typed_slots(), seed)
+    }
 }
 
 /// A component member: its descriptor (for row projection), its split
@@ -632,10 +651,15 @@ fn add_terms(scope: &mut Environment, reading: &ConceptQuery) {
 /// keyed collection under a key that is no text.
 pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
     let mut row = Row::new();
+    let mut about = false;
     for operand in descriptor.operands() {
         if let Ok(Binding::Present(value)) = matched.lookup(&Term::<Any>::var(&operand)) {
+            about = about || (operand == "this" && matches!(value, Value::Entity(_)));
             row.insert(operand, value);
         }
+    }
+    if !about {
+        return None;
     }
     let keyed = descriptor
         .with()
@@ -647,7 +671,7 @@ pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Option
                 None | Some(Value::String(_))
             )
         });
-    (keyed && matches!(row.get("this"), Some(Value::Entity(_)))).then_some(row)
+    keyed.then_some(row)
 }
 
 /// Enumerate the cartesian product of per-occurrence row choices as
@@ -743,7 +767,12 @@ where
                     None => base.push(premise.clone()),
                 }
             }
+            let typed = rule.analysis().types.typed_slots();
             rules.push(SplitRule {
+                unsure: occurrences
+                    .iter()
+                    .map(|occurrence| fit::unsure(typed, occurrence))
+                    .collect(),
                 rule: rule.clone(),
                 occurrences,
                 own,
@@ -828,29 +857,13 @@ async fn join_rest<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    // What a table or a new fact binds is checked here, once, and not by
-    // each plan: a row holding what a slot of the body does not take
-    // matches nothing.
-    let types = &split.rule.analysis().types;
-    let fit = |partials: &mut Vec<Match>| {
-        if let Some(slots) = types.typed_slots() {
-            partials.retain(|row| slots.iter().all(|slot| slot.admits(row)));
-        }
-    };
-    fit(&mut partials);
-
     // Settled by an earlier row: replay. Every stage was settled then,
     // whatever that row derived, so nothing is left to decide here.
     if !stages.is_empty() {
         for stage in stages.iter() {
             partials = match stage {
                 Stage::Plan(plan) => evaluate_stage(plan, partials, env, descent).await?,
-                Stage::Sibling(index) => {
-                    let mut joined =
-                        join_sibling(partials, &split.occurrences[*index], &totals[*index]);
-                    fit(&mut joined);
-                    joined
-                }
+                Stage::Sibling(index) => join_sibling(partials, split, *index, &totals[*index]),
             };
             if partials.is_empty() {
                 break;
@@ -860,7 +873,10 @@ where
     }
     // The first row from this scope settles every stage, even once it
     // has nothing left to join (a stage over no rows costs its plan and
-    // nothing else), so the rows after it only replay.
+    // nothing else), so the rows after it only replay. What a table or a
+    // new fact binds is checked as it is bound ([`SplitRule`]), once, and
+    // not by each plan.
+    let types = &split.rule.analysis().types;
     while !base.is_empty() || !siblings.is_empty() {
         let (ready, later): (Vec<Premise>, Vec<Premise>) = base
             .into_iter()
@@ -884,8 +900,7 @@ where
             });
             let index = siblings.remove(connected.unwrap_or(0));
             let occurrence = &split.occurrences[index];
-            partials = join_sibling(partials, occurrence, &totals[index]);
-            fit(&mut partials);
+            partials = join_sibling(partials, split, index, &totals[index]);
             add_terms(&mut scope, occurrence);
             stages.push(Stage::Sibling(index));
         } else {
@@ -931,13 +946,18 @@ where
 }
 
 /// Each of `partials` joined with each of `rows` that binds against it
-/// as `occurrence` reads them.
-fn join_sibling(partials: Vec<Match>, occurrence: &ConceptQuery, rows: &[&Answer]) -> Vec<Match> {
+/// as the occurrence of `split` at `index` reads them.
+fn join_sibling(
+    partials: Vec<Match>,
+    split: &SplitRule,
+    index: usize,
+    rows: &[&Answer],
+) -> Vec<Match> {
     let mut next = Vec::new();
     for partial in &partials {
         for row in rows {
             let mut joined = partial.clone();
-            if bind_occurrence(&mut joined, occurrence, row) {
+            if split.bind(&mut joined, index, row) {
                 next.push(joined);
             }
         }
@@ -1049,7 +1069,7 @@ where
     let mut stages: Vec<Stage> = Vec::new();
     for row in delta {
         let mut matched = Match::eager();
-        if !bind_occurrence(&mut matched, leading, row) {
+        if !split.bind(&mut matched, delta_index, row) {
             continue;
         }
         let mut scope = Environment::new();
@@ -1418,7 +1438,8 @@ where
                                 is.as_constant(),
                                 is.name(),
                                 fact.is.clone(),
-                            ) {
+                            ) && split.takes(&matched)
+                            {
                                 seeds.push((matched, scope));
                             }
                         }
@@ -1466,7 +1487,7 @@ where
                             split.occurrences.iter().zip(&combination).enumerate()
                         {
                             let row = &choices[index][*row_index];
-                            if !bind_occurrence(&mut matched, occurrence, row) {
+                            if !split.bind(&mut matched, index, row) {
                                 compatible = false;
                                 break;
                             }
@@ -1699,7 +1720,7 @@ where
                             split.occurrences.iter().zip(&combination).enumerate()
                         {
                             let row = &choices[index][*row_index];
-                            if !bind_occurrence(&mut matched, occurrence, row) {
+                            if !split.bind(&mut matched, index, row) {
                                 compatible = false;
                                 break;
                             }
@@ -1818,7 +1839,7 @@ where
             }
             seed_scope.add(operand);
         }
-        if !consistent {
+        if !consistent || !split.takes(&seed) {
             continue;
         }
 
@@ -1840,7 +1861,7 @@ where
                 split.occurrences.iter().zip(&combination).enumerate()
             {
                 let bound = &choices[index][*row_index];
-                if !bind_occurrence(&mut matched, occurrence, bound) {
+                if !split.bind(&mut matched, index, bound) {
                     compatible = false;
                     break;
                 }

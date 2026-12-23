@@ -73,7 +73,9 @@ impl Check {
 }
 
 /// The checks of a step or of a body, `None` for the most that need none.
-pub type Checks = Option<Arc<[Check]>>;
+///
+/// Held by every step, and most hold none, so it is one pointer wide.
+pub type Checks = Option<Arc<Vec<Check>>>;
 
 /// The rows of `selection` that every one of `checks` admits.
 pub(crate) fn fitting<'a>(
@@ -102,7 +104,7 @@ pub(crate) fn all(steps: &[Plan]) -> Checks {
 
 /// `checks`, shared by every evaluation of the plan.
 fn shared(checks: Vec<Check>) -> Checks {
-    (!checks.is_empty()).then(|| checks.into())
+    (!checks.is_empty()).then(|| Arc::new(checks))
 }
 
 /// The checks of the variables in the slots of a body, where nothing in the
@@ -174,14 +176,39 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
     Some(slots)
 }
 
+/// Whether `row` holds in every one of the `typed` slots a value it takes.
+/// True where they are not known: a plan then checks each for itself.
+pub(crate) fn fits(typed: &Typed, row: &Match) -> bool {
+    typed
+        .iter()
+        .flatten()
+        .all(|check: &Check| check.admits(row))
+}
+
+/// The `typed` slots that `occurrence`, read from a table, may bind to a
+/// value they do not take. Every row of a table is about an entity, and
+/// its other columns hold what the rules concluded.
+pub(crate) fn unsure(typed: &Typed, occurrence: &ConceptQuery) -> Vec<Check> {
+    let entity = occurrence.terms.get("this").and_then(Term::name);
+    typed
+        .iter()
+        .flatten()
+        .filter(|check| {
+            let name = Some(check.variable.as_str());
+            (name != entity || check.needs != ValueType::Entity)
+                && occurrence.terms.iter().any(|(_, term)| term.name() == name)
+        })
+        .cloned()
+        .collect()
+}
+
 /// What a caller of a plan binds its variables to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Given<'a> {
     /// These variables to entities, where it binds them, and any other to
     /// any value.
     Entities(&'a [&'a str]),
-    /// Every variable to a value that passes the checks of the body's
-    /// [`Typed`] slots, where there are such.
+    /// Every variable to a value that [`fits`].
     Fitting,
 }
 
@@ -280,7 +307,7 @@ impl Fit {
             Fit::Typed { open } => open,
             Fit::Stepwise(known) => known.get("this") != Some(&ValueType::Entity),
         };
-        open.then(|| [Check::subject("this")].into())
+        open.then(|| Arc::new(vec![Check::subject("this")]))
     }
 }
 

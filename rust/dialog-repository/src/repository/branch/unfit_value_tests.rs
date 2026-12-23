@@ -856,3 +856,154 @@ async fn it_reads_a_constant_no_fact_holds_as_a_mismatch_on_a_filesystem_branch(
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     constant_scenario(&session, &peer).await
 }
+
+/// What each thing leads to by `steps`: a step to what is no entity ends
+/// there.
+fn closure(steps: &[(String, Value)]) -> BTreeSet<String> {
+    let mut pairs: Vec<(String, Value)> = steps.to_vec();
+    let mut at = 0;
+    while at < pairs.len() {
+        let (from, to) = pairs[at].clone();
+        at += 1;
+        let Value::Entity(to) = to else { continue };
+        for (of, is) in steps {
+            let pair = (from.clone(), is.clone());
+            if *of == to.to_string() && !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+    }
+    pairs
+        .iter()
+        .map(|(from, to)| format!("{from} {to:?}"))
+        .collect()
+}
+
+/// The rows of `reach/to`, as [`closure`] writes them.
+fn reached(rows: &[ConceptConclusion]) -> BTreeSet<String> {
+    rows.iter()
+        .map(|row| {
+            let to = row.source().value_of("x").expect("a value");
+            format!("{} {to:?}", row.entity())
+        })
+        .collect()
+}
+
+/// A recursive rule goes on from the entities it reached and stops at any
+/// other value, whichever of its premises binds the value first: as steps
+/// arrive from a peer and are taken back, its subscription, which continues
+/// the rows it derived, and a read answer the closure of the steps.
+async fn recursive_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let step = |of: &str, is: &str| read(json!("step/on"), "many", of, var(is));
+    let reach = |of: &str, is: &str| read(json!("reach/to"), "many", of, var(is));
+    // A field declared to be an entity, over the same rows.
+    let declared = |the: &str, of: &str, is: &str| {
+        json!({
+            "assert": { "with": { "y": { "the": the, "as": "entity:" } } },
+            "where": { "this": var(of), "y": var(is) }
+        })
+    };
+    for (name, body) in [
+        ("a step first", vec![step("x", "y"), reach("y", "z")]),
+        ("a step last", vec![reach("x", "y"), step("y", "z")]),
+        ("twice", vec![reach("x", "y"), reach("y", "z")]),
+        (
+            "a declared step first",
+            vec![declared("step/on", "x", "y"), reach("y", "z")],
+        ),
+        (
+            "a declared step last",
+            vec![declared("reach/to", "x", "y"), step("y", "z")],
+        ),
+    ] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let entity = |name: &str| -> Result<Value> { Ok(Value::Entity(name.parse()?)) };
+        let mut steps = vec![
+            ("at:a".to_string(), entity("at:b")?),
+            ("at:b".to_string(), Value::UnsignedInt(5)),
+            ("at:b".to_string(), entity("at:c")?),
+        ];
+        let mut arrived = Changes::new();
+        for rule in [
+            rule(vec![write("reach/to", "x", "y")], vec![step("x", "y")]),
+            rule(vec![write("reach/to", "x", "z")], body),
+        ] {
+            let rule: DeductiveRule =
+                serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?;
+            rule.assert(&mut arrived);
+        }
+        for (of, is) in &steps {
+            arrived.associate(
+                "step/on".parse()?,
+                of.parse()?,
+                is.clone(),
+                Cardinality::Many,
+            );
+        }
+        arrive(&branch, session, arrived).await?;
+        branch.refresh(session).await?;
+
+        let mut subscription = branch.subscribe(asking("reach/to")?);
+        let first = subscription.poll(session).await?.expect("a first answer");
+        let mut held = reached(&first.asserted);
+        assert_eq!(held, closure(&steps), "{name}: at first");
+
+        for (adds, of, is) in [
+            (true, "at:c", Value::String("no".into())),
+            (true, "at:c", entity("at:d")?),
+            (true, "at:d", Value::UnsignedInt(7)),
+            (true, "at:d", entity("at:a")?),
+            (false, "at:b", Value::UnsignedInt(5)),
+            (false, "at:b", entity("at:c")?),
+            (false, "at:c", Value::String("no".into())),
+        ] {
+            let at = format!("{name}: {of} {is:?} {adds}");
+            let mut changes = Changes::new();
+            if adds {
+                steps.push((of.to_string(), is.clone()));
+                changes.associate("step/on".parse()?, of.parse()?, is, Cardinality::Many);
+            } else {
+                steps.retain(|step| *step != (of.to_string(), is.clone()));
+                changes.dissociate("step/on".parse()?, of.parse()?, is);
+            }
+            arrive(&branch, session, changes).await?;
+            branch.refresh(session).await?;
+            if let Some(delta) = subscription.poll(session).await? {
+                for gone in reached(&delta.retracted) {
+                    held.remove(&gone);
+                }
+                held.extend(reached(&delta.asserted));
+            }
+            assert_eq!(held, closure(&steps), "{at}: subscribed");
+            let rows = branch
+                .query()
+                .select(asking("reach/to")?)
+                .perform(session)
+                .try_vec()
+                .await?;
+            assert_eq!(reached(&rows), closure(&steps), "{at}: selected");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_recurses_from_the_entities_reached_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    recursive_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_recurses_from_the_entities_reached_on_a_volatile_branch` pins the
+/// same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_recurses_from_the_entities_reached_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    recursive_scenario(&session, &peer).await
+}

@@ -1130,7 +1130,8 @@ impl ConceptQuery {
                         }
                     }
                     if widen && !matched {
-                        if let Some(row) = widened(&input, &app.terms)? {
+                        let row = widened(&input, &app.terms)?;
+                        if let Some(row) = row {
                             yield row;
                         }
                     }
@@ -1256,7 +1257,8 @@ impl ConceptQuery {
                         yield merged?;
                     }
                     if !matched {
-                        if let Some(row) = widened(&input, &app.terms)? {
+                        let row = widened(&input, &app.terms)?;
+                        if let Some(row) = row {
                             yield row;
                         }
                     }
@@ -1553,7 +1555,8 @@ impl ConceptQuery {
                 let callers = mem::take(&mut *callers.lock().expect("callers lock"));
                 for caller in callers {
                     if !matched.contains(&(Arc::as_ptr(&caller) as usize)) {
-                        if let Some(row) = widened(&caller, &back)? {
+                        let row = widened(&caller, &back)?;
+                        if let Some(row) = row {
                             yield row;
                         }
                     }
@@ -1652,7 +1655,8 @@ impl ConceptQuery {
                     .all(|(_, term)| term.name().is_none() || !input.contains(term));
                 if independent && let Some(survivors) = &unconditional {
                     if survivors.is_empty() && widen {
-                        if let Some(row) = widened(&input, &app.terms)? {
+                        let row = widened(&input, &app.terms)?;
+                        if let Some(row) = row {
                             yield row;
                         }
                         continue;
@@ -1918,7 +1922,8 @@ impl ConceptQuery {
                     unconditional = Some(survivors.clone());
                 }
                 if survivors.is_empty() && widen {
-                    if let Some(row) = widened(&input, &app.terms)? {
+                    let row = widened(&input, &app.terms)?;
+                    if let Some(row) = row {
                         yield row;
                     }
                     continue;
