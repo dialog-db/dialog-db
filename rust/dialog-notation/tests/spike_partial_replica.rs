@@ -1,78 +1,59 @@
-//! A spike: rules about syntax stored in a branch, found by the word of
-//! the form being compiled and fetched on demand by a replica that pulled
-//! the branch's head and none of its blocks, then run through the driver
-//! (`dialog_notation::syntax_rules`).
+//! A spike: rules about syntax kept in a branch
+//! (`dialog_notation::syntax_rules::store`), found by the words of the
+//! form being compiled and fetched on demand by a replica that pulled
+//! the branch's head and none of its blocks, then run through the driver.
 //!
-//! What here is a substitute for a piece that does not exist:
+//! A writer installs libraries and pushes to a local S3 server. A reader
+//! pulls with `Download::MinimalRanges` and compiles. `Counting` counts
+//! its `hydrate::Hydrate` effects: requests for a block it did not hold.
+//! Requests issued together for one block each count.
 //!
-//! - **The stored form of a rule about syntax.** The driver builds its
-//!   rules from notation text (`Rules::of`), and nothing stores that text
-//!   today: `dialog.rule/source` holds the compiled body of an ordinary
-//!   rule. The spike stores each rule and claim as its text under
-//!   `spike.syntax.rule/source`, on an entity named by the form
-//!   (`Syntax::entity`).
-//! - **The index.** `spike.syntax.rule/takes` holds one fact a word a
-//!   rule's patterns apply, `spike.syntax.rule/concludes` one fact for the
-//!   relation of its author's a rule or a claim concludes, and
-//!   `spike.syntax.rule/names` one a relation of its author's a rule
-//!   names. They stand for `dialog.`-prefixed facts dialog would write at
-//!   install; a test cannot write a reserved name, so these are not
-//!   reserved and anyone could write them.
-//! - **What a rule concludes and names** is taken from its text by
-//!   scanning for keywords ([`relations`]); an install in dialog would
-//!   take them from the lowered rule.
-//! - **The words of a form** are every word in call position anywhere in
-//!   its text ([`words`]), more than the driver asks about.
-//! - **The driver's own read** is of forms held in memory, on no branch:
-//!   `expand` is given a session of a peer of its own.
+//! What is fetched is asserted two ways. The texts a compile read
+//! (`Library::held`) are compared with the entities the writer
+//! installed. And where the branch is large enough for its rules to
+//! spread over many blocks, a read of every rule's body after the
+//! compile still fetches: the other blocks stayed on the remote. On a
+//! small branch that second check cannot be made, because every rule is
+//! in the one or two blocks a compile fetches.
+//!
+//! Native only: the S3 server is provisioned natively, as it is for
+//! `tests/retract_rule.rs`, and nothing here runs a client on wasm.
 
 #![cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
 // The tests commit to a branch nothing else writes.
 #![allow(deprecated)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
+use base58::ToBase58 as _;
+use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Cardinality, Entity, Fact, Relation, Selector, Statement, Update, Value};
-use dialog_notation::syntax_rules::{Expanded, Rules, lower};
-use dialog_notation::{Analyzer, Error, Syntax, check, read};
-use dialog_peer::helpers::test_session_with_peer;
+use dialog_corpus::{
+    Cardinality, DialogCorpusError, Entity, Fact, FetchBudget, Relation, Selector, Speculation,
+    Statement, Update, Value,
+};
+use dialog_notation::syntax_rules::store::{self, Library, Verdict, Why, install};
+use dialog_notation::syntax_rules::{Expanded, Rules};
+use dialog_notation::{Analyzer, Error, Syntax, check, parse};
 use dialog_peer::{Peer, Session};
 use dialog_remote_s3::helpers::S3Address;
 use dialog_repository::helpers::Counting;
-use dialog_repository::{Branch, Download};
+use dialog_repository::{Branch, CommitError, Download};
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_varsig::Did;
 use futures_util::TryStreamExt;
 
 mod support {
+    pub mod port;
     pub mod s3;
 }
+use support::port::{PORT_FORMS, port};
 
-const SOURCE: &str = "spike.syntax.rule/source";
-const TAKES: &str = "spike.syntax.rule/takes";
-const CONCLUDES: &str = "spike.syntax.rule/concludes";
-const NAMES: &str = "spike.syntax.rule/names";
+type Env = Counting<Peer<VolatileSpace, Session>>;
 
-/// The library of `app/do`: two relations of its author's, the two rules
-/// that conclude them, and the rule that reads them.
-const DO: &str = r#"
-(claim (:app.do/assert* any) :app.do.form/assert)
-(claim (:app.do/retract* any) :app.do.form/retract)
-(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))
-(deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))
-(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
-  :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
-  (?f :app.do/assert* (distinct ?asserts))
-  (?f :app.do/retract* (distinct ?retracts)))
-"#;
-
-/// The library of `app/tag`, another author's: one rule, whose expansion
-/// is a form of `app/do`.
+/// Another author's library: one rule of `app/tag`, whose expansion is a
+/// form of `app/do`.
 const TAG: &str = r#"
 (deduce (?f :syntax/expansion `(app/do {:effect #{(assert (?i :item/tag* ?t))} :when #{(?i :item/seen true)}}))
   :name :app.tag/tag
@@ -89,16 +70,12 @@ const GREET: &str = r#"
   (?f :syntax/form `(app/greet ?who)))
 "#;
 
-/// How many rules of other words the branch also holds.
-const OTHERS: usize = 400;
-
-/// Rules of `OTHERS` other words, one each.
-fn others() -> String {
-    some_others(OTHERS)
-}
+/// A form of `app/do`.
+const RETAG: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
+     :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#;
 
 /// Rules of `count` other words, one each.
-fn some_others(count: usize) -> String {
+fn others(count: usize) -> String {
     (0..count)
         .map(|at| {
             format!(
@@ -109,529 +86,421 @@ fn some_others(count: usize) -> String {
         .collect()
 }
 
-const RETAG: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
-     :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#;
-
-/// One fact of a relation that holds many values of an entity.
-struct Marked(Relation, Entity, Value);
-
-impl Statement for Marked {
-    fn assert(self, update: &mut impl Update) {
-        update.associate(self.0, self.1, self.2, Cardinality::Many);
-    }
-
-    fn retract(self, update: &mut impl Update) {
-        update.dissociate(self.0, self.1, self.2);
-    }
-}
-
-fn marked(the: &str, of: &Entity, is: &str) -> Result<Marked> {
-    Ok(Marked(
-        the.parse()?,
-        of.clone(),
-        Value::String(is.to_string()),
-    ))
-}
-
-fn trees(text: &str) -> Result<Vec<Syntax>> {
-    read(text)?
-        .iter()
-        .map(|form| Ok(Syntax::try_from(form)?))
-        .collect()
-}
-
-/// Every keyword of `text` that names a relation (`:domain/name`), the
-/// mark of many values taken off, in the order written. A substitute:
-/// see the module.
-fn relations(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(':') {
-        let before = rest[..at].chars().next_back();
-        rest = &rest[at + 1..];
-        let end = rest
-            .find(|c: char| !(c.is_alphanumeric() || "._/-!*".contains(c)))
-            .unwrap_or(rest.len());
-        let token = rest[..end].trim_end_matches(['*', '!']);
-        let starts = before.is_none_or(|c| c.is_whitespace() || "({[".contains(c));
-        if starts && token.contains('/') && !found.iter().any(|known| known == token) {
-            found.push(token.to_string());
-        }
-        rest = &rest[end..];
-    }
-    found
-}
-
-/// Every word in call position anywhere in `text`. A substitute: see the
-/// module.
-fn words(text: &str) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('(') {
-        rest = &rest[at + 1..];
-        let end = rest
-            .find(|c: char| c.is_whitespace() || "(){}[]\"".contains(c))
-            .unwrap_or(rest.len());
-        let word = &rest[..end];
-        if word.chars().next().is_some_and(char::is_alphabetic) {
-            found.insert(word.to_string());
-        }
-    }
-    found
-}
-
-/// Store the rules and claims `library` writes, with their index, in one
-/// commit. The relations of a library's author's are the ones it claims.
-async fn install(
-    branch: &Branch,
-    session: &Peer<VolatileSpace, Session>,
-    library: &str,
-) -> Result<Vec<Entity>> {
-    let forms = trees(library)?;
-    let claimed: BTreeSet<String> = forms
-        .iter()
-        .filter(|form| form.applies() == Some("claim"))
-        .filter_map(|form| relations(&form.to_string()).into_iter().next())
-        .collect();
-    let mut transaction = branch.transaction();
-    let mut stored = Vec::new();
-    for form in &forms {
-        let text = form.to_string();
-        let entity = form.entity()?;
-        transaction = transaction.assert(marked(SOURCE, &entity, &text)?);
-        let named = relations(&text);
-        if let Some(head) = named.first().filter(|head| claimed.contains(*head)) {
-            transaction = transaction.assert(marked(CONCLUDES, &entity, head)?);
-        }
-        if form.applies() != Some("claim") {
-            for word in lower::lower(form)?.words {
-                transaction = transaction.assert(marked(TAKES, &entity, &word)?);
-            }
-            for relation in named.iter().filter(|name| claimed.contains(*name)) {
-                transaction = transaction.assert(marked(NAMES, &entity, relation)?);
-            }
-        }
-        stored.push(entity);
-    }
-    transaction.commit().publish().perform(session).await?;
-    Ok(stored)
-}
-
-/// A replica that pulled the head and holds what it has read since.
-struct Replica {
-    env: Counting<Peer<VolatileSpace, Session>>,
-    branch: Branch,
-    /// The text of each rule and claim fetched.
-    held: BTreeMap<Entity, String>,
-    words: BTreeSet<String>,
-    relations: BTreeSet<String>,
-    /// Reads of the index, and how many of them found nothing.
-    lookups: usize,
-    empty: usize,
-    /// What was fetched and is no rule in force, and why.
-    set_aside: Vec<(Entity, &'static str)>,
-}
-
-impl Replica {
-    async fn join(s3: &S3Address, subject: &Did) -> Result<Replica> {
-        let (peer, branch, _) = support::s3::joined(s3, Some(subject.clone())).await?;
-        branch.pull(Download::MinimalRanges).perform(&peer).await?;
-        Ok(Replica {
-            env: Counting::new(peer),
-            branch,
-            held: BTreeMap::new(),
-            words: BTreeSet::new(),
-            relations: BTreeSet::new(),
-            lookups: 0,
-            empty: 0,
-            set_aside: Vec::new(),
-        })
-    }
-
-    /// Requests for a block this replica did not hold.
-    fn fetched(&self) -> u64 {
-        self.env.count("hydrate::Hydrate")
-    }
-
-    async fn select(&self, selector: Selector<Constrained>) -> Result<Vec<Fact>> {
-        Ok(self
-            .branch
-            .claims()
-            .select(selector)
-            .to_owned()
-            .perform(&self.env)
-            .await?
-            .try_collect()
-            .await?)
-    }
-
-    /// The entities the index `the` holds under `key`: one read by value.
-    async fn index(&mut self, the: &str, key: &str) -> Result<Vec<Entity>> {
-        self.lookups += 1;
-        let facts = self
-            .select(
-                Selector::new()
-                    .the(the.parse()?)
-                    .is(Value::String(key.to_string())),
-            )
-            .await?;
-        if facts.is_empty() {
-            self.empty += 1;
-        }
-        Ok(facts.into_iter().map(|fact| fact.of).collect())
-    }
-
-    /// Fetch `entities` and, for each relation one of them names, every
-    /// rule and claim that concludes it, until nothing new is named.
-    ///
-    /// The text and the index of an entity are separate facts, so either
-    /// can be there without the other. An entity with an index entry and
-    /// no text, and a rule whose index entries are not exactly the words
-    /// its text applies, are set aside: reported, and no rule here. The
-    /// facts of one entity are one range, so the check costs no fetch
-    /// beyond the one the text takes.
-    async fn fetch(&mut self, mut entities: Vec<Entity>) -> Result<()> {
-        let mut seen = BTreeSet::new();
-        while let Some(entity) = entities.pop() {
-            if self.held.contains_key(&entity) || !seen.insert(entity.clone()) {
-                continue;
-            }
-            let facts = self.select(Selector::new().of(entity.clone())).await?;
-            let mut source = None;
-            let mut takes = BTreeSet::new();
-            let mut names = Vec::new();
-            for fact in facts {
-                match (fact.the.as_str(), fact.is) {
-                    (SOURCE, Value::String(text)) => source = Some(text),
-                    (TAKES, Value::String(word)) => {
-                        takes.insert(word);
-                    }
-                    (NAMES, Value::String(relation)) => names.push(relation),
-                    _ => {}
-                }
-            }
-            let Some(source) = source else {
-                self.set_aside.push((entity, "indexed, and has no text"));
-                continue;
-            };
-            let applies: BTreeSet<String> = match trees(&source)?.first() {
-                Some(form) if form.applies() != Some("claim") => {
-                    lower::lower(form)?.words.into_iter().collect()
-                }
-                _ => BTreeSet::new(),
-            };
-            if applies != takes {
-                self.set_aside
-                    .push((entity, "its index is not the words its text applies"));
-                continue;
-            }
-            for relation in names {
-                if self.relations.insert(relation.clone()) {
-                    entities.extend(self.index(CONCLUDES, &relation).await?);
-                }
-            }
-            self.held.insert(entity, source);
-        }
-        Ok(())
-    }
-
-    /// Compile `form` with the rules of its words alone: look each word
-    /// up, fetch what it finds, expand, and go again while the result
-    /// holds a word not looked up yet.
-    async fn compile(&mut self, form: &str) -> Result<Result<Expanded, Error>> {
-        let (operator, _profile) = test_session_with_peer().await;
-        let tree = trees(form)?.remove(0);
-        let mut text = form.to_string();
-        loop {
-            let unasked: Vec<String> = words(&text)
-                .into_iter()
-                .filter(|word| !self.words.contains(word))
-                .collect();
-            for word in &unasked {
-                self.words.insert(word.clone());
-                let found = self.index(TAKES, word).await?;
-                self.fetch(found).await?;
-            }
-            let forms: Vec<Syntax> = self
-                .held
-                .values()
-                .map(|text| Ok(trees(text)?.remove(0)))
-                .collect::<Result<_>>()?;
-            let rules = Rules::of(&forms)?;
-            let result = rules
-                .expand(std::slice::from_ref(&tree), &operator)
-                .await?
-                .remove(0);
-            let Ok(expanded) = &result else {
-                return Ok(result);
-            };
-            text = expanded.forms.iter().map(Syntax::to_string).collect();
-            if words(&text).iter().all(|word| self.words.contains(word)) {
-                return Ok(result);
-            }
-        }
-    }
-}
-
-/// What a replica holding every rule makes of `form`.
-async fn full(libraries: &[&str], form: &str) -> Result<Result<Expanded, Error>> {
-    let (operator, _profile) = test_session_with_peer().await;
-    let rules = Rules::read(&libraries.concat())?;
-    Ok(rules.expand(&trees(form)?, &operator).await?.remove(0))
-}
-
-/// A branch holding the libraries of `app/do`, `app/tag`, `app/greet`
-/// and [`OTHERS`] other words, pushed; its subject, and what was stored
-/// of each library.
-async fn origin(s3: &S3Address) -> Result<(Did, Vec<Vec<Entity>>, String)> {
+/// A branch holding `libraries`, each installed in a commit of its own,
+/// pushed: its subject, and the entities of each library.
+async fn origin(s3: &S3Address, libraries: &[&str]) -> Result<(Did, Vec<Vec<Entity>>)> {
     let (writer, here, subject) = support::s3::joined(s3, None).await?;
-    let others = others();
     let mut stored = Vec::new();
-    for library in [DO, TAG, GREET, others.as_str()] {
-        stored.push(install(&here, &writer, library).await?);
+    for library in libraries {
+        let installed = install(library)?;
+        stored.push(installed.entities.clone());
+        here.transaction()
+            .assert(installed)
+            .commit()
+            .publish()
+            .perform(&writer)
+            .await?;
     }
     here.push().perform(&writer).await?;
-    Ok((subject, stored, others))
+    Ok((subject, stored))
 }
 
-/// What a cold replica fetches to read every rule's text.
-async fn every_body(s3: &S3Address, subject: &Did) -> Result<(u64, usize)> {
-    let replica = Replica::join(s3, subject).await?;
-    let bodies = replica.select(Selector::new().the(SOURCE.parse()?)).await?;
-    Ok((replica.fetched(), bodies.len()))
+/// A replica of `subject` that pulled its head and holds no block.
+async fn replica(s3: &S3Address, subject: &Did) -> Result<(Env, Branch)> {
+    let (peer, branch, _) = support::s3::joined(s3, Some(subject.clone())).await?;
+    branch.pull(Download::MinimalRanges).perform(&peer).await?;
+    Ok((Counting::new(peer), branch))
 }
 
-/// (a) and (b): a form of `app/do` fetches the library of `app/do` and
-/// nothing of the others, and compiles to what a full replica gives. A
-/// form of `app/tag`, whose expansion is a form of `app/do`, fetches both.
-///
-/// "Fetches" is of texts read. Of blocks, this branch is too small to
-/// show a saving: its rules fit a few leaves, and the counts printed are
-/// about what reading every text costs
-/// (`it_fetches_fewer_blocks_than_every_rule_takes` is the larger one).
+fn fetched(env: &Env) -> u64 {
+    env.count("hydrate::Hydrate")
+}
+
+async fn select(branch: &Branch, env: &Env, selector: Selector<Constrained>) -> Result<Vec<Fact>> {
+    Ok(branch
+        .claims()
+        .select(selector)
+        .to_owned()
+        .perform(env)
+        .await?
+        .try_collect()
+        .await?)
+}
+
+/// Read everything kept on each of `entities`, as a compile reads a
+/// rule: by entity. How many hold a body.
+async fn bodies(branch: &Branch, env: &Env, entities: &[Entity]) -> Result<usize> {
+    let mut found = 0;
+    for entity in entities {
+        let facts = select(branch, env, Selector::new().of(entity.clone())).await?;
+        found += usize::from(facts.iter().any(|fact| fact.the.as_str() == store::SOURCE));
+    }
+    Ok(found)
+}
+
+/// What the driver makes of `forms` with the rules `text` writes, as it
+/// does today: no store.
+async fn written(env: &Env, text: &str, forms: &[Syntax]) -> Result<Vec<Result<Expanded, Error>>> {
+    Ok(Rules::read(text)?.expand(forms, env).await?)
+}
+
+fn held<'a>(library: &'a Library<'_, Env>) -> BTreeSet<&'a Entity> {
+    library.held.keys().collect()
+}
+
+/// (a), (b), (e), and an expansion to a word not seen before. The branch
+/// holds the fifteen rules of the port with their five claims, the
+/// library of `app/tag`, the two rules of `app/greet` and 400 rules of
+/// other words.
 #[dialog_common::test]
-async fn it_fetches_the_rules_of_the_word_compiled_and_no_others(s3: S3Address) -> Result<()> {
-    let (subject, stored, others) = origin(&s3).await?;
-    let all = [DO, TAG, GREET, others.as_str()];
-    let (every, bodies) = every_body(&s3, &subject).await?;
-    assert_eq!(bodies, 5 + 1 + 2 + OTHERS);
+async fn it_compiles_a_form_with_the_rules_of_its_words_alone(s3: S3Address) -> Result<()> {
+    let port = port(false);
+    let (subject, stored) = origin(&s3, &[&port, TAG, GREET, &others(400)]).await?;
+    assert_eq!(stored[0].len(), 20);
+    let (env, branch) = replica(&s3, &subject).await?;
+    assert_eq!(fetched(&env), 0, "the pull fetched no block of facts");
 
-    let mut replica = Replica::join(&s3, &subject).await?;
-    assert_eq!(replica.fetched(), 0, "the pull fetched no block of facts");
-    let partial = replica.compile(RETAG).await?;
-    let held: BTreeSet<&Entity> = replica.held.keys().collect();
-    assert_eq!(held, stored[0].iter().collect(), "the library of app/do");
-    assert_eq!(partial, full(&all, RETAG).await?);
-    let expanded = partial.map_err(|error| anyhow::anyhow!("{error}"))?;
-    assert_eq!(expanded.forms.len(), 1);
-    assert_eq!(expanded.forms[0].applies(), Some("induce"));
+    // A form of `app/do`: the rules whose patterns apply `app/do`, the
+    // rules with no pattern that conclude what those read, and the
+    // claims; not the four rules of the words over `app/do`, which are
+    // the last four the port writes, and nothing of another library.
+    let forms = parse(RETAG)?;
+    let mut library = Library::new(&branch, &env);
+    let stored_results = library.expand(&forms).await?;
+    assert_eq!(held(&library), stored[0][..16].iter().collect());
+    assert!(library.set_aside.is_empty() && library.refusing.is_empty());
+    assert_eq!(stored_results, written(&env, &port, &forms).await?);
+    assert!(stored_results[0].is_ok(), "{stored_results:?}");
+    let first = fetched(&env);
     println!(
-        "SPIKE app/do: fetch requests {} (every body cold: {every}), index reads {} ({} empty), \
-         words asked {:?}, relations asked {:?}, texts held {} of {bodies}",
-        replica.fetched(),
-        replica.lookups,
-        replica.empty,
-        replica.words,
-        replica.relations,
-        replica.held.len(),
+        "SPIKE app/do: {first} fetch requests, {} index reads, words {:?}, relations {:?}, \
+         {} texts held",
+        library.lookups,
+        library.words,
+        library.relations,
+        library.held.len(),
     );
 
-    let mut replica = Replica::join(&s3, &subject).await?;
-    let form = "(app/tag ?item \"new\")";
-    let partial = replica.compile(form).await?;
-    let held: BTreeSet<&Entity> = replica.held.keys().collect();
+    // The driver's own read is of the forms in memory: asked through the
+    // replica's env, it fetches nothing, the rule index of the branch
+    // not among it.
+    library.rules()?.expand(&forms, &env).await?;
+    assert_eq!(fetched(&env), first, "the driver's query fetched");
+
+    // (e) The same compile again, by a compile that remembers nothing:
+    // every read is of blocks now held.
+    let mut again = Library::new(&branch, &env);
+    assert_eq!(again.expand(&forms).await?, stored_results);
+    assert_eq!(fetched(&env), first, "a second compile fetched");
+
+    // A word whose expansion is a form of another word: the rules of
+    // that word are read a round later.
+    let (env, branch) = replica(&s3, &subject).await?;
+    let forms = parse("(app/tag ?item \"new\")")?;
+    let mut library = Library::new(&branch, &env);
+    let results = library.expand(&forms).await?;
     assert_eq!(
-        held,
-        stored[0].iter().chain(&stored[1]).collect(),
-        "the libraries of app/tag and of the word its expansion applies"
+        held(&library),
+        stored[0][..16].iter().chain(&stored[1]).collect()
     );
-    assert_eq!(partial, full(&all, form).await?);
+    let all = format!("{port}{TAG}");
+    assert_eq!(results, written(&env, &all, &forms).await?);
+    assert!(results[0].is_ok(), "{results:?}");
     println!(
-        "SPIKE app/tag: fetch requests {} (every body cold: {every}), index reads {} ({} empty), \
-         words asked {:?}, texts held {} of {bodies}",
-        replica.fetched(),
-        replica.lookups,
-        replica.empty,
-        replica.words,
-        replica.held.len(),
+        "SPIKE app/tag: {} fetch requests, {} index reads, words {:?}",
+        fetched(&env),
+        library.lookups,
+        library.words
+    );
+
+    // Every form the port is tried on, together: all twenty of the port
+    // and nothing else, and what the driver gives from the text.
+    let (env, branch) = replica(&s3, &subject).await?;
+    let forms: Vec<Syntax> = PORT_FORMS
+        .iter()
+        .map(|(_, form)| Ok(parse(form)?.remove(0)))
+        .collect::<Result<_>>()?;
+    let mut library = Library::new(&branch, &env);
+    let results = library.expand(&forms).await?;
+    assert_eq!(held(&library), stored[0].iter().collect());
+    assert_eq!(results, written(&env, &port, &forms).await?);
+    assert!(results.iter().all(Result::is_ok));
+    println!(
+        "SPIKE the port's {} forms: {} fetch requests, {} index reads",
+        forms.len(),
+        fetched(&env),
+        library.lookups
     );
     Ok(())
 }
 
-/// (c): two rules of one word that disagree are both fetched, and the
-/// partial replica refuses the form with the error a full one gives.
+/// (c): two stored rules of one word that disagree are both read, and
+/// the form is refused naming both, as it is with the rules as text.
 #[dialog_common::test]
-async fn it_fetches_both_rules_of_a_word_that_disagree(s3: S3Address) -> Result<()> {
-    let (subject, stored, others) = origin(&s3).await?;
-    let mut replica = Replica::join(&s3, &subject).await?;
-    let form = "(app/greet ?p)";
-    let partial = replica.compile(form).await?;
-    let held: BTreeSet<&Entity> = replica.held.keys().collect();
-    assert_eq!(held, stored[2].iter().collect(), "both rules of app/greet");
-    let Err(Error::Several(refused, rules, _)) = &partial else {
-        bail!("{partial:?}");
+async fn it_reads_both_rules_of_a_word_that_disagree(s3: S3Address) -> Result<()> {
+    let port = port(false);
+    let (subject, stored) = origin(&s3, &[&port, TAG, GREET, &others(400)]).await?;
+    let (env, branch) = replica(&s3, &subject).await?;
+    let forms = parse("(app/greet ?p)")?;
+    let mut library = Library::new(&branch, &env);
+    let results = library.expand(&forms).await?;
+    assert_eq!(held(&library), stored[2].iter().collect());
+    let Err(Error::Several(refused, rules, _)) = &results[0] else {
+        bail!("{results:?}");
     };
-    assert_eq!(refused, form);
+    assert_eq!(refused, "(app/greet ?p)");
     assert_eq!(rules, &["`greet/hello`", "`greet/hi`"]);
     assert_eq!(
-        partial,
-        full(&[DO, TAG, GREET, others.as_str()], form).await?
+        results,
+        written(&env, &format!("{port}{GREET}"), &forms).await?
     );
     println!(
-        "SPIKE app/greet: fetch requests {}, index reads {} ({} empty)",
-        replica.fetched(),
-        replica.lookups,
-        replica.empty,
+        "SPIKE app/greet: {} fetch requests, {} index reads",
+        fetched(&env),
+        library.lookups
     );
     Ok(())
 }
 
-/// (d): a word no rule takes costs one read of the index, which finds
-/// nothing, and no text. The driver lets the form stand, as it does with
-/// every rule held, and the check refuses it as it does today.
+/// (d): a word no stored rule takes costs one read of the index, which
+/// finds nothing: the path from the root to one leaf. No text is read.
+/// The driver lets such a form stand, as it does with the rules as
+/// text, and the check refuses it as it does today.
 #[dialog_common::test]
 async fn a_word_no_rule_takes_costs_one_read_of_the_index(s3: S3Address) -> Result<()> {
-    let (subject, _, others) = origin(&s3).await?;
-    let mut replica = Replica::join(&s3, &subject).await?;
-    let form = "(app/nobody 1)";
-    let partial = replica.compile(form).await?;
-    assert_eq!((replica.lookups, replica.empty), (1, 1));
-    assert!(replica.held.is_empty());
-    assert_eq!(
-        partial,
-        full(&[DO, TAG, GREET, others.as_str()], form).await?
-    );
-    let expanded = partial.map_err(|error| anyhow::anyhow!("{error}"))?;
-    assert_eq!(expanded.forms, trees(form)?);
+    let port = port(false);
+    let (subject, _) = origin(&s3, &[&port, TAG, GREET, &others(400)]).await?;
+    let (env, branch) = replica(&s3, &subject).await?;
+    let text = "(app/nobody 1)";
+    let forms = parse(text)?;
+    let mut library = Library::new(&branch, &env);
+    let results = library.expand(&forms).await?;
+    assert_eq!(library.lookups, 1);
+    assert!(library.held.is_empty());
+    assert!(fetched(&env) <= 3, "{} requests", fetched(&env));
+    assert_eq!(results, written(&env, &port, &forms).await?);
+    let expanded = results[0]
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    assert_eq!(expanded.forms, forms);
     let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, form);
+    let checked = check(&mut analyzer, text);
     let refusal = checked.refusals().next().context("a refusal")?;
     println!(
-        "SPIKE app/nobody: fetch requests {}, index reads {}, the check says: {}",
-        replica.fetched(),
-        replica.lookups,
+        "SPIKE app/nobody: {} fetch requests, 1 index read; the check says: {}",
+        fetched(&env),
         refusal.message
     );
     Ok(())
 }
 
-/// A rule with no pattern, concluding a relation of its author's from
-/// another one, is in no word's index. It is found by the relation it
-/// concludes, when a rule of the word names that relation.
+/// (f) and the blocks left on the remote. 4,000 rules of other words are
+/// stored beside the port. A cold replica compiles a form of `app/do`
+/// with the engine's speculative fetches on (the default budget) and
+/// another with them off. Both fetch fewer blocks than reading every
+/// rule by entity takes, and after each, reading every rule by entity
+/// still fetches: blocks of the other rules stayed on the remote. Nothing on the compile's
+/// path asks for a speculative fetch (its reads are plain selects, and
+/// the driver's query reads no branch), so the two counts are the same.
 #[dialog_common::test]
-async fn a_rule_with_no_pattern_is_found_by_the_relation_it_concludes(s3: S3Address) -> Result<()> {
-    let library = r#"
-(claim (:app.set/given* any) :app.set.form/given)
-(claim (:app.set/kept* any) :app.set.form/kept)
-(deduce (?f :app.set/given* ?fact) :name :app.set/given
-  (?f :syntax/form `(app/set #{?fact ... ?others})))
-(deduce (?f :app.set/kept* ?fact) :name :app.set/kept
-  (?f :app.set/given* ?fact))
-(deduce (?f :syntax/induction* `(induce {:when #{(_ :app/go! {})} :assert ?kept :retract #{}}))
-  :name :app.set/induce
-  (?f :syntax/form `(app/set ?all))
-  (?f :app.set/kept* (distinct ?kept)))
-"#;
-    let form = "(app/set #{(?i :item/name \"a\")})";
-    let whole = full(&[library], form).await?;
-    println!("SPIKE no pattern, every rule held: {whole:?}");
+async fn it_leaves_the_other_rules_on_the_remote_with_hints_on_and_off(
+    s3: S3Address,
+) -> Result<()> {
+    const MANY: usize = 4000;
+    let port = port(false);
+    let (subject, stored) = origin(&s3, &[&port, &others(MANY)]).await?;
+    let all: Vec<Entity> = stored.concat();
+    let (cold, there) = replica(&s3, &subject).await?;
+    assert_eq!(bodies(&there, &cold, &all).await?, 20 + MANY);
+    let every = fetched(&cold);
 
-    let (writer, here, subject) = support::s3::joined(&s3, None).await?;
-    let stored = install(&here, &writer, library).await?;
-    install(&here, &writer, &others()).await?;
-    here.push().perform(&writer).await?;
-    let mut replica = Replica::join(&s3, &subject).await?;
-    let partial = replica.compile(form).await?;
-    let held: BTreeSet<&Entity> = replica.held.keys().collect();
-    assert_eq!(held, stored.iter().collect());
-    assert_eq!(partial, whole);
+    let forms = parse(RETAG)?;
+    let mut counts = Vec::new();
+    for hints in [true, false] {
+        let (env, branch) = replica(&s3, &subject).await?;
+        if !hints {
+            Provider::<Speculation>::execute(&env, ())
+                .await
+                .set_budget(FetchBudget::ZERO);
+        }
+        let mut library = Library::new(&branch, &env);
+        let results = library.expand(&forms).await?;
+        assert!(results[0].is_ok(), "{results:?}");
+        assert_eq!(held(&library), stored[0][..16].iter().collect());
+        let compiled = fetched(&env);
+        assert_eq!(bodies(&branch, &env, &all).await?, 20 + MANY);
+        let after = fetched(&env) - compiled;
+        println!(
+            "SPIKE app/do among {MANY}, hints {hints}: {compiled} fetch requests; every body \
+             cold {every}; every body after the compile {after} more"
+        );
+        assert!(compiled < every);
+        assert!(after > 0, "the compile left no block of bodies remote");
+        counts.push(compiled);
+    }
+    assert_eq!(counts[0], counts[1], "hints changed what a compile fetches");
     Ok(())
 }
 
-/// The index and the text are separate facts, and a peer can write one
-/// without the other. An index entry with no text under it, and a rule
-/// indexed under a word its text does not apply, are fetched, set aside
-/// and reported; the form compiles by the other rules as it would
-/// without them.
+/// A fact of a rule about syntax, written as a peer or an embedder's own
+/// statement can write it: recorded as the engine's.
+struct Forged(&'static str, Entity, Value);
+
+impl Statement for Forged {
+    fn assert(self, update: &mut impl Update) {
+        let the: Relation = self.0.parse().expect("an attribute");
+        update.record(the, self.1, self.2, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        let the: Relation = self.0.parse().expect("an attribute");
+        update.unrecord(the, self.1, self.2);
+    }
+}
+
+/// The index and the body are separate facts, and a writer below the
+/// commit's check can write one without the other, or a body in a
+/// language this build does not know. Each is read and seen. As decided
+/// by `store::verdict`, the forms are refused naming the entity; decided
+/// the other way, it is set aside and reported and the forms compile as
+/// without it.
 #[dialog_common::test]
-async fn an_index_that_does_not_match_its_rule_is_set_aside(s3: S3Address) -> Result<()> {
-    let (writer, here, subject) = support::s3::joined(&s3, None).await?;
-    let stored = install(&here, &writer, DO).await?;
-    let tag = install(&here, &writer, TAG).await?;
-    let orphan: Entity = "form:orphan".parse()?;
+async fn a_rule_that_cannot_be_used_refuses_the_form_or_is_set_aside(s3: S3Address) -> Result<()> {
+    let port = port(false);
+    let forms = parse(RETAG)?;
+    let orphan: Entity = "rule:orphan".parse()?;
+    let newer = serde_json::json!({ "format": 1, "language": 2, "rule": "(app/do)" })
+        .to_string()
+        .into_bytes();
+    let newer_entity: Entity = format!(
+        "rule:{}",
+        Value::Bytes(newer.clone())
+            .reference()
+            .as_bytes()
+            .to_base58()
+    )
+    .parse()?;
+    let do_word = Value::Entity(store::word("app/do")?);
+    let cases: [(&str, Vec<Forged>, Entity, Why); 3] = [
+        (
+            "an index entry and no body",
+            vec![Forged(store::TAKES, orphan.clone(), do_word.clone())],
+            orphan,
+            Why::Absent,
+        ),
+        (
+            "a body in a language this build does not know",
+            vec![
+                Forged(store::SOURCE, newer_entity.clone(), Value::Bytes(newer)),
+                Forged(store::TAKES, newer_entity.clone(), do_word.clone()),
+            ],
+            newer_entity,
+            Why::Language(2),
+        ),
+        (
+            "a rule indexed under a word its text does not apply",
+            vec![],
+            install(TAG)?.entities[0].clone(),
+            Why::Misfiled,
+        ),
+    ];
+    for (what, forged, entity, why) in cases {
+        let (writer, here, subject) = support::s3::joined(&s3, None).await?;
+        let mut transaction = here.transaction().assert(install(&port)?);
+        if forged.is_empty() {
+            transaction = transaction.assert(install(TAG)?).assert(Forged(
+                store::TAKES,
+                entity.clone(),
+                do_word.clone(),
+            ));
+        }
+        for fact in forged {
+            transaction = transaction.assert(fact);
+        }
+        transaction.commit().publish().perform(&writer).await?;
+        here.push().perform(&writer).await?;
+
+        let (env, branch) = replica(&s3, &subject).await?;
+        let mut library = Library::new(&branch, &env);
+        let results = library.expand(&forms).await?;
+        assert_eq!(library.refusing, [(entity.clone(), why.clone())], "{what}");
+        let Err(Error::Refused(refusal)) = &results[0] else {
+            bail!("{what}: {results:?}");
+        };
+        assert!(refusal.contains(&entity.to_string()), "{what}: {refusal}");
+
+        let (env, branch) = replica(&s3, &subject).await?;
+        let mut library = Library::new(&branch, &env).deciding(|_| Verdict::SetAside);
+        let results = library.expand(&forms).await?;
+        assert_eq!(library.set_aside, [(entity, why)], "{what}");
+        assert_eq!(results, written(&env, &port, &forms).await?, "{what}");
+    }
+    Ok(())
+}
+
+/// An application's write of a name the index is kept under is refused
+/// at the commit, `ReservedRelation`, and writes nothing. What is
+/// refused is the plain write; `Forged` above is how the check is passed.
+#[dialog_common::test]
+async fn an_application_may_not_write_the_index(s3: S3Address) -> Result<()> {
+    let (writer, here, _) = support::s3::joined(&s3, None).await?;
     here.transaction()
-        .assert(marked(TAKES, &orphan, "app/do")?)
-        .assert(marked(TAKES, &tag[0], "app/do")?)
+        .assert(install(TAG)?)
         .commit()
         .publish()
         .perform(&writer)
         .await?;
-    here.push().perform(&writer).await?;
-    let mut replica = Replica::join(&s3, &subject).await?;
-    let partial = replica.compile(RETAG).await?;
-    let held: BTreeSet<&Entity> = replica.held.keys().collect();
-    assert_eq!(held, stored.iter().collect());
-    assert_eq!(partial, full(&[DO], RETAG).await?);
-    let mut set_aside = replica.set_aside.clone();
-    set_aside.sort();
-    let mut expected = vec![
-        (orphan, "indexed, and has no text"),
-        (
-            tag[0].clone(),
-            "its index is not the words its text applies",
-        ),
-    ];
-    expected.sort();
-    assert_eq!(set_aside, expected);
-    Ok(())
-}
-
-/// What the by-word read saves in fetches shows only past a few leaves
-/// of rules: a branch holding [`MANY`] rules of other words, the form of
-/// `app/do` compiled on a cold replica, against reading every text. The
-/// result is not compared with a full replica's here: the driver given
-/// every one of these rules is what `the_driver_given_every_rule` times.
-#[dialog_common::test]
-async fn it_fetches_fewer_blocks_than_every_rule_takes(s3: S3Address) -> Result<()> {
-    const MANY: usize = 4000;
-    let (writer, here, subject) = support::s3::joined(&s3, None).await?;
-    let stored = install(&here, &writer, DO).await?;
-    let started = std::time::Instant::now();
-    install(&here, &writer, &some_others(MANY)).await?;
-    println!("SPIKE install of {MANY} rules: {:?}", started.elapsed());
-    here.push().perform(&writer).await?;
-    let (every, bodies) = every_body(&s3, &subject).await?;
-    assert_eq!(bodies, 5 + MANY);
-    let mut replica = Replica::join(&s3, &subject).await?;
-    replica
-        .compile(RETAG)
-        .await?
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let held: BTreeSet<&Entity> = replica.held.keys().collect();
-    assert_eq!(held, stored.iter().collect());
-    println!(
-        "SPIKE app/do among {MANY}: fetch requests {} (every body cold: {every}), index reads {}",
-        replica.fetched(),
-        replica.lookups,
-    );
-    assert!(replica.fetched() < every);
-    Ok(())
-}
-
-/// How long the driver takes to build its rules from every rule of a
-/// store, by how many there are: what a compile that did not find rules
-/// by word would pay before it matched one form.
-#[dialog_common::test]
-async fn the_driver_given_every_rule() -> Result<()> {
-    for count in [50, 100, 200, 400] {
-        let text = format!("{DO}{}", some_others(count));
-        let started = std::time::Instant::now();
-        let rules = Rules::read(&text)?;
-        println!(
-            "SPIKE Rules::read of {} rules: {:?}",
-            rules.lowered().len(),
-            started.elapsed()
+    for the in [store::SOURCE, store::TAKES, store::CONCLUDES, store::READS] {
+        let before = here.revision();
+        let committed = here
+            .transaction()
+            .assert(dialog_query::AttributeStatement {
+                the: the.parse()?,
+                of: "rule:forged".parse()?,
+                is: Value::Entity(store::word("app/do")?),
+                cardinality: Some(Cardinality::Many),
+            })
+            .commit()
+            .publish()
+            .perform(&writer)
+            .await;
+        assert!(
+            matches!(
+                &committed,
+                Err(CommitError::Fact(DialogCorpusError::ReservedRelation(said))) if said == the
+            ),
+            "{the}: {committed:?}"
         );
+        assert_eq!(here.revision(), before, "{the}: something was written");
+    }
+    Ok(())
+}
+
+/// Every word a document can write is an entity the index can hold, and
+/// two words are two entities.
+#[dialog_common::test]
+async fn every_word_is_an_entity() -> Result<()> {
+    let words = [
+        "app/do",
+        "app/assert-each",
+        "+",
+        "-",
+        "<=",
+        ">",
+        "=",
+        "!=",
+        "*",
+        "a.b/c_d",
+        "app/do!",
+        "list?",
+        "naïve/word",
+        "%2b",
+    ];
+    let mut entities = BTreeSet::new();
+    for word in words {
+        let entity = store::word(word)?;
+        println!("SPIKE {word} is indexed under {entity}");
+        assert!(entities.insert(entity), "{word}");
     }
     Ok(())
 }

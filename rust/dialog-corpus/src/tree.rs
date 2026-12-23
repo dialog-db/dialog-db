@@ -1678,7 +1678,13 @@ pub fn is_rule_storage(the: &str) -> bool {
 /// rows, a provider's rows and a layer's declaration. A durable layer's
 /// pointer is none of them: the stack writes it through its machinery
 /// stream alone, and no statement marks it.
-const ENGINE_WRITTEN: [&str; 9] = [
+const ENGINE_WRITTEN: [&str; 13] = [
+    // A rule about syntax as it is kept in a branch, and the index it is
+    // found by (a spike: `dialog-notation`'s `syntax_rules::store`).
+    "dialog.syntax.rule/source",
+    "dialog.syntax.rule/takes",
+    "dialog.syntax.rule/concludes",
+    "dialog.syntax.rule/reads",
     "dialog.concept/transient",
     "dialog.rule/set-aside",
     "dialog.command/invoked",

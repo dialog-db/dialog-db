@@ -113,6 +113,8 @@ mod checked;
 mod engine;
 #[cfg(feature = "repository")]
 mod fit;
+#[cfg(feature = "repository")]
+pub mod store;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]
