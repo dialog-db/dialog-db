@@ -427,6 +427,64 @@ Found that night: the engine's cost a rule (branch `perf/query-rule-dispatch`, b
 - Not helped: a guard inside a pattern over a whole value, which is no premise of that shape. So the operator as a fact of its own (call 4 above) is what makes a rule about syntax dispatchable.
 - Its calls to confirm, the ones that matter: dispatch only where three or more rules share a guard; a number is never a guard; no dispatch for a rule that folds or a read binding each layer.
 
+Built that night: the slice (#1353, branch `feat/syntax-rules-on-engine`, head `4ebc02df`; the agent that wrote this reran its 20 tests, all passing).
+- An author writes
+
+  ```clj
+  (deduce (?f :app.do/assert* ?fact) :name :app.do/assert
+    (?f :syntax/form `(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})))
+  (deduce (?f :app.do/retract* ?fact) :name :app.do/retract
+    (?f :syntax/form `(app/do {:effect #{(retract ?fact) ... ?others} ... ?keys})))
+  (deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+    :name :app.do/induce
+    (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+    (?f :app.do/assert* (distinct ?asserts))
+    (?f :app.do/retract* (distinct ?retracts)))
+  ```
+
+  and the first becomes the ordinary rule
+
+  ```clj
+  (deduce (?f :app.do/assert* ?fact)
+    (?f :syntax-form/operator "app/do")
+    (?f :syntax-form/value {:operand {:items [] :terms {:effect {:entries ?members1 :type :map} ... ?keys} :type :parameters}})
+    (?members1 collection/member [_ {:operator 'assert :operand {:items [?fact] :terms ?terms1 :type :parameters} :type :application}])
+    (?terms1 = {}))
+  ```
+
+- For the `app/do` forms of `tests/core_form.rs` that assert, retract and read, the result equals the expander's with the fixture's seven rules, with the three rules in either order. Compared by entity after dropping named parts that are the empty set.
+- An operator that concludes an expansion to an `app/do` form compiles through the loop. A form that expands to itself, a chain longer than 32 and a form that grows without end are each refused with the expander's errors. Two rules that conclude different expansions of one form are refused: "(app/greet ?p) fits more than one definition, `greet/hello` and `greet/hi`: the rules conclude different expansions: retract one of the rules, rename the operator one of them takes, or have one leave this shape to the other with an `unless`". A rule refuses a form by concluding `:syntax/error*`, and warns by `:syntax/warning*`.
+- Nothing is committed and there is no branch: the forms are in a store in memory and the rules are laid over the read.
+- The engine gained `collection/member`, a formula giving each member of a list or a set (`dialog-query/src/formula/collection.rs`), usable by any rule.
+- Two costs in the engine were found by it and removed, each general: a rule that folds was folded again for every row that read it (`ae29dcef`), and a read with no branch line assembled its rule set again for every derived read (`ba1cae61`). Before them the slice was 220 times the expander at 100 forms and grew with the square.
+
+The interim calls it took, beyond those above, each to confirm:
+
+| # | Call taken | The alternative |
+|---|---|---|
+| 12 | What an author writes: `:syntax/form`, `:syntax/expansion`, `:syntax/claim*`, `:syntax/induction*`, `:syntax/deduction*`, `:syntax/error*`, `:syntax/warning*`. What it is lowered to: `:syntax-form/operator`, `:syntax-form/value`, `:syntax-form/key*` and `:syntax-rule/…`, under the attributes `syntax.form/…` and `syntax.rule/…`. | One set of names for both; `claim` refuses a dotted short name, so the lowered ones are hyphenated. |
+| 13 | A conclusion on a system relation is kept as `{:rule "name" :is value}`. A rule with no `:name` is named by its relation and six characters of its entity. | No provenance, and any second value refused. |
+| 14 | The rest of a set, `... ?others`, means every member left, and may be named only there; a rule that reads it elsewhere is refused. | Computing what is left, which the engine cannot say in one premise. |
+| 15 | A key a form may leave out, read by a set or list of nothing but a rest, lowers to two rules, with the key and without it; at most three such keys, at the top of the form. | An optional pattern, which the engine does not have. |
+| 16 | Rules that conclude by one result relation for one form must conclude the same forms; a form with an expansion and a result is refused; a word that has rules and gets no conclusion is `Unknown`; a word no rule takes passes to the compiler. | |
+| 17 | Every read and fold of a gathering rule names `:in :session`, since a fold beside a read that names no layer silently gave the empty set. | Deciding a fold's layer in the engine, which is the gap the channel test also met. It needs deciding there. |
+
+What the lowering refuses, by name, as not yet supported on the engine: a part after a rest; a pattern for each remaining part; several named members of one set; a set of several members with a variable and no rest; a rest read elsewhere; variable map keys; `:of` in a struct pattern; a key that may be left out below the top of the form; more than three such keys; a pattern applying no word; a quote inside a pattern or template; a premise reading what a rule about syntax concluded by `:syntax/…`; `unless` of a form pattern; `:syntax/expansion*`; a `(refusal …)` conclusion; a variable only a template names. Not built in it: forms inside forms. A session extends it that night for the last two and for the rest of the fixture.
+
+Measured that night, the three together (branch `spike/syntax-rules-combined`: the slice, the rule dispatch and the value drafted once; `SLICE_COUNTS=1,10,100,1000`, debug profile, one run by the agent that wrote this):
+
+| forms | through the engine | of which the queries | today's expander | ratio |
+|---|---|---|---|---|
+| 1 | 26.0 ms | 23.9 ms | 0.36 ms | 72 |
+| 10 | 40.9 ms | 37.9 ms | 2.8 ms | 15 |
+| 100 | 158 ms | 102 ms | 26.7 ms | 5.9 |
+| 1000 | 1,281 ms | 803 ms | 194 ms | 6.6 |
+
+- The slice alone was 14 times the expander at 100 and 1000 forms. With the value drafted once, making the forms' values fell from 0.86 to 0.11 ms a form and decoding from 0.78 to 0.17.
+- What is left is the queries: about 0.8 ms a form and about 24 ms whatever the number of forms. One form alone, as typed at a prompt, costs 26 ms against 0.36. Reading and compiling the three rules costs 50 ms once.
+- On that branch the test of recorded identities fails for 19 forms, all of the two fixture files that are written differently on this base than where the record was taken; the other 375 are as recorded.
+- Two sessions took it from there that night: where the queries' time goes (`perf/syntax-rules-query-stage`), and matching a form pattern by one formula that runs today's matcher, for a comparison of coverage and speed (`spike/syntax-match-formula`).
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
