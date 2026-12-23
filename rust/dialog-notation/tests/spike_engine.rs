@@ -1137,7 +1137,9 @@ async fn part_d_two_rules_two_values() -> Result<()> {
                     Ok(rows) => println!(
                         "SPIKE D [{label}] {text} rows={} {:?}",
                         rows.len(),
-                        rows.iter().map(|row| short(&row.to_string())).collect::<Vec<_>>()
+                        rows.iter()
+                            .map(|row| short(&row.to_string()))
+                            .collect::<Vec<_>>()
                     ),
                     Err(error) => println!("SPIKE D [{label}] {text} REFUSED: {error:#}"),
                 }
@@ -1152,7 +1154,9 @@ async fn part_d_two_rules_two_values() -> Result<()> {
                         Ok(rows) => println!(
                             "SPIKE D [{label}] {text} rows={} {:?}",
                             rows.len(),
-                            rows.iter().map(|row| short(&row.to_string())).collect::<Vec<_>>()
+                            rows.iter()
+                                .map(|row| short(&row.to_string()))
+                                .collect::<Vec<_>>()
                         ),
                         Err(error) => println!("SPIKE D [{label}] {text} REFUSED: {error:#}"),
                     }
