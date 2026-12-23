@@ -105,7 +105,7 @@ and its answers depend on what had arrived.
 
 ### A premise that reads a member of a record holds only where the record has it
 
-[#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
 
 A premise such as `(?t :todo/raw {:y ?y})` read a record without `:y` as well
 where another premise read the same variable as one that may be missing,
