@@ -369,8 +369,8 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     if let Some(refused) = unlisted(&core.assert, &primitive.when, relations) {
         return Err(refused);
     }
-    for (written, retracts) in [(&core.assert, false), (&core.retract, true)] {
-        if let Some(refused) = mistyped(written, retracts, &core.when, relations) {
+    for written in [&core.assert, &core.retract] {
+        if let Some(refused) = mistyped(written, &core.when, relations) {
             return Err(refused);
         }
     }
@@ -564,12 +564,7 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// integer concluded into a natural, a float into an integer, a natural
 /// into a float, or an unsized value into a sized field, is refused. A
 /// type that is `any`, or not known, refuses nothing.
-fn mistyped(
-    asserted: &[Member],
-    retracts: bool,
-    when: &[Member],
-    relations: &Relations,
-) -> Option<Refusal> {
+fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Option<Refusal> {
     let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
     let types = super::view::types_read(&premises, relations);
     for member in asserted {
@@ -605,7 +600,6 @@ fn mistyped(
                     declared: declared.form().to_string(),
                     bound: unfit,
                     folds: false,
-                    retracts,
                 })),
             ));
         }
@@ -822,7 +816,6 @@ fn unnarrowed(core: &Core, unheld: Unheld, when: &[Premise]) -> Option<Refusal> 
             declared: kind.form().to_string(),
             bound: said,
             folds: false,
-            retracts: false,
         })),
     ))
 }
@@ -1048,7 +1041,6 @@ fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
             declared: word.to_string(),
             bound: format!("{held}, as {by} takes it"),
             folds: false,
-            retracts: false,
         })));
     }
     Ok(narrowest.map(|(word, _)| word.to_string()))

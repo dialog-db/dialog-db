@@ -1969,18 +1969,19 @@ What this changes for you:
 - A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
   narrower type, where it was of none. So what is written from it is
-  checked as it is without the concept, and two writes that were accepted
-  are refused, `Error::Mistyped`. A write into a claim of `text` answered
-  nothing. A retraction from a claim that does not list every case of
-  `?v`, `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]`,
-  did work for `:done`. Add the fact it retracts as a premise of the
-  effect, which then retracts `:done` and leaves `:todo` alone:
-  `(effect (?x :k/w* ?v) :name :app/e (?x :out/v* ?v) (retract (?x
-  :out/v* ?v)))`.
+  checked as it is without the concept, and writes that were accepted
+  are refused, `Error::Mistyped`: any write into a claim of `text` or of a
+  number; and a retraction, an assertion under a key and a view's send
+  into a listing without one of the cases. The retraction did work for a
+  case the claim lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]`
+  from a `[:done]` for `:done`. To keep that, claim the narrower
+  listing over the attribute that is read, `(claim (:c/done [:done])
+  :xyz.c/a)`, and add `(?x :c/done ?v)` to the concept or to the effect. Do not add the fact that is
+  retracted: an effect fires on each of its premises, so it would also
+  take away a `:done` asserted later.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
-  names the cases the claim does not list, and of a retraction the premise
-  to add. `Mistyped` has a new field, `retracts`.
+  names the cases the claim does not list, and says how to read the others.
 - Every other rule accepted before is accepted still, with the same
   identity.
 

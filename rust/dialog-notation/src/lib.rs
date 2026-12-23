@@ -419,8 +419,6 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
-    /// Whether the write is a retraction, which may read what it retracts.
-    pub retracts: bool,
 }
 
 impl Mistyped {
@@ -437,16 +435,19 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
-        // A retraction of a value of which the claim takes some reads it
-        // through the claim to retract those. A rule cannot say so of a fact
-        // it concludes, which it would then read of itself.
-        if self.retracts
+        // Where the claim takes some of the values read, they are read by a
+        // claim of its type over the attribute they are read from. The
+        // fact written is never named as a premise: an effect fires on
+        // each premise, so one that retracts what it reads there takes
+        // away what is asserted later.
+        if !self.folds
             && let Some(why) = self.shares()
         {
             return format!(
-                "{} retracts {}, which its premises read as {}, where its claim takes {}: {why}; \
-                 read it there first: add the premise `{}`",
-                self.write, self.variable, self.bound, self.declared, self.write
+                "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
+                 read {} through a claim of `{}` over the attribute it is read from, or declare \
+                 the claim's type",
+                self.write, self.variable, self.bound, self.declared, self.variable, self.declared
             );
         }
         match self.folds {
@@ -487,12 +488,17 @@ impl Mistyped {
         };
         match (cases(&self.bound), cases(&self.declared)) {
             (Some(read), Some(listed)) => {
-                let (known, other): (Vec<_>, Vec<_>) =
-                    read.into_iter().partition(|case| listed.contains(case));
-                if known.is_empty() {
+                if !read.iter().any(|case| listed.contains(case)) {
                     return None;
                 }
-                let other: Vec<String> = other.iter().map(|case| format!("`{case}`")).collect();
+                // Each case once, in the order the listing read has them.
+                let mut other: Vec<String> = Vec::new();
+                for case in read.iter().filter(|case| !listed.contains(case)) {
+                    let case = format!("`{case}`");
+                    if !other.contains(&case) {
+                        other.push(case);
+                    }
+                }
                 Some(format!(
                     "the claim does not list {}, which a value read so may be",
                     other.join(", ")
