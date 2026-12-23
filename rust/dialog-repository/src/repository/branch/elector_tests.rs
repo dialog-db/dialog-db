@@ -782,3 +782,64 @@ async fn it_elects_each_entry_of_a_keyed_collection() -> Result<()> {
     }
     Ok(())
 }
+
+/// A relation whose rule elects answers over one that reads itself: the
+/// rule reads every value of it, which a cycle of rules can give, and the
+/// election is the head's. Asked once, live, and after a later write.
+#[dialog_common::test]
+async fn it_elects_over_a_relation_that_reads_itself() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let reach = |from: &str| {
+        rule(
+            json!({
+                "attribute": { "the": "app/reach", "cardinality": "many" },
+                "of": variable("p"),
+                "is": variable("t")
+            }),
+            vec![each(from, "t")],
+        )
+    };
+    let top = |apply: &str, the: &str| {
+        rule(
+            json!({
+                "attribute": { "the": the, "cardinality": "one" },
+                "of": variable("p"),
+                "is": record("at", "t"),
+                "elect": { "apply": apply, "member": "at" }
+            }),
+            vec![each("app/reach", "t")],
+        )
+    };
+    let rules = [
+        reach("e/at")?,
+        reach("app/reach")?,
+        top("max", LATEST)?,
+        top("min", SHOWN)?,
+    ];
+    for order in orders(&rules) {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        install(&branch, &session, &order).await?;
+        write(&branch, &session, &FACTS).await?;
+        let mut live = branch.subscribe(read(LATEST)?);
+        let shown = live.poll(&session).await?.expect("a first answer");
+        let shown: Vec<_> = shown
+            .asserted
+            .iter()
+            .map(|row| at(row.get("value")))
+            .collect();
+        assert_eq!(shown, ["5"]);
+        assert_eq!(answers(&branch, &session, LATEST).await?, ["5"]);
+        assert_eq!(answers(&branch, &session, SHOWN).await?, ["1"]);
+        write(&branch, &session, &[("e/at", 9)]).await?;
+        let shown = live.poll(&session).await?.expect("a new answer");
+        let shown: Vec<_> = shown
+            .asserted
+            .iter()
+            .map(|row| at(row.get("value")))
+            .collect();
+        assert_eq!(shown, ["9"]);
+        assert_eq!(answers(&branch, &session, LATEST).await?, ["9"]);
+    }
+    Ok(())
+}
