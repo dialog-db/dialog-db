@@ -837,22 +837,27 @@ impl<P> Counting<P> {
             true => InRound::open(&self.rounds),
             false => None,
         };
-        let answer = self.inner.execute(input);
+        // A block is noted as it arrives, not as its reader goes on after
+        // the round: the reader may be gone by then, and the block has been
+        // fetched and may have been read all the same.
+        let answer = async {
+            let output = self.inner.execute(input).await;
+            if name == type_name::<crate::Hydrate>()
+                && let Some(Ok(Some(block))) =
+                    (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+            {
+                let mut fetched = self.fetched.lock();
+                if !fetched.iter().any(|held| held == block) {
+                    fetched.push(block.clone());
+                }
+            }
+            output
+        };
         let output = match round {
             Some(round) => round.answered(answer).await,
             None => answer.await,
         };
         gauge.lock().current -= 1;
-        if name == type_name::<crate::Hydrate>()
-            && let Some(Ok(Some(block))) =
-                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
-        {
-            let mut fetched = self.fetched.lock();
-            if !fetched.iter().any(|held| held == block) {
-                fetched.push(block.clone());
-            }
-        }
-
         output
     }
 }

@@ -1022,17 +1022,11 @@ async fn it_reads_ahead_what_a_read_is_known_to_need() -> Result<()> {
         ),
     ] {
         let origin = Origin::holding(unused, bodies).await?;
-        let mut found = Vec::new();
-        for the in &relations {
-            found.push([
-                cost(&origin, the, false).await?,
-                cost(&origin, the, true).await?,
-            ]);
+        for (the, [on_demand, ahead]) in relations.iter().zip(expected) {
+            let read = format!("a cold read of {the} beside {unused} unused rules, {bodies:?}");
+            assert_eq!(cost(&origin, the, false).await?, on_demand, "{read}");
+            assert_eq!(cost(&origin, the, true).await?, ahead, "{read}, ahead");
         }
-        assert_eq!(
-            found, expected,
-            "cold reads of {relations:?} beside {unused} unused rules, {bodies:?}"
-        );
     }
     Ok(())
 }
