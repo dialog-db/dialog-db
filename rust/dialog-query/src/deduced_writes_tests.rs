@@ -314,12 +314,14 @@ async fn it_folds_a_rule_once_for_a_read_of_each_row() -> anyhow::Result<()> {
     .with_layer(Term::from("memory:".parse::<Entity>()?))
     .into();
     evaluations::take_folds();
+    evaluations::take_folded_rows();
     let rows = Planner::from(vec![read("org/name", "text:", "who", "name")?, counted])
         .plan(&Environment::new())?
         .evaluate(Match::new().seed(), &source)
         .try_vec()
         .await?;
     let folds = evaluations::take_folds();
+    let looked_at = evaluations::take_folded_rows();
 
     let mut found: Vec<(Entity, Option<Value>)> = rows
         .iter()
@@ -339,5 +341,9 @@ async fn it_folds_a_rule_once_for_a_read_of_each_row() -> anyhow::Result<()> {
     expected.sort_by_key(|row| row.0.to_string());
     assert_eq!(found, expected);
     assert_eq!(folds, 1, "three rows read the count, folded once");
+    assert_eq!(
+        looked_at, 2,
+        "each row reads the folded rows of its own entity, not every manager's"
+    );
     Ok(())
 }

@@ -1145,7 +1145,7 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            let mut reduced: Arc<Vec<fixpoint::Answer>> = Arc::default();
+            let mut reduced: Arc<fixpoint::Folded> = Arc::default();
             for rule in rules.reducing() {
                 let rows = reduce_rows(rule, &app.terms, env, &descent).await?;
                 reduced = also_reduced(reduced, rows);
@@ -1573,7 +1573,7 @@ impl ConceptQuery {
     fn relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
-        reduced: Arc<Vec<fixpoint::Answer>>,
+        reduced: Arc<fixpoint::Folded>,
         ranking: Option<Ranking>,
         rows: M,
         env: &'a Env,
@@ -1896,16 +1896,13 @@ impl ConceptQuery {
                         );
                     }
                 }
-                for folded in reduced.iter() {
+                for folded in reduced.about(entity.as_ref()) {
+                    #[cfg(test)]
+                    evaluations::note_folded_row();
                     let row = &folded.row;
                     let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
                         continue;
                     };
-                    if let Some(bound) = &entity
-                        && bound != this
-                    {
-                        continue;
-                    }
                     let layer = candidate_layer(
                         None,
                         iter::once(folded.standing.as_ref().and_then(|standing| standing.layer)),
@@ -2039,7 +2036,7 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                let mut reduced: Arc<Vec<fixpoint::Answer>> = Arc::default();
+                let mut reduced: Arc<fixpoint::Folded> = Arc::default();
                 for rule in rules.reducing() {
                     let rows = reduce_rows(rule, &self.terms, env, &reading).await?;
                     reduced = also_reduced(reduced, rows);
@@ -3436,7 +3433,7 @@ async fn reduce_rows<'a, Env>(
     terms: &Parameters,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Arc<Vec<fixpoint::Answer>>, EvaluationError>
+) -> Result<Arc<fixpoint::Folded>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
@@ -3491,7 +3488,7 @@ where
             .filter_map(|entry| matched.standing_of(&entry.field))
             .max()
     };
-    let rows: Arc<Vec<fixpoint::Answer>> = Arc::new(
+    let rows: Arc<fixpoint::Folded> = Arc::new(fixpoint::Folded::new(
         folded
             .iter()
             .filter_map(|matched| {
@@ -3499,7 +3496,7 @@ where
                 Some(fixpoint::Answer::new(row, chosen(matched)))
             })
             .collect(),
-    );
+    ));
     if let (Some(key), Some(memo)) = (key, env.memo()) {
         memo.remember_folded(key, rows.clone());
     }
@@ -3510,13 +3507,15 @@ where
 /// one more: the one rule's rows as they are remembered where no rule
 /// came before, which is nearly always.
 fn also_reduced(
-    before: Arc<Vec<fixpoint::Answer>>,
-    rows: Arc<Vec<fixpoint::Answer>>,
-) -> Arc<Vec<fixpoint::Answer>> {
+    before: Arc<fixpoint::Folded>,
+    rows: Arc<fixpoint::Folded>,
+) -> Arc<fixpoint::Folded> {
     if before.is_empty() {
         return rows;
     }
-    Arc::new(before.iter().chain(rows.iter()).cloned().collect())
+    Arc::new(fixpoint::Folded::new(
+        before.iter().chain(rows.iter()).cloned().collect(),
+    ))
 }
 
 impl Display for ConceptQuery {
