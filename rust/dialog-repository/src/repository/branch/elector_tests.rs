@@ -1476,3 +1476,51 @@ async fn it_elects_by_two_electors_of_an_entry() -> Result<()> {
     }
     Ok(())
 }
+
+/// Which rule goes when a peer's elector of `b` reaches the cycle and `c`
+/// reads `b`: the one of the two installed last, by revision and not by
+/// arrival. The elector, where it is the newer, and `c` answers as it did.
+#[dialog_common::test]
+async fn it_sets_aside_the_last_of_an_elector_over_the_cycle_and_its_reader() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let text = |key: &str| json!({ "text:": key });
+    let next = json!({
+        "assert": { "the": { "symbol:": "p/next" }, "cardinality": "many" },
+        "where": { "of": variable("q"), "is": variable("p") }
+    });
+    for (peer_first, c) in [(false, first(5)), (true, Vec::new())] {
+        let repo = test_repo(&session, &peer).await;
+        let mine = repo.branch("mine").open().perform(&session).await?;
+        let theirs = repo.branch("theirs").open().perform(&session).await?;
+        let elector = entry(text("b"), Some("max"), vec![best_of("p", "a")])?;
+        if peer_first {
+            install(&theirs, &session, from_ref(&elector)).await?;
+        }
+        write(&mine, &session, &[("e/at", 5)]).await?;
+        install(
+            &mine,
+            &session,
+            &[
+                entry(text("a"), None, vec![each("e/at", "t")])?,
+                entry(text("a"), None, vec![next.clone(), best_of("q", "a")])?,
+                entry(text("b"), None, vec![each("e/at", "t")])?,
+                entry(text("c"), None, vec![best_of("p", "b")])?,
+            ],
+        )
+        .await?;
+        assert_eq!(entries(&mine, &session, "c").await?, first(5));
+        if !peer_first {
+            for at in 0..12 {
+                write(&theirs, &session, &[("p/other", at)]).await?;
+            }
+            install(&theirs, &session, from_ref(&elector)).await?;
+        }
+        pull(&mine, &theirs, &session).await?;
+        let why = format!("the peer's first: {peer_first}");
+        assert_eq!(set_aside(&mine, &session).await?, 1, "{why}");
+        assert_eq!(entries(&mine, &session, "a").await?, first(5), "{why}");
+        assert_eq!(entries(&mine, &session, "b").await?, first(5), "{why}");
+        assert_eq!(entries(&mine, &session, "c").await?, c, "{why}");
+    }
+    Ok(())
+}

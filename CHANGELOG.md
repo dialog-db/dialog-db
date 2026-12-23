@@ -56,8 +56,8 @@ What this changes for you:
   read the relation on the cycle, the one installed last is set aside.
 - In a keyed collection with an entry on a cycle, a rule may read another
   entry that elects, as long as that entry reads nothing of the collection's
-  cycle. Where it does, the rules of the collection that read it are set
-  aside as if they were on the cycle.
+  cycle. Where it does, the elector's rule and one that reads the entry do not
+  stand together, and the one installed last is set aside.
 
 Why: the greatest of a relation's candidates was picked by one rule among
 its own, so a second rule of the relation was not compared with it.

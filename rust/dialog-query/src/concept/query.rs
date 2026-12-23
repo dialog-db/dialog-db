@@ -1329,6 +1329,16 @@ impl ConceptQuery {
             fixpoint::rank_successions(&mut table, name);
             table = election.elect_rows(table, name)?;
         }
+        // Of those entries, the ones this read asks for alone: what an
+        // entry elects over may read another entry of the component by its
+        // key, and that read must not come back to the first.
+        let electing: Vec<String> = match self.terms.get(&key_operand) {
+            Some(Term::Constant(asked)) => electing
+                .into_iter()
+                .filter(|key| matches!(asked, Value::String(asked) if asked == key))
+                .collect(),
+            _ => electing.into_iter().collect(),
+        };
         if electing.is_empty() {
             return Ok(table);
         }
