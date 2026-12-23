@@ -6,6 +6,7 @@
 // scenarios do.
 #![allow(deprecated)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -50,15 +51,21 @@ fn variable(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
-/// The collection [`KEYED`] is an entry of.
-fn collection() -> Json {
-    json!({ "domain": "keyed", "keyed": "dictionary" })
+/// The derived relation `the` as `layout` names it.
+fn named(the: &str, layout: usize) -> String {
+    the.replace('/', &format!("{layout}/"))
 }
 
-/// The key of the keyed entry `the` is, by its name.
-fn key(the: &str) -> Option<Json> {
-    let key = the.strip_prefix("keyed/")?;
-    Some(json!({ "text:": key }))
+/// The collection and the key of the entry `the` names, where it is one of
+/// a keyed collection, as [`KEYED`] is.
+fn keyed(the: &str) -> Option<(Json, Json)> {
+    let (domain, key) = the.split_once('/')?;
+    domain.starts_with("keyed").then(|| {
+        (
+            json!({ "domain": domain, "keyed": "dictionary" }),
+            json!({ "text:": key }),
+        )
+    })
 }
 
 /// `(?p the {:at ?t})` for each `(?p from ?t)`, ranked by `:at` where
@@ -69,8 +76,8 @@ fn latest(the: &str, from: &str, elects: bool) -> Result<DeductiveRule> {
         "of": variable("p"),
         "is": { "match": { "map": [[{ "text:": "at" }, variable("t")]] } }
     });
-    if let Some(key) = key(the) {
-        write["attribute"]["the"] = collection();
+    if let Some((collection, key)) = keyed(the) {
+        write["attribute"]["the"] = collection;
         write["key"] = key;
     }
     if elects {
@@ -91,8 +98,8 @@ fn read(the: &str, asked: Asked) -> Result<PremiseQuery> {
         Asked::Subject => json!({ "entity:": "bug:0" }),
         Asked::Every | Asked::Live | Asked::Joined => variable("p"),
     };
-    if let Some(key) = key(the) {
-        return entry(key, subject, asked);
+    if let Some((collection, key)) = keyed(the) {
+        return entry(collection, key, subject, asked);
     }
     let mut with = json!({ "value": { "the": the, "cardinality": "one" } });
     let mut terms = json!({ "this": subject, "value": variable("value") });
@@ -108,11 +115,11 @@ fn read(the: &str, asked: Asked) -> Result<PremiseQuery> {
     query(vec![premise], asked)
 }
 
-/// [`read`] of the keyed entry at `key`, whose relation no concept's member
+/// [`read`] of the entry of `collection` at `key`, whose relation no concept's member
 /// names.
-fn entry(key: Json, subject: Json, asked: Asked) -> Result<PremiseQuery> {
+fn entry(collection: Json, key: Json, subject: Json, asked: Asked) -> Result<PremiseQuery> {
     let mut premises = vec![json!({
-        "assert": { "the": collection(), "cardinality": "one" },
+        "assert": { "the": collection, "cardinality": "one" },
         "where": { "of": subject, "is": variable("value"), "key": key }
     })];
     if matches!(asked, Asked::Joined) {
@@ -156,8 +163,10 @@ struct Cost {
 /// The cost of every read, each on a fresh replica, over a space of
 /// `entities` subjects whose first rules name an elector where `elects`.
 /// `ahead` runs over a link with speculation on, and otherwise a read asks
-/// for a block only when it needs it.
-async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> {
+/// for a block only when it needs it. `layout` is part of every derived
+/// relation's name: what a stored rule holds decides where the tree's nodes
+/// end.
+async fn costs(entities: usize, ahead: bool, elects: bool, layout: usize) -> Result<Vec<Cost>> {
     let scenario = Scenario {
         kind: Kind::Join,
         entities,
@@ -185,7 +194,7 @@ async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> 
     ] {
         site.branch
             .transaction()
-            .assert(latest(the, from, elects)?)
+            .assert(latest(&named(the, layout), from, elects)?)
             .commit()
             .publish()
             .perform(&site.operator)
@@ -199,7 +208,7 @@ async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> 
     for subject in 0..entities {
         for at in [1i128, 2] {
             transaction = transaction.assert(AttributeStatement {
-                the: Relation::from(SINGLE.parse::<CorpusRelation>()?),
+                the: Relation::from(named(SINGLE, layout).parse::<CorpusRelation>()?),
                 of: format!("bug:{subject}").parse()?,
                 is: Value::Composite(Composite::map([(
                     Value::String("at".into()),
@@ -223,14 +232,14 @@ async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> 
     simulation::configure(scenario.network);
     simulation::lockstep(!ahead);
     simulation::reset_tally();
-    let outcome = reads(&site, entities).await;
+    let outcome = reads(&site, entities, layout).await;
     simulation::configure(None);
     simulation::lockstep(false);
     let _ = std::fs::remove_dir_all(&site.run_dir);
     outcome
 }
 
-async fn reads(site: &Site, entities: usize) -> Result<Vec<Cost>> {
+async fn reads(site: &Site, entities: usize, layout: usize) -> Result<Vec<Cost>> {
     let mut phases = Vec::new();
     for the in [SOLE, KEYED, SINGLE, DOUBLE] {
         for asked in [Asked::Every, Asked::Subject, Asked::Live, Asked::Joined] {
@@ -240,7 +249,7 @@ async fn reads(site: &Site, entities: usize) -> Result<Vec<Cost>> {
                 .pull(Download::MinimalRanges)
                 .perform(&operator)
                 .await?;
-            let query = read(the, asked)?;
+            let query = read(&named(the, layout), asked)?;
             let found = measured(&name, &mut phases, async {
                 Ok(match asked {
                     Asked::Live => client
@@ -279,24 +288,59 @@ async fn reads(site: &Site, entities: usize) -> Result<Vec<Cost>> {
         .collect()
 }
 
+/// The most layouts a read is counted over.
+const LAYOUTS: usize = 4;
+
+/// A read of an electing relation costs no more than the plain one in some
+/// layout. One that asked for anything more would ask for it in every one;
+/// a rule whose bytes end a tree node costs every read of that tree a
+/// request, a read of a relation with no elector too, and says nothing of
+/// electors.
+///
 /// One test, since the simulated link is the process's.
 #[tokio::test(start_paused = true)]
 async fn it_reads_an_electing_relation_in_no_more_round_trips() -> Result<()> {
     for entities in [0, 1000, 3000] {
         for ahead in [false, true] {
-            let plain = costs(entities, ahead, false).await?;
-            let electing = costs(entities, ahead, true).await?;
-            assert_eq!(plain.len(), electing.len());
-            for (plain, electing) in plain.iter().zip(&electing) {
-                println!(
-                    "{entities} rows, ahead {ahead}, {}: {}/{} plain, {}/{} electing",
-                    plain.read, plain.trips, plain.requests, electing.trips, electing.requests
-                );
-                assert!(
-                    electing.trips <= plain.trips && electing.requests <= plain.requests,
-                    "{entities} rows, ahead {ahead}: {electing:?} against {plain:?}"
-                );
+            // The reads that cost more in every layout so far, each with
+            // what it cost.
+            let mut dearer: Option<BTreeMap<String, Vec<(Cost, Cost)>>> = None;
+            for layout in 0..LAYOUTS {
+                let plain = costs(entities, ahead, false, layout).await?;
+                let electing = costs(entities, ahead, true, layout).await?;
+                assert_eq!(plain.len(), electing.len());
+                let mut before = dearer.take();
+                let mut still = BTreeMap::new();
+                for (plain, electing) in plain.into_iter().zip(electing) {
+                    println!(
+                        "{entities} rows, ahead {ahead}, layout {layout}, {}: \
+                         {}/{} plain, {}/{} electing",
+                        plain.read, plain.trips, plain.requests, electing.trips, electing.requests
+                    );
+                    if electing.trips <= plain.trips && electing.requests <= plain.requests {
+                        continue;
+                    }
+                    let counted = match &mut before {
+                        Some(before) => before.remove(&plain.read),
+                        None => Some(Vec::new()),
+                    };
+                    if let Some(mut counted) = counted {
+                        let read = plain.read.clone();
+                        counted.push((plain, electing));
+                        still.insert(read, counted);
+                    }
+                }
+                let settled = still.is_empty();
+                dearer = Some(still);
+                if settled {
+                    break;
+                }
             }
+            let dearer = dearer.unwrap_or_default();
+            assert!(
+                dearer.is_empty(),
+                "{entities} rows, ahead {ahead}, plain and electing: {dearer:?}"
+            );
         }
     }
     Ok(())
