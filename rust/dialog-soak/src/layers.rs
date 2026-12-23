@@ -1,10 +1,11 @@
 //! The layers scenario: the first operation of a cold replica over a stack
 //! whose durable layers hold rules it does not use.
 //!
-//! The space's primary holds the facts. Each durable layer holds
-//! [`UNUSED`] rules nothing here reads, so its tree is more than its root,
-//! and the first layer also holds a chain of [`CHAIN`] rules over the
-//! facts. Every operation runs on a fresh replica that adopted the head by
+//! The space's primary holds the facts and [`UNUSED_PRIMARY`] rules nothing
+//! here reads, as a real space's does: with none, a commit of a fact takes
+//! 3 or 4 round trips over one layer instead of 7. Each durable layer holds [`UNUSED`] such
+//! rules, so its tree is more than its root, and the first layer also holds
+//! a chain of [`CHAIN`] rules over the facts. Every operation runs on a fresh replica that adopted the head by
 //! reference and opened its stack, over a stack of one layer and one of
 //! three, so what the layers add to it is the difference between the two:
 //!
@@ -20,8 +21,10 @@
 //! elsewhere, and once fetching ahead (`stored-n-ahead`), as a replica
 //! outside this harness does. The two are gated apart because a change can
 //! lengthen one and shorten the other: #1315 took a stored relation over
-//! three layers from 6 round trips to 4 on demand, and from 3 to 4
+//! three layers from 8 round trips to 5 on demand, and from 4 to 5
 //! fetching ahead.
+//!
+//! **fact-0** commits one fact to a branch that has no layers and no stack.
 //!
 //! One read runs over no layer at all: **few-n** reads a relation one rule
 //! away in a space of one small relation, a chain of [`FEW_CHAIN`] rules
@@ -29,8 +32,9 @@
 //! is a root and a few leaves, so where the lookup of a rule and the rule's
 //! body lie in it decides whether they arrive together.
 //!
-//! Each phase adds up [`TREES`] trees, so that where the seams of one tree
-//! fall does not decide what is measured.
+//! Each phase runs over [`TREES`] trees, as where the seams of one tree fall
+//! decides what it takes. `stored-n` adds them up, and `stored-n#t` is the
+//! round trips over tree `t` alone, so that no tree makes up for another.
 // Measures the one-shot `.commit().publish().perform(..)` as the other
 // scenarios do.
 #![allow(deprecated)]
@@ -54,6 +58,9 @@ pub const DEPTHS: [usize; 2] = [1, 3];
 
 /// The rules each layer holds that nothing reads.
 pub const UNUSED: usize = 300;
+
+/// The rules the primary holds that nothing reads.
+pub const UNUSED_PRIMARY: usize = 200;
 
 /// The rules of the chain, each a copy of the one before and the first of
 /// the stored relation.
@@ -138,15 +145,19 @@ async fn fill_few(site: &Site, unused: usize) -> Result<Space> {
     Ok(space)
 }
 
-/// Fill `site` with a space whose primary declares `depth` layers.
+/// Fill `site` with a space whose primary declares `depth` layers. With
+/// none, the primary holds the chain.
 async fn fill(site: &Site, depth: usize) -> Result<Space> {
     let (operator, branch) = (&site.operator, &site.branch);
     let layers = &LAYERS[..depth];
-    let mut transaction = branch.transaction();
-    for layer in layers {
-        transaction = transaction.assert(LayerDeclaration::new(layer.parse()?, LayerType::Branch));
+    if !layers.is_empty() {
+        let mut transaction = branch.transaction();
+        for layer in layers {
+            transaction =
+                transaction.assert(LayerDeclaration::new(layer.parse()?, LayerType::Branch));
+        }
+        transaction.commit().publish().perform(operator).await?;
     }
-    transaction.commit().publish().perform(operator).await?;
 
     let mut facts = Vec::new();
     for index in 0..ENTITIES {
@@ -155,6 +166,15 @@ async fn fill(site: &Site, depth: usize) -> Result<Space> {
         }
     }
     let mut written: Changes = facts.into_iter().collect();
+    for index in 0..UNUSED_PRIMARY {
+        let name = format!("primary-{index}/name");
+        copy(&format!("source-{name}"), &format!("unrelated-{name}"))?.assert(&mut written);
+    }
+    if layers.is_empty() {
+        for links in 1..=CHAIN {
+            copy(&link_of(links - 1), &link_of(links))?.assert(&mut written);
+        }
+    }
     for (at, layer) in layers.iter().enumerate() {
         let layer: Entity = layer.parse()?;
         for index in 0..UNUSED {
@@ -179,7 +199,8 @@ async fn fill(site: &Site, depth: usize) -> Result<Space> {
         .await?
         .context("the push ships the branch and its layers")?;
     let mut space = site.space()?;
-    (space.entities, space.facts, space.commits) = (ENTITIES, ENTITIES * 2, 2);
+    let commits = 1 + usize::from(depth > 0);
+    (space.entities, space.facts, space.commits) = (ENTITIES, ENTITIES * 2, commits);
     Ok(space)
 }
 
@@ -236,6 +257,8 @@ enum Operation {
     Rule,
     Exchange,
     Few,
+    /// A fact committed to the branch itself, with no stack open.
+    Plain,
 }
 
 impl Operation {
@@ -256,7 +279,7 @@ impl Operation {
             Self::Stored => "stored",
             Self::Derived => "derived",
             Self::Chained => "chained",
-            Self::Fact => "fact",
+            Self::Fact | Self::Plain => "fact",
             Self::Rule => "rule",
             Self::Exchange => "sync",
             Self::Few => "few",
@@ -265,7 +288,8 @@ impl Operation {
 
     async fn perform(self, stack: &Stack, operator: &Operator) -> Result<()> {
         match self {
-            Self::Open => Ok(()),
+            // Neither runs over an open stack: `cold` measures both.
+            Self::Open | Self::Plain => Ok(()),
             Self::Stored => read(stack, operator, "plain/name").await,
             Self::Derived | Self::Few => read(stack, operator, &link_of(1)).await,
             Self::Chained => read(stack, operator, &link_of(CHAIN)).await,
@@ -310,6 +334,21 @@ async fn cold(site: &Site, operation: Operation, ahead: bool) -> Result<PhaseRep
         .await?;
         return phases.pop().context("the phase reports");
     }
+    if let Operation::Plain = operation {
+        let fact: Changes = [text("plain/name", "id:new", "new")?].into_iter().collect();
+        measured(label, &mut phases, async {
+            replica
+                .transaction()
+                .integrate(fact)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            Ok(())
+        })
+        .await?;
+        return phases.pop().context("the phase reports");
+    }
     let stack = replica.stack().perform(&operator).await?;
     if let Operation::Exchange = operation {
         // Of its own in each sync, so that none finds its change made.
@@ -337,6 +376,9 @@ async fn cold(site: &Site, operation: Operation, ahead: bool) -> Result<PhaseRep
 enum Shape {
     /// As many durable layers, over which every operation runs.
     Layers(usize),
+    /// What the layers' primary holds and no layer, over which one commit
+    /// runs.
+    Bare,
     /// No layer and as many rules nothing reads, over which one read runs.
     Few(usize),
 }
@@ -355,6 +397,7 @@ async fn operations(
     let outcome = async {
         let (space, operations, size) = match shape {
             Shape::Layers(depth) => (fill(&site, depth).await?, Operation::ALL.as_slice(), depth),
+            Shape::Bare => (fill(&site, 0).await?, [Operation::Plain].as_slice(), 0),
             Shape::Few(unused) => (
                 fill_few(&site, unused).await?,
                 [Operation::Few].as_slice(),
@@ -383,8 +426,9 @@ async fn operations(
 /// The layers' phases, each over sites of its own.
 pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -> Result<Space> {
     let mut spaces = Space::default();
+    let layers = DEPTHS.into_iter().map(Shape::Layers);
     let few = FEW.into_iter().map(Shape::Few);
-    for shape in DEPTHS.into_iter().map(Shape::Layers).chain(few) {
+    for shape in layers.chain([Shape::Bare]).chain(few) {
         let mut trees = Vec::new();
         for tree in 0..TREES {
             let (reports, space) = operations(scenario, shape, tree).await?;
@@ -393,7 +437,11 @@ pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -
         }
         for at in 0..trees[0].len() {
             let runs: Vec<PhaseReport> = trees.iter().map(|tree| tree[at].clone()).collect();
-            phases.push(PhaseReport::sum(&runs[0].name, &runs));
+            let name = &runs[0].name;
+            phases.push(PhaseReport::sum(name, &runs));
+            for (tree, run) in runs.iter().enumerate() {
+                phases.push(run.chain(&format!("{name}#{tree}")));
+            }
         }
     }
     Ok(spaces)

@@ -14,9 +14,11 @@
 //! - **push-n** adds up the pushes that follow the merges.
 //!
 //! The sizes are [`SIZES`], with one held fact overwritten on each side.
-//! Overwriting matters: two facts of new entities land beside each other,
-//! and a merge of those does not show what #1323 cost. Two merges of more
-//! facts follow: **theirs-many** has upstream overwrite 100 of 5,000 facts
+//! Two facts of new entities named alike would land beside each other, and
+//! a merge of those does not show what #1323 cost. Two merges change the
+//! tree otherwise, one fact a side: **new-1000** adds facts of new entities
+//! anywhere in the tree, and **deleted-2000** retracts held ones. Two merges
+//! of more facts follow: **theirs-many** has upstream overwrite 100 of 5,000 facts
 //! in one commit, and **both-many** has each side overwrite 200 of 2,000,
 //! so that many paths are read at once and the comparison of the two trees
 //! itself is held.
@@ -43,11 +45,22 @@ pub const SIZES: [usize; 4] = [300, 1_000, 2_000, 5_000];
 /// How many trees each size is merged over, each of a seed of its own.
 pub const TREES: u64 = 8;
 
-/// One merge: what both sides hold, and how many of those facts each
-/// overwrites.
+/// What a side does with each fact it changes.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    /// Gives a held fact another value.
+    Overwrite,
+    /// Asserts a fact of a new entity, whose name sorts beside a held one.
+    Insert,
+    /// Retracts a held fact.
+    Delete,
+}
+
+/// One merge: what both sides hold, and how many facts each changes.
 #[derive(Debug, Clone)]
 struct Case {
     name: String,
+    change: Change,
     held: usize,
     ours: usize,
     theirs: usize,
@@ -58,6 +71,7 @@ impl Case {
     fn all() -> Vec<Case> {
         let case = |name: &str, held, ours, theirs| Case {
             name: name.into(),
+            change: Change::Overwrite,
             held,
             ours,
             theirs,
@@ -66,6 +80,14 @@ impl Case {
             .iter()
             .map(|held| case(&held.to_string(), *held, 1, 1))
             .chain([
+                Case {
+                    change: Change::Insert,
+                    ..case("new-1000", 1_000, 1, 1)
+                },
+                Case {
+                    change: Change::Delete,
+                    ..case("deleted-2000", 2_000, 1, 1)
+                },
                 case("theirs-many", 5_000, 1, 100),
                 case("both-many", 2_000, 200, 200),
             ])
@@ -73,19 +95,21 @@ impl Case {
     }
 }
 
-/// `plain/name` of the entity `index`.
-fn name(index: usize, is: String) -> Result<Instruction> {
-    Ok(Instruction::Assert(
-        Fact {
-            the: "plain/name".parse()?,
-            of: format!("id:{index}").parse()?,
-            is: Value::String(is),
-        },
-        Cardinality::One,
-    ))
+/// `plain/name` of the entity `of`.
+fn name(of: String, is: String) -> Result<Fact> {
+    Ok(Fact {
+        the: "plain/name".parse()?,
+        of: of.parse()?,
+        is: Value::String(is),
+    })
 }
 
-/// Which of `size` held facts the write `whose` overwrites: anywhere in
+/// The held fact `index`.
+fn held(index: usize) -> Result<Fact> {
+    name(format!("id:{index}"), format!("{index:0>400}"))
+}
+
+/// Which of `size` held facts the write `whose` falls on: anywhere in
 /// the tree, and always there under one seed.
 fn place(seed: &Seed, whose: &str, size: usize) -> usize {
     let bytes = seed.bytes(whose);
@@ -121,12 +145,20 @@ async fn merge_over(
     outcome
 }
 
-/// The commit in which `whose` side overwrites `count` of `held` facts.
-fn overwrite(seed: &Seed, whose: &str, count: usize, held: usize) -> Result<Changes> {
+/// The commit in which `whose` side changes `count` facts of `case`.
+fn change(seed: &Seed, whose: &str, count: usize, case: &Case) -> Result<Changes> {
     (0..count)
         .map(|nth| {
             let write = format!("{whose}-{nth}");
-            name(place(seed, &write, held), write)
+            let at = place(seed, &write, case.held);
+            let one = Cardinality::One;
+            Ok(match case.change {
+                Change::Overwrite => Instruction::Assert(name(format!("id:{at}"), write)?, one),
+                Change::Insert => {
+                    Instruction::Assert(name(format!("id:{at}-{write}"), write)?, one)
+                }
+                Change::Delete => Instruction::Retract(held(at)?),
+            })
         })
         .collect()
 }
@@ -137,7 +169,7 @@ async fn merge_on(
     case: &Case,
 ) -> Result<(PhaseReport, PhaseReport, Space)> {
     let held = (0..case.held)
-        .map(|index| name(index, format!("{index:0>400}")))
+        .map(|index| Ok(Instruction::Assert(held(index)?, Cardinality::One)))
         .collect::<Result<Changes>>()?;
     commit(&site.branch, &site.operator, held).await?;
     push(&site.branch, &site.operator).await?;
@@ -151,9 +183,9 @@ async fn merge_on(
         .perform(&operator)
         .await?
         .context("the replica adopts the head")?;
-    let ours = overwrite(&site.seed, "ours", case.ours, case.held)?;
+    let ours = change(&site.seed, "ours", case.ours, case)?;
     commit(&replica, &operator, ours).await?;
-    let theirs = overwrite(&site.seed, "theirs", case.theirs, case.held)?;
+    let theirs = change(&site.seed, "theirs", case.theirs, case)?;
     commit(&site.branch, &site.operator, theirs).await?;
     push(&site.branch, &site.operator).await?;
 

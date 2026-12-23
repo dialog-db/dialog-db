@@ -70,7 +70,9 @@ and repeatable.
 
 - **merge** (`src/merge.rs`): a replica that holds only the root merges
   one overwritten fact of its own with one from upstream, over 300 to
-  5,000 facts (`merge-n`), 100 from upstream over 5,000
+  5,000 facts (`merge-n`), a new fact a side over 1,000
+  (`merge-new-1000`), a retracted one over 2,000 (`merge-deleted-2000`),
+  100 from upstream over 5,000
   (`merge-theirs-many`) and 200 a side over 2,000 (`merge-both-many`),
   then pushes (`push-n`). What a cold merge waits for depends on where the
   tree's seams and the changed facts fall, so a change can save round
@@ -80,10 +82,12 @@ and repeatable.
   makes up for another.
 - **layers** (`src/layers.rs`): the first operation of a cold replica over
   a stack of one and of three durable layers, each holding 300 rules it
-  does not use: opening the stack, reading a relation that is stored, one
+  does not use, and the primary 200: opening the stack, reading a relation that is stored, one
   rule away and three rules away, committing a fact and a rule, and
   syncing (`open-n`, `stored-n`, `derived-n`, `chained-n`, `fact-n`,
-  `rule-n`, `sync-n`), added up over four trees. `none` turns fetching
+  `rule-n`, `sync-n`), added up over four trees and, as `open-n#t`, the
+  round trips over each. `fact-0` commits a fact to a branch with no
+  layer. `none` turns fetching
   ahead off everywhere else; here each phase also runs with it on
   (`stored-n-ahead`), since a change can shorten one and lengthen the
   other. `few-n` and `few-n-ahead` read a relation one rule away over no
