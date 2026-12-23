@@ -321,6 +321,7 @@ async fn chain_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
 
 /// Runs `scenario` on a thread with a stack of 1 MiB.
 #[cfg(not(target_arch = "wasm32"))]
+// bare-send-ok: native-only fn feeding thread::spawn, which requires real Send
 fn on_a_small_stack<F>(scenario: impl FnOnce() -> F + Send + 'static) -> Result<()>
 where
     F: Future<Output = Result<()>>,
