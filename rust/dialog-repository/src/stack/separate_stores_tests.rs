@@ -2562,10 +2562,11 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
 }
 
 /// One block of a replica's own claim, the layer's newest, is on no
-/// store: an interior block under the root, which the stack reads
-/// nowhere on its own account, so it opens with nothing reported, and
-/// which an assertion into the layer, a retraction from it and a rule
-/// reading it all read. Each is refused with its own error, naming the
+/// store: a block under the root where the rules a write reaches are
+/// looked up. The stack does not read it as it opens, so it opens with
+/// nothing reported, and a commit asserting into the layer, one
+/// retracting from it and one whose rule reads it all look rules up
+/// there. Each is refused with its own error, naming the
 /// layer, the tree and the block, whatever order they run in, on the
 /// first run of each and the run after it: the assertion and the
 /// retraction with `LayerUnread`, the commit whose rule reads the layer,
@@ -2616,14 +2617,7 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         .open()
         .perform(&recording)
         .await?;
-    let stack = branch.stack().perform(&recording).await?;
-    stack
-        .transaction()
-        .assert(tagged("plain"))
-        .commit()
-        .publish()
-        .perform(&recording)
-        .await?;
+    branch.stack().perform(&recording).await?;
     let own_reads = recording.asked();
     let beyond: Vec<Blake3Hash> =
         reachable_blocks(&a.operator, a.stack.primary().of(), once(root.clone()))
@@ -2673,8 +2667,8 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         }
     };
 
-    // The block: the first of the tree's blocks the stack does not read
-    // on its own account that each of the three meets, the same for all.
+    // The block: the first of the tree's blocks opening does not read
+    // that each of the three meets, the same for all.
     let mut met = Vec::new();
     for write in [Assertion, Retraction, RuleRead] {
         let (failing, _, stack) = open(beyond.clone()).await?;
@@ -4528,8 +4522,8 @@ fn many_rules() -> Result<Changes> {
 
 /// The blocks of `tree`, a tree `replica` holds, that a commit into the
 /// primary reads and opening the stack does not: under a tree of
-/// [`many_rules`], the rule triggers, which the commit-time probe reads
-/// and nothing else a replica does on its own account before the
+/// [`many_rules`], the rule triggers the commit looks up, which nothing
+/// else a replica does on its own account before the
 /// commit's dispatch.
 async fn trigger_blocks<S: PeerSpace>(
     replica: &Apart<S>,
@@ -4572,7 +4566,7 @@ async fn trigger_blocks<S: PeerSpace>(
 /// primary alone, with no sync: the stack stands at `b`'s tree with
 /// nothing reported, since nothing it reads as it resolves the claim is
 /// missing. A commit into the primary through a `StackTransaction` lands
-/// the first time: the commit-time probe reads the triggers before the
+/// the first time: the commit looks up what its writes trigger before the
 /// layers are read, and the tree is held as not reading through. The
 /// claim naming it is the newest, so the layer stands at it and it is
 /// reported: a read of the layer fails with `UnreadLayer` and a write
@@ -5157,5 +5151,6 @@ async fn it_forwards_a_carried_layer_tree_from_the_remote_that_holds_it_on_the_f
 }
 
 mod review_probes;
+mod rule_lookups;
 
 mod layers_5_probes;

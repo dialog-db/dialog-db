@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit looks up the rules it reaches, and no others
+
+[#1315](https://github.com/dialog-db/dialog-db/pull/1315), for [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+
+A commit asks which rules watch or read the relations it touches. The first
+commit after a branch was opened, or after a pull brought another rule, read
+the relations every rule of the branch watches or reads to answer that. It
+now looks up the relations the commit touches, and those its rules derive.
+
+What this changes for you:
+
+- A first commit on a partial replica fetches as much on a branch of many
+  rules as on one of few. With 3,000 rules it does not concern, it fetches
+  the blocks it fetched with 300.
+- A durable layer whose tree does not read is left out of a commit, and
+  reported, if the commit looks up a rule in a block that does not read. A
+  layer whose unreadable block the commit never needs is no longer reported
+  by it. The next sync still reads all of it, and reports it.
+- A commit refused because a rule it fires asks a layer that does not read
+  whether a fact is there answers `UnreadLayer`, whichever round of its rules
+  met the block.
+
+Why: rules are filed under the relations they watch, so what a commit needs
+of them is a few short lookups. Reading them all made the first commit cost
+what the number of rules costs.
+
 ### Breaking: a read that looks up rules fetches the rules it reaches and not all of them, in fewer round trips
 
 [#1315](https://github.com/dialog-db/dialog-db/pull/1315), for
@@ -47,9 +73,6 @@ What this changes for you:
   rules, 3 or 4 where it took 2 or 3; and at the end of a chain of 30 rules,
   7 where it took 6 among 100 or 200 rules, and 25 where it took 24 among
   3,000.
-- A commit no longer leaves those ranges for the next read to fetch. The
-  first commit after a branch is opened still reads the relations every rule
-  watches or reads; #1305 stays open for that.
 - `PreloadRequest` has a field `extent`, which says how much of the range is
   wanted: `Extent::Whole` is what a request without it asked for.
   `PreloadQueue::next` returns the request and not a selector and a

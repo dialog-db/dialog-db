@@ -197,11 +197,15 @@ impl Composite {
     }
 
     /// Read each durable layer of a stack's composite as `durables` hold
-    /// it. The composite reads the primary first and each durable layer
-    /// after it, in the layers' order.
+    /// it, and leave one the composite does not read left out.
     pub(crate) fn read_durables(&mut self, durables: &[DurableLayer]) {
-        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
-            *source = durable.source();
+        for (source, name) in self.sources.iter_mut().zip(&self.names).skip(1) {
+            if let Some(durable) = durables
+                .iter()
+                .find(|durable| Some(&durable.layer) == name.as_ref())
+            {
+                *source = durable.source();
+            }
         }
     }
 
