@@ -23,6 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::concept::query::fixpoint::Answer;
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
@@ -46,6 +47,12 @@ pub struct Memo {
     /// path asks this once per evaluation of a concept, and a query
     /// evaluates the same concept many times.
     stored: Mutex<HashMap<Vec<u8>, bool>>,
+    /// The folded rows of each reducing rule, by the rule and the
+    /// groups a read names by a constant. A fold reads every row of a
+    /// group whatever its caller binds, so every read of one rule for
+    /// the same groups folds the same rows: a premise evaluated row by
+    /// row, as an optional read is, folds them once and not once a row.
+    folded: Mutex<HashMap<Vec<u8>, Arc<Vec<Answer>>>>,
 }
 
 /// What one rule's body yielded so far in this query.
@@ -178,6 +185,18 @@ impl Memo {
         {
             remembered.by.entry(name).rows.insert(this, rows);
         }
+    }
+
+    /// The rows a reducing rule folded to earlier in this query, under
+    /// `key`: the rule and the groups asked for.
+    pub(crate) fn folded(&self, key: &[u8]) -> Option<Arc<Vec<Answer>>> {
+        self.folded.lock().expect("memo lock").get(key).cloned()
+    }
+
+    /// Remember `rows` as what the reducing rule and groups `key` names
+    /// fold to.
+    pub(crate) fn remember_folded(&self, key: Vec<u8>, rows: Arc<Vec<Answer>>) {
+        self.folded.lock().expect("memo lock").insert(key, rows);
     }
 
     /// Whether `attribute` was found to have nothing stored under it
@@ -448,6 +467,20 @@ pub(crate) mod evaluations {
     /// The evaluations noted since the last take.
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
+    }
+
+    thread_local! {
+        static FOLDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a reducing rule's body was evaluated and folded.
+    pub(crate) fn note_fold() {
+        FOLDS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The folds noted since the last take.
+    pub(crate) fn take_folds() -> usize {
+        FOLDS.with(|count| count.replace(0))
     }
 }
 

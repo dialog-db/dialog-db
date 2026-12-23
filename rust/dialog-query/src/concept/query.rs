@@ -1143,9 +1143,10 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+            let mut reduced: Arc<Vec<fixpoint::Answer>> = Arc::default();
             for rule in rules.reducing() {
-                reduced.extend(reduce_rows(rule, &app.terms, env, &descent).await?);
+                let rows = reduce_rows(rule, &app.terms, env, &descent).await?;
+                reduced = also_reduced(reduced, rows);
             }
             // All matches in the selection share the first one's binding
             // pattern (same variables bound), only the values differ.
@@ -1570,7 +1571,7 @@ impl ConceptQuery {
     fn relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
-        reduced: Vec<fixpoint::Answer>,
+        reduced: Arc<Vec<fixpoint::Answer>>,
         ranking: Option<Ranking>,
         rows: M,
         env: &'a Env,
@@ -1837,7 +1838,7 @@ impl ConceptQuery {
                         }
                     }
                 }
-                for folded in &reduced {
+                for folded in reduced.iter() {
                     let row = &folded.row;
                     let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
                         continue;
@@ -1980,9 +1981,10 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                let mut reduced: Vec<fixpoint::Answer> = Vec::new();
+                let mut reduced: Arc<Vec<fixpoint::Answer>> = Arc::default();
                 for rule in rules.reducing() {
-                    reduced.extend(reduce_rows(rule, &self.terms, env, &reading).await?);
+                    let rows = reduce_rows(rule, &self.terms, env, &reading).await?;
+                    reduced = also_reduced(reduced, rows);
                 }
                 for await row in self.relation(rules, reduced, ranking, selection, env, exact, reading) {
                     yield row?;
@@ -2535,7 +2537,7 @@ impl ConceptQuery {
         }
         let rows = Box::pin(relation.relation(
             rules,
-            Vec::new(),
+            Arc::default(),
             Some(ranking),
             selection,
             env,
@@ -3364,8 +3366,11 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 /// full relation, never a caller-restricted slice), the [`Reduce`]
 /// fold groups by the non-reduced head fields and computes each
 /// entry, and every folded match projects to a conclusion row for
-/// the caller join. Recomputed per query — incremental maintenance
-/// is milestone A5.
+/// the caller join. Computed once per query for the rule and the
+/// groups asked for, and remembered on the query's memo where it keeps
+/// one: what a fold reads does not depend on what its caller binds, and
+/// a premise evaluated row by row asks for the same fold once a row.
+/// Incremental maintenance is milestone A5.
 ///
 /// [`Reduce`]: crate::reduce::Reduce
 async fn reduce_rows<'a, Env>(
@@ -3373,13 +3378,26 @@ async fn reduce_rows<'a, Env>(
     terms: &Parameters,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Vec<fixpoint::Answer>, EvaluationError>
+) -> Result<Arc<Vec<fixpoint::Answer>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
     let reducer = rule
         .reducer()
         .expect("only rules with a reduce clause reach reduce_rows");
+    // What the fold is remembered under: the rule, as its plans are
+    // keyed, and each group the query names. A rule with no identity is
+    // folded each time.
+    let part = |key: &mut Vec<u8>, bytes: &[u8]| {
+        key.extend((bytes.len() as u64).to_be_bytes());
+        key.extend(bytes);
+    };
+    let mut key = rule.plan_key().map(|(identity, spelling)| {
+        let mut key = Vec::new();
+        part(&mut key, identity.to_string().as_bytes());
+        part(&mut key, &spelling);
+        key
+    });
     // The groups the query names: a constant for the entity or for a
     // head field the rule does not reduce is part of every wanted
     // group's key, so the body is evaluated with it bound and only
@@ -3389,8 +3407,20 @@ where
     for group in &reducer.groups {
         if let Some(Term::Constant(value)) = terms.get(group) {
             seed.bind(&Term::var(group.as_str()), value.clone())?;
+            if let Some(key) = &mut key {
+                part(key, group.as_bytes());
+                part(key, &value.identity_key());
+            }
         }
     }
+    if let Some(rows) = key
+        .as_ref()
+        .and_then(|key| env.memo().and_then(|memo| memo.folded(key)))
+    {
+        return Ok(rows);
+    }
+    #[cfg(test)]
+    evaluations::note_fold();
     let body = rule
         .plan(&seed.environment())
         .evaluate_within(seed.seed(), env, descent.clone());
@@ -3403,13 +3433,32 @@ where
             .filter_map(|entry| matched.standing_of(&entry.field))
             .max()
     };
-    Ok(folded
-        .iter()
-        .filter_map(|matched| {
-            let row = fixpoint::project_complete(rule.conclusion(), matched)?;
-            Some(fixpoint::Answer::new(row, chosen(matched)))
-        })
-        .collect())
+    let rows: Arc<Vec<fixpoint::Answer>> = Arc::new(
+        folded
+            .iter()
+            .filter_map(|matched| {
+                let row = fixpoint::project_complete(rule.conclusion(), matched)?;
+                Some(fixpoint::Answer::new(row, chosen(matched)))
+            })
+            .collect(),
+    );
+    if let (Some(key), Some(memo)) = (key, env.memo()) {
+        memo.remember_folded(key, rows.clone());
+    }
+    Ok(rows)
+}
+
+/// The folded rows of the reducing rules before, and `rows`, those of
+/// one more: the one rule's rows as they are remembered where no rule
+/// came before, which is nearly always.
+fn also_reduced(
+    before: Arc<Vec<fixpoint::Answer>>,
+    rows: Arc<Vec<fixpoint::Answer>>,
+) -> Arc<Vec<fixpoint::Answer>> {
+    if before.is_empty() {
+        return rows;
+    }
+    Arc::new(before.iter().chain(rows.iter()).cloned().collect())
 }
 
 impl Display for ConceptQuery {

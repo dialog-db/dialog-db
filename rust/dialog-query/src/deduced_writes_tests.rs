@@ -13,8 +13,8 @@ use crate::rule::{DeduceDescriptor, DeductiveRule, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::{
-    ConceptDescriptor, ConceptQuery, Entity, Environment, Match, Parameters, Planner, Premise,
-    Proposition, Term, Value, the,
+    Cardinality, ConceptDescriptor, ConceptQuery, Entity, Environment, Match,
+    OptionalAttributeQuery, Parameters, Planner, Premise, Proposition, Term, Value, the,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -270,5 +270,74 @@ async fn it_evaluates_a_rule_of_two_entities_once_per_query() -> anyhow::Result<
     .await?;
     assert_eq!(rows.len(), 2, "each report is among their manager's");
     assert_eq!(evaluations, 1, "the body is evaluated once for both writes");
+    Ok(())
+}
+
+/// How many people report to each manager: a write folded by `count`.
+fn reports() -> anyhow::Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [{
+            "assert": { "with": { "manager": { "the": "org/manager", "as": "entity:" } } },
+            "where": { "this": variable("employee"), "manager": variable("manager") }
+        }],
+        "deduce": [{
+            "attribute": { "the": "org/reports", "cardinality": "one" },
+            "of": variable("manager"),
+            "is": variable("employee"),
+            "fold": { "apply": "count" }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A fold reads every row of a group whatever its reader binds, so a
+/// premise that reads a folded relation once a row, as an optional read
+/// naming a layer does, has the rule folded once for the query and not
+/// once a row.
+#[dialog_common::test]
+async fn it_folds_a_rule_once_for_a_read_of_each_row() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let [ada, grace, linus] = people(&branch, &operator).await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(reports()?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    let counted: Premise = OptionalAttributeQuery::new(
+        Term::from(the!("org/reports")),
+        Term::<Entity>::var("who"),
+        Term::var("reports"),
+        Term::blank(),
+        Some(Cardinality::One),
+    )
+    .with_layer(Term::from("memory:".parse::<Entity>()?))
+    .into();
+    evaluations::take_folds();
+    let rows = Planner::from(vec![read("org/name", "text:", "who", "name")?, counted])
+        .plan(&Environment::new())?
+        .evaluate(Match::new().seed(), &source)
+        .try_vec()
+        .await?;
+    let folds = evaluations::take_folds();
+
+    let mut found: Vec<(Entity, Option<Value>)> = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                Entity::try_from(row.lookup(&Term::var("who"))?.content()?)?,
+                row.lookup(&Term::var("reports"))?.as_value().cloned(),
+            ))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    found.sort_by_key(|row| row.0.to_string());
+    let mut expected = vec![
+        (ada, Some(Value::UnsignedInt(1))),
+        (grace, Some(Value::UnsignedInt(1))),
+        (linus, None),
+    ];
+    expected.sort_by_key(|row| row.0.to_string());
+    assert_eq!(found, expected);
+    assert_eq!(folds, 1, "three rows read the count, folded once");
     Ok(())
 }
