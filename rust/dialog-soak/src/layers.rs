@@ -25,6 +25,10 @@
 //! three layers from 8 round trips to 5 on demand, and from 4 to 5
 //! fetching ahead.
 //!
+//! The three reads also run where the primary holds no rules
+//! (`derived-n-lean`). The rules it holds elsewhere take round trips of
+//! their own, which hid one that #1315 added to a relation a rule away.
+//!
 //! **fact-0** commits one fact to a branch that has no layers and no stack.
 //!
 //! One read runs over no layer at all: **few-n** reads a relation one rule
@@ -146,9 +150,9 @@ async fn fill_few(site: &Site, unused: usize) -> Result<Space> {
     Ok(space)
 }
 
-/// Fill `site` with a space whose primary declares `depth` layers. With
-/// none, the primary holds the chain.
-async fn fill(site: &Site, depth: usize) -> Result<Space> {
+/// Fill `site` with a space whose primary declares `depth` layers and holds
+/// `unused` rules nothing reads. With no layer, the primary holds the chain.
+async fn fill(site: &Site, depth: usize, unused: usize) -> Result<Space> {
     let (operator, branch) = (&site.operator, &site.branch);
     let layers = &LAYERS[..depth];
     if !layers.is_empty() {
@@ -167,7 +171,7 @@ async fn fill(site: &Site, depth: usize) -> Result<Space> {
         }
     }
     let mut written: Changes = facts.into_iter().collect();
-    for index in 0..UNUSED_PRIMARY {
+    for index in 0..unused {
         let name = format!("primary-{index}/name");
         copy(&format!("source-{name}"), &format!("unrelated-{name}"))?.assert(&mut written);
     }
@@ -274,6 +278,9 @@ impl Operation {
         Self::Exchange,
     ];
 
+    /// The operations that read.
+    const READS: [Self; 3] = [Self::Stored, Self::Derived, Self::Chained];
+
     fn label(self) -> &'static str {
         match self {
             Self::Open => "open",
@@ -377,6 +384,9 @@ async fn cold(site: &Site, operation: Operation, ahead: bool) -> Result<PhaseRep
 enum Shape {
     /// As many durable layers, over which every operation runs.
     Layers(usize),
+    /// As many durable layers under a primary with no rules, over which the
+    /// reads run.
+    Lean(usize),
     /// What the layers' primary holds and no layer, over which one commit
     /// runs.
     Bare,
@@ -396,13 +406,26 @@ async fn operations(
     unlink();
     let site = Site::create(scenario, seed).await?;
     let outcome = async {
-        let (space, operations, size) = match shape {
-            Shape::Layers(depth) => (fill(&site, depth).await?, Operation::ALL.as_slice(), depth),
-            Shape::Bare => (fill(&site, 0).await?, [Operation::Plain].as_slice(), 0),
+        let (space, operations, name) = match shape {
+            Shape::Layers(depth) => (
+                fill(&site, depth, UNUSED_PRIMARY).await?,
+                Operation::ALL.as_slice(),
+                depth.to_string(),
+            ),
+            Shape::Lean(depth) => (
+                fill(&site, depth, 0).await?,
+                Operation::READS.as_slice(),
+                format!("{depth}-lean"),
+            ),
+            Shape::Bare => (
+                fill(&site, 0, UNUSED_PRIMARY).await?,
+                [Operation::Plain].as_slice(),
+                "0".to_string(),
+            ),
             Shape::Few(unused) => (
                 fill_few(&site, unused).await?,
                 [Operation::Few].as_slice(),
-                unused,
+                unused.to_string(),
             ),
         };
         link(scenario);
@@ -413,7 +436,7 @@ async fn operations(
                     .await
                     .with_context(|| format!("{operation:?} over {shape:?}, tree {tree}"))?;
                 let ahead = if ahead { "-ahead" } else { "" };
-                report.name = format!("{}-{size}{ahead}", report.name);
+                report.name = format!("{}-{name}{ahead}", report.name);
                 reports.push(report);
             }
         }
@@ -429,7 +452,8 @@ pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -
     let mut spaces = Space::default();
     let layers = DEPTHS.into_iter().map(Shape::Layers);
     let few = FEW.into_iter().map(Shape::Few);
-    for shape in layers.chain([Shape::Bare]).chain(few) {
+    let lean = DEPTHS.into_iter().map(Shape::Lean);
+    for shape in layers.chain([Shape::Bare]).chain(few).chain(lean) {
         let mut trees = Vec::new();
         for tree in 0..TREES {
             let (reports, space) = operations(scenario, shape, tree).await?;
