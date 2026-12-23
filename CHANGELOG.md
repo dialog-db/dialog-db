@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A variable can be typed by the cases it may be
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), the second part of
+[#1404](https://github.com/dialog-db/dialog-db/pull/1404), the second part of
 [#1311](https://github.com/dialog-db/dialog-db/issues/1311).
 
 A claim may list its cases, `(claim (:todo/state [:done :todo]) …)`, and a
