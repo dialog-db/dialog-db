@@ -40,8 +40,8 @@ places, and a third is already in the engine.**
 3. If stored rules about syntax were found the way ordinary rules are, by
    the relation they conclude, a compile would fetch every macro in the
    database, since they all conclude the same few relations. Measured on
-   ordinary rules below: 128 rules deriving one relation, all 128 bodies
-   fetched by one read.
+   ordinary rules below: 1,024 rules deriving one relation, every body
+   fetched by one read of it.
 4. Already in the engine, for ordinary rules: a replica reads the *whole*
    `dialog.rule/derives` index on its first derived read
    (`dialog-repository/src/repository/branch/session.rs:3128-3182`), and a
@@ -49,8 +49,9 @@ places, and a third is already in the engine.**
    `dialog.rule/derives` and `dialog.rule/source` for speculative fetch
    (`session.rs:2649-2670`). So today every rule's index entry is
    replicated to every replica that reads anything derived, and every
-   rule's body is replicated by hint where hints are on. Rules about syntax
-   stored under `dialog.rule/*` would inherit both.
+   rule's body is replicated by hint where hints are on (both measured
+   below). Rules about syntax stored under `dialog.rule/*` would inherit
+   both.
 
 Inversion itself (match by the form's word, before the engine) is what makes
 a partial replica workable: the word is a key a compile knows before it
@@ -92,7 +93,6 @@ such key.
   named by hash and the tree reader checks each one
   (`guide/src/storage.md:95`). Two replicas at one root that read one range
   get the same facts or an error; neither gets a subset.
-
 - **A block that cannot be had is an error, not an empty range.** A local
   miss with a route whose remote could not be loaded "fails the miss naming
   it", and with no route the `None` "would surface downstream as a bare
@@ -160,18 +160,42 @@ such key.
 Three tests added to `dialog-repository/src/repository/fetch.rs`, on the
 existing fixture (an origin pushes to a filesystem remote; a replica adopts
 the head with `Download::MinimalRanges` and holds none of the tree). Each
-origin installs 128 rules. Fetches are `hydrate::Hydrate` effects counted
-by the `Counting` env.
+origin installs 1,024 rules in one commit. Fetches are `hydrate::Hydrate`
+effects counted by the `Counting` env.
 
-The tests are written and not yet run at this commit; the numbers are added
-by the commit that follows.
+A count is of fetch requests. Reads made one after another count blocks
+exactly. Requests issued together for one block each count, so the count of
+a derived read, which reads rule bodies together, is an upper bound on its
+blocks.
+
+| Test | Origin's 1,024 rules | The replica | What was counted |
+|---|---|---|---|
+| `it_fetches_the_rule_of_the_relation_read_and_leaves_the_others` | each derives a relation of its own | takes no hints | The derived read made 9 fetch requests. After it, the whole `derives` index reads with 0 fetches, and the read's own rule body with 0. Reading every rule's body by entity then fetches 17 blocks; on a replica that holds nothing it fetches 20. |
+| `it_fetches_every_rule_of_a_relation_they_all_derive` | all derive one relation | takes no hints | The derived read made 2,008 fetch requests. After it, reading every rule's body by entity fetches 0. |
+| `it_fetches_every_rule_body_by_hint_when_one_rule_is_read` | each derives a relation of its own | default hints, walked to the end | The derived read made 31 fetch requests in one run and 23 in the other. After the hints, the whole `dialog.rule/source` range by attribute reads with 0 fetches (9 cold). Reading every rule's body by entity still fetches 17 blocks. |
+
+What they show:
+
+- A derived read fetches the body of the rule it needs and leaves the
+  others: on demand, by the block. 17 of the 20 blocks holding rule bodies
+  by entity stayed on the remote.
+- The same read fetches the `derives` entry of every rule.
+- Rules that all conclude one relation are all fetched by one read of it.
+- With hints, every rule's body is fetched, in the attribute order. The
+  entity order, which is the one a rule lookup reads a body by
+  (`rules.rs:157-159`, `tree.rs:1603-1610`), is left as it was: 17 blocks
+  still to fetch. So the hint replicates every rule body and, in this run,
+  saved a later lookup nothing. The comment at `session.rs:2650-2657`
+  expects it to make deeper lookups local. This is a finding about the
+  engine's rule lookup as it is on this branch, measured once here, and not
+  looked into further.
 
 ### Not known
 
-- Whether the hint's ranges are the ones demand reads. The hint is by
-  attribute (AEV); the demand reads are by value (VAE) for the index and by
-  entity (EAV) for a body (`tree.rs:1603-1647`). The third test reports
-  what reading bodies by entity still fetches after the hints are walked.
+- Whether the hint helps the index lookup by value (VAE). The third test
+  measured bodies by entity only.
+- How many distinct blocks the derived reads fetched: the counts above are
+  of requests.
 
 ## 3. What that means for rules about syntax
 
@@ -464,6 +488,33 @@ refused, today. What it does not do: say which is right, or stop the write.
   maintainer's words are that he does not expect others to evaluate the
   same source, so this may be nothing to build.
 
+## Questions the findings raise, before the decisions
+
+- **Who ever needs a rule about syntax?** By the maintainer's own model,
+  what a form compiled to is what replicates, and a peer does not evaluate
+  the source again. Then only a replica that *writes* a word needs that
+  word's rules, and a replica that only reads should pay nothing for any
+  macro: not a body, not an index entry. That is a stronger requirement
+  than "unused rules are not replicated", and it is the one that rules out
+  storing them under `dialog.rule/*` as the engine is today (section 2).
+- **"Rules not used are not replicated" is not true of ordinary rules
+  today.** Their index entries all are, and their bodies are where hints
+  are on. If the principle is fundamental, the engine breaks it before any
+  macro does (decision 10). If "the region is small" is the accepted
+  exception, it should be said for which rules and up to what size.
+- **Two principles meet at decision 5.** "Data never breaks a working
+  system" says a rule this release cannot read is set aside and the rest
+  works. "Replicas converge" says a compile must not go on without a rule
+  another replica would apply. For a rule about syntax they cannot both
+  hold. The recommendation keeps convergence and gives any writer a way to
+  stop a word for older releases. Which principle yields is the
+  maintainer's, and it is the real content of "no owner".
+- **Is "the same state" the root, or the root and the release?** Every
+  guarantee in section 4 is for two replicas at one root *running one
+  release of the matcher*. If convergence must hold across releases, the
+  pattern language can never change what an existing pattern matches, and
+  `language` is a promise and not a version.
+
 ## Decisions for the maintainer
 
 | # | Decision | Alternatives | Recommended | Its weak point |
@@ -481,5 +532,35 @@ refused, today. What it does not do: say which is right, or stop the write.
 
 ## What was run, and what was not
 
-At this commit: nothing was run. Every statement under "What the code
-does" is from reading the file and lines cited.
+Run, with `CARGO_INCREMENTAL=0`, one cargo command at a time:
+
+- `cargo test -p dialog-repository --lib -- repository::fetch::tests --nocapture --test-threads=1`:
+  12 passed, none failed (the three above and the nine that were there).
+  The three were run twice. Every count in section 2 was the same in both
+  runs but the one given as two numbers.
+- `cargo fmt --all`: changed nothing outside the two files of this branch.
+- `cargo clippy -p dialog-repository --all-targets --all-features -- -D
+  warnings`: clean.
+
+Not run, not verified:
+
+- The rest of `dialog-repository`'s tests, any other crate, the workspace's
+  clippy, wasm targets, the perf and soak gates.
+- That the tests' counts hold on every run. The origins use no fixed seed,
+  so where leaf boundaries fall can move; the assertions are on zero and
+  non-zero only, and the counts are printed, not asserted.
+- Anything about rules about syntax in a store. The test the brief asked
+  for (two rules about syntax for two words stored in a branch, one form
+  compiled on a replica without them) cannot be written yet. Missing:
+  1. a stored form of a rule about syntax: a lowered rule reads facts only
+     the compiler makes (`lower.rs:608-625`), and the authored one is no
+     rule the engine holds;
+  2. the word index;
+  3. a way to build `Rules` from a store with an env: `Rules::of` takes
+     forms and is synchronous (`engine.rs:181`);
+  4. a read of the claims of a peer's relations.
+  The three tests above are the nearest that can be run: they are on
+  ordinary rules, and show what finding by relation fetches.
+- Every statement under "What the code does" not named in the list of runs
+  is from reading the file and lines cited, not from running it.
+- Sections 3 to 6 beyond those citations are proposals.
