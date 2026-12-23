@@ -239,7 +239,7 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             )),
         }
     }
-    let analysis = analyzer.clone().analyze(&trees);
+    let analysis = analyzer.analyze(&trees);
     for diagnostic in &analysis.diagnostics {
         // The way to what is said starts at the tree, by its place among
         // the trees analyzed, which is its place among the forms given

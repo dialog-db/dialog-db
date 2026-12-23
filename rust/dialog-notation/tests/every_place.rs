@@ -63,7 +63,7 @@ impl<E: Writer> Replica<E> {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -74,12 +74,13 @@ impl<E: Writer> Replica<E> {
             .perform(&self.operator)
             .await?;
         self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
         Ok(())
     }
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -96,14 +97,14 @@ impl<E: Writer> Replica<E> {
 
     /// How many deductions `select` says it left out.
     async fn left_out(&self, select: &str) -> Result<usize> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         let answers = dialog_notation::answer(&self.stack, &checked, &self.operator).await;
         Ok(answers.forms.iter().map(|form| form.left_out.len()).sum())
     }
 
     /// `select`, kept current.
     fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&mut self.analyzer.clone(), select)
+        let query = check(&self.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {

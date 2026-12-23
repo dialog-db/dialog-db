@@ -126,7 +126,7 @@ const READ: &str = "(claim (:test/p boolean) :xyz.test/p)\n(select (?x :test/p ?
 async fn it_answers_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         READ,
     );
     assert!(
@@ -156,7 +156,7 @@ async fn it_answers_what_its_read_gave_and_reports_the_rule_left_out() -> Result
 async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         READ,
     );
     let applied = apply(&branch, &checked, &session).await?;
@@ -220,7 +220,7 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
     branch.refresh(&session).await?;
 
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         READ,
     );
     let applied = apply(&branch, &checked, &session).await?;
@@ -253,7 +253,7 @@ async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Res
         "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
     );
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &text,
     );
     assert!(
@@ -332,7 +332,7 @@ const SHAPED: &str = "(claim (:test/base boolean) :xyz.test/base)
 async fn reports_what_a_subscription_left_out<E: Writer>(branch: Branch, session: E) -> Result<()> {
     let rule = seed(&branch, &session).await?;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         SHAPED,
     );
     assert!(
@@ -412,7 +412,7 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
     let entity = rule.this();
     let document = format!("{SHAPED}\n(select (?x :test/p ?p))");
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &document,
     );
     assert!(

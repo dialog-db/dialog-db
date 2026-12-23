@@ -69,8 +69,8 @@ const READS: [(&str, &[&str]); 14] = [
 /// The refusals of `document`, checked whole after [`CLAIMS`]. A refused
 /// document keeps nothing.
 fn refusals(document: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())

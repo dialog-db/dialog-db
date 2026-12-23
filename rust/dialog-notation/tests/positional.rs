@@ -76,9 +76,9 @@ const TITLES: &str = r#"
 /// The value of `list:1` a subscription of the list's shape folds its
 /// first frame to.
 pub async fn folded(notebook: &Notebook) -> Result<String> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{LIST}\n(select (list:1 :list/view ?v))"),
     );
     let subscription: Subscription = checked

@@ -63,11 +63,12 @@ const WRITES: [(&str, &str); 7] = [
 /// What `write` is refused with beside `claims`; `None` where it is taken.
 fn refusal(claims: &str, write: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let declared = check(&mut analyzer, claims);
+    let declared = check(&analyzer, claims);
     if let Some(refused) = declared.refusals().next() {
         return Err(anyhow!("{claims}: {}", refused.message));
     }
-    let checked = check(&mut analyzer, write);
+    analyzer.applied(&declared);
+    let checked = check(&analyzer, write);
     checked
         .refusals()
         .next()
@@ -146,9 +147,9 @@ fn it_makes_one_rule_however_a_listing_is_written() -> Result<()> {
         for from in listings(&[":done", ":todo"]) {
             for into in listings(&[":done", ":todo"]) {
                 let mut analyzer = Analyzer::new()?;
-                check(&mut analyzer, &claims(&from, &into));
-                check(&mut analyzer, concept);
-                let checked = check(&mut analyzer, write);
+                analyzer.applied(&check(&analyzer, &claims(&from, &into)));
+                analyzer.applied(&check(&analyzer, concept));
+                let checked = check(&analyzer, write);
                 assert_eq!(checked.refusals().count(), 0, "{write} {from} {into}");
                 let rules: Vec<String> = checked
                     .steps()
@@ -309,7 +310,8 @@ fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
                 .chain(order.iter().map(String::as_str))
                 .chain([write])
             {
-                let checked = check(&mut analyzer, document);
+                let checked = check(&analyzer, document);
+                analyzer.applied(&checked);
                 let refused = checked.refusals().next().map(|refused| &refused.message);
                 assert!(
                     refused.is_none(),
@@ -595,11 +597,11 @@ fn it_keeps_the_record_a_member_is_read_as_first() -> Result<()> {
                 "{concept}: {refused:?}"
             );
             let rule = |concept: &str| -> Result<Option<String>> {
-                let mut analyzer = Analyzer::new()?;
+                let analyzer = Analyzer::new()?;
                 let document = format!(
                     "{claims} {concept} (deduce (?x :o/v* ?w) (?x :k/r* {{:a {{:m ?w}}}}))"
                 );
-                Ok(check(&mut analyzer, &document)
+                Ok(check(&analyzer, &document)
                     .steps()
                     .iter()
                     .filter_map(|step| match step {

@@ -283,7 +283,7 @@ fn spend(count: &mut usize) -> bool {
 pub const LIMIT: usize = 20_000;
 
 /// `text` checked by `analyzer`, refused whole on its first refusal.
-fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Err(HostError::refused(refused).into());
@@ -313,10 +313,12 @@ impl Host {
         env: &E,
     ) -> Result<Self> {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = checked(&mut analyzer, document)?;
+        let checked = checked(&analyzer, document)?;
         if install {
             dialog_notation::apply(&branch, &checked, env).await?;
         }
+        // The branch holds the document now, or held it already.
+        analyzer.applied(&checked);
         let stack = branch.stack().perform(env).await?;
         // The select of this host's display: a view whose value holds its
         // markup under `:html`, as `view/html` writes it. A select of
@@ -337,10 +339,7 @@ impl Host {
             .map_err(|selected| HostError::Views(selected.len()))?;
         let mut kept = Kept::new(&stack, &subscription)?;
         let log = kept.step(env).await?;
-        let begun = check(&mut analyzer.clone(), BEGUN)
-            .refusals()
-            .next()
-            .is_none();
+        let begun = check(&analyzer, BEGUN).refusals().next().is_none();
         Ok(Host {
             branch,
             stack,
@@ -540,7 +539,7 @@ impl Host {
     /// ops of what it changed; those ops.
     pub async fn send<E: Writer>(&mut self, text: &str, env: &E) -> Result<Vec<WireOp>> {
         self.kept(env).await?;
-        let checked = checked(&mut self.analyzer, text)?;
+        let checked = checked(&self.analyzer, text)?;
         self.commit(&checked, env).await
     }
 
@@ -557,6 +556,7 @@ impl Host {
             .perform(env)
             .await
             .context("committing the send")?;
+        self.analyzer.applied(checked);
         let kept = match self.branch.refresh(env).await {
             Ok(_) => self.step(env).await,
             Err(error) => Err(error.into()),
@@ -573,7 +573,7 @@ impl Host {
     /// Every row the selects of `text` answer through the stack, as
     /// text, sorted.
     pub async fn rows<E: Writer>(&mut self, text: &str, env: &E) -> Result<Vec<String>> {
-        let checked = checked(&mut self.analyzer, text)?;
+        let checked = checked(&self.analyzer, text)?;
         let mut rows = Vec::new();
         for form in dialog_notation::answer(&self.stack, &checked, env)
             .await
@@ -638,7 +638,7 @@ impl Host {
                 return Err(refused.into());
             }
         };
-        let checked = check_trees(&mut self.analyzer, vec![send]);
+        let checked = check_trees(&self.analyzer, vec![send]);
         if let Some(refused) = checked.refusals().next() {
             self.put_back(fired);
             return Err(HostError::refused(refused).into());

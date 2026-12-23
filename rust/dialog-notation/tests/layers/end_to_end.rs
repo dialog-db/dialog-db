@@ -130,6 +130,7 @@ impl<'a, E: Writer> Layered<'a, E> {
 /// `text` checked, nothing of it refused.
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text} was refused: {}", refused.message);
     }

@@ -36,6 +36,7 @@ async fn answers<E: Writer>(
 ) -> Result<Vec<String>> {
     let checked = check(analyzer, text);
     let applied = apply(branch, &checked, operator).await?;
+    analyzer.applied(&checked);
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         let answered = form.answered?;
@@ -58,6 +59,7 @@ async fn staged<E: Writer>(
         anyhow::bail!("{text} was refused: {refused:?}");
     }
     let (transaction, _) = stage(stack.transaction(), &checked, operator).await?;
+    analyzer.applied(&checked);
     transaction.commit().publish().perform(operator).await?;
     branch.refresh(operator).await?;
     Ok(())
@@ -212,7 +214,7 @@ where
 
     let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (?d :draft/line {{:html ?line}}))");
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &text,
     );
     if let Some(refused) = checked.refusals().next() {
@@ -525,6 +527,7 @@ async fn refuses_and_writes_nothing(
     refused: impl Fn(&Error) -> bool,
 ) -> Result<()> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refusals.as_slice(), [refusal] if refusal.refusal.as_ref().is_some_and(&refused)),
@@ -627,13 +630,13 @@ async fn it_refuses_a_layer_of_no_scheme() -> Result<()> {
 /// `it_retracts_whatever_a_cell_holds`, runs it).
 #[dialog_common::test]
 async fn it_accepts_a_retraction_of_a_whole_cell_naming_no_layer() -> Result<()> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let text = format!(
         "{NOTES}
          (induce {{:when    #{{(?n :note/title ?t)}}
                    :retract #{{(?n :note/draft _)}}}})"
     );
-    let checked = check(&mut analyzer, &text);
+    let checked = check(&analyzer, &text);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(refusals.is_empty(), "{refusals:?}");
     Ok(())
@@ -655,7 +658,8 @@ async fn it_refuses_a_write_into_a_layer_nothing_binds() -> Result<()> {
         r#"(induce {:when   #{(?t :draft/text ?x)}
                     :assert #{(?t :note/text ?x :in ?l)}})"#,
     ] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
         let refused: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(

@@ -62,7 +62,7 @@ impl Notebook {
         let mut analyzer = Analyzer::new()
             .map_err(failed)?
             .with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, NOTEBOOK);
+        let checked = check(&analyzer, NOTEBOOK);
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(&refused.message));
         }
@@ -80,6 +80,7 @@ impl Notebook {
         let places =
             Places::shaped(&subscription.shaped, &dialog_html::policies()).map_err(failed)?;
         let stack = branch.stack().perform(&operator).await.map_err(failed)?;
+        analyzer.applied(&checked);
         let leveled = Live::over(stack.clone())
             .watch(&subscription)
             .map_err(failed)?;
@@ -119,7 +120,7 @@ impl Notebook {
 
     /// `text`, a command, committed through the stack, and drawn.
     async fn send(&mut self, text: &str) -> Result<Vec<Edit>, JsValue> {
-        let checked = check(&mut self.analyzer.clone(), text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(format!("{text}: {}", refused.message)));
         }

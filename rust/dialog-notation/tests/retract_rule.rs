@@ -53,6 +53,7 @@ async fn submit<E: Writer>(
 ) -> Result<Vec<String>, ApplyError> {
     let checked = check(analyzer, text);
     let applied = apply(branch, &checked, operator).await?;
+    analyzer.applied(&checked);
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
@@ -173,8 +174,9 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
             .is_empty()
     );
 
-    let checked = check(&mut analyzer, &format!("(retract {rule})"));
+    let checked = check(&analyzer, &format!("(retract {rule})"));
     let applied = apply(branch, &checked, operator).await?;
+    analyzer.applied(&checked);
     let entity: Entity = rule.parse()?;
     assert!(
         applied.report.forms.iter().any(|form| form
@@ -307,7 +309,7 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
          (view/html (?t :todo/shout ?h) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
          (select (?t :todo/shout {:html ?h}))";
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         asked,
     );
     let subscription = checked
@@ -356,7 +358,7 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
         r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
-    let checked = check(&mut analyzer.clone(), "(select (?t :todo/loud ?x))");
+    let checked = check(&analyzer, "(select (?t :todo/loud ?x))");
     let query = checked
         .steps()
         .iter()
@@ -635,8 +637,9 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
     {
         let entity: Entity = gone.parse()?;
         let before = branch.revision();
-        let checked = check(&mut analyzer, &format!("(retract {gone})"));
+        let checked = check(&analyzer, &format!("(retract {gone})"));
         let applied = apply(branch, &checked, operator).await?;
+        analyzer.applied(&checked);
         assert!(
             matches!(applied.report.forms.as_slice(), [form]
                 if matches!(form.did.as_slice(), [Did::NoRule(named)] if *named == entity)),

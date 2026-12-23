@@ -3476,16 +3476,16 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     // the host runs, on the notebook's analyzer, gives the variant.
     let revision = at.host.branch().revision();
     let len = at.host.len();
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     ensure!(
-        dialog_notation::check(&mut analyzer, NOTEBOOK)
+        dialog_notation::check(&analyzer, NOTEBOOK)
             .refusals()
             .next()
             .is_none(),
         "the notebook checks"
     );
     for text in ["(query (?t :todo/title ?x))", "(frobnicate 1)"] {
-        let checked = dialog_notation::check(&mut analyzer.clone(), text);
+        let checked = dialog_notation::check(&analyzer, text);
         let refusals: Vec<_> = checked
             .refusals()
             .filter_map(|refused| refused.refusal.clone())

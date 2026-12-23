@@ -43,7 +43,7 @@
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
-//!     &mut analyzer,
+//!     &analyzer,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
@@ -55,6 +55,8 @@
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&branch, &checked, &operator).await?;
+//! // The branch holds the document: later ones may use what it defines.
+//! analyzer.applied(&checked);
 //! let Ok(rows) = &applied.answers.forms[0].answered else {
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
@@ -124,7 +126,7 @@
 //!     "(claim (:todo/text text) :xyz.todo/text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
-//! let mut analyzer = Analyzer::new()?;
+//! let analyzer = Analyzer::new()?;
 //! let analysis = analyzer.analyze(&trees);
 //! assert!(analysis.diagnostics.is_empty());
 //! let steps = compile(&analysis.analyzed[0])?;
@@ -173,7 +175,7 @@
 //!
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
-//! # let checked = check(&mut Analyzer::new()?, document);
+//! # let checked = check(&Analyzer::new()?, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();

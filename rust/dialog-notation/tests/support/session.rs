@@ -193,7 +193,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
     /// document checked and applied by the crate's own driver,
     /// [`apply`], and the answers said as text.
     pub async fn submitted(&mut self, text: &str) -> Result<(Vec<String>, Vec<Diagnostic>)> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         let applied = match apply(&self.branch, &checked, &self.operator).await {
             Ok(applied) => applied,
             Err(ApplyError::Refused(refused)) => {
@@ -214,6 +214,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
             }
             Err(error) => return Err(unwrapped(error)),
         };
+        self.analyzer.applied(&checked);
         let mut report: Vec<String> = Vec::new();
         for form in applied.answers.forms {
             let rows = form.answered.map_err(live)?;
@@ -231,7 +232,7 @@ impl Notebook {
     /// keeps standing or asks once.
     #[allow(dead_code)]
     pub fn select(&mut self, text: &str) -> Result<dialog_notation::Query> {
-        let checked = check(&mut self.analyzer.clone(), text);
+        let checked = check(&self.analyzer.clone(), text);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
@@ -274,7 +275,7 @@ impl Notebook {
     /// holding nothing until its first [`frame`](Self::frame).
     #[allow(dead_code)]
     pub async fn page<H: dialog_html::HtmlHost>(&mut self, text: &str, host: H) -> Result<Page<H>> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         let subscription = checked
             .steps()
             .iter()

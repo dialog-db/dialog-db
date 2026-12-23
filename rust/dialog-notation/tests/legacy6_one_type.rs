@@ -38,8 +38,10 @@ const CLAIMS: &str = r#"
 /// The refusals of `document` checked after [`CLAIMS`].
 fn refusals(document: &str) -> Vec<Error> {
     let mut analyzer = Analyzer::new().expect("an analyzer");
-    assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
-    check(&mut analyzer, document)
+    let landed = check(&analyzer, CLAIMS);
+    assert!(landed.refusals().next().is_none());
+    analyzer.applied(&landed);
+    check(&analyzer, document)
         .refusals()
         .filter_map(|said| said.refusal.clone())
         .collect()

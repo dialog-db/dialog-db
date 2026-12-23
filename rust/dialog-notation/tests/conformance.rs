@@ -31,6 +31,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {} {:?}", refused.message, refused.path);
     }

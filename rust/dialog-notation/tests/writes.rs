@@ -41,8 +41,8 @@ const INTEGERS: &str = "(select (?t :out/integer* ?v))";
 /// that read `CLAIMS`.
 fn refused(text: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    let checked = check(&analyzer, text);
     Ok(checked
         .refusals()
         .next()
@@ -52,8 +52,8 @@ fn refused(text: &str) -> Result<Option<Error>> {
 /// The entities of the rules `text` compiles to.
 fn rules(text: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{}", refused.message);
     }
@@ -339,10 +339,10 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
 /// arrives: this replica's analyzer never reads them.
 async fn from_a_peer<E: Writer>(notebook: &Notebook<E>, text: &str) -> Result<()> {
     let mut theirs = Analyzer::new()?;
-    check(&mut theirs, CLAIMS);
-    check(&mut theirs, LISTINGS);
-    check(&mut theirs, "(claim (:c/any any) :xyz.c/any)");
-    let checked = check(&mut theirs, text);
+    theirs.applied(&check(&theirs, CLAIMS));
+    theirs.applied(&check(&theirs, LISTINGS));
+    theirs.applied(&check(&theirs, "(claim (:c/any any) :xyz.c/any)"));
+    let checked = check(&theirs, text);
     assert_eq!(checked.refusals().count(), 0, "{text}");
     let mut changes = Changes::new();
     for step in checked.steps() {
@@ -793,8 +793,8 @@ const TARGETS: [&str; 3] = [":out/s*", ":out/text*", ":out/integer*"];
 /// An analyzer that has read the claims.
 fn claimed() -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, CLAIMS);
-    check(&mut analyzer, LISTINGS);
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    analyzer.applied(&check(&analyzer, LISTINGS));
     Ok(analyzer)
 }
 
@@ -805,7 +805,7 @@ fn verdicts(analyzer: &Analyzer, read: &str) -> Vec<Option<String>> {
         .iter()
         .map(|target| {
             let write = format!("(deduce (?t {target} ?v) {read})");
-            let checked = check(&mut analyzer.clone(), &write);
+            let checked = check(analyzer, &write);
             checked
                 .refusals()
                 .next()
@@ -816,7 +816,9 @@ fn verdicts(analyzer: &Analyzer, read: &str) -> Vec<Option<String>> {
 
 /// Whether `document` is taken, and kept.
 fn taken(analyzer: &mut Analyzer, document: &str) -> bool {
-    check(analyzer, document).refusals().next().is_none()
+    let checked = check(analyzer, document);
+    analyzer.applied(&checked);
+    checked.refusals().next().is_none()
 }
 
 /// A write of what a concept reads is taken or refused, and for the same
@@ -854,15 +856,9 @@ async fn it_reads_a_case_the_concept_gained_after_its_reader() -> Result<()> {
     ] {
         assert!(taken(&mut analyzer, document), "{document}");
     }
-    let listed = check(
-        &mut analyzer.clone(),
-        "(deduce (?t :out/s* ?v) (?t :k/r* {:a ?v}))",
-    );
+    let listed = check(&analyzer, "(deduce (?t :out/s* ?v) (?t :k/r* {:a ?v}))");
     assert_eq!(listed.refusals().count(), 0);
-    let misfit = check(
-        &mut analyzer,
-        "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
-    );
+    let misfit = check(&analyzer, "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))");
     assert!(
         matches!(
             misfit.refusals().next().and_then(|refused| refused.refusal.as_ref()),
@@ -877,6 +873,7 @@ async fn it_reads_a_case_the_concept_gained_after_its_reader() -> Result<()> {
 /// The rules `document` installs once checked, retracted.
 fn retraction(analyzer: &mut Analyzer, document: &str) -> String {
     let checked = check(analyzer, document);
+    analyzer.applied(&checked);
     assert_eq!(checked.refusals().count(), 0, "{document}");
     checked
         .steps()
@@ -1025,7 +1022,8 @@ async fn it_judges_a_write_without_a_refused_definition() -> Result<()> {
     ] {
         for text in [format!("{kept} {refused}"), format!("{refused} {kept}")] {
             let mut analyzer = claimed()?;
-            let checked = check_forms(&mut analyzer, &text);
+            let checked = check_forms(&analyzer, &text);
+            analyzer.applied(&checked);
             assert!(checked.refusals().count() > 0, "{text}");
             let mut alone = claimed()?;
             assert!(taken(&mut alone, kept));
@@ -1060,7 +1058,7 @@ fn told(documents: &[&str], write: &str) -> Result<String> {
     for document in std::iter::once(&CASES).chain(documents) {
         assert!(taken(&mut analyzer, document), "{documents:?}: {document}");
     }
-    let checked = check(&mut analyzer, write);
+    let checked = check(&analyzer, write);
     let Some(refused) = checked.refusals().next() else {
         return Ok("taken".into());
     };
@@ -1129,7 +1127,7 @@ async fn it_judges_a_write_as_one_document_of_its_definitions_does() -> Result<(
     let mut orders = 0;
     for order in permutations(&[c, through, s, wide]) {
         let mut analyzer = Analyzer::new()?;
-        check(&mut analyzer, CASES);
+        analyzer.applied(&check(&analyzer, CASES));
         if order.iter().all(|document| taken(&mut analyzer, document)) {
             orders += 1;
             assert_eq!(told(&order, write)?, "taken", "{order:?}");
@@ -1207,7 +1205,7 @@ async fn it_judges_a_write_of_a_recursive_concept_in_any_document_order() -> Res
     }
     let verdicts = |documents: &[&str]| -> Result<Option<Vec<String>>> {
         let mut analyzer = Analyzer::new()?;
-        check(&mut analyzer, CASES);
+        analyzer.applied(&check(&analyzer, CASES));
         if !documents
             .iter()
             .all(|document| taken(&mut analyzer, document))
@@ -1593,7 +1591,8 @@ async fn it_refuses_a_write_of_a_concept_its_document_retracts_of() -> Result<()
     ] {
         for document in orders(&[&retract, write]) {
             let mut trial = analyzer.clone();
-            let checked = check(&mut trial, &document);
+            let checked = check(&trial, &document);
+            trial.applied(&checked);
             let refused = checked.refusals().next();
             assert!(
                 matches!(
@@ -1611,7 +1610,8 @@ async fn it_refuses_a_write_of_a_concept_its_document_retracts_of() -> Result<()
 
             // Form by form, the write is refused and the retraction kept.
             let mut forms = analyzer.clone();
-            let checked = check_forms(&mut forms, &document);
+            let checked = check_forms(&forms, &document);
+            forms.applied(&checked);
             assert_eq!(checked.refusals().count(), 1, "{document}");
             let mut after = analyzer.clone();
             assert!(taken(&mut after, &retract));
@@ -1620,7 +1620,7 @@ async fn it_refuses_a_write_of_a_concept_its_document_retracts_of() -> Result<()
         if write.contains(":out/text*") {
             let again = format!("{retract} {text} {write}");
             assert!(taken(&mut analyzer.clone(), &again), "{again}");
-            let forms = check_forms(&mut analyzer.clone(), &again);
+            let forms = check_forms(&analyzer, &again);
             assert_eq!(forms.refusals().count(), 0, "{again}");
         }
     }

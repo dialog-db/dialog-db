@@ -58,6 +58,7 @@ type Operator =
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
@@ -311,7 +312,7 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
         data: vec![Datum::Number(3.0)],
     })?;
     let send = command.send()?;
-    let checked = dialog_notation::check_trees(&mut drawn.analyzer, vec![send]);
+    let checked = dialog_notation::check_trees(&drawn.analyzer, vec![send]);
     let refused: Vec<_> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
@@ -422,8 +423,8 @@ fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
     ] {
         let text = DROPPABLE.replace("{:prevent-default true}\n", &format!("{options}\n"));
         assert_ne!(text, DROPPABLE, "{options} put in");
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &text);
         let refusal = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());

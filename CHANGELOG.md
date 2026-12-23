@@ -14,6 +14,55 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a check defines nothing until its document is on the branch
+
+Fixes [#1167](https://github.com/dialog-db/dialog-db/issues/1167).
+
+A check of a document put what it defines in force in the `Analyzer` at
+once. Where the document was then not applied, or its commit failed, a later
+document that used the definition was accepted, and answered as if the
+concept held nothing: a select was empty, a rule reading it derived nothing,
+one reading it under `unless` derived rows it should not, and an effect on it
+never fired. Nothing was said of it, and the rule and the effect are stored.
+Now a check changes nothing, and the host says when a document has landed.
+
+What this changes for you:
+
+- After the commit of a document, tell the analyzer:
+
+  ```rust
+  let checked = check(&analyzer, text);
+  apply(&branch, &checked, &env).await?;
+  analyzer.applied(&checked); // new
+  ```
+
+  The same after `stage` and a commit of your own. A host that forgets is
+  refused where a later document uses the definition,
+  `Error::Undeclared`, and never answered wrong.
+- Opening a branch that already holds a document, check the document and
+  call `applied` without applying it. The analyzer does not read the branch:
+  what it is told is there must be.
+- `check`, `check_trees`, `check_forms` and `Analyzer::analyze` take the
+  analyzer by shared reference. A clone made to preview a document can go.
+  To define something from trees, call `check_trees` and then `applied`;
+  `analyze` no longer keeps what it reads.
+- Documents checked apart are both in force once both have landed, in either
+  order. A concept both define has both definitions. A relation both claim
+  for attributes of their own is refused as ambiguous (`Error::Several`) where
+  a use fits both; claim the attribute meant under another name to use it. Of
+  a word of the notation or a view's shape both define, the one landed last
+  stands.
+
+Why: what a check accepts must run. A definition the branch does not hold
+made it accept documents that could not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and what a document compiles to is the same.
+  A rule or an effect accepted over a concept that never landed is still on
+  the branch: it answers once the concept is applied, and can be retracted
+  otherwise.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of

@@ -966,7 +966,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(rows, vec![r#"(todo:1 :todo/row {:html [:li "Buy milk"]})"#]);
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
     );
     let subscriptions: Vec<&dialog_notation::view::shape::Subscription> = checked
@@ -1020,7 +1020,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, phase::Claim,
     };
     let text = include_str!("fixtures/todo.clj");
-    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+    let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
     let (_, written) = dialog_notation::parse_written(text)?;
     let source = |at: usize| DeclarationSource {
@@ -1105,7 +1105,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
 async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Result<()> {
     use dialog_notation::{Concept, Declaration, Key, Line};
     let concept = |text: &str| -> Result<Concept> {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
         match checked.declarations().last() {
             Some(Declaration::Concept(concept)) => Ok(concept.clone()),
@@ -1727,7 +1727,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
     let claims = "(claim (:memo/text text) :xyz.memo/text)
                   (claim (:out/v text) :xyz.out/v)";
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &[claims, kind, rule].join("\n"),
     );
     let refusals: Vec<_> = checked.refusals().collect();
@@ -1888,11 +1888,11 @@ async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
         let text = format!("(select (?l :{name} ?n))");
         for checked in [
             check(
-                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &Analyzer::new()?.with_policies(dialog_html::policies()),
                 &text,
             ),
             check_forms(
-                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &Analyzer::new()?.with_policies(dialog_html::policies()),
                 &text,
             ),
         ] {
@@ -2073,7 +2073,7 @@ async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()>
     assert!(said.is_empty(), "the branch's rule reads it: {said:?}");
 
     // The rule retracted, nothing reads it.
-    let rule = check(&mut dialog_notation::Analyzer::new()?, COUNTER)
+    let rule = check(&dialog_notation::Analyzer::new()?, COUNTER)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -3724,7 +3724,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ),
         ] {
             let checked = dialog_notation::check(
-                &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+                &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
                 &text,
             );
             assert_eq!(
@@ -3809,7 +3809,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         ),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             text,
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -3839,7 +3839,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         ),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             text,
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -3939,7 +3939,7 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
         );
         assert!(committed.is_ok() || engine, "{attribute}: {committed:?}");
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!(r#"(claim (:m/x text) :{attribute}) (assert (x:1 :m/x "v"))"#),
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -4020,7 +4020,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
     ] {
         let document = format!("{claims} {text}");
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -4048,7 +4048,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
     // A deduction into the session is refused before what it names is
     // looked at: a deduced fact is in no layer.
     let placed = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
              (deduce (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
@@ -4061,7 +4061,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         "{refusals:?}"
     );
     let read = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(claim (:rule/invalid text) :dialog.rule/invalid) (select (?r :rule/invalid ?why))",
     );
     assert!(read.refusals().next().is_none(), "{:?}", read.diagnostics());
@@ -4147,7 +4147,7 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
     ] {
         let document = format!("{claims} {text}");
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         let refusals: Vec<_> = checked.refusals().collect();
@@ -4849,7 +4849,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &dialog_notation::Analyzer::new()?,
             &format!(
                 "(claim (:c/v* integer) :xyz.c/v)
                  (claim (:c/k natural) :xyz.c/k)
@@ -5633,7 +5633,8 @@ const HEAD_FOLD: &str = "(?h :out/m (max ?n))";
 /// An analyzer that knows [`HEAD_FOLD_CLAIMS`].
 fn head_fold_analyzer() -> Result<dialog_notation::Analyzer> {
     let mut analyzer = dialog_notation::Analyzer::new()?;
-    let checked = dialog_notation::check(&mut analyzer, HEAD_FOLD_CLAIMS);
+    let checked = dialog_notation::check(&analyzer, HEAD_FOLD_CLAIMS);
+    analyzer.applied(&checked);
     assert_eq!(checked.refusals().count(), 0, "the claims are accepted");
     Ok(analyzer)
 }
@@ -5962,7 +5963,7 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
         for order in premise_orders(premises) {
             let select = format!("(select (?c :out/m (max ?n)) {})", order.join(" "));
             let checked = dialog_notation::check(
-                &mut dialog_notation::Analyzer::new()?,
+                &dialog_notation::Analyzer::new()?,
                 &format!("{CLAIMS} {select}"),
             );
             let found = checked
@@ -5991,7 +5992,7 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
     for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
         let rule = format!("(deduce (?c :o/t ?n) {})", order.join(" "));
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &dialog_notation::Analyzer::new()?,
             &format!("{CLAIMS} {rule}"),
         );
         let found = checked

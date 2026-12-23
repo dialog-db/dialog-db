@@ -33,6 +33,7 @@ const DATA: &str = r#"
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -121,7 +122,7 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, BOARDS)?;
     let refused = check(
-        &mut analyzer,
+        &analyzer,
         "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
     );
     let refusal = refused
@@ -169,9 +170,9 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     assert_eq!(subscribed, 1, "the select is the shape's subscription");
     assert!(select < shaped, "and stands where it is written");
 
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let refused = check(
-        &mut analyzer,
+        &analyzer,
         &boards_with(
             "(deduce (?b :board/busy true) (?b :board/view {:lists ?l}) (unless (?l = [])))",
         ),
@@ -204,7 +205,8 @@ fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> 
         &mut analyzer,
         &format!("{claims}\n(deduce (?b :board/busy true) (?b :board/view ?v))"),
     )?;
-    let refused = check(&mut analyzer, &BOARDS[at..]);
+    let refused = check(&analyzer, &BOARDS[at..]);
+    analyzer.applied(&refused);
     let refusal = refused
         .refusals()
         .next()
@@ -217,7 +219,7 @@ fn it_refuses_a_shape_of_a_relation_a_kept_rule_reads_as_stored() -> Result<()> 
         "{refusal:?}"
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
-    let select = check(&mut analyzer, "(select (b:1 :board/view ?v))");
+    let select = check(&analyzer, "(select (b:1 :board/view ?v))");
     assert!(
         !select
             .steps()
@@ -270,10 +272,11 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, TODOS)?;
     let refused = check(
-        &mut analyzer,
+        &analyzer,
         "(deduce (?b :board/titles {:titles [... {:title ?title}]})
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     );
+    analyzer.applied(&refused);
     let refusal = refused
         .refusals()
         .next()
@@ -292,7 +295,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;
         let refused = check(
-            &mut analyzer,
+            &analyzer,
             &format!(
                 "(deduce (?b :board/titles {{:titles {repeat}}})
                    (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))"
@@ -322,7 +325,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;
         let refused = check(
-            &mut analyzer,
+            &analyzer,
             &format!(
                 "(deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}})
                    (?b :board/name ?name) (?t :todo/board ?b) (?t :todo/title ?title))"

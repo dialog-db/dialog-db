@@ -85,8 +85,8 @@ async fn it_refuses_a_bang_fact_naming_a_layer() -> Result<()> {
         r#"(induce {:when   #{(?t :demo/ping! {:n ?n} :in :channel)}
                     :assert #{(?t :demo/heard* ?n)}})"#,
     ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{PING}\n{text}"));
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &format!("{PING}\n{text}"));
         let errors: Vec<Error> = checked
             .refusals()
             .filter_map(|said| said.refusal.clone())
@@ -120,9 +120,9 @@ async fn it_refuses_a_bang_fact_naming_a_layer() -> Result<()> {
 /// check, as `!` with the layer would not be.
 #[dialog_common::test]
 async fn it_sends_into_a_named_channel_without_bang() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!(
             "{PING}\n(induce {{:when #{{(?t :demo/heard* ?n)}} \
              :assert #{{(?t :demo/ping {{:n ?n}} :in channel:outbox)}}}})"
@@ -146,7 +146,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     let document = "(claim (:demo/go! {:n text}) :demo.go/go)
          (claim (:demo/seen* text) :demo.seen/seen)
          (assert (x:1 :demo/seen* \"beside\"))";
-    let checked = check(&mut Analyzer::new()?, document);
+    let checked = check(&Analyzer::new()?, document);
     let errors: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
@@ -176,20 +176,17 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     );
     // A `!` before the star is a `!` name too: declare the plain starred
     // name, `:demo/go*`.
-    let errors: Vec<Error> = check(
-        &mut Analyzer::new()?,
-        "(claim (:demo/go!* text) :demo.go/go)",
-    )
-    .refusals()
-    .filter_map(|said| said.refusal.clone())
-    .collect();
+    let errors: Vec<Error> = check(&Analyzer::new()?, "(claim (:demo/go!* text) :demo.go/go)")
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect();
     assert!(
         matches!(errors.as_slice(), [Error::BangClaim(_, name, plain)]
             if name == ":demo/go!*" && plain == ":demo/go*"),
         "{errors:?}"
     );
     let checked = check(
-        &mut Analyzer::new()?,
+        &Analyzer::new()?,
         "(claim (:demo/go {:n text}) :demo.go/plain)
          (claim (:demo/seen* text) :demo.seen/seen)
          (induce {:when   #{(?t :demo/go! {:n ?n} :in channel:outbox)}
@@ -207,7 +204,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(
-        &mut Analyzer::new()?,
+        &Analyzer::new()?,
         "(claim (:demo/n text) :demo.n/n)
          (concept (?t :demo/named {:n ?n}) (?t :demo/n ?n))
          (claim (:demo/seen* text) :demo.seen/seen)
@@ -306,7 +303,7 @@ async fn it_names_a_starred_claims_channel_star_then_bang() -> Result<()> {
         "{seen:?}"
     );
     let checked = check(
-        &mut Analyzer::new()?,
+        &Analyzer::new()?,
         &format!(
             "{tags} (induce {{:when   #{{(?t :demo/tag!* ?n)}}
                               :assert #{{(?t :demo/seen* ?n)}}}})"

@@ -485,10 +485,11 @@ async fn two_deep_reads_polled_interleaved_answer_as_alone() -> Result<()> {
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     // The analyzer learns the claims of both programs before the selects.
     for text in [keyed_chain(depth), mixed_chain(depth)] {
-        let _ = dialog_notation::check(&mut analyzer, &text);
+        analyzer.applied(&dialog_notation::check(&analyzer, &text));
     }
-    let keyed_checked = dialog_notation::check(&mut analyzer, &keyed);
-    let mixed_checked = dialog_notation::check(&mut analyzer, &mixed);
+    let keyed_checked = dialog_notation::check(&analyzer, &keyed);
+    analyzer.applied(&keyed_checked);
+    let mixed_checked = dialog_notation::check(&analyzer, &mixed);
     let (a, b) = futures_util::future::join(
         asked(&notebook.branch, &notebook.operator, &keyed_checked),
         asked(&notebook.branch, &notebook.operator, &mixed_checked),
@@ -517,8 +518,8 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
     let keyed = format!("(select (?l :k{last}/item* {{?k ?v}}))");
     let alone = answers(&mut notebook, &keyed).await?;
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let _ = dialog_notation::check(&mut analyzer, &keyed_chain(depth));
-    let checked = dialog_notation::check(&mut analyzer, &keyed);
+    analyzer.applied(&dialog_notation::check(&analyzer, &keyed_chain(depth)));
+    let checked = dialog_notation::check(&analyzer, &keyed);
     let tasks: Vec<_> = (0..4)
         .map(|_| {
             let (branch, operator, checked) = (

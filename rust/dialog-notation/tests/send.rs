@@ -57,7 +57,7 @@ async fn opened(text: &str) -> Result<(Operator, Branch, Checked)> {
     let repo = test_repo(&session, &peer).await;
     let branch = repo.branch("main").open().perform(&session).await?;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         text,
     );
     if let Some(refused) = checked.refusals().next() {

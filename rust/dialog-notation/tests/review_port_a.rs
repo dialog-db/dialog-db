@@ -36,8 +36,8 @@ const CLAIMS: &str = r#"(claim (:t/rec {:b text :a integer :c (option text)}) :x
 /// The rows `text` answers on `notebook`'s branch, as trees, checked by
 /// a fresh analyzer (so `text` carries its claims).
 async fn rows(notebook: &Notebook, text: &str) -> Result<Vec<Syntax>> {
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, text);
+    let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = dialog_notation::check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {}", refused.message);
     }

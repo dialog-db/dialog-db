@@ -70,6 +70,7 @@ async fn answers<E: Writer>(
         anyhow::bail!("{text} was refused: {}", refused.message);
     }
     let applied = apply(branch, &checked, operator).await?;
+    analyzer.applied(&checked);
     anyhow::ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
     let mut rows = Vec::new();
     for form in applied.answers.forms {
@@ -110,7 +111,8 @@ async fn answers_however_deep<E: Writer>(
         ),
     )
     .await?;
-    let checked = check(&mut analyzer, "(select (node:a :chain/shown {:html ?p}))");
+    let checked = check(&analyzer, "(select (node:a :chain/shown {:html ?p}))");
+    analyzer.applied(&checked);
     let subscription = checked
         .steps()
         .iter()

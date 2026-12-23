@@ -54,11 +54,12 @@ async fn answers(program: &[String], select: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let mut rows = Vec::new();
     for text in program.iter().map(String::as_str).chain([select]) {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} was refused: {}", refused.message);
         }
         let applied = apply(&branch, &checked, &operator).await?;
+        analyzer.applied(&checked);
         anyhow::ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
         rows.clear();
         for form in applied.answers.forms {

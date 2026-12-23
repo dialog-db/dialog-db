@@ -34,6 +34,7 @@ const BUSY: &str = "(deduce (?b :board/busy true) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -63,7 +64,8 @@ fn it_keeps_a_shape_once_the_rule_reading_it_as_stored_is_retracted() -> Result<
             _ => None,
         })
         .context("the rule reading the view")?;
-    let refused = check(&mut analyzer, VIEW);
+    let refused = check(&analyzer, VIEW);
+    analyzer.applied(&refused);
     assert!(
         matches!(
             &refusal(&refused),
@@ -105,7 +107,8 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
   (?i :card/view {:html ?h})
   (?i :card/title ?t))
 (view/html (?s :card/view ?h) (?s :card/name ?n) (?h = [:p ?n]))"#;
-    let checked = check_forms(&mut analyzer, document);
+    let checked = check_forms(&analyzer, document);
+    analyzer.applied(&checked);
     let refusals: Vec<Option<Error>> = checked
         .refusals()
         .map(|diagnostic| diagnostic.refusal.clone())
@@ -117,7 +120,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
         ),
         "{refusals:?}"
     );
-    let select = check(&mut analyzer, "(select (l:1 :list/view ?v))");
+    let select = check(&analyzer, "(select (l:1 :list/view ?v))");
     assert!(
         !select
             .steps()

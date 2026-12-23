@@ -85,8 +85,8 @@ async fn a_keyed_entry_written_with_a_blank_among_several_relations_answers_the_
 async fn a_stored_rule_concluding_a_selects_report_does_not_change_its_answer() -> Result<()> {
     let mut notebook = holding().await?;
     let select = "(select (?x :t/name ?a :t/num ?n))";
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, &format!("{CLAIMS} {select}"));
+    let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
         .steps()
         .iter()
@@ -128,8 +128,8 @@ async fn a_stored_rule_concluding_a_selects_report_does_not_change_its_answer() 
 async fn a_peers_rule_concluding_a_selects_report_does_not_change_its_answer() -> Result<()> {
     let mut notebook = holding().await?;
     let select = "(select (?x :t/name ?a :t/num ?n))";
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, &format!("{CLAIMS} {select}"));
+    let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
         .steps()
         .iter()
@@ -246,12 +246,12 @@ async fn serving_changes_only_the_unread_warning() -> Result<()> {
          (deduce (?x :u/name ?a) (?x :t/name ?a))
          (assert (x:9 :t/name \"Z\"))"
     );
-    let mut plain = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let mut serving = dialog_notation::Analyzer::new()?
+    let plain = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let serving = dialog_notation::Analyzer::new()?
         .with_policies(dialog_html::policies())
         .serving(["xyz.counter/reset", ":xyz.t/name", "xyz.nothing/here"]);
-    let a = dialog_notation::check(&mut plain, &text);
-    let b = dialog_notation::check(&mut serving, &text);
+    let a = dialog_notation::check(&plain, &text);
+    let b = dialog_notation::check(&serving, &text);
     let steps = |checked: &dialog_notation::Checked| {
         checked
             .steps()
