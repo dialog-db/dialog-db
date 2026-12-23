@@ -25,7 +25,7 @@ then answered for a subject whose record does not hold what the premise asks.
 Now only a record a rule builds leaves out a member that is missing; one it
 reads has to hold the member, in whichever order the premises stand and
 however the record is reached: by a variable, inside another record or a
-list, or through a chain of `=`.
+list, spread into one (`{:a "k" ... ?r}`), or through a chain of `=`.
 
 What this changes for you:
 

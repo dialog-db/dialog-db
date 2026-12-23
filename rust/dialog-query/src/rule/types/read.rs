@@ -10,11 +10,17 @@
 //!
 //! So the places of the patterns, and the variables, are put into classes
 //! that stand for one value: the two sides of an equality are one, and with
-//! two maps or lists that are one, their parts at each key or index. What a
-//! premise finds or computes, and what is written out, is given; and with a
-//! map or a list that is given, its parts are. A record built of given parts
-//! is not itself given. The classes are the least that the equalities make,
-//! so they are the same in whatever order the premises stand.
+//! two maps or lists that are one, their parts at each key or index. A map
+//! and its rest hold one part at each key the pattern leaves to the rest, and
+//! a list and its run one at each index past the items it names.
+//!
+//! What a premise finds or computes, and what is written out, is given; and
+//! with a map or a list that is given, its parts are. A record built of given
+//! parts is not itself given. It holds a key for certain, though, where it is
+//! built of a given record that does: `{:a "k" ... ?r}` holds each key of
+//! `?r`. A member is read where its record holds the key so. The classes are
+//! the least that the equalities make, so they are the same in whatever order
+//! the premises stand.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
@@ -60,35 +66,40 @@ pub(super) fn read_members(premises: &[Premise]) -> HashSet<String> {
 }
 
 /// Where a part stands in a map or a list.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum At {
-    /// Under a key of a map, as the bytes that say which key it is
-    /// ([`Value::identity_key`](crate::Value::identity_key)).
-    Key(Vec<u8>),
+    /// Under a key of a map, by the number the rule's keys have here.
+    Key(usize),
     /// At an index of a list.
     Index(usize),
 }
 
-/// The parts a pattern leaves to its rest or its run.
-#[derive(Clone)]
-struct Remainder {
-    /// The place of the rest or the run.
+/// A part of the value a class stands for.
+#[derive(Clone, Copy)]
+struct Part {
+    /// The place of the part.
     place: usize,
+    /// Whether the value holds the part for certain, as what is given does.
+    held: bool,
+}
+
+/// A pattern with a rest or a run: the whole's parts it does not name are
+/// the remainder's.
+struct Spread {
+    whole: usize,
+    remainder: usize,
     /// The keys a map names, which its rest does not hold.
     named: HashSet<At>,
     /// How many items a list names, after which its run begins.
     skipped: usize,
 }
 
-impl Remainder {
-    /// Where the part at `at` of the whole stands in the remainder, if it
-    /// does.
-    fn within(&self, at: &At) -> Option<At> {
-        match at {
-            At::Key(_) => (!self.named.contains(at)).then(|| at.clone()),
-            At::Index(index) => index.checked_sub(self.skipped).map(At::Index),
-        }
-    }
+/// What is left to look at, where something was learnt.
+enum Work {
+    /// A class, with all its parts.
+    Class(usize),
+    /// One part of a class.
+    Part(usize, At),
 }
 
 /// The places of a rule's patterns, in classes that stand for one value. A
@@ -100,13 +111,23 @@ struct Places {
     /// Whether the value of the class is given.
     given: Vec<bool>,
     /// The parts of the class's value that some pattern names.
-    parts: Vec<HashMap<At, usize>>,
-    /// The rests and runs of the class's patterns.
-    remainders: Vec<Vec<Remainder>>,
+    parts: Vec<HashMap<At, Part>>,
+    /// The spreads the class is the whole or the remainder of.
+    touching: Vec<Vec<usize>>,
+    /// Every spread of the rule.
+    spreads: Vec<Spread>,
     /// The place of each variable.
     variables: HashMap<String, usize>,
-    /// Each map, and the variables that are its members with no type.
-    maps: Vec<(usize, Vec<String>)>,
+    /// The number of each key, by the bytes that say which key it is
+    /// ([`Value::identity_key`](crate::Value::identity_key)).
+    keys: HashMap<Vec<u8>, usize>,
+    /// How many items the rule's list patterns name in all.
+    items: usize,
+    /// Each variable that is a member of a map with no type, with the map
+    /// and where it stands there.
+    named: Vec<(usize, At, String)>,
+    /// What is left to look at.
+    pending: Vec<Work>,
 }
 
 impl Places {
@@ -115,7 +136,7 @@ impl Places {
         self.leader.push(place);
         self.given.push(false);
         self.parts.push(HashMap::new());
-        self.remainders.push(Vec::new());
+        self.touching.push(Vec::new());
         place
     }
 
@@ -130,7 +151,10 @@ impl Places {
 
     fn give(&mut self, place: usize) {
         let class = self.class(place);
-        self.given[class] = true;
+        if !self.given[class] {
+            self.given[class] = true;
+            self.pending.push(Work::Class(class));
+        }
     }
 
     /// The place of `term`: one for each variable, and one for each
@@ -145,57 +169,67 @@ impl Places {
             return place;
         }
         let place = self.fresh();
-        self.given[place] = term.is_constant();
+        if term.is_constant() {
+            self.give(place);
+        }
         place
     }
 
     /// The place of `pattern`, with those of its parts.
     fn pattern(&mut self, pattern: &Pattern) -> usize {
-        let (place, parts, remainder) = match pattern {
+        let (parts, remainder): (Vec<(At, &Pattern)>, _) = match pattern {
             Pattern::Term(term) => return self.term(term),
             Pattern::Map(map) => {
-                let place = self.fresh();
-                let mut parts = HashMap::with_capacity(map.entries().len());
-                let mut members = Vec::new();
+                let mut parts = Vec::with_capacity(map.entries().len());
                 for (key, part) in map.entries() {
-                    if let Pattern::Term(term) = part
-                        && term.kind().is_none()
-                    {
-                        members.extend(term.name().map(String::from));
-                    }
-                    parts.insert(At::Key(key.identity_key()), self.pattern(part));
+                    let next = self.keys.len();
+                    let key = *self.keys.entry(key.identity_key()).or_insert(next);
+                    parts.push((At::Key(key), part));
                 }
-                if !members.is_empty() {
-                    self.maps.push((place, members));
-                }
-                (place, parts, map.rest())
+                (parts, map.rest())
             }
             Pattern::List(list) => {
-                let place = self.fresh();
-                let mut parts = HashMap::with_capacity(list.items().len());
-                for (index, part) in list.items().iter().enumerate() {
-                    parts.insert(At::Index(index), self.pattern(part));
-                }
-                (place, parts, list.run())
+                self.items += list.items().len();
+                let parts = list.items().iter().enumerate();
+                (
+                    parts.map(|(at, part)| (At::Index(at), part)).collect(),
+                    list.run(),
+                )
             }
         };
-        if let Some(remainder) = remainder {
-            let remainder = Remainder {
-                place: self.term(remainder),
-                named: parts.keys().cloned().collect(),
-                skipped: parts.len(),
-            };
-            self.remainders[place].push(remainder);
+        let whole = self.fresh();
+        for (at, part) in &parts {
+            if let (At::Key(_), Pattern::Term(term)) = (at, part)
+                && term.kind().is_none()
+                && let Some(name) = term.name()
+            {
+                self.named.push((whole, *at, name.to_string()));
+            }
+            let place = self.pattern(part);
+            self.parts[whole].insert(*at, Part { place, held: false });
         }
-        self.parts[place] = parts;
-        place
+        if let Some(remainder) = remainder {
+            let remainder = self.term(remainder);
+            for place in [whole, remainder] {
+                let class = self.class(place);
+                self.touching[class].push(self.spreads.len());
+            }
+            self.spreads.push(Spread {
+                whole,
+                remainder,
+                named: parts.iter().map(|(at, _)| *at).collect(),
+                skipped: parts.len(),
+            });
+        }
+        self.pending.push(Work::Class(whole));
+        whole
     }
 
     /// Put `one` and `other` into one class, and with them the parts both
     /// have.
     fn equal(&mut self, one: usize, other: usize) {
-        let mut pending = vec![(one, other)];
-        while let Some((one, other)) = pending.pop() {
+        let mut pairs = vec![(one, other)];
+        while let Some((one, other)) = pairs.pop() {
             let (one, other) = (self.class(one), self.class(other));
             if one == other {
                 continue;
@@ -209,81 +243,118 @@ impl Places {
             };
             self.leader[joined] = kept;
             self.given[kept] |= self.given[joined];
-            let remainders = take(&mut self.remainders[joined]);
-            self.remainders[kept].extend(remainders);
+            let touching = take(&mut self.touching[joined]);
+            self.touching[kept].extend(touching);
             for (at, part) in take(&mut self.parts[joined]) {
-                match self.parts[kept].get(&at) {
-                    Some(facing) => pending.push((*facing, part)),
-                    None => {
-                        self.parts[kept].insert(at, part);
-                    }
-                }
+                let facing = self.parts[kept].entry(at).or_insert(part);
+                facing.held |= part.held;
+                pairs.push((facing.place, part.place));
             }
+            self.pending.push(Work::Class(kept));
         }
     }
 
-    /// Put each part a pattern leaves to its rest or its run into the class
-    /// of that part there, and give the parts of what is given, until
-    /// neither says anything new.
+    /// Say that the value of `place` has `part` at `at`.
+    fn share(&mut self, place: usize, at: At, part: Part) {
+        let class = self.class(place);
+        let Some(facing) = self.parts[class].get_mut(&at) else {
+            self.parts[class].insert(at, part);
+            self.pending.push(Work::Part(class, at));
+            return;
+        };
+        let place = facing.place;
+        if part.held && !facing.held {
+            facing.held = true;
+            self.pending.push(Work::Part(class, at));
+        }
+        self.equal(place, part.place);
+    }
+
+    /// Follow what is known to all that comes of it.
     ///
-    /// It ends: a rest takes a part at the key it has, and a run one at a
-    /// lower index, so there are only so many parts to make.
+    /// It ends, since there are only so many parts to make: a rest and its
+    /// whole have a part at one key, and the index of an item is kept below
+    /// the number of items the rule names. No item stands further on than
+    /// that: it is moved by what each pattern between it and the list skips,
+    /// and a list that is reached twice, at two indexes, is no list at all.
     fn settle(&mut self) {
-        loop {
-            let mut settled = true;
-            for place in 0..self.leader.len() {
-                if self.leader[place] != place {
-                    continue;
-                }
-                for remainder in self.remainders[place].clone() {
+        while let Some(work) = self.pending.pop() {
+            match work {
+                Work::Class(place) => {
                     let class = self.class(place);
-                    let parts: Vec<(At, usize)> = self.parts[class]
-                        .iter()
-                        .filter_map(|(at, part)| Some((remainder.within(at)?, *part)))
-                        .collect();
-                    for (at, part) in parts {
-                        let rest = self.class(remainder.place);
-                        match self.parts[rest].get(&at).copied() {
-                            Some(facing) => {
-                                if self.class(facing) != self.class(part) {
-                                    self.equal(facing, part);
-                                    settled = false;
-                                }
-                            }
-                            None => {
-                                self.parts[rest].insert(at, part);
-                                settled = false;
+                    if self.given[class] {
+                        for spread in self.touching[class].clone() {
+                            let Spread {
+                                whole, remainder, ..
+                            } = self.spreads[spread];
+                            if self.class(whole) == class {
+                                self.give(remainder);
                             }
                         }
                     }
+                    let parts = self.parts[class].keys();
+                    self.pending.extend(parts.map(|at| Work::Part(class, *at)));
                 }
-                let class = self.class(place);
-                if !self.given[class] {
-                    continue;
-                }
-                let mut parts: Vec<usize> = self.parts[class].values().copied().collect();
-                parts.extend(self.remainders[class].iter().map(|rest| rest.place));
-                for part in parts {
-                    let part = self.class(part);
-                    if !self.given[part] {
-                        self.given[part] = true;
-                        settled = false;
-                    }
-                }
-            }
-            if settled {
-                return;
+                Work::Part(place, at) => self.follow(place, at),
             }
         }
     }
 
-    /// The members, written with no type, of the maps that are given.
+    /// Follow the part at `at` of the value of `place`: it is given if the
+    /// whole is, and stands in what is spread into the value, and in what the
+    /// value is spread into.
+    fn follow(&mut self, place: usize, at: At) {
+        let class = self.class(place);
+        let given = self.given[class];
+        let Some(part) = self.parts[class].get_mut(&at) else {
+            return;
+        };
+        part.held |= given;
+        let part = *part;
+        if given {
+            self.give(part.place);
+        }
+        for spread in self.touching[class].clone() {
+            let Spread {
+                whole,
+                remainder,
+                ref named,
+                skipped,
+            } = self.spreads[spread];
+            let (within, around) = match at {
+                At::Key(_) if named.contains(&at) => (None, None),
+                At::Key(_) => (Some(at), Some(at)),
+                At::Index(index) => (
+                    index.checked_sub(skipped).map(At::Index),
+                    Some(index + skipped)
+                        .filter(|index| *index < self.items)
+                        .map(At::Index),
+                ),
+            };
+            // Asked again each time, as sharing a part may join classes.
+            let class = self.class(class);
+            if let Some(within) = within
+                && self.class(whole) == class
+            {
+                self.share(remainder, within, part);
+            }
+            let class = self.class(class);
+            if let Some(around) = around
+                && self.class(remainder) == class
+            {
+                self.share(whole, around, part);
+            }
+        }
+    }
+
+    /// The members, written with no type, that their record holds for
+    /// certain.
     fn members(mut self) -> HashSet<String> {
         let mut read = HashSet::new();
-        for (place, members) in take(&mut self.maps) {
+        for (place, at, name) in take(&mut self.named) {
             let class = self.class(place);
-            if self.given[class] {
-                read.extend(members);
+            if self.parts[class].get(&at).is_some_and(|part| part.held) {
+                read.insert(name);
             }
         }
         read
@@ -403,6 +474,56 @@ mod tests {
             ]),
             [""; 0]
         );
+    }
+
+    /// A given record spread into another is held there: what is read back
+    /// out of the whole, or out of what another pattern leaves of it, has the
+    /// member. A key written beside the spread is held only where the given
+    /// record has to be what holds it.
+    #[dialog_common::test]
+    fn it_reads_a_member_of_a_record_spread_into_another() {
+        let spread = |name: &str, rest: &str| {
+            Pattern::Map(map(&[(name, var("k").into())]).with_rest(var(rest)))
+        };
+        let flat = Pattern::Map(map(&[("k", var("w").into()), ("y", var("y").into())]));
+        assert_eq!(
+            read(vec![gives("r"), equal(spread("k", "r"), flat.clone())]),
+            ["y"]
+        );
+        assert_eq!(read(vec![equal(spread("k", "r"), flat)]), [""; 0]);
+        for (other, expected) in [("k", &["y"][..]), ("l", &["k", "y"])] {
+            let premises = vec![
+                equal(var("q"), spread("k", "r")),
+                equal(var("q"), spread(other, "s")),
+                equal(var("s"), member("y")),
+            ];
+            assert_eq!(read(premises.clone()), [""; 0]);
+            let given = [vec![gives("r")], premises].concat();
+            assert_eq!(read(given), expected, "{other}");
+        }
+    }
+
+    /// The items of a run are the list's, past those its pattern names, and
+    /// so another run's.
+    #[dialog_common::test]
+    fn it_reads_a_member_of_a_record_in_a_run() {
+        let run = |items: &[&str], run: &str| {
+            let items: Vec<Pattern> = items.iter().map(|name| var(name).into()).collect();
+            Pattern::List(ListPattern::new(items).with_run(var(run)))
+        };
+        let premises = |inner: Pattern| {
+            vec![
+                gives("r"),
+                equal(var("m"), Pattern::list([var("u"), var("r")])),
+                equal(var("q"), run(&["a"], "m")),
+                equal(var("q"), run(&["b", "c"], "n")),
+                equal(var("n"), Pattern::list([inner])),
+            ]
+        };
+        assert_eq!(read(premises(member("y"))), ["y"]);
+        let mut built = premises(member("y"));
+        built.remove(0);
+        assert_eq!(read(built), [""; 0]);
     }
 
     /// The items after a list pattern's first are its run's, counted from

@@ -165,6 +165,42 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
     Ok(())
 }
 
+/// A given record that is spread into another is read where a pattern names
+/// its member beside what it is spread into, or out of another rest or run of
+/// the same value. Where nothing gives it, it is built, and keeps every row.
+#[dialog_common::test]
+async fn it_requires_a_member_of_a_record_spread_into_another() -> Result<()> {
+    let optional = ["(?t :todo/title ?x)", "(?t :todo/flag (option ?y))"];
+    for spread in [
+        &[r#"({:a "k" ... ?r} = {:a "k" :x ?b :y ?y})"#][..],
+        &[
+            r#"(?q = {:a "k" ... ?r})"#,
+            r#"(?q = {:a "k" ... ?s})"#,
+            "(?s = {:x ?b :y ?y})",
+        ],
+        &[
+            r#"({:a "k" ... ?r} = {:a "k" ... ?s})"#,
+            "(?s = {:x ?b :y ?y})",
+        ],
+        &[
+            "(?m = [?r])",
+            r#"(?q = ["k" ... ?m])"#,
+            r#"(?q = ["k" ... ?n])"#,
+            "(?n = [{:x ?b :y ?y}])",
+        ],
+    ] {
+        let mut premises = optional.to_vec();
+        premises.push("(?t :todo/plain ?r)");
+        premises.extend(spread);
+        let rows = answers("{:x ?x :y ?y}", &premises).await?;
+        assert_eq!(rows, [FIRST], "{spread:?}");
+    }
+    let mut built = optional.to_vec();
+    built.extend(["(?r = {:x ?x :y ?y})", r#"(?q = {:a "k" ... ?r})"#]);
+    assert_eq!(answers("{:x ?x :y ?y}", &built).await?, ALL);
+    Ok(())
+}
+
 /// Numbers that are the same every run (splitmix64).
 struct Dice(u64);
 
@@ -192,20 +228,51 @@ fn equal(dice: &mut Dice, one: &str, other: &str) -> String {
     }
 }
 
-/// `inner` inside `wrappers`, a map or a list each, the innermost first.
-/// Any level may be held by a variable, one or a chain of them, that a
-/// premise in `premises` sets equal to it. `name` starts each variable.
+/// What a value is wrapped in, `_` standing for it: a map or a list that
+/// holds it, or one it is spread into, whose keys are then its own too.
+const WRAPPERS: [&str; 7] = [
+    "{:a _}",
+    "[_]",
+    r#"{:a "k" :b _}"#,
+    r#"["k" _]"#,
+    "{:a [_]}",
+    r#"{:s0 "k" ... _}"#,
+    r#"["k" ... _]"#,
+];
+
+/// Up to three wrappers to put a record in, the innermost first: a map is
+/// spread into a map, and a list into a list.
+fn wrappers(dice: &mut Dice) -> Vec<String> {
+    let mut wrappers: Vec<String> = Vec::new();
+    for _ in 0..dice.below(4) {
+        let list = wrappers.last().is_some_and(|last| last.starts_with('['));
+        let wrapper = loop {
+            let wrapper = WRAPPERS[dice.below(WRAPPERS.len())];
+            if !wrapper.contains("...") || wrapper.starts_with('[') == list {
+                break wrapper;
+            }
+        };
+        // Each spread of a map names a key of its own.
+        wrappers.push(wrapper.replace(":s0", &format!(":s{}", wrappers.len())));
+    }
+    wrappers
+}
+
+/// `inner` inside `wrappers`, the innermost first. Any level may be held by a
+/// variable, one or a chain of them, that a premise in `premises` sets equal
+/// to it, and one that is spread is. `name` starts each variable.
 fn nested(
     dice: &mut Dice,
     inner: &str,
-    wrappers: &[&str],
+    wrappers: &[String],
     name: &str,
     premises: &mut Vec<String>,
 ) -> String {
     let mut value = inner.to_string();
     let mut variables = 0;
     for level in 0..=wrappers.len() {
-        for _ in 0..dice.below(3) {
+        let spread = wrappers.get(level).is_some_and(|it| it.contains("..."));
+        for _ in 0..dice.below(3).max(usize::from(spread)) {
             let variable = format!("?{name}{variables}");
             variables += 1;
             premises.push(equal(dice, &variable, &value));
@@ -218,19 +285,13 @@ fn nested(
     value
 }
 
-/// A record reached through other records, through lists, through the two
-/// sides of one `=` and through chains of them is read, as it is where a
+/// A record reached through other records, through lists, through records and
+/// lists it is spread into, through the two sides of one `=` and through
+/// chains of them is read, as it is where a
 /// pattern stands beside it: it has to hold the member. The same premises
 /// where nothing gives the record build it, and keep every row.
 #[dialog_common::test]
 async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()> {
-    const WRAPPERS: [&str; 5] = [
-        "{:a _}",
-        "[_]",
-        r#"{:a "k" :b _}"#,
-        r#"["k" _]"#,
-        "{:a [_]}",
-    ];
     let mut dice = Dice(1262);
     for program in 0..240 {
         let given = program % 2 == 0;
@@ -244,9 +305,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         if given {
             premises.push("(?t :todo/raw ?r)".into());
         }
-        let wrappers: Vec<&str> = (0..dice.below(4))
-            .map(|_| WRAPPERS[dice.below(WRAPPERS.len())])
-            .collect();
+        let wrappers = wrappers(&mut dice);
         let whole = nested(&mut dice, "?r", &wrappers, "p", &mut premises);
         let pattern = if given {
             "{:x ?a :y ?y :in ?i}"
