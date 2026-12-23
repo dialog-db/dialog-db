@@ -230,7 +230,14 @@ impl OptionalAttributeQuery {
                     continue;
                 }
 
-                let value_pinned = base.is_present(&is_term);
+                // A cause or a `deduced:` the row binds is compared with
+                // the fact's, as a value is.
+                let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
+                let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
+                let compared = base.is_present(&is_term)
+                    || [&cause_term, &deduced_term]
+                        .into_iter()
+                        .any(|term| term.name().is_some() && base.is_present(term));
 
                 let inner: Pin<Box<dyn Selection + 'a>> = selector
                     .query
@@ -243,13 +250,12 @@ impl OptionalAttributeQuery {
                     yield extension;
                 }
 
-                // Set-widening: the entity has no such fact, and the
-                // value was not pinned Present (a pinned value with no
-                // matching fact is a mismatch, not absence).
-                if !produced && !value_pinned {
+                // Set-widening: the entity has no such fact, and nothing
+                // the row binds was compared with one (a bound value with
+                // no matching fact is a mismatch, not absence).
+                if !produced && !compared {
                     let mut fallback = base;
                     fallback.bind_absent(&is_term)?;
-                    let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
                     fallback.bind_absent(&cause_term)?;
                     // A layer an earlier premise bound is the layer read,
                     // which found nothing there: it stays as it was bound.
@@ -257,7 +263,6 @@ impl OptionalAttributeQuery {
                     if !fallback.contains(&layer_term) {
                         fallback.bind_absent(&layer_term)?;
                     }
-                    let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
                     fallback.bind_absent(&deduced_term)?;
                     yield fallback;
                 }
