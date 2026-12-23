@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### Breaking: a rule reading a relation a variable names answers, and one that can look nothing up is refused
 
-Fixes [#1256](https://github.com/dialog-db/dialog-db/issues/1256).
+[#1416](https://github.com/dialog-db/dialog-db/pull/1416), which fixes
+[#1256](https://github.com/dialog-db/dialog-db/issues/1256).
 
 A premise whose relation is a variable or a blank, such as `?r(this) = v`
 beside `x/n(this) = n`, is read once another premise binds its entity, its
