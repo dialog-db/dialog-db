@@ -1,3 +1,4 @@
+mod ahead;
 mod batch;
 mod induce;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod transact;
 mod withdraw;
 pub use batch::*;
 use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
+use induce::Halted;
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
@@ -31,7 +33,7 @@ use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, sessi
 use crate::repository::branch::commit::{Minted, Outcome};
 use crate::repository::branch::session::Composite;
 use crate::repository::source::{Live, View};
-use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
+use crate::rules::{SharedRuleCache, is_rule_attribute};
 pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
@@ -531,7 +533,8 @@ impl TransactionCommit<&Snapshot> {
             Vec::new(),
             env,
         ))
-        .await?;
+        .await
+        .map_err(Halted::into_error)?;
         let revision = match outcome {
             Outcome::Unchanged(revision) => revision,
             Outcome::Minted(minted) => {
@@ -572,9 +575,6 @@ impl TransactionCommit<&Snapshot> {
 /// found in one pass over it.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Machinery {
-    /// Whether it touches the trigger structures, i.e. asserts or
-    /// retracts `dialog.rule/on` or `dialog.rule/reads` facts.
-    pub(crate) triggers: bool,
     /// Whether it writes a rule fact ([`is_rule_attribute`]): when it
     /// does not, the tree it commits holds the rule facts of the tree it
     /// was committed onto, which carries its rules root to the new head
@@ -595,41 +595,15 @@ pub(crate) struct Machinery {
 /// `dialog.`.
 pub(crate) fn machinery(changes: &Changes) -> Machinery {
     let mut found = Machinery::default();
-    let (on, reads, declaration) = (on_attr(), reads_attr(), layer_type_attr());
+    let declaration = layer_type_attr();
     for (_, attribute, _) in changes.iter() {
         if !attribute.as_str().starts_with("dialog.") {
             continue;
         }
-        found.triggers |= *attribute == on || *attribute == reads;
         found.rules |= is_rule_attribute(attribute);
         found.declarations |= *attribute == declaration;
     }
     found
-}
-
-/// Carry the trigger footprint cached at `previous` forward to
-/// `revision`.
-///
-/// The footprint is a pure function of the committed `dialog.rule/on`
-/// and `dialog.rule/reads` facts, so a commit touching neither (checked
-/// after induction, which may fold rule installs into the batch) keys
-/// the same footprint under the head it minted. Without this every
-/// commit advances the head past the cache's key and the steady-state
-/// no-rules commit re-pays both footprint range scans.
-pub(crate) fn carry_footprint(
-    cache: &SharedRuleCache,
-    previous: Option<&Revision>,
-    revision: &Revision,
-) {
-    let footprint = match previous {
-        // A genesis commit sees an empty line: no committed rules
-        // exist, so the empty footprint is exact.
-        None => Some(TriggerFootprint::default()),
-        Some(previous) => cache.footprint(previous),
-    };
-    if let Some(footprint) = footprint {
-        cache.record_footprint(revision.clone(), footprint);
-    }
 }
 
 /// Carry the revoked identifiers cached at `previous` forward to

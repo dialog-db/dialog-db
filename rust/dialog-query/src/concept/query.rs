@@ -43,8 +43,11 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use dialog_corpus::{
+    Entity, Extent, LayerId, Likelihood, Preload, PreloadRequest, Selector, encode_value_owned,
+    memory_layer,
+};
+use futures_util::{Stream, StreamExt, TryStreamExt, pin_mut, poll, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
@@ -923,7 +926,21 @@ impl ConceptQuery {
             let Some(query) = app.as_ref() else {
                 return;
             };
-            let rules = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+            let rules = {
+                let asked = Provider::<SelectRules>::execute(env, query.predicate.clone());
+                pin_mut!(asked);
+                // Where the rules are not at hand, what the read names of
+                // its own facts is asked for while they arrive: it reads
+                // those facts whatever the rules are. Boxed, since a read
+                // whose rules are at hand never runs it.
+                match poll!(asked.as_mut()) {
+                    Poll::Ready(rules) => rules,
+                    Poll::Pending => {
+                        Box::pin(query.foretell(&first, env)).await;
+                        asked.await
+                    }
+                }?
+            };
             let Some(query) = app.as_ref() else {
                 return;
             };
@@ -2255,6 +2272,50 @@ impl ConceptQuery {
                 exact_fields,
                 unseeded,
             }))
+        }
+    }
+
+    /// Hint the facts this read of `row` starts from, which it reads
+    /// whatever rules derive the concept: those of the entity it is bound
+    /// to or, bound to none, those that hold a value it is bound to, and
+    /// the blocks that each relation it reads starts and ends in. A scan
+    /// starts from the last two, and so does the look whether anything is
+    /// stored under a relation that rules derive.
+    async fn foretell<Env: Provider<Preload>>(&self, row: &Match, env: &Env) {
+        let named = |field: &str| {
+            let term = self.terms.get(field)?;
+            row.lookup(term).ok()?.content().ok()
+        };
+        let of = match named("this") {
+            Some(Value::Entity(of)) => Some(of),
+            _ => None,
+        };
+        for (name, field) in self.predicate.with().iter() {
+            let Some(the) = field.the().attribute() else {
+                continue;
+            };
+            let relation = Selector::new().the(the);
+            let bound = match (&of, named(name)) {
+                (Some(of), _) => Some(relation.clone().of(of.clone())),
+                // A number is stored in more than one way, which its scan
+                // reads as a range.
+                (None, Some(is)) if !is.data_type().is_number() => Some(relation.clone().is(is)),
+                _ => None,
+            };
+            let hints = bound
+                .map(|selector| (selector, Extent::Whole))
+                .into_iter()
+                .chain([(relation, Extent::Edges)]);
+            for (selector, extent) in hints {
+                let hint = PreloadRequest {
+                    selector,
+                    extent,
+                    likelihood: Likelihood::Likely,
+                };
+                if !Provider::<Preload>::execute(env, hint).await {
+                    return;
+                }
+            }
         }
     }
 

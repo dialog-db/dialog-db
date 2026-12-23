@@ -245,6 +245,8 @@ mod unfit_value_tests;
 mod unlike_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod unused_rules_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

@@ -29,19 +29,20 @@
 //!   the walk: the queue still holds only descriptions.
 
 use std::mem;
+use std::ops::{Bound, RangeInclusive};
 use std::pin::Pin;
 use std::sync::Arc;
 
 use std::task::{Context, Poll};
 
-use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
+use dialog_corpus::{Extent, FetchBudget, Likelihood, PreloadQueue, PreloadRequest};
+use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::selector_range;
-use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
+use dialog_search_tree::{DialogSearchTreeError, NodeBody, Traversable as _, Visit};
 
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
@@ -57,8 +58,7 @@ type FetchFuture<'a> = Pin<Box<dyn Future<Output = Likelihood> + 'a>>;
 /// kept beside it so a driver that ends before the walk does can hand
 /// the description back to the queue.
 struct Job<'a> {
-    selector: Arc<Selector<Constrained>>,
-    likelihood: Likelihood,
+    request: Arc<PreloadRequest>,
     walk: FetchFuture<'a>,
 }
 
@@ -132,9 +132,10 @@ where
             if !likely_spare && !maybe_spare {
                 return started;
             }
-            let Some((selector, likelihood)) = self.queue.next(likely_spare, maybe_spare) else {
+            let Some(request) = self.queue.next(likely_spare, maybe_spare) else {
                 return started;
             };
+            let likelihood = request.likelihood;
             match likelihood {
                 Likelihood::Likely => self.likely_inflight += 1,
                 Likelihood::Maybe => self.maybe_inflight += 1,
@@ -145,20 +146,27 @@ where
                 .get_or_insert_with(|| Routes::of(self.env))
                 .clone();
             let env = self.env;
-            let selector = Arc::new(selector);
-            let walked = selector.clone();
+            let request = Arc::new(request);
+            let walked = request.clone();
             let future = async move {
-                for source in sources {
-                    // Warming is advisory: an error ends this source's
-                    // walk silently, and the demand read that actually
-                    // needs the data owns the failure.
-                    let _ = warm_source(source, &routes, env, &walked, likelihood).await;
+                // Warming is advisory: an error ends its source's walk
+                // silently, and the demand read that actually needs the
+                // data owns the failure.
+                let walk = |source| warm_source(source, &routes, env, &walked);
+                if sources.len() > 1 {
+                    // Every line is walked at once: a read needs the first
+                    // row of each before it answers any.
+                    join_all(sources.into_iter().map(walk)).await;
+                } else {
+                    // Most reads have one line, and hint often.
+                    for only in sources {
+                        let _ = walk(only).await;
+                    }
                 }
                 likelihood
             };
             self.inflight.push(Job {
-                selector,
-                likelihood,
+                request,
                 walk: Box::pin(future),
             });
             started = true;
@@ -216,17 +224,10 @@ where
 impl<S> Drop for Driven<'_, S> {
     fn drop(&mut self) {
         for job in mem::take(&mut self.inflight) {
-            let Job {
-                selector,
-                likelihood,
-                walk,
-            } = job;
-            // The walk holds the other reference to the selector.
+            let Job { request, walk } = job;
+            // The walk holds the other reference to the request.
             drop(walk);
-            self.queue.preload(PreloadRequest {
-                selector: Arc::unwrap_or_clone(selector),
-                likelihood,
-            });
+            self.queue.preload(Arc::unwrap_or_clone(request));
         }
     }
 }
@@ -274,8 +275,7 @@ async fn warm_source(
     source: Source,
     routes: &Routes,
     env: &Erased,
-    selector: &Selector<Constrained>,
-    likelihood: Likelihood,
+    request: &PreloadRequest,
 ) -> Result<(), DialogSearchTreeError> {
     let view = source.as_view();
     let Some(root) = view.root() else {
@@ -292,14 +292,42 @@ async fn warm_source(
     drop(tracing::trace_span!("warm_walk"));
     let storage: &dyn TreeEnv = env;
     // Every load the walk performs is ranked at the hint's likelihood.
-    let tree = Index::at(view.subject(), NodeHash::from(root)).ranked(likelihood.into());
+    let tree = Index::at(view.subject(), NodeHash::from(root)).ranked(request.likelihood.into());
 
     let manifest = tree.manifest(&storage).await?;
-    let range = selector_range(selector, &manifest);
-    let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
+    let range = selector_range(&request.selector, &manifest);
+    let (first, last) = (
+        range.start().as_ref().to_vec(),
+        range.end().as_ref().to_vec(),
+    );
+    let (whole, edges);
+    let scope: &[RangeInclusive<Vec<u8>>] = match request.extent {
+        Extent::Whole | Extent::Together => {
+            whole = [first..=last];
+            &whole
+        }
+        Extent::Edges => {
+            edges = [first.clone()..=first, last.clone()..=last];
+            &edges
+        }
+    };
 
-    let visits = tree.traverse_available_within(&storage, &scope);
+    let visits = tree.traverse_available_within(&storage, scope);
     futures_util::pin_mut!(visits);
+    if request.extent == Extent::Together {
+        // The walk hands out the root before it asks for anything beneath,
+        // and then all of the range that the root routes to.
+        let Some(Ok(Visit::Present(root))) = visits.next().await else {
+            return Ok(());
+        };
+        if let NodeBody::Index(index) = root.body()
+            && index.children_within(Bound::Included(scope[0].end().as_slice()))?
+                <= index.route(scope[0].start())? + 1
+        {
+            let _ = visits.next().await;
+        }
+        return Ok(());
+    }
     while let Some(visit) = visits.next().await {
         // A present node has landed in the caches, which is the whole
         // point; an absent block is a partial region (nothing to warm);
@@ -331,6 +359,8 @@ mod tests {
     use dialog_capability::Provider;
     use dialog_capability::{Capability, Subject};
     use dialog_common::{Held, Holdings, Holds};
+    use dialog_corpus::Selector;
+    use dialog_corpus::selector::Constrained;
     use dialog_corpus::tree::CorpusCache;
     use dialog_corpus::tree::CorpusExt as _;
     use dialog_corpus::{
@@ -488,6 +518,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             &env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector("right/name"),
                 likelihood: Likelihood::Likely,
             },
@@ -546,6 +577,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             &env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector("right/name"),
                 likelihood: Likelihood::Likely,
             },
@@ -656,6 +688,7 @@ mod tests {
             let listening = Provider::<Preload>::execute(
                 &env,
                 PreloadRequest {
+                    extent: Extent::Whole,
                     selector: selector(attribute),
                     likelihood: Likelihood::Likely,
                 },
@@ -816,6 +849,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             &env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector("b/name"),
                 likelihood: Likelihood::Likely,
             },
@@ -902,6 +936,15 @@ mod tests {
         /// Under `seed`, when one is given, every identity the origin
         /// mints is the seed's, so its tree is the same in every run.
         async fn publish(seed: Option<&Seed>, rule: Option<&DeductiveRule>) -> Result<Self> {
+            Self::holding(seed, rule, 40).await
+        }
+
+        /// The same, with `per` entities a round.
+        async fn holding(
+            seed: Option<&Seed>,
+            rule: Option<&DeductiveRule>,
+            per: usize,
+        ) -> Result<Self> {
             use crate::SiteAddress;
             use dialog_effects::credential::prelude::*;
             use dialog_effects::storage::{Directory, Location};
@@ -957,7 +1000,7 @@ mod tests {
                     .perform(&operator)
                     .await?;
             }
-            for batch in rounds(4, 40)? {
+            for batch in rounds(4, per)? {
                 source
                     .transaction()
                     .integrate(batch)
@@ -1261,6 +1304,7 @@ mod tests {
         let listening = Provider::<Preload>::execute(
             env,
             PreloadRequest {
+                extent: Extent::Whole,
                 selector: selector(attribute),
                 likelihood: Likelihood::Likely,
             },
@@ -1353,6 +1397,66 @@ mod tests {
         );
 
         assert_read_is_local(&env, &replica, "b/name").await
+    }
+
+    /// How many blocks one hint for `extent` of `selector` fetches on a
+    /// replica that holds nothing of the tree, its root among them.
+    async fn fetched_by(
+        origin: &Origin,
+        selector: Selector<Constrained>,
+        extent: Extent,
+    ) -> Result<u64> {
+        let (env, replica) = origin.replica().await?;
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        queue.preload(PreloadRequest {
+            selector,
+            extent,
+            likelihood: Likelihood::Likely,
+        });
+        let erased: &Erased = &env;
+        let mut driver = Driven::new(
+            stream::pending::<()>(),
+            vec![Source::from(replica)],
+            erased,
+            queue,
+        );
+        drive_to_idle(&mut driver).await;
+        drop(driver);
+        Ok(env.count("hydrate::Hydrate"))
+    }
+
+    /// A hint for a range where it lies together fetches the one block that
+    /// holds it, and none where the root shows that it lies in several: it
+    /// costs the root and a block at most, however much the range holds. One
+    /// for the edges fetches the blocks at the two ends alone.
+    #[dialog_common::test]
+    async fn it_fetches_no_more_of_a_range_than_a_hint_asks_for() -> Result<()> {
+        let wide = || Selector::new().of_starting_with("");
+        let narrow = || {
+            Selector::new()
+                .the(the!("b/name").into())
+                .of("id:1".parse::<Entity>().expect("an entity"))
+        };
+        let origin = Origin::holding(Some(&Seed::new(COLD_SEED)), None, 400).await?;
+        let mut found = Vec::new();
+        for extent in [Extent::Whole, Extent::Edges, Extent::Together] {
+            found.push((
+                extent,
+                fetched_by(&origin, wide(), extent).await?,
+                fetched_by(&origin, narrow(), extent).await?,
+            ));
+        }
+        assert_eq!(
+            found,
+            [
+                (Extent::Whole, 13, 2),
+                (Extent::Edges, 3, 2),
+                (Extent::Together, 1, 2),
+            ],
+            "the blocks fetched of a range that takes many leaves, and of one \
+             that lies in one, the root counted"
+        );
+        Ok(())
     }
 
     /// A driver dropped while its walk waits on the remote hands the hint

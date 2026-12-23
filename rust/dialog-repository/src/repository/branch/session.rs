@@ -12,8 +12,8 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
+    Changes, DialogCorpusError, Entity, Estimate, Extent, Fact, FactStream, FactView, LayerIndex,
+    Layered, Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
     Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
@@ -37,7 +37,7 @@ use dialog_query::source::{
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::try_join_all;
+use futures_util::future::join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -65,10 +65,9 @@ use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
     Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    assemble, builtin, builtin_derived, builtin_derives, builtin_deriving, conclusion_attr,
-    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
-    head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes,
-    source_selector,
+    assemble, builtin, builtin_derived, builtin_derives, builtin_deriving, derived_relation,
+    derives_attr, derives_keys, derives_selector, dormant_attr, error_attr, head_onto,
+    invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -200,11 +199,15 @@ impl Composite {
     }
 
     /// Read each durable layer of a stack's composite as `durables` hold
-    /// it. The composite reads the primary first and each durable layer
-    /// after it, in the layers' order.
+    /// it, and leave one the composite does not read left out.
     pub(crate) fn read_durables(&mut self, durables: &[DurableLayer]) {
-        for (source, durable) in self.sources.iter_mut().skip(1).zip(durables) {
-            *source = durable.source();
+        for (source, name) in self.sources.iter_mut().zip(&self.names).skip(1) {
+            if let Some(durable) = durables
+                .iter()
+                .find(|durable| Some(&durable.layer) == name.as_ref())
+            {
+                *source = durable.source();
+            }
         }
     }
 
@@ -2675,6 +2678,29 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// Hint the blocks that the facts of each relation `concept` reads
+    /// start and end in. They are read once the rules of the relations are
+    /// known, whatever those are, and so are asked for beside the rules
+    /// and not a round trip after them.
+    ///
+    /// For what the rules of a read reach. The read itself names its own
+    /// facts, by the entity or value it is bound to.
+    async fn foretell_edges(&self, concept: &ConceptDescriptor) {
+        for (_, field) in concept.with().iter() {
+            let Some(the) = field.the().attribute() else {
+                continue;
+            };
+            let hint = PreloadRequest {
+                selector: Selector::new().the(the),
+                extent: Extent::Edges,
+                likelihood: Likelihood::Likely,
+            };
+            if !Provider::<Preload>::execute(self, hint).await {
+                return;
+            }
+        }
+    }
+
     /// The committed rule entities under `index` at `key` on `source`,
     /// each with the standing of the commit indexing it: discovery
     /// alone, no body read. Cached per (key, head); a head move
@@ -2696,27 +2722,16 @@ impl<'a> QueryEnv<'a> {
             self.read_rules(&index.selector(key), &self.format().await?.manifest);
             return Ok(entities);
         }
-        // The moment any resolution scans cold, the whole
-        // `dialog.rule/*` region is committed work: this
-        // concept's rules read it now, and every concept its
-        // rule bodies reference reads it next (rule premises
-        // recurse). The region is small — rules, not facts —
-        // so hint both spans whole and let the ambient driver
-        // replicate them level-parallel while this walk
-        // demand-reads; closure depth then finds it local.
-        for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
-            let listening = Provider::<Preload>::execute(
-                self,
-                PreloadRequest {
-                    selector: Selector::new().the(attribute),
-                    likelihood: Likelihood::Likely,
-                },
-            )
-            .await;
-            if !listening {
-                break;
-            }
-        }
+        // Nothing of any other rule is asked for: a branch may hold
+        // thousands no read here reaches, and a replica fetches on demand,
+        // so a hint for a whole `dialog.rule/*` range would bring them
+        // all. What this lookup leads to is read by key as it is found:
+        // the bodies of the rules under `key` at once ([`durable_rules`]),
+        // then the keys those bodies read, a level of the closure at a
+        // time ([`program_analysis`]).
+        //
+        // [`durable_rules`]: Self::durable_rules
+        // [`program_analysis`]: Self::program_analysis
         let claims = self
             .select_tree_standing(source, index.selector(key))
             .await
@@ -2748,8 +2763,9 @@ impl<'a> QueryEnv<'a> {
         // cached. Concurrently, because the reads are independent point
         // selects and a head move with N installed rules must not pay N
         // sequential round trips (blocks already in flight join through
-        // the env's `Hydrate` flight).
-        let rules = try_join_all(rule_entities.into_iter().map(
+        // the env's `Hydrate` flight). Where several fail, the answer is
+        // the first rule's error, not the first to arrive.
+        let rules = join_all(rule_entities.into_iter().map(
             |(rule_entity, installed)| async move {
                 let source_claims = self
                     .select_tree(source, source_selector(&rule_entity))
@@ -2763,8 +2779,23 @@ impl<'a> QueryEnv<'a> {
                     .map(|found| found.map(|body| (body, installed))))
             },
         ))
-        .await?;
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
         Ok(rules.into_iter().flatten().collect())
+    }
+}
+
+/// What `read` answers of each of `sources`, in their order, read
+/// together: a stack of cold lines waits for the slowest and not for each
+/// in turn. A line alone is read in place.
+async fn of_each<'a, T, F>(sources: &'a [Source], read: impl Fn(&'a Source) -> F) -> Vec<T>
+where
+    F: Future<Output = T>,
+{
+    match sources {
+        [only] => vec![read(only).await],
+        lines => join_all(lines.iter().map(read)).await,
     }
 }
 
@@ -3251,6 +3282,19 @@ impl QueryEnv<'_> {
             .first()
             .map(|source| source.as_view().plan_cache())
             .unwrap_or_default();
+        // A rule's body is stored under the rule's own entity, which its
+        // lookup is what tells. In a small tree the bodies share one block,
+        // whichever the lookup finds, so that block is asked for beside the
+        // lookup. A larger tree has them in several, and none is guessed.
+        Provider::<Preload>::execute(
+            self,
+            PreloadRequest {
+                selector: Selector::new().of_starting_with("rule:"),
+                extent: Extent::Together,
+                likelihood: Likelihood::Likely,
+            },
+        )
+        .await;
         let mut skipped = Vec::new();
         let bundle = self.resolve_bundle(input, plan_cache, &mut skipped).await?;
         let analysis = self.program_analysis(input, &bundle).await?;
@@ -4146,8 +4190,16 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for (line, source) in self.sources.iter().enumerate() {
-            rules.extend(self.durable_rules(source, index, key).await?);
+        // The lines are read together, so a stack of cold layers waits for
+        // the slowest of them and not for each in turn. What is gathered,
+        // and which line's error is the answer, follow the lines' order,
+        // whichever answers first.
+        let durable = of_each(&self.sources, |source| {
+            self.durable_rules(source, index, key)
+        })
+        .await;
+        for (line, found) in durable.into_iter().enumerate() {
+            rules.extend(found?);
             rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
         }
         for (_, memory) in self.memories() {
@@ -4234,12 +4286,14 @@ impl<'a> QueryEnv<'a> {
         }
         let selector = Index::Deriving.selector(&on);
         let manifest = &self.format().await?.manifest;
-        for (index, source) in self.sources.iter().enumerate() {
-            if !self
-                .durable_rule_entities(source, Index::Deriving, &on)
-                .await?
-                .is_empty()
-            {
+        // Every line at once, since no line's rules say whether to ask
+        // the next; answered in the order of the lines.
+        let mut lines = Vec::with_capacity(self.sources.len());
+        for source in self.sources.iter() {
+            lines.push(self.durable_rule_entities(source, Index::Deriving, &on));
+        }
+        for (index, rules) in join_all(lines).await.into_iter().enumerate() {
+            if !rules?.is_empty() {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);
@@ -4574,8 +4628,8 @@ impl<'a> QueryEnv<'a> {
         // Level by level: everything a frontier references is known
         // needed, so each level's concepts resolve their rules
         // concurrently instead of paying one round trip per concept.
-        // Only closure depth remains a sequential cost, and the span
-        // hints `durable_rules` emits usually make deeper levels local.
+        // Only closure depth remains a sequential cost: a level's keys
+        // are known once the bodies of the level above it are read.
         while !queue.is_empty() {
             let mut frontier = Vec::new();
             while let Some(descriptor) = queue.pop() {
@@ -4584,21 +4638,25 @@ impl<'a> QueryEnv<'a> {
                     frontier.push((entity, descriptor));
                 }
             }
-            let resolved =
-                try_join_all(frontier.into_iter().map(|(entity, descriptor)| async move {
-                    // The analysis reads premises and never plans, so
-                    // these bundles share the root's cache rather than
-                    // allocating one each.
-                    let bundle = self
-                        .resolve_bundle(
-                            &descriptor,
-                            root_bundle.plan_cache().clone(),
-                            &mut Vec::new(),
-                        )
-                        .await?;
-                    Ok::<_, EvaluationError>((entity, descriptor, bundle))
-                }))
-                .await?;
+            // Where several fail, the answer is the first concept's error,
+            // not the first to arrive.
+            let resolved = join_all(frontier.into_iter().map(|(entity, descriptor)| async move {
+                self.foretell_edges(&descriptor).await;
+                // The analysis reads premises and never plans, so
+                // these bundles share the root's cache rather than
+                // allocating one each.
+                let bundle = self
+                    .resolve_bundle(
+                        &descriptor,
+                        root_bundle.plan_cache().clone(),
+                        &mut Vec::new(),
+                    )
+                    .await?;
+                Ok::<_, EvaluationError>((entity, descriptor, bundle))
+            }))
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
             for (entity, descriptor, bundle) in resolved {
                 referenced(self, &mut derivations, &seen, &bundle, &mut queue).await?;
                 entries.push((entity, descriptor, bundle));
@@ -5183,90 +5241,58 @@ mod rule_tests {
         Ok(())
     }
 
-    /// Resolving a concept's rules cold hints the whole `dialog.rule/*`
-    /// region (conclusion and source spans) into the env's ambient
-    /// queue: the region is committed work the moment any resolution
-    /// scans it, and warming it whole makes every deeper closure
-    /// level's discovery and hydration local. The query's own driven
-    /// stream executes the hints, leaving nothing pending.
-    ///
-    /// The branch tracks a remote, since hints are only taken from a
-    /// query whose lines can fetch; the remote is never reached, because
-    /// every block the query reads is local.
-    #[dialog_common::test]
-    async fn it_hints_the_rule_region_when_resolving_cold() -> anyhow::Result<()> {
-        let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let env = Counting::new(operator);
-        let branch = repo.branch("main").open().perform(&env).await?;
-        branch
-            .transaction()
-            .assert(
-                the!("org/person-name")
-                    .of("id:alice".parse::<Entity>()?)
-                    .is("Alice".to_string()),
-            )
-            .assert(employee_from_person())
-            .commit()
-            .publish()
-            .perform(&env)
-            .await?;
-        let site = dialog_remote_s3::Address::builder("https://s3.us-east-1.amazonaws.com")
-            .region("us-east-1")
-            .bucket("bucket")
-            .build()?;
-        let origin = connect("origin", site, repo.did(), &env).await?;
-        let remote_main = origin.branch("main").open().perform(&env).await?;
-        branch.set_upstream(&remote_main).perform(&env).await?;
-        let branch = repo.branch("main").open().perform(&env).await?;
-
-        env.reset();
-        let employees = query_employees(&branch, &env).await?;
-        assert!(
-            employees.contains(&"id:alice".parse()?),
-            "committed rule must resolve"
-        );
-        assert!(
-            env.count("Preload") >= 2,
-            "cold rule resolution hints the conclusion and source spans"
-        );
-        let queue = Provider::<Speculation>::execute(&env, ()).await;
-        assert_eq!(queue.pending(), 0, "the query's own stream drove the hints");
-        Ok(())
-    }
-
     /// A query whose lines have no remote reads only local blocks, so
     /// there is nothing to warm ahead of it: it takes no hints, and
-    /// resolves the same.
+    /// resolves the same. The query is a join, whose second premise is
+    /// looked up for every row of the first: with a remote it leaves
+    /// hints, which is what makes the refusal worth pinning.
     #[dialog_common::test]
     async fn it_takes_no_hints_over_local_lines() -> anyhow::Result<()> {
-        let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let env = Counting::new(operator);
-        let branch = repo.branch("main").open().perform(&env).await?;
-        branch
-            .transaction()
-            .assert(
-                the!("org/person-name")
-                    .of("id:alice".parse::<Entity>()?)
-                    .is("Alice".to_string()),
-            )
-            .assert(employee_from_person())
-            .commit()
-            .publish()
-            .perform(&env)
-            .await?;
-        let branch = repo.branch("main").open().perform(&env).await?;
+        for remote in [false, true] {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let env = Counting::new(operator);
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let mut transaction = branch.transaction();
+            for index in 0..20 {
+                let of: Entity = format!("id:{index}").parse()?;
+                transaction = transaction
+                    .assert(the!("org/dept").of(of.clone()).is(format!("dept {index}")))
+                    .assert(the!("org/title").of(of).is(format!("title {index}")));
+            }
+            transaction.commit().publish().perform(&env).await?;
+            if remote {
+                // Never reached: every block the query reads is here.
+                let site = dialog_remote_s3::Address::builder("https://s3.us-east-1.amazonaws.com")
+                    .region("us-east-1")
+                    .bucket("bucket")
+                    .build()?;
+                let origin = connect("origin", site, repo.did(), &env).await?;
+                let upstream = origin.branch("main").open().perform(&env).await?;
+                branch.set_upstream(&upstream).perform(&env).await?;
+            }
+            let branch = repo.branch("main").open().perform(&env).await?;
 
-        env.reset();
-        let employees = query_employees(&branch, &env).await?;
-        assert!(
-            employees.contains(&"id:alice".parse()?),
-            "committed rule must resolve"
-        );
-        assert_eq!(env.count("Preload"), 0, "a local query forwards no hints");
-        let queue = Provider::<Speculation>::execute(&env, ()).await;
-        assert_eq!(queue.pending(), 0, "nothing was queued");
+            env.reset();
+            let mut terms = Parameters::new();
+            for name in ["this", "dept", "title"] {
+                terms.insert(name.into(), Term::var(name));
+            }
+            let staffed = ConceptQuery {
+                predicate: serde_json::from_value(serde_json::json!({ "with": {
+                    "dept": { "the": "org/dept", "as": "text:" },
+                    "title": { "the": "org/title", "as": "text:" }
+                }}))?,
+                terms,
+            };
+            let rows = branch.select(staffed).perform(&env).try_vec().await?;
+            assert_eq!(rows.len(), 20, "the join answers a row an entity");
+            assert_eq!(
+                env.count("Preload") > 0,
+                remote,
+                "hints are forwarded only by a query with somewhere to fetch from"
+            );
+        }
         Ok(())
     }
 

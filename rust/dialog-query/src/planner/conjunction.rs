@@ -15,7 +15,7 @@ use core::pin::Pin;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
+use dialog_corpus::{Estimate, Extent, Likelihood, Preload, PreloadRequest, Selector};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -687,6 +687,7 @@ impl Conjunction {
                                 env,
                                 PreloadRequest {
                                     selector,
+                                    extent: Extent::Whole,
                                     likelihood: Likelihood::Likely,
                                 },
                             )

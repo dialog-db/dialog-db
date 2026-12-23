@@ -436,6 +436,60 @@ async fn it_fires_the_reader_of_a_deductive_rule_reading_an_attribute_directly_o
     deductive_reader_fires_on_the_attribute_read(&session, &peer).await
 }
 
+/// A deductive rule may read a relation that is a variable, which names no
+/// relation to file the rule under. So a write to a relation only that read
+/// binds wakes no rule reading the conclusion, though the conclusion now
+/// holds: the next write to a relation the rule names derives what it
+/// says. As documented at `dialog_query::rule::statement::reads_entities`.
+#[dialog_common::test]
+async fn it_does_not_wake_the_reader_of_a_deductive_rule_on_a_relation_read_through_a_variable()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let branch = open(&session, &peer).await?;
+    let red = || Value::String("red".into());
+    // Any relation of the thing that is "red".
+    let any = read(Term::var("a"), Term::Constant(red())).into();
+    let mut rules = Changes::new();
+    DeductiveRule::new(concept("derived/seen"), vec![marked(), any])?.assert(&mut rules);
+    watcher()?.assert(&mut rules);
+    commit(&branch, &session, rules).await?;
+    let marker = |is: &str| the!("watch/marker").of(thing()).is(is.to_string());
+    commit(&branch, &session, marker("first")).await?;
+    assert_eq!(out(&branch, &session).await?, vec![], "nothing is red");
+
+    commit(
+        &branch,
+        &session,
+        the!("thing/color").of(thing()).is("red".to_string()),
+    )
+    .await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("out".into(), Term::var("out"));
+    let derived = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: concept("derived/seen"),
+            terms,
+        })
+        .perform(&session)
+        .try_vec()
+        .await?;
+    assert_eq!(derived.len(), 1, "the conclusion holds");
+    assert_eq!(
+        out(&branch, &session).await?,
+        vec![],
+        "a relation only the variable binds wakes no rule"
+    );
+
+    commit(&branch, &session, marker("second")).await?;
+    assert!(
+        !out(&branch, &session).await?.is_empty(),
+        "a write to a relation the rule names wakes it"
+    );
+    Ok(())
+}
+
 /// An inductive rule reading an attribute directly through a variable
 /// relation, or through a constant that is no relation, is refused as
 /// it compiles, naming the premise.

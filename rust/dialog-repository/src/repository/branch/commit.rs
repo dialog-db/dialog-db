@@ -28,7 +28,7 @@ use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{Stream, StreamExt as _, join, stream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -669,6 +669,7 @@ pub(crate) struct Mint<'a, Changes> {
 /// What a staged revision recorded about itself, for a [`Mint`] amending
 /// it: its signed in-tree record and its causal context. Amending leaves
 /// both as they are; only the revision's tree changes.
+#[derive(Clone)]
 pub(crate) struct Amended {
     /// The revision's signed in-tree record.
     pub(crate) record: RevisionRecord,
@@ -930,13 +931,15 @@ where
         // is lifted from the parent's recorded table, read out of the base
         // tree through the line's shared node cache.
         let parent = base_revision.as_ref().map(Revision::version);
-        let skips = match base_revision.as_ref() {
-            Some(base) => {
-                let history = TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
-                    .with_record_cache(source.records());
-                extend_skips(&history, &base.version()).await?
+        let skips = async {
+            match base_revision.as_ref() {
+                Some(base) => {
+                    let history = TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
+                        .with_record_cache(source.records());
+                    extend_skips(&history, &base.version()).await
+                }
+                None => Ok(Vec::new()),
             }
-            None => Vec::new(),
         };
 
         // The new head's causal context is the parent's plus this
@@ -947,15 +950,13 @@ where
         // carries none, only its own count. The parent's full context is
         // taken only when it is free (the memo holds it, or the parent
         // carries it); a commit never reads the parent's region whole to
-        // learn the two entries a takeover changes (see `successor`).
-        let Successor {
-            count,
-            region,
-            context,
-        } = successor(
+        // learn the two entries a takeover changes (see `successor`). It
+        // is read beside the parent's record, on which it does not depend.
+        let contexts = source.contexts();
+        let successor = successor(
             base_revision.as_ref(),
             version,
-            &source.contexts(),
+            &contexts,
             &subject,
             &store,
             || {
@@ -965,8 +966,14 @@ where
                 TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records())
             },
-        )
-        .await?;
+        );
+        let (skips, successor) = join!(skips, successor);
+        let skips = skips?;
+        let Successor {
+            count,
+            region,
+            context,
+        } = successor?;
 
         // The revision's tree root is set after the seal below (its own
         // record must enter the tree before the root is final); until then

@@ -468,6 +468,10 @@ async fn own_merge_write<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         drain.next().unwrap(),
     );
     c.write("c1").await?;
+    // Amid `a`'s notes, where nothing `a` reads on its own account lies.
+    for index in (0..MANY).step_by(MANY / 12) {
+        c.write(&format!("a{index:04}c")).await?;
+    }
     c.sync(Download::QueriedRanges).await?;
     d.write("d1").await?;
     d.sync(Download::QueriedRanges).await?;
