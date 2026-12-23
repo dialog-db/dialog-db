@@ -345,6 +345,7 @@ mod tests {
     use dialog_varsig::did;
     use futures_util::future::poll_fn;
     use futures_util::stream;
+    use std::slice;
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -902,6 +903,12 @@ mod tests {
         /// Under `seed`, when one is given, every identity the origin
         /// mints is the seed's, so its tree is the same in every run.
         async fn publish(seed: Option<&Seed>, rule: Option<&DeductiveRule>) -> Result<Self> {
+            Self::publish_rules(seed, rule.map(slice::from_ref).unwrap_or_default()).await
+        }
+
+        /// [`publish`](Self::publish), after every rule of `rules`,
+        /// installed by one commit.
+        async fn publish_rules(seed: Option<&Seed>, rules: &[DeductiveRule]) -> Result<Self> {
             use crate::SiteAddress;
             use dialog_effects::credential::prelude::*;
             use dialog_effects::storage::{Directory, Location};
@@ -948,14 +955,12 @@ mod tests {
             let source = repository.branch("main").open().perform(&operator).await?;
             let remote = origin.branch("main").open().perform(&operator).await?;
             source.set_upstream(remote).perform(&operator).await?;
-            if let Some(rule) = rule {
-                source
-                    .transaction()
-                    .assert(rule)
-                    .commit()
-                    .publish()
-                    .perform(&operator)
-                    .await?;
+            if !rules.is_empty() {
+                let mut transaction = source.transaction();
+                for rule in rules {
+                    transaction = transaction.assert(rule);
+                }
+                transaction.commit().publish().perform(&operator).await?;
             }
             for batch in rounds(4, 40)? {
                 source
@@ -1399,5 +1404,223 @@ mod tests {
         assert_eq!(queue.pending(), 0, "the second driver finished the walk");
 
         assert_read_is_local(&env, &replica, "b/name").await
+    }
+
+    /// `derives` for each `reads`: one rule.
+    fn rule_deriving(derives: &str, reads: &str) -> Result<DeductiveRule> {
+        let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "when": [{
+                "assert": { "with": { "name": { "the": reads, "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } }
+                }
+            }],
+            "deduce": [{
+                "attribute": { "the": derives, "as": "text:", "cardinality": "many" },
+                "of": { "?": { "name": "this" } },
+                "is": { "?": { "name": "name" } }
+            }]
+        }))?;
+        Ok(descriptor.compile()?)
+    }
+
+    /// How many rules the origins of the rule-fetch tests install: enough
+    /// that their bodies lie in many leaves.
+    const RULES: usize = 1024;
+
+    /// The body of `rule` as it is stored, read as a written fact by the
+    /// rule's entity: the read rule resolution makes of it.
+    fn body_of(rule: &DeductiveRule) -> AttributeQuery {
+        AttributeQuery::new(
+            Term::from(the!("dialog.rule/source")),
+            Term::from(rule.this()),
+            Term::blank(),
+            Term::blank(),
+            None,
+        )
+        .with_deduced(Term::from(false))
+    }
+
+    /// What reading the stored body of each of `rules` by its entity
+    /// fetches, summed: nothing where the replica holds them all.
+    async fn fetches_of_bodies(
+        env: &Replica,
+        replica: &crate::Branch,
+        rules: &[DeductiveRule],
+    ) -> Result<u64> {
+        let mut fetched = 0;
+        for rule in rules {
+            fetched += cost_of(env, replica, body_of(rule)).await?.hydrations;
+        }
+        Ok(fetched)
+    }
+
+    /// A replica of `origin` that takes no hints: what it fetches is what
+    /// its reads demand.
+    async fn replica_without_hints(origin: &Origin) -> Result<(Replica, crate::Branch)> {
+        let (env, replica) = origin.replica().await?;
+        Provider::<Speculation>::execute(&env, ())
+            .await
+            .set_budget(dialog_corpus::FetchBudget::ZERO);
+        Ok((env, replica))
+    }
+
+    /// Which rules a cold partial replica fetches to read one derived
+    /// relation, where each of [`RULES`] rules derives a relation of its
+    /// own: the body of the rule deriving the relation read, and the
+    /// whole `derives` index, which says what every rule derives. The
+    /// bodies of the other rules stay on the remote.
+    ///
+    /// The replica takes no hints, so what is counted is what the read
+    /// demands. What the hints add is pinned by
+    /// `it_fetches_every_rule_body_by_hint_when_one_rule_is_read`.
+    #[dialog_common::test]
+    async fn it_fetches_the_rule_of_the_relation_read_and_leaves_the_others() -> Result<()> {
+        let rules = (0..RULES)
+            .map(|at| rule_deriving(&format!("derived.r{at}/name"), "a/name"))
+            .collect::<Result<Vec<_>>>()?;
+        let origin = Origin::publish_rules(None, &rules).await?;
+
+        // What every body costs a replica that holds none.
+        let (cold_env, cold) = replica_without_hints(&origin).await?;
+        let every_cold = fetches_of_bodies(&cold_env, &cold, &rules).await?;
+
+        let (env, replica) = replica_without_hints(&origin).await?;
+        let derived = cost_of(&env, &replica, attribute_query("derived.r7/name")).await?;
+        assert_eq!(derived.rows, 4 * 40, "the rule derives the relation");
+        assert_eq!(
+            derived.gathered, 1,
+            "the read gathers the derived relations once"
+        );
+
+        let index = cost_of(
+            &env,
+            &replica,
+            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
+        )
+        .await?;
+        assert_eq!(index.rows, RULES);
+        assert_eq!(
+            index.hydrations, 0,
+            "the read fetched the whole `derives` index: every rule's entry"
+        );
+
+        let own = cost_of(&env, &replica, body_of(&rules[7])).await?;
+        assert_eq!(own.hydrations, 0, "the read fetched the body of its rule");
+        let others = fetches_of_bodies(&env, &replica, &rules).await?;
+        assert!(
+            others > 0,
+            "the bodies of rules the read did not ask for were not fetched"
+        );
+        eprintln!(
+            "RULE-FETCH distinct rules={RULES} derived_read_fetches={} \
+             rule_sets_assembled={} every_body_cold_fetches={every_cold} \
+             other_bodies_after_fetches={others}",
+            derived.hydrations, derived.assembled
+        );
+        assert!(
+            derived.hydrations < every_cold,
+            "reading one derived relation fetches less than every rule's body costs"
+        );
+        Ok(())
+    }
+
+    /// Where every one of [`RULES`] rules derives the same relation, a
+    /// cold partial replica that reads the relation fetches every rule's
+    /// body: a relation's rules are found together, by the relation, and
+    /// each is read. This is what finding rules about syntax by the
+    /// relation they conclude would cost, since they all conclude the same
+    /// few.
+    #[dialog_common::test]
+    async fn it_fetches_every_rule_of_a_relation_they_all_derive() -> Result<()> {
+        let rules = (0..RULES)
+            .map(|at| {
+                let reads = if at == 0 {
+                    "a/name".to_string()
+                } else {
+                    format!("unwritten.r{at}/name")
+                };
+                rule_deriving("shared/name", &reads)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let origin = Origin::publish_rules(None, &rules).await?;
+
+        let (cold_env, cold) = replica_without_hints(&origin).await?;
+        let every_cold = fetches_of_bodies(&cold_env, &cold, &rules).await?;
+
+        let (env, replica) = replica_without_hints(&origin).await?;
+        let derived = cost_of(&env, &replica, attribute_query("shared/name")).await?;
+        assert_eq!(
+            derived.rows,
+            4 * 40,
+            "the one rule with facts to read derives"
+        );
+        let others = fetches_of_bodies(&env, &replica, &rules).await?;
+        eprintln!(
+            "RULE-FETCH shared rules={RULES} derived_read_fetches={} \
+             every_body_cold_fetches={every_cold} other_bodies_after_fetches={others}",
+            derived.hydrations
+        );
+        assert_eq!(others, 0, "the read fetched the body of every rule");
+        Ok(())
+    }
+
+    /// With the default budget of hints, a cold partial replica that
+    /// reads one derived relation is also hinted the whole of the rules'
+    /// `conclusion`, `derives` and `source` ranges, and a driver that
+    /// walks the hints to the end fetches them: the read of every rule's
+    /// stored body by attribute then fetches nothing, though one rule was
+    /// used.
+    #[dialog_common::test]
+    async fn it_fetches_every_rule_body_by_hint_when_one_rule_is_read() -> Result<()> {
+        let rules = (0..RULES)
+            .map(|at| rule_deriving(&format!("derived.r{at}/name"), "a/name"))
+            .collect::<Result<Vec<_>>>()?;
+        let origin = Origin::publish_rules(None, &rules).await?;
+        let every_written =
+            || attribute_query("dialog.rule/source").with_deduced(Term::from(false));
+
+        let (cold_env, cold) = replica_without_hints(&origin).await?;
+        let cold_range = cost_of(&cold_env, &cold, every_written()).await?;
+        assert_eq!(cold_range.rows, RULES);
+        assert!(
+            cold_range.hydrations > 0,
+            "fixture: a replica that took no hint holds none of the bodies"
+        );
+
+        let (env, replica) = origin.replica().await?;
+        let derived = cost_of(&env, &replica, attribute_query("derived.r7/name")).await?;
+        assert_eq!(derived.rows, 4 * 40);
+        assert!(
+            env.count("Preload") >= 3,
+            "the read hinted the conclusion, derives and source ranges"
+        );
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        let erased: &Erased = &env;
+        let mut driver = Driven::new(
+            stream::pending::<()>(),
+            vec![Source::from(replica.clone())],
+            erased,
+            queue.clone(),
+        );
+        drive_to_idle(&mut driver).await;
+        drop(driver);
+        assert_eq!(queue.pending(), 0, "the hints were walked to the end");
+
+        let range = cost_of(&env, &replica, every_written()).await?;
+        assert_eq!(range.rows, RULES);
+        let by_entity = fetches_of_bodies(&env, &replica, &rules).await?;
+        eprintln!(
+            "RULE-FETCH hinted rules={RULES} derived_read_fetches={} \
+             source_range_cold_fetches={} source_range_after_fetches={} \
+             bodies_by_entity_after_fetches={by_entity}",
+            derived.hydrations, cold_range.hydrations, range.hydrations
+        );
+        assert_eq!(
+            range.hydrations, 0,
+            "the hints fetched every rule's stored body, by attribute"
+        );
+        Ok(())
     }
 }
