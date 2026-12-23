@@ -25,7 +25,6 @@
 use crate::FormulaQuery;
 use crate::Premise;
 use crate::Proposition;
-use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
@@ -38,6 +37,10 @@ use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+mod read;
+
+use read::read_members;
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -210,14 +213,11 @@ impl TypeEnv {
         // [`Self::check_records`]).
         let mut records: Vec<String> = Vec::new();
         // The variables a premise declares optional, a slot whose content
-        // type admits `Nothing`: a member of a map keeps their
-        // optionality, and introduces none of its own.
+        // type admits `Nothing`, less those a premise reads out of a record:
+        // a member of a map that is built keeps their optionality, and
+        // introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
-        // The variables that have a value apart from the records built into
-        // them (see [`Self::given`]), worked out where a pattern stands in an
-        // equality and a premise declares a variable optional.
-        let mut given: Option<HashSet<String>> = None;
         // The variables a read whose whole value may be missing binds: each
         // read of them meets the others in one number type only, whichever
         // comes first. Dialog-DB reads such a read through the type of the
@@ -259,14 +259,6 @@ impl TypeEnv {
                 if let Some(pattern) = shape {
                     let optional =
                         optional.get_or_insert_with(|| Self::declared_optional(premises, required));
-                    // Only a record that is built is without a member that
-                    // is absent. One that is read holds the member, or the
-                    // premise does not hold.
-                    let built = !optional.is_empty()
-                        && Self::builds(proposition, slot_name, || {
-                            given.get_or_insert_with(|| Self::given(premises))
-                        });
-                    let optional = if built { &*optional } else { &HashSet::new() };
                     Self::infer_shape(
                         &mut ctx,
                         pattern,
@@ -593,7 +585,9 @@ impl TypeEnv {
     /// content type admits `Nothing`: an optional attribute's value, a
     /// concept's optional field, or an optional member of a record a
     /// pattern reads ([`Pattern::optional_members`]). A variable the head
-    /// has `required` is not optional for being such a member.
+    /// has `required` is not optional for being such a member. A record that
+    /// is read holds each member its pattern names with no type, so a
+    /// variable that is such a member is not among them ([`read_members`]).
     fn declared_optional(premises: &[Premise], required: &dyn Fn(&str) -> bool) -> HashSet<String> {
         let mut optional = HashSet::new();
         let mut members = HashSet::new();
@@ -622,76 +616,12 @@ impl TypeEnv {
         }
         members.retain(|name| !required(name));
         optional.extend(members);
+        if !optional.is_empty() {
+            for name in read_members(premises) {
+                optional.remove(&name);
+            }
+        }
         optional
-    }
-
-    /// Whether the pattern in the slot `slot` of `proposition` builds a
-    /// record rather than reads one: a side of an equality whose other side
-    /// has no value but the record, or is a pattern itself. A pattern in any
-    /// other premise reads what the premise finds.
-    fn builds<'a>(
-        proposition: &Proposition,
-        slot: &str,
-        given: impl FnOnce() -> &'a mut HashSet<String>,
-    ) -> bool {
-        let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
-            return false;
-        };
-        let other = if slot == "this" {
-            &equality.is
-        } else {
-            &equality.this
-        };
-        match other {
-            Pattern::Term(Term::Constant(_)) => false,
-            Pattern::Term(term) => term.name().is_none_or(|name| !given().contains(name)),
-            _ => true,
-        }
-    }
-
-    /// The variables of `premises` that have a value other than a record an
-    /// equality builds: each a premise finds or computes, each equal to one of
-    /// those or to a constant, and each inside a record that one of those
-    /// holds. The premises may stand in any order.
-    fn given(premises: &[Premise]) -> HashSet<String> {
-        let mut given: HashSet<String> = HashSet::new();
-        let mut equalities = Vec::new();
-        for premise in premises {
-            let Premise::Assert(proposition) = premise else {
-                continue;
-            };
-            if let Proposition::Constraint(Constraint::Equality(equality)) = proposition {
-                equalities.push((&equality.this, &equality.is));
-                equalities.push((&equality.is, &equality.this));
-                continue;
-            }
-            let params = premise.parameters();
-            for (slot, field) in premise.schema().iter() {
-                if field.requirement == Requirement::Required(None) {
-                    continue;
-                }
-                match params.slot(slot) {
-                    Some((_, Some(pattern))) => {
-                        given.extend(pattern.variables().into_iter().map(String::from));
-                    }
-                    Some((param, None)) => given.extend(param.name().map(String::from)),
-                    None => {}
-                }
-            }
-        }
-        loop {
-            let before = given.len();
-            for (from, into) in &equalities {
-                if let Pattern::Term(term) = from
-                    && (term.is_constant() || term.name().is_some_and(|name| given.contains(name)))
-                {
-                    given.extend(into.variables().into_iter().map(String::from));
-                }
-            }
-            if given.len() == before {
-                return given;
-            }
-        }
     }
 
     /// Contribute a map or a list of terms standing in a slot
