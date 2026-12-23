@@ -205,6 +205,76 @@ async fn halves_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// Two replicas install and retract the same rules, each in revisions of
+/// its own and some of them again, pulling from each other between: once
+/// both hold what the other wrote, both set aside the same rules and answer
+/// the same, and so does one that pulls them after.
+async fn shared_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program {
+        i1, i2, r, t, r2, ..
+    } = Program::new(order)?;
+    let rules = [&i1, &i2, &r, &t, &r2];
+    // SplitMix64: the same steps on every platform.
+    let mut state = 1363u64;
+    let mut draw = |below: usize| -> usize {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % below as u64) as usize
+    };
+    let mut left_out = 0;
+    for run in 0..12 {
+        let one = seeded(&repo, operator, &format!("shared-one-{run}")).await?;
+        let other = format!("shared-other-{run}");
+        let other = repo.branch(other.as_str()).open().perform(operator).await?;
+        pull(&other, &one, operator).await?;
+        let replicas = [&one, &other];
+        let mut steps = Vec::new();
+        for _ in 0..10 {
+            let (at, rule) = (draw(2), draw(rules.len()));
+            match draw(6) {
+                0 => {
+                    steps.push(format!("{at} pulls"));
+                    pull(replicas[at], replicas[1 - at], operator).await?;
+                }
+                1 => {
+                    steps.push(format!("{at} retracts {rule}"));
+                    replace(replicas[at], operator, &[rules[rule]], &[]).await?;
+                }
+                _ => {
+                    steps.push(format!("{at} installs {rule}"));
+                    plant(replicas[at], operator, &[rules[rule]]).await?;
+                }
+            }
+        }
+        pull(&one, &other, operator).await?;
+        pull(&other, &one, operator).await?;
+        pull(&one, &other, operator).await?;
+        let fresh = format!("shared-fresh-{run}");
+        let fresh = repo.branch(fresh.as_str()).open().perform(operator).await?;
+        pull(&fresh, &other, operator).await?;
+        let mut seen = Vec::new();
+        for replica in [&one, &other, &fresh] {
+            seen.push((
+                set_aside(replica, operator).await?,
+                read(replica, operator, "x/v", None).await?,
+                read(replica, operator, "y/w", None).await?,
+            ));
+        }
+        left_out += usize::from(!seen[0].0.0.is_empty());
+        assert_eq!(seen[0], seen[1], "{run}: {steps:?}");
+        assert_eq!(seen[0], seen[2], "{run}, pulled after: {steps:?}");
+    }
+    assert!(left_out > 2, "{left_out} runs leave a rule out");
+    Ok(())
+}
+
 /// The later rule of a cycle typed twice comes back into force once the
 /// older rule closing the cycle is retracted.
 async fn retracted_scenario<S: PeerSpace>(
@@ -367,6 +437,7 @@ providers!({
     it_sets_aside_the_later_rule_whatever_its_identity => later_scenario,
     it_keeps_a_sound_rule_installed_after_the_fault => sound_scenario,
     it_sets_aside_the_same_rule_where_each_replica_wrote_half => halves_scenario,
+    it_sets_aside_the_same_rules_where_both_replicas_wrote_them => shared_scenario,
     it_brings_the_later_rule_back_once_the_older_is_retracted => retracted_scenario,
     it_counts_a_rule_not_committed_as_installed_last => laid_scenario,
     it_counts_a_rule_asserted_again_from_then => again_scenario,
