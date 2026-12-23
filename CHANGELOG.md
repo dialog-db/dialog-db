@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### Breaking: a recursion follows a chain of facts of any length
 
-For [#1307](https://github.com/dialog-db/dialog-db/issues/1307).
+[#1406](https://github.com/dialog-db/dialog-db/pull/1406), for
+[#1307](https://github.com/dialog-db/dialog-db/issues/1307).
 
 A recursion was refused after 1,000 rounds, and it takes a round for each
 link of a chain, so a chain of more than about 1,000 facts failed every read
