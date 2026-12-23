@@ -264,30 +264,49 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
+        if self.steps.len() > SEGMENT {
+            return self.fold_in_segments(selection, env, descent);
+        }
+        let Some(checks) = self.checks else {
+            return self.steps.into_iter().fold(selection, |selection, plan| {
+                plan.evaluate_boxed_within(selection, env, descent.clone())
+            });
+        };
+        self.steps
+            .into_iter()
+            .enumerate()
+            .fold(selection, |selection, (index, plan)| {
+                let selection = fitting(selection, checks.step(index));
+                plan.evaluate_boxed_within(selection, env, descent.clone())
+            })
+    }
+
+    /// [`fold_within`](Self::fold_within) for a plan of more than
+    /// [`SEGMENT`] steps.
+    fn fold_in_segments<'a, Env>(
+        self,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let Conjunction { steps, checks, .. } = self;
-        let count = steps.len();
+        let segments = steps.len().div_ceil(SEGMENT);
         let mut steps = steps.into_iter().enumerate();
-        // `count` steps from the next one on, nested in one another.
-        let mut nest = |selection: Pin<Box<dyn Selection + 'a>>, count: usize| {
+        Box::pin(Segments::over(selection, segments, |input| {
             steps
                 .by_ref()
-                .take(count)
-                .fold(selection, |selection, (index, plan)| {
+                .take(SEGMENT)
+                .fold(input, |selection, (index, plan)| {
                     let selection = match &checks {
                         Some(checks) => fitting(selection, checks.step(index)),
                         None => selection,
                     };
                     plan.evaluate_boxed_within(selection, env, descent.clone())
                 })
-        };
-        if count <= SEGMENT {
-            return nest(selection, count);
-        }
-        Box::pin(Segments::over(
-            selection,
-            count.div_ceil(SEGMENT),
-            |input| nest(input, SEGMENT),
-        ))
+        }))
     }
 
     /// The single variable every step is sorted on, if this conjunction is
