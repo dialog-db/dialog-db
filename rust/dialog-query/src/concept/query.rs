@@ -798,10 +798,15 @@ impl ConceptQuery {
         //
         // No relation declares a listing of entities, so a term of one
         // narrows this read here, as a rule's plan narrows its premises.
-        let listed = self
-            .terms
-            .iter()
-            .any(|(_, term)| term.kind().is_some_and(|kind| kind.lists()));
+        let listed = self.terms.iter().any(|(_, term)| {
+            matches!(
+                term,
+                Term::Variable {
+                    descriptor: Any(Some(kind)),
+                    ..
+                } if kind.lists()
+            )
+        });
         let narrowing = if listed { self.narrowing() } else { None };
         self.evaluate_proved(selection, env, None, narrowing, Descent::default())
     }
