@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use base58::ToBase58 as _;
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Changes, Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::{AttributeDescriptor, ConceptQuery, DeductiveRule};
-use dialog_repository::{Ephemeral, QueryLayer};
+use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
 use super::lower::{
@@ -30,11 +30,17 @@ pub struct Rules {
     /// The words the rules' patterns apply: a form of another word is
     /// none of theirs.
     words: BTreeSet<String>,
-    /// Every lowered rule, compiled.
-    rules: Vec<DeductiveRule>,
     /// For each relation a rule concludes about a form: the query of
-    /// it over every form, and the rules laid over that query alone.
-    asks: Vec<(Conclusion, ConceptQuery, Vec<DeductiveRule>)>,
+    /// it over every form, and the rules laid over it, every lowered
+    /// rule and the ones of that query alone, as the facts a query
+    /// layer holds them as. They are the same for every round, so they
+    /// are written once here and not once a query.
+    asks: Vec<(Conclusion, ConceptQuery, Changes)>,
+    /// The rule sets the queries assemble, kept from one round to the
+    /// next and from one text of forms to the next: the rules change
+    /// when a text of rules is read again, which makes another of
+    /// these, and never between two rounds.
+    kept: KeptRules,
     operator: AttributeDescriptor,
     value: AttributeDescriptor,
     key: AttributeDescriptor,
@@ -191,9 +197,11 @@ impl Rules {
             }
             for step in checked.steps() {
                 if let Step::Query(query) = step {
-                    let mut laid = query.laid.clone();
-                    laid.extend(query.rule.clone());
-                    asks.push((conclusion, query.select.clone(), laid));
+                    let mut layer = QueryLayer::new();
+                    for rule in rules.iter().chain(&query.laid).chain(&query.rule) {
+                        layer = layer.with(rule.clone());
+                    }
+                    asks.push((conclusion, query.select.clone(), layer.changes().clone()));
                 }
             }
         }
@@ -210,8 +218,8 @@ impl Rules {
         Ok(Rules {
             lowered,
             words,
-            rules,
             asks,
+            kept: KeptRules::new(),
             operator: attribute(OPERATOR_ATTRIBUTE, "text:", false)?,
             value: attribute(VALUE_ATTRIBUTE, "composite:map", false)?,
             key: attribute(KEY_ATTRIBUTE, "text:", true)?,
@@ -283,11 +291,9 @@ impl Rules {
     pub async fn asked<E: Reader>(&self, memory: &Ephemeral, env: &E) -> Result<Answers, Error> {
         let mut rows = Vec::new();
         for (conclusion, select, laid) in &self.asks {
-            let mut layer = QueryLayer::from(memory);
-            for rule in self.rules.iter().chain(laid) {
-                layer = layer.with(rule.clone());
-            }
-            let (answered, report) = layer
+            let (answered, report) = QueryLayer::from(memory)
+                .with(laid.clone())
+                .keeping(&self.kept)
                 .select(select.clone())
                 .perform(env)
                 .try_report()
