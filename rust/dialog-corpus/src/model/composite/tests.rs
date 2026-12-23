@@ -1642,3 +1642,160 @@ fn two_nested_under_a_key(composite: &Composite) -> bool {
     }
     two_nested(composite)
 }
+
+/// Random content twice over: as a draft whose nested composites are
+/// drafts, and as the composite made a level at a call, each nested one
+/// finished before the one that holds it. A third of the nested parts
+/// are given to the draft as finished values, so a draft holds both.
+fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
+    let kind = random.below(4);
+    let count = match random.below(6) {
+        0 => random.below(40),
+        _ => random.below(7),
+    };
+    let mut parts = Vec::new();
+    let mut values = Vec::new();
+    for _ in 0..count {
+        let key = key(random, false);
+        if depth > 0 && random.below(3) == 0 {
+            let (draft, composite) = drafted(random, depth - 1);
+            let value = Value::Composite(composite);
+            parts.push((
+                key.clone(),
+                match random.below(3) {
+                    0 => CompositePart::Value(value.clone()),
+                    _ => CompositePart::Draft(draft),
+                },
+            ));
+            values.push((key, value));
+        } else {
+            let value = scalar_value(random);
+            parts.push((key.clone(), CompositePart::Value(value.clone())));
+            values.push((key, value));
+        }
+    }
+    let unkeyed = |parts: Vec<(Value, CompositePart)>| parts.into_iter().map(|(_, part)| part);
+    let items = values.iter().map(|(_, value)| value.clone());
+    match kind {
+        0 => (
+            CompositeDraft::list(unkeyed(parts)).expect("a draft"),
+            Composite::list(items).expect("a composite"),
+        ),
+        1 => (
+            CompositeDraft::set(unkeyed(parts)).expect("a draft"),
+            Composite::set(items).expect("a composite"),
+        ),
+        _ => (
+            CompositeDraft::map(parts).expect("a draft"),
+            Composite::map(values.iter().cloned()).expect("a composite"),
+        ),
+    }
+}
+
+/// A draft builds the composite the nested calls build: the same bytes,
+/// so the same value and the same reference, whatever is nested in it
+/// and whether a nested part is a draft or a finished value.
+#[dialog_common::test]
+fn it_builds_a_draft_as_the_composite_made_a_level_at_a_call() {
+    for seed in 1..=3_000 {
+        let mut random = Seeded(seed);
+        let (draft, composite) = drafted(&mut random, 4);
+        let built = draft.build().expect("a draft builds");
+        assert_eq!(built.to_bytes(), composite.to_bytes(), "seed {seed}");
+        assert_eq!(built, composite, "seed {seed}");
+        assert_eq!(built.reference(), composite.reference(), "seed {seed}");
+        assert!(built.is_root());
+    }
+}
+
+/// A draft refuses what a composite refuses, with the same error: NaN
+/// and a composite key where the part is given, and nesting past the
+/// limit where it is built.
+#[dialog_common::test]
+fn it_refuses_in_a_draft_what_a_composite_refuses() {
+    assert_eq!(
+        CompositeDraft::list([Value::Float(f64::NAN)]),
+        Err(CompositeError::NotANumber)
+    );
+    assert_eq!(
+        CompositeDraft::set([Value::Float(f64::NAN)]),
+        Err(CompositeError::NotANumber)
+    );
+    assert_eq!(
+        CompositeDraft::map([(text("a"), Value::Float(f64::NAN))]),
+        Err(CompositeError::NotANumber)
+    );
+    assert_eq!(
+        CompositeDraft::map([(Value::Float(f64::NAN), natural(1))]),
+        Err(CompositeError::NotANumber)
+    );
+    let key = Value::Composite(Composite::list([natural(1)]).expect("a composite"));
+    assert_eq!(
+        CompositeDraft::map([(key, natural(1))]),
+        Err(CompositeError::CompositeKey)
+    );
+
+    let nested = |depth: usize| {
+        let mut draft = CompositeDraft::list([natural(1)]);
+        for _ in 1..depth {
+            draft = draft.and_then(|draft| CompositeDraft::list([draft]));
+        }
+        draft
+    };
+    assert!(nested(MAX_DEPTH).and_then(|draft| draft.build()).is_ok());
+    assert_eq!(nested(MAX_DEPTH + 1), Err(CompositeError::TooDeep));
+    // A finished composite at the limit, held as a value, is as deep.
+    let finished = nested(MAX_DEPTH)
+        .and_then(|draft| draft.build())
+        .expect("a composite");
+    assert_eq!(
+        CompositeDraft::set([Value::Composite(finished)]),
+        Err(CompositeError::TooDeep)
+    );
+}
+
+/// The encoder writes what the plain one does: for random content, and
+/// for a set and a map of nested composites given in every order,
+/// whatever the limit past which a sequence has offsets.
+#[dialog_common::test]
+fn it_writes_what_the_plain_encoder_writes() {
+    for seed in 1..=3_000 {
+        let mut random = Seeded(seed);
+        let (_, composite) = drafted(&mut random, 4);
+        let node = composite.node();
+        for limit in [0, 1, 2, SCAN_LIMIT, 1000] {
+            assert_eq!(
+                encode::encode(&node, limit),
+                encode::plain::encode(&node, limit),
+                "seed {seed}, limit {limit}"
+            );
+        }
+        // What the draft holds is in the order given and repeats, where
+        // a composite's content is already in order.
+        let (given, _) = generate(&mut random, 3, false);
+        let unordered = Node::Map(
+            given
+                .iter()
+                .chain(given.iter().rev())
+                .map(|(key, value)| (encode::atom(key).unwrap(), encode::node(value).unwrap()))
+                .collect(),
+        );
+        let members = Node::Set(
+            given
+                .iter()
+                .rev()
+                .chain(given.iter())
+                .map(|(_, value)| encode::node(value).unwrap())
+                .collect(),
+        );
+        for node in [unordered, members] {
+            for limit in [0, SCAN_LIMIT] {
+                assert_eq!(
+                    encode::encode(&node, limit),
+                    encode::plain::encode(&node, limit),
+                    "seed {seed}, limit {limit}"
+                );
+            }
+        }
+    }
+}

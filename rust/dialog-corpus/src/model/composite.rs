@@ -62,8 +62,11 @@
 //! composite's identity.
 
 mod check;
+mod draft;
 mod encode;
 mod layout;
+
+pub use draft::{CompositeDraft, CompositePart};
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -77,7 +80,7 @@ use merkle_reference::{Reference, Type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
 use thiserror::Error;
 
-use self::encode::{Node, TOKEN_REF, canonical, node, scalar};
+use self::encode::{Atom, Node, TOKEN_REF, atom, canonical, node, scalar};
 use self::layout::{LAYOUT, LIST, MAP, SET, Seq, TABLE, layout_of, read_varint, seq, slot_end};
 use crate::identity::{COMPOSITE, SET as SET_TYPE};
 use crate::{
@@ -182,7 +185,7 @@ impl Composite {
     {
         let mut held = Vec::new();
         for (key, value) in entries {
-            held.push((scalar(&key)?, node(&value)?));
+            held.push((atom(&key)?, node(&value)?));
         }
         Self::of(&Node::Map(held))
     }
@@ -784,7 +787,7 @@ impl Composite {
                 Node::Slot(
                     self.atom_at(slot, end)
                         .ok_or(CompositeError::Malformed)?
-                        .to_vec(),
+                        .into(),
                 )
             };
             parts.push((key, value));
@@ -798,7 +801,7 @@ impl Composite {
                 parts
                     .into_iter()
                     .map(|(key, value)| {
-                        let key = key.and_then(|key| self.key_bytes(key)).map(<[u8]>::to_vec);
+                        let key = key.and_then(|key| self.key_bytes(key)).map(Atom::from);
                         key.map(|key| (key, value)).ok_or(CompositeError::Malformed)
                     })
                     .collect::<Result<_, _>>()?,
@@ -825,10 +828,10 @@ impl Composite {
             let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
                 self.read_node(slot + 1)?
             } else {
-                Node::Slot(self.atom_at(slot, end)?.to_vec())
+                Node::Slot(self.atom_at(slot, end)?.into())
             };
             match key {
-                Some(key) => entries.push((self.key_bytes(key)?.to_vec(), value)),
+                Some(key) => entries.push((self.key_bytes(key)?.into(), value)),
                 None => items.push(value),
             }
             cursor = end;
@@ -844,26 +847,104 @@ impl Composite {
     /// reference to its value's, or to the `set:` of its values' when it
     /// holds several; for a list, the `list:` of its items' references;
     /// for a set, the [`SET`](crate::identity::SET) of its members'.
+    ///
+    /// A key or a scalar is in the table once however often the
+    /// composite and what is nested in it use it, and it is decoded and
+    /// hashed once here: the first time it is reached.
     pub fn reference(&self) -> Reference {
+        // Sized by the bytes there are, never by a count they claim.
+        let atoms = self
+            .table()
+            .map_or(0, |table| table.count.min(self.buffer.len()));
+        self.reference_knowing(&mut vec![None; atoms])
+    }
+
+    /// The reference of the atom at `index` in the table: the one
+    /// `known` holds for it, or the reference of the value it decodes
+    /// as, which `known` then holds.
+    fn atom_reference(&self, index: usize, known: &mut [Option<Reference>]) -> Option<Reference> {
+        if let Some(Some(reference)) = known.get(index) {
+            return Some(*reference);
+        }
+        let bytes = self.key_bytes(index)?;
+        counted();
+        let (value, rest) = decode_value(ValueDataType::from(bytes[0]), &bytes[1..])?;
+        if !rest.is_empty() {
+            return None;
+        }
+        let reference = value.reference();
+        if let Some(held) = known.get_mut(index) {
+            *held = Some(reference);
+        }
+        Some(reference)
+    }
+
+    /// The reference of the value in the slot at `slot..end`: a nested
+    /// composite's own, a scalar's by its atom.
+    fn slot_reference(
+        &self,
+        slot: usize,
+        end: usize,
+        known: &mut [Option<Reference>],
+    ) -> Option<Reference> {
+        if *self.buffer.get(slot)? == ValueDataType::Composite.byte() {
+            return Some(self.nested(slot).reference_knowing(known));
+        }
+        if self.buffer[slot] != TOKEN_REF {
+            return None;
+        }
+        let (index, after) = read_varint(&self.buffer, slot + 1)?;
+        (after == end)
+            .then(|| self.atom_reference(index, known))
+            .flatten()
+    }
+
+    /// [`Composite::reference`], given the references of the table's
+    /// atoms that are `known`. A composite nested in this one shares its
+    /// table, so what one of them hashed the others do not.
+    fn reference_knowing(&self, known: &mut [Option<Reference>]) -> Reference {
+        let body = self.seq();
+        let mut at = body.map_or(0, |body| body.items);
         match self.kind() {
-            CompositeKind::List => Type::LIST.list(self.items().map(|item| item.reference())),
-            CompositeKind::Set => SET_TYPE.set(self.items().map(|member| member.reference())),
+            kind @ (CompositeKind::List | CompositeKind::Set) => {
+                let mut items = Vec::with_capacity(self.len().min(self.buffer.len()));
+                while let Some(body) = body.filter(|body| at < body.end) {
+                    let Some(end) = slot_end(&self.buffer, at, body.end) else {
+                        break;
+                    };
+                    let Some(item) = self.slot_reference(at, end, known) else {
+                        break;
+                    };
+                    items.push(item);
+                    at = end;
+                }
+                match kind {
+                    CompositeKind::Set => SET_TYPE.set(items),
+                    _ => Type::LIST.list(items),
+                }
+            }
             CompositeKind::Map => {
-                let mut grouped: Vec<(Reference, Vec<Reference>)> = Vec::new();
-                let mut last: Option<Value> = None;
-                for (key, value) in self.entries() {
-                    let value = value.reference();
-                    match (&last, grouped.last_mut()) {
-                        (Some(previous), Some((_, values))) if *previous == key => {
-                            values.push(value)
-                        }
-                        _ => {
-                            grouped.push((key.reference(), vec![value]));
-                            last = Some(key);
-                        }
+                // Entries are in the order of their keys, and a key is
+                // in the table once: the entries of one key follow one
+                // another and name it by one place.
+                let mut grouped: Vec<(usize, Reference, Vec<Reference>)> = Vec::new();
+                while let Some(body) = body.filter(|body| at < body.end) {
+                    let Some((key, slot, end)) = self.entry(&body, at) else {
+                        break;
+                    };
+                    at = end;
+                    let Some(named) = self.atom_reference(key, known) else {
+                        break;
+                    };
+                    let Some(value) = self.slot_reference(slot, end, known) else {
+                        break;
+                    };
+                    match grouped.last_mut() {
+                        Some((last, _, values)) if *last == key => values.push(value),
+                        _ => grouped.push((key, named, vec![value])),
                     }
                 }
-                COMPOSITE.map(grouped.into_iter().map(|(key, values)| {
+                COMPOSITE.map(grouped.into_iter().map(|(_, key, values)| {
                     let value = match values.as_slice() {
                         [one] => *one,
                         _ => Type::SET.set(values),
