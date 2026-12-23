@@ -2086,7 +2086,7 @@ impl Rules {
     /// the other clauses of its word are kept as the word's definition.
     /// A word all of whose clauses are refused is not defined anew, so an
     /// earlier document's definition of it stays in force.
-    pub(crate) fn define_all<'a>(
+    pub fn define_all<'a>(
         &mut self,
         forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
     ) -> Vec<(usize, Refusal)> {
