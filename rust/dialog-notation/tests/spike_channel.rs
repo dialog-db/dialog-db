@@ -1,18 +1,68 @@
 //! SPIKE, not a test of behaviour: compiling a source text as an
-//! invocation, its forms rows of a channel.
+//! invocation, its forms rows of a channel, taken apart by the rules of
+//! `spike_engine.rs` part A while the dispatch runs.
 //!
-//! It prints lines that start with `CHANNEL `. Run it alone:
+//! It prints lines that start with `CHANNEL ` and asserts little: that
+//! the facts derived equal the first spike's, and the row counts of the
+//! timed runs. Run it alone:
 //!
 //! ```text
 //! CARGO_INCREMENTAL=0 cargo test -p dialog-notation --test spike_channel -- --nocapture
 //! ```
+//!
+//! `SPIKE_PARTS=37` runs parts 3 and 7 alone; `SPIKE_NS=1,10` names the
+//! sizes of part 7. The parts are numbered after the questions asked:
+//!
+//! 1. Forms in: each form sent into `channel:syntax` as one row,
+//!    `(form:<hash> :syntax.form/is <Syntax::value()>)`.
+//! 2. Results out: read from `channel:compiled` with `Arrivals`, inside
+//!    the body of `Stack::transact`, from a stack transaction that is
+//!    committed and never published, and by a query with the forms laid
+//!    over it.
+//! 3. The loop: a rule that writes a form's expansion into
+//!    `channel:syntax` for the next tick.
+//! 4. Nothing stored: the head, the archive blocks written, the effects
+//!    performed and the rows of the stack's own layer, around a compile.
+//! 5. Rules that are not committed: held in `session:`, or laid over a
+//!    query.
+//! 6. In which layer each derived relation answers during the tick
+//!    (printed by part 1), and whether a fold takes in the primary
+//!    (printed by part 4).
+//! 7. Cost.
+//!
+//! What is real and what is a shortcut:
+//!
+//! - The rules are ordinary `deduce` and `induce` rules written in the
+//!   notation, checked by the analyzer and evaluated by the engine.
+//!   Nothing of the hand-written expander runs.
+//! - A named channel, `channel:syntax`, takes the forms, and another,
+//!   `channel:compiled`, the results: the loopback hands back what is
+//!   sent into it as a command, which part 1 shows.
+//! - The engine side stops where the first spike's did: the facts "this
+//!   form asserts X", "this form retracts Y" and one record of the two
+//!   sets. It builds no `induce`.
+//! - `app/assert-each` expands to one `app/do` for each fact, not to one
+//!   `app/do` asserting them all: no fold gives the list of pairs a set
+//!   is kept as.
+//! - The branch is on in-memory storage (`VolatileSpace`), one writer,
+//!   one stack.
 
+// Native only: it times with `std::time::Instant` and counts the
+// effects performed through `dialog-capability`, a native dev-dependency
+// of this crate. On wasm nothing of it is built, and no other test
+// covers it there: it is a spike that measures, not a test of behaviour.
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(deprecated)]
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use std::any::type_name;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+
+use dialog_capability::{Command, Provider, Resume};
+use dialog_common::{Held, Holds};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Statement as _, Value};
@@ -28,10 +78,72 @@ use dialog_repository::{InvocationReport, session_layer};
 use dialog_storage::provider::storage::VolatileSpace;
 use serde_json::json;
 
-#[cfg(target_arch = "wasm32")]
-wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+type Operator = Counted<Metered<Peer<VolatileSpace, Session>, Tally>>;
 
-type Operator = Metered<Peer<VolatileSpace, Session>, Tally>;
+/// An operator that counts every effect performed through it, by the
+/// name of the command's type.
+#[derive(Clone)]
+struct Counted<Env> {
+    inner: Env,
+    performed: Arc<Mutex<BTreeMap<&'static str, usize>>>,
+}
+
+impl<Env: Holds> Holds for Counted<Env> {
+    fn held(&self, key: &str) -> Option<Held> {
+        self.inner.held(key)
+    }
+
+    fn hold(&self, key: String, handle: Held) {
+        self.inner.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> Held) -> Held {
+        self.inner.held_or(key, make)
+    }
+}
+
+impl<C: Command, Env: Provider<C>> Provider<C> for Counted<Env> {
+    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        *self
+            .performed
+            .lock()
+            .expect("a lock")
+            .entry(type_name::<C>())
+            .or_default() += 1;
+        self.inner.execute(input)
+    }
+}
+
+impl<Env> Counted<Env> {
+    fn performed(&self) -> BTreeMap<&'static str, usize> {
+        self.performed.lock().expect("a lock").clone()
+    }
+}
+
+/// The effects performed between `before` and `after`, each command's
+/// type by its short name and how many times.
+fn effects(
+    before: &BTreeMap<&'static str, usize>,
+    after: &BTreeMap<&'static str, usize>,
+) -> String {
+    let mut said = Vec::new();
+    for (name, count) in after {
+        let more = count - before.get(name).copied().unwrap_or(0);
+        if more > 0 {
+            let short: Vec<&str> = name
+                .split(['<', '>', ','])
+                .map(|part| part.trim().rsplit("::").next().unwrap_or(part))
+                .filter(|part| !part.is_empty())
+                .collect();
+            said.push(format!("{}x{more}", short.join("/")));
+        }
+    }
+    if said.is_empty() {
+        "none".into()
+    } else {
+        said.join(" ")
+    }
+}
 
 const FORM: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (retract (?i :item/tag* ?a))}
          :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})"#;
@@ -87,7 +199,10 @@ impl Bench {
     async fn open() -> Result<Self> {
         let (session, profile) = test_session_with_peer().await;
         let repo = test_repo(&session, &profile).await;
-        let operator = Metered::new(session, Tally::default());
+        let operator = Counted {
+            inner: Metered::new(session, Tally::default()),
+            performed: Arc::default(),
+        };
         let branch = repo.branch("main").open().perform(&operator).await?;
         let stack = branch.stack().perform(&operator).await?;
         Ok(Bench {
@@ -221,6 +336,7 @@ struct Mark {
     stored: String,
     writes: usize,
     session: usize,
+    performed: BTreeMap<&'static str, usize>,
 }
 
 impl Bench {
@@ -283,22 +399,25 @@ impl Bench {
         Ok(Mark {
             head: self.head(),
             stored: format!("{:?}", fresh.revision()),
-            writes: self.operator.meter().writes(),
+            writes: self.operator.inner.meter().writes(),
             session: self.own().len(),
+            performed: self.operator.performed(),
         })
     }
 
     /// What changed since `before`, said in one line.
     async fn changed(&self, before: &Mark) -> Result<String> {
+        let performed = self.operator.performed();
         self.branch.refresh(&self.operator).await?;
         let after = self.mark().await?;
         Ok(format!(
-            "head_moved={} stored_head_moved={} archive_blocks_written={} session_layer_rows {}->{}",
+            "head_moved={} stored_head_moved={} archive_blocks_written={} session_layer_rows {}->{} effects performed: {}",
             before.head != after.head,
             before.stored != after.stored,
             after.writes - before.writes,
             before.session,
-            after.session
+            after.session,
+            effects(&before.performed, &performed)
         ))
     }
 
@@ -1410,6 +1529,128 @@ async fn cost(count: usize) -> Result<()> {
     Ok(())
 }
 
+/// Point 4: what three compiles in a row leave behind, and what the
+/// stack's own layer holds after them.
+async fn part_4_nothing_stored() -> Result<()> {
+    let bench = installed(&[COPY_ASSERT, COPY_RETRACT, COPY_RECORD]).await?;
+    let held = |bench: &Bench| -> Vec<String> {
+        let mut rows = Vec::new();
+        for the in [
+            "dialog.layer/revision",
+            "dialog.layer/type",
+            "dialog.rule/set-aside",
+            "dialog.branch/revision",
+        ] {
+            let selector: Selector<Constrained> =
+                Selector::new().the(the.parse::<dialog_corpus::Relation>().expect("a relation"));
+            for row in bench.own().scan(&selector) {
+                rows.push(format!(
+                    "({} {} {})",
+                    row.of,
+                    row.the,
+                    short(&shown(&row.is))
+                ));
+            }
+        }
+        rows.sort();
+        rows
+    };
+    let first = held(&bench);
+    for run in 0..3 {
+        let before = bench.mark().await?;
+        let (report, rows) = bench.compile(&[tree(&nth(run, 0))?]).await?;
+        println!(
+            "CHANNEL 4 compile {} of 3 on one stack: {} rows out={}; {}",
+            run + 1,
+            said(&report),
+            rows.len(),
+            bench.changed(&before).await?
+        );
+    }
+    let last = held(&bench);
+    for row in last.iter().filter(|row| !first.contains(row)) {
+        println!(
+            "CHANNEL 4 a row of the stack's own layer, session:, that the compiles left: {row}"
+        );
+    }
+    for row in first.iter().filter(|row| !last.contains(row)) {
+        println!("CHANNEL 4 a row of session: the compiles replaced: {row}");
+    }
+    // The same by a stack transaction that is committed and dropped.
+    let before = bench.mark().await?;
+    let batch = bench
+        .stack
+        .transaction()
+        .assert(fact(&form_is()?, &tree(FORM)?)?.at(syntax_channel()))
+        .commit()
+        .perform(&bench.operator)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let rows: usize = batch
+        .induced()
+        .clone()
+        .take_shares()
+        .iter()
+        .map(|(_, changes)| asserted(changes).len())
+        .sum();
+    drop(batch);
+    println!(
+        "CHANNEL 4 a stack transaction committed and dropped, never published: rows read={rows}; {}",
+        bench.changed(&before).await?
+    );
+    // And by a query with the form laid over it.
+    let before = bench.mark().await?;
+    let mut answered = 0;
+    for query in bench.queries("(select (?f :spike/assert* ?v :in :session))")? {
+        answered += bench
+            .stack
+            .query()
+            .with(fact(&form_is()?, &tree(FORM)?)?)
+            .select(query.select.clone())
+            .perform(&bench.operator)
+            .try_vec()
+            .await?
+            .len();
+    }
+    println!(
+        "CHANNEL 4 a query with the form laid over it, no dispatch: rows read={answered}; {}",
+        bench.changed(&before).await?
+    );
+
+    // Point 6, the fold's layer: with a form committed to the primary
+    // too, does the record collected for a form in the channel take in
+    // what the primary holds?
+    let stored = tree(&nth(7, 7))?;
+    bench
+        .stack
+        .transaction()
+        .assert(fact(&form_is()?, &stored)?)
+        .commit()
+        .publish()
+        .perform(&bench.operator)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    bench.branch.refresh(&bench.operator).await?;
+    let sent = tree(FORM)?;
+    let (report, rows) = bench.compile(std::slice::from_ref(&sent)).await?;
+    let of = |entity: &Entity, the: &str| {
+        rows.iter()
+            .filter(|row| row.of == *entity && row.the.to_string() == the)
+            .count()
+    };
+    println!(
+        "CHANNEL 6 one form committed to the primary, another sent into the channel: {}; rows out for the form SENT: assert={} retract={} record={}; rows out for the form STORED, which was not sent: assert={} retract={} record={}",
+        said(&report),
+        of(&sent.entity()?, "spike.out/assert"),
+        of(&sent.entity()?, "spike.out/retract"),
+        of(&sent.entity()?, "spike.out/expansion"),
+        of(&stored.entity()?, "spike.out/assert"),
+        of(&stored.entity()?, "spike.out/retract"),
+        of(&stored.entity()?, "spike.out/expansion"),
+    );
+    Ok(())
+}
+
 /// Point 7: the cost of one invocation that compiles N forms.
 async fn part_7_cost() -> Result<()> {
     for count in sizes("SPIKE_NS", &[1, 10, 100, 1000]) {
@@ -1420,7 +1661,7 @@ async fn part_7_cost() -> Result<()> {
 
 #[dialog_common::test]
 async fn spike() -> Result<()> {
-    let parts = std::env::var("SPIKE_PARTS").unwrap_or_else(|_| "12357".into());
+    let parts = std::env::var("SPIKE_PARTS").unwrap_or_else(|_| "123457".into());
     println!(
         "CHANNEL profile: debug_assertions={} parts={parts}",
         cfg!(debug_assertions)
@@ -1433,6 +1674,9 @@ async fn spike() -> Result<()> {
     }
     if parts.contains('3') {
         part_3_the_loop().await?;
+    }
+    if parts.contains('4') {
+        part_4_nothing_stored().await?;
     }
     if parts.contains('5') {
         part_5_rules_of_the_same_text().await?;
