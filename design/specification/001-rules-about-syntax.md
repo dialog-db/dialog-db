@@ -324,6 +324,16 @@ refused. One named a variable once where any value would do. One named the
 subject of a command once, as above. One was a test of this section. One meant
 its variable to meet a variable of the form, which no expansion can do.
 
+Trial, run after the decision (`design/macros/trial-own-variables`). The
+lowest-tier model wrote six rules from a short description, eight times for
+each of three descriptions. With this rule stated, 48 of 48 rules were right.
+With the premise stated in its place, 46 were right and 2 were refused: the
+author did not declare the variables of a rule that the expansion writes. With
+nothing stated, 43 were right and 5 were refused, each for a variable named
+once where any value would do. Each of the 5 was put right from the text of the
+error alone. No rule was accepted and wrong. The trial does not show that the
+check catches a misspelt name, because no run misspelt one.
+
 Open: renaming a variable in a rule changes the name that each use derives, and
 so the identity of every rule that the expansion gave. The premise it replaces
 had a hint apart from the variable's name, which did not have this.
