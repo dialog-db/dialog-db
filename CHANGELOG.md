@@ -33,7 +33,8 @@ What this changes for you:
   `integer:` head sends `Value::SignedInt(7)` where it could send
   `Value::UnsignedInt(7)`. A `number:` head sends the narrowest type that
   holds the number, and a head with no type sends it as the body reads it: as
-  it was written, where the field read has no type either.
+  it was written, where the one field read has no type either, and in the
+  narrowest type where several untyped fields meet in the variable.
 - Stored facts are as before: a number is stored the same whatever type
   holds it, so nothing is rewritten.
 

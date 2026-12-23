@@ -273,3 +273,100 @@ async fn it_fires_once_for_a_natural_sent_to_a_decimal_field() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two fields of any type that meet in a variable, one holding `7` and the
+/// other `7.0`: the rule fires once, and sends the narrowest type that
+/// holds the number, whichever field holds which, whichever premise comes
+/// first and whichever is written first, together or in an earlier commit.
+#[dialog_common::test]
+async fn it_sends_one_command_where_untyped_fields_meet() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, by: &str| {
+        json!({
+            "assert": { "with": {
+                "issue": { "the": "cmd.number/issue", "as": "entity:" },
+                "n": { "the": the }
+            } },
+            "where": { "this": var("command"), "issue": var("this"), "n": var(by) }
+        })
+    };
+    let head = json!({ "with": { "n": { "the": "issue/n", "cardinality": "many" } } });
+    let (n, m) = ("cmd.number/n", "cmd.number/m");
+    let equal = json!({
+        "assert": "==", "where": { "this": var("n"), "is": var("m") }
+    });
+    let bodies = [
+        vec![read(n, "n"), read(m, "n")],
+        vec![read(m, "n"), read(n, "n")],
+        vec![read(n, "n"), read(m, "m"), equal.clone()],
+        vec![equal, read(m, "m"), read(n, "n")],
+    ];
+    for body in bodies {
+        let rule: InductiveRule = serde_json::from_value(json!({
+            "assert!": head, "when": body
+        }))?;
+        for (first, second) in [(n, m), (m, n)] {
+            for (one, other) in [
+                (Value::UnsignedInt(7), Value::Float(7.0)),
+                (Value::Float(7.0), Value::UnsignedInt(7)),
+                (Value::Float(7.0), Value::SignedInt(7)),
+            ] {
+                for apart in [false, true] {
+                    let (operator, profile) = test_session_with_peer().await;
+                    let repository = test_repo(&operator, &profile).await;
+                    let branch = repository.branch("main").open().perform(&operator).await?;
+                    branch
+                        .transaction()
+                        .assert(Transient(rule.conclusion().this()))
+                        .assert(rule.clone())
+                        .commit()
+                        .publish()
+                        .perform(&operator)
+                        .await?;
+                    branch.refresh(&operator).await?;
+
+                    let mut commits = vec![Changes::new()];
+                    commits[0].associate(
+                        relation("cmd.number/issue"),
+                        entity("cmd:0"),
+                        Value::Entity(entity("issue:0")),
+                        Cardinality::One,
+                    );
+                    for (the, is) in [(first, &one), (second, &other)] {
+                        if apart {
+                            commits.push(Changes::new());
+                        }
+                        commits.last_mut().expect("one was begun").associate(
+                            relation(the),
+                            entity("cmd:0"),
+                            is.clone(),
+                            Cardinality::One,
+                        );
+                    }
+                    let mut sent = Vec::new();
+                    for changes in commits {
+                        let batch = branch
+                            .transaction()
+                            .assert(changes)
+                            .commit()
+                            .perform(&operator)
+                            .await?;
+                        for instruction in batch.induced().clone().into_instructions() {
+                            if let Instruction::Assert(fact, _) = instruction {
+                                sent.push(fact.is);
+                            }
+                        }
+                        batch.publish().perform(&operator).await?;
+                        branch.refresh(&operator).await?;
+                    }
+                    assert_eq!(
+                        sent,
+                        [Value::UnsignedInt(7)],
+                        "{first} {one:?}, {second} {other:?}, apart {apart}: {rule:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

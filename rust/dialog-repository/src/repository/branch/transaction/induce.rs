@@ -92,8 +92,8 @@ use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
-    Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term, Type,
+    Any, Binding, ConceptQuery, Constraint, Environment, EvaluationError, InductiveRule, Match,
+    Planner, Premise, Proposition, Term, Type,
 };
 use futures_util::{StreamExt as _, TryStreamExt};
 
@@ -2732,15 +2732,14 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
         let layer = named.filter(|layer| *layer != memory_layer());
         // A write that declares no type holds what the body reads.
         let kind = write.attribute.content_type().map(Kind::from);
-        let inferred = write
-            .value()
-            .name()
-            .and_then(|name| rule.analysis().types.get(name));
+        let name = write.value().name();
+        let inferred = name.and_then(|name| rule.analysis().types.get(name));
+        let met = || name.is_some_and(|name| meets(rule, name));
         cells.push((
             polarity,
             of,
             attribute,
-            held_as(kind.as_ref().or(inferred), value),
+            held_as(kind.as_ref().or(inferred), met, value),
             write.attribute.cardinality(),
             layer,
         ));
@@ -2748,45 +2747,74 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
     Ok(cells)
 }
 
+/// Whether `rule` binds the variable `name` in several places: more than
+/// one field, or a field and an equality. Each can hold the value in a
+/// type of its own.
+fn meets(rule: &InductiveRule, name: &str) -> bool {
+    rule.analysis()
+        .premises
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Assert(
+                proposition @ (Proposition::Concept(_)
+                | Proposition::Attribute(_)
+                | Proposition::OptionalAttribute(_)
+                | Proposition::Constraint(Constraint::Equality(_))),
+            ) => Some(proposition.parameters()),
+            _ => None,
+        })
+        .map(|terms| {
+            terms
+                .iter()
+                .filter(|(_, term)| term.name() == Some(name))
+                .count()
+        })
+        .sum::<usize>()
+        > 1
+}
+
 /// `value` as a write of the type `kind` holds it: a number in the type,
 /// or in the narrowest that holds it where `kind` is numbers of several,
 /// and any other value as it is. Where nothing says the value is a number
-/// (an `any` field read into an `any` one) it stays as it was written.
-/// Never another number.
+/// (an `any` field read into an `any` one) it stays as it was written, or,
+/// `met` in several places, is held in the narrowest. Never another number.
 ///
 /// A body may read one number through two types, and which of them a match
 /// binds follows the order its premises run in. A fact is stored the same
 /// either way, but a command is handed on as the match holds it, so `7` and
 /// `7.0` would be two.
-fn held_as(kind: Option<&Kind>, value: Value) -> Value {
+fn held_as(kind: Option<&Kind>, met: impl FnOnce() -> bool, value: Value) -> Value {
     const NARROWEST_FIRST: [Type; 4] = [
         Type::UnsignedInt,
         Type::SignedInt,
         Type::Float,
         Type::Decimal,
     ];
-    let Some(kind) = kind.filter(|_| value.data_type().is_number()) else {
-        return value;
-    };
-    let types = kind.primitive_part();
-    if types.contains(Type::String) {
+    if !value.data_type().is_number() {
         return value;
     }
-    let several = matches!(kind, Kind::Primitive(_))
-        && NARROWEST_FIRST
-            .iter()
-            .filter(|number| types.contains(**number))
-            .count()
-            > 1;
+    // What holds more than numbers says nothing of the type of one.
+    let kind = kind.filter(|kind| !kind.primitive_part().contains(Type::String));
+    if kind.is_none() && !met() {
+        return value;
+    }
+    let one = kind.filter(|kind| {
+        !matches!(kind, Kind::Primitive(_))
+            || NARROWEST_FIRST
+                .iter()
+                .filter(|number| kind.primitive_part().contains(**number))
+                .count()
+                == 1
+    });
     let held = |kind: &Kind| {
         kind.view(value.clone())
             .filter(|viewed| viewed.same_number(&value))
     };
-    let viewed = match several {
-        true => NARROWEST_FIRST
+    let viewed = match one {
+        Some(kind) => held(kind),
+        None => NARROWEST_FIRST
             .into_iter()
             .find_map(|number| held(&Kind::from(number))),
-        false => held(kind),
     };
     viewed.unwrap_or(value)
 }
