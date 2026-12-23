@@ -172,10 +172,10 @@ fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Wa
             _ => Some(Vec::new()),
         },
         Syntax::Map(_) if crate::select::is_set(pattern) => {
-            let (Some(given), Some(wanted)) = (members(tree), members(pattern)) else {
+            let (Some(given), Some(wanted)) = (members_of(tree), members(pattern)) else {
                 return none();
             };
-            among(&given, &wanted, bindings, order)
+            among(given, &wanted, bindings, order)
         }
         Syntax::Map(patterns) => {
             let Syntax::Map(entries) = tree else {
@@ -393,10 +393,28 @@ fn repeated_ways(items: &[Syntax], repeated: &Syntax, bindings: Bindings, order:
     Some(found)
 }
 
+/// The members of `tree` where it is a set, as [`members`] gives them,
+/// read where they are: the search copies a member only into what it
+/// binds.
+fn members_of(tree: &Syntax) -> Option<Vec<&Syntax>> {
+    if crate::select::is_empty_set(tree) {
+        return Some(Vec::new());
+    }
+    match tree {
+        Syntax::Map(entries) if is_set(tree)? => {
+            if !burn(entries.len()) {
+                return None;
+            }
+            Some(entries.iter().map(|(_, member)| member).collect())
+        }
+        _ => None,
+    }
+}
+
 /// Every way a set of patterns matches a set of trees
 /// ([`super::among`]): each assignment of the patterns written beside
 /// `...` to members of their own.
-fn among(given: &[Syntax], wanted: &[Syntax], bindings: Bindings, order: Order) -> Ways {
+fn among(mut given: Vec<&Syntax>, wanted: &[Syntax], bindings: Bindings, order: Order) -> Ways {
     let Some(Run {
         before,
         rest,
@@ -409,7 +427,6 @@ fn among(given: &[Syntax], wanted: &[Syntax], bindings: Bindings, order: Order) 
         return None;
     }
     let own: Vec<&Syntax> = before.iter().chain(after).collect();
-    let mut given: Vec<&Syntax> = given.iter().collect();
     if order == Order::Ranked {
         given.sort_by_cached_key(|member| rank(member));
     }
@@ -447,6 +464,16 @@ fn take(
             }
             return Some(());
         };
+        // `... _` lets the members left be: nothing of them is bound, so
+        // none is copied.
+        if matches!(repeated, Syntax::Blank) {
+            found.push(bindings);
+            if found.len() > MOST {
+                OVER.with(|over| over.set(true));
+                return None;
+            }
+            return Some(());
+        }
         let mut left = Vec::new();
         for (member, taken) in given.iter().zip(taken.iter()) {
             if *taken {
@@ -637,6 +664,66 @@ mod tests {
         )
         .expect("a match");
         assert_eq!(first.get("fact"), Some(&Binding::One(tree("1"))));
+    }
+
+    /// `tree` with `_` where the variable `name` stands: the reader
+    /// takes no `_` among a set's members, and a caller that reads
+    /// nothing of a variable writes it so.
+    fn blanked(tree: &Syntax, name: &str) -> Syntax {
+        match tree {
+            Syntax::Variable(held) if held == name => Syntax::Blank,
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(|item| blanked(item, name)).collect())
+            }
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), blanked(value, name)))
+                    .collect(),
+            ),
+            Syntax::Application(operator, operand) => Syntax::Application(
+                operator.clone(),
+                crate::syntax::Parameters {
+                    items: operand
+                        .items
+                        .iter()
+                        .map(|item| blanked(item, name))
+                        .collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), blanked(term, name)))
+                        .collect(),
+                },
+            ),
+            other => other.clone(),
+        }
+    }
+
+    /// `... _` binds nothing of the members left, so they are not
+    /// copied: the ways are those of `... ?others` without what
+    /// `?others` took, and the first is the matcher's.
+    #[dialog_common::test]
+    fn the_members_a_blank_rest_lets_be_change_no_way() {
+        let named = tree("(app/do #{(assert ?fact) ... ?others})");
+        let blank = blanked(&named, "others");
+        assert_ne!(blank, named);
+        for (form, count) in [
+            ("(app/do #{(assert 1) (retract 2) (assert 3)})", 2),
+            ("(app/do #{(assert 1)})", 1),
+            ("(app/do #{(retract 2)})", 0),
+        ] {
+            let form = tree(form);
+            let mut expected = every(&form, &named, Order::Written).expect("no giving up");
+            for way in &mut expected {
+                way.remove("others");
+            }
+            let all = every(&form, &blank, Order::Written).expect("no giving up");
+            assert_eq!(all, expected);
+            assert_eq!(all.len(), count);
+            let first = matches_in(&form, &blank, Bindings::new(), Order::Written);
+            assert_eq!(all.first(), first.as_ref());
+        }
     }
 
     #[dialog_common::test]
