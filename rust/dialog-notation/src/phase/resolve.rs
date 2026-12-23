@@ -2106,12 +2106,57 @@ pub(crate) fn concept_members(
     // typed by the claim it elects among, where it was taken for
     // `entity` (a listed type, `keyword`). A variable read otherwise
     // keeps what that read says first, its optionality among it.
-    let elected: Vec<Member> = written.iter().filter_map(unelected).collect();
-    let mut known = claimed(written, relations, Claim::value);
+    //
+    // A read of the concept itself, or of a relation nothing declares yet,
+    // says by its own text whether its value may be missing: what the claim
+    // says of it is what another definition gives.
+    let concept = fact_parts(head).and_then(|(_, relation, _)| relation.as_label());
+    let itself = |member: &Member| {
+        fact_parts(&member.form)
+            .and_then(|(_, relation, _)| relation.as_label())
+            .is_some_and(|name| {
+                relations
+                    .claims(name)
+                    .iter()
+                    .all(|claim| claim.concept && concept == Some(name))
+            })
+    };
+    let (own, read): (Vec<Member>, Vec<Member>) = written.iter().cloned().partition(itself);
+    let elected: Vec<Member> = read.iter().filter_map(unelected).collect();
+    let mut known = claimed(&read, relations, Claim::value);
     known.extend(claimed(&elected, relations, Claim::value));
+    for member in own {
+        let Some((Some(_), _, value)) = fact_parts(&member.form) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        may_miss(&value, false, &mut found);
+        known.extend(
+            found
+                .into_iter()
+                .map(|(name, optional)| (name, Type::Any, optional)),
+        );
+    }
     let mut members = typed_members(head, when, known);
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
+}
+
+/// Each variable `value` reads, and whether it is under an `(option …)`.
+fn may_miss(value: &Syntax, optional: bool, found: &mut Vec<(String, bool)>) {
+    if let Some(inner) = option(value) {
+        return may_miss(inner, true, found);
+    }
+    let value = typed(value).map_or(value, |(_, inner)| inner);
+    match value {
+        Syntax::Variable(name) => found.push((name.clone(), optional)),
+        Syntax::Map(entries) => {
+            for (_, value) in entries {
+                may_miss(value, optional, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The type of the value a concept's `head` concludes, which the claim
@@ -2180,13 +2225,10 @@ pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relat
 
 /// The type of `concluded`, a head's value or a member of it, where the
 /// claim says `value`, each variable typed by `bound`.
-pub(crate) fn concluded_type(
-    concluded: &Syntax,
-    value: &Type,
-    bound: &dyn Fn(&str) -> Type,
-) -> Type {
+fn concluded_type(concluded: &Syntax, value: &Type, bound: &dyn Fn(&str) -> Type) -> Type {
     match (option(concluded).unwrap_or(concluded), value) {
         (Syntax::Variable(name), _) => bound(name),
+        (Syntax::Constant(constant), _) => constant_type(constant),
         (Syntax::Map(entries), Type::Record(members)) => Type::Record(
             members
                 .iter()
@@ -2258,46 +2300,9 @@ fn type_of(bound: &super::view::Bound) -> Type {
     }
 }
 
-/// Of the record `head` concludes, each member whose variable the facts
-/// of `written`, a concept's body, read as two number types or more,
-/// `any` counted as one, with those types ([`Claim::read_as`]).
-pub(crate) fn members_read_as(
-    head: &Syntax,
-    written: &[Member],
-    relations: &Relations,
-) -> std::collections::BTreeMap<String, Vec<Type>> {
-    let reads = number_reads(written, relations);
-    let Some((_, _, Syntax::Map(entries))) = fact_parts(head) else {
-        return Default::default();
-    };
-    entries
-        .iter()
-        .filter_map(|(key, value)| {
-            let name = member(key)?;
-            let variable = match option(value).unwrap_or(value) {
-                Syntax::Variable(variable) => variable,
-                _ => return None,
-            };
-            // A field read as `any` and one sized float is that float: a
-            // number written into it is read through the float (#1071).
-            // Beside any other type, `any` stays one more type, refused.
-            let kinds = reads.get(variable).map(|kinds| {
-                let narrowed = held(kinds.clone());
-                match narrowed.as_slice() {
-                    [Type::Word(word)] if sized_float(word) => narrowed,
-                    _ => kinds.clone(),
-                }
-            });
-            let kinds = kinds.filter(|kinds| kinds.len() > 1)?;
-            Some((name.to_string(), kinds))
-        })
-        .collect()
-}
-
 /// The number types the facts of `written` read each variable as, by
 /// the claim each fact fits in `relations`, each type once and in the
-/// order first read: a member of a concept read as two or more gives each
-/// ([`Claim::read_as`]), `any` among them: each check that reads a hole
+/// order first read, `any` among them: each check that reads a hole
 /// through the type the variable's other reads give it does so itself,
 /// where Dialog-DB does (#1071).
 pub(crate) fn number_reads(
@@ -2650,34 +2655,6 @@ pub(crate) fn tied_across_number_types(
         .iter()
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
-    // A number written in a member of a concept read as several number
-    // types is tied to that member's variable in the concept's body.
-    for premise in premises {
-        let Some((Some(subject), relation, value)) = fact_parts(premise) else {
-            continue;
-        };
-        let Syntax::Map(entries) = &value else {
-            continue;
-        };
-        let Some(claim) = relation
-            .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
-        else {
-            continue;
-        };
-        for (key, value) in entries {
-            let Some((name, read)) = member(key).and_then(|name| claim.read_as.get_key_value(name))
-            else {
-                continue;
-            };
-            if numeric(value) {
-                return Some((
-                    premise.clone(),
-                    tie_refused(premise, &format!(":{name}"), value, read),
-                ));
-            }
-        }
-    }
     if !tied.iter().any(|(_, _, is)| numeric(is)) {
         return None;
     }
@@ -2984,9 +2961,8 @@ fn may_be_missing(value: &Syntax) -> bool {
 /// Each variable the facts of `written` read and the type word the read
 /// gives it, as Dialog-DB's inference types it ([`read_as_disjoint_types`]):
 /// a fact's subject is an `entity` (an equality, `(?x = ?y)`, has none); its value, or a record's member, the
-/// claim's type for it, a keyword the entity it names; a value wrapped in
-/// a type, `(natural ?x)`, that type as well; and a concept's member read
-/// as several number types each of them ([`Claim::read_as`]). A record's
+/// claim's type for it, a keyword the entity it names; and a value wrapped
+/// in a type, `(natural ?x)`, that type as well. A record's
 /// member that may be missing is read as its type, which a value it holds
 /// is, and so is a fact whose whole value may be missing, `(?p :a/i
 /// (option ?y))`, which the compile types as Dialog-DB reads it (#1077).
@@ -3056,20 +3032,6 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         // where it is there ([`read_as_disjoint_types`]).
         let optional = may_be_missing(&value);
         known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
-        if let Syntax::Map(entries) = &value {
-            for (key, value) in entries {
-                let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
-                let value = option(value).unwrap_or(value);
-                if let (Some(kinds), Syntax::Variable(name)) = (kinds, value) {
-                    known.extend(
-                        kinds
-                            .iter()
-                            .filter_map(word)
-                            .map(|word| (name.clone(), word, false)),
-                    );
-                }
-            }
-        }
     }
     known
 }
@@ -3363,6 +3325,16 @@ fn claimed(
                     bind(value, kind, optional, known);
                 }
             }
+            // A member of a value of no type said is of the type written on
+            // it, `{:m (float32 ?v)}`; one with none written is of none.
+            (Syntax::Map(entries), Type::Any) => {
+                for (_, value) in entries {
+                    let written = option(value).unwrap_or(value);
+                    if typed(written).is_some() || matches!(written, Syntax::Map(_)) {
+                        bind(value, kind, optional, known);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -3378,19 +3350,6 @@ fn claimed(
             continue;
         };
         bind(&value, typed_by(claim), false, &mut known);
-        // A member of a concept read as several number types is read as
-        // each of them ([`Claim::read_as`]).
-        if let Syntax::Map(entries) = &value {
-            for (key, value) in entries {
-                let kinds = super::member(key).and_then(|name| claim.read_as.get(name));
-                let value = option(value).unwrap_or(value);
-                if let (Some(kinds), Syntax::Variable(name)) = (kinds, value) {
-                    for kind in kinds {
-                        known.push((name.clone(), kind.clone(), false));
-                    }
-                }
-            }
-        }
     }
     known
 }

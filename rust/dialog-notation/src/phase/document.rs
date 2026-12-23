@@ -766,7 +766,6 @@ fn declare_concept(
         return Ok(None);
     };
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
-    let read_as = resolve::members_read_as(&head.form, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
     if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
@@ -774,24 +773,27 @@ fn declare_concept(
     }
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
-            .map(|mut claim| {
-                claim.read_as = read_as;
-                Some(claim)
-            })
+            .map(Some)
             .map_err(|(_, error)| error),
         // No claim declares its name: it infers its own.
         None if relations.declared(name).iter().all(|claim| claim.concept) => {
             // What it says to the rules that read it is the shape of its
-            // head: a type its body gives a variable is its own, and one
-            // another definition has is none of a reader's.
-            let value = Type::Record(members);
+            // head: a type its body gives a variable, or a constant its head
+            // concludes has, is its own, and one another definition has is
+            // none of a reader's.
             let value = match super::fact_parts(&head.form) {
-                Some((_, _, concluded)) => {
-                    resolve::concluded_type(&concluded, &value, &|_| Type::Any)
-                }
-                None => value,
+                Some((_, _, Syntax::Map(_))) => Type::Record(
+                    members
+                        .into_iter()
+                        .map(|(name, mut field)| {
+                            field.kind = Type::Any;
+                            (name, field)
+                        })
+                        .collect(),
+                ),
+                _ => Type::Any,
             };
-            let mut claim = Claim::inferred(
+            let claim = Claim::inferred(
                 name,
                 value,
                 match name.ends_with('*') {
@@ -799,7 +801,6 @@ fn declare_concept(
                     false => Cardinality::One,
                 },
             );
-            claim.read_as = read_as;
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }

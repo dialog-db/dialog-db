@@ -34,7 +34,9 @@ What this changes for you:
   refused. A type written on a value nothing else types counts now.
 - A constant is asked as it is spelled: `{:m "t"}` of a concept of naturals
   answers nothing, where it was refused, and `{:m 0.1}` of one that reads
-  a `float32` is not found; read it with `(float32 ?v)`.
+  a `float32` is not found; read it with `(float32 ?v)`. A number asked
+  of a member that its definition reads as two number types was refused,
+  `Error::Unsupported`, and is compared as it is spelled too.
 - `(option ?v)` of a concept's member with no type is a value or absent.
 - A concept whose claim is written takes the claim's type for a value its
   body leaves open, as a `deduce` does. Where several claims of the name
@@ -75,6 +77,14 @@ What this changes for you:
 - A claim can be written for a concept of a plain value, `(claim (:k/w*
   text) :app.k/w)` beside `(concept (?x :k/w* ?v) …)`. It was refused,
   "no claim of … with its record is declared".
+- A type written on a member read out of a value typed `any`,
+  `(?t :c/any {:m (natural ?v)})`, is held against the claim the member is
+  written into: into a `text` it is refused, `Error::Mistyped`, where it
+  was taken.
+- A definition that reads its own concept says by its own text whether a
+  member may be missing. Beside a definition that always gives the member,
+  one that reads it through `(option …)` is refused, `Error::Unlike`,
+  whichever is written first.
 - A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only

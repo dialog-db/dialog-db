@@ -31,6 +31,7 @@ const BASE: &str = r#"
     (claim (:rule/quarantined* entity) :dialog.rule/quarantined)
     (claim (:out/a* any) :xyz.out/a)
     (claim (:out/f* any) :xyz.out/f)
+    (claim (:out/t* text) :xyz.out/t)
     (assert (c:1 :c/any 7.5))
     (assert (c:2 :c/any 7))
     (assert (c:4 :c/any "text"))
@@ -42,8 +43,8 @@ const BASE: &str = r#"
 
 const FIRES: &str = "(assert (c:9 :c/go c:1)) (assert (c:8 :c/go c:2)) (assert (c:7 :c/go c:4))";
 
-/// Each set of definitions, and of rules that read them.
-const SETS: [&[&str]; 13] = [
+/// Sets of definitions, and of concepts that read them.
+const CONCEPTS: [&[&str]; 9] = [
     // A definition that reads its own concept, beside one that does not.
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/e ?y) (?y :k/b* {:m ?v}))",
@@ -89,6 +90,11 @@ const SETS: [&[&str]; 13] = [
         "(concept (?x :k/b* ?v) (?x :c/i ?v))",
         "(concept (?x :k/r* {:m ?v}) (?x :k/b* ?v))",
     ],
+];
+
+/// Sets of definitions, and of rules and effects that read them, or that
+/// write a type or an option on what they read.
+const READERS: [&[&str]; 4] = [
     // By a rule, by an effect, and with a type or an option written.
     &[
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
@@ -111,6 +117,89 @@ const SETS: [&[&str]; 13] = [
         "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
         "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
         "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m (natural ?v)}))",
+    ],
+];
+
+/// Sets with a definition that reads its member as two number types, or
+/// through an option.
+const MEMBERS: [&[&str]; 6] = [
+    // A definition that reads its member as two number types.
+    &[
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
+        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
+        "(deduce (?x :out/a* 1) (?x :k/b* {:m 7}))",
+    ],
+    &[
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
+        "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v))",
+        "(deduce (?x :out/t* ?v) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v) (?x :c/i ?v))",
+        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?v))",
+        "(concept (?x :k/r* {:m ?v}) (?x :c/e ?v) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?v) (?x :k/b* {:m ?v}))",
+        "(concept (?x :k/b* {:m ?v}) (?x :c/e ?v))",
+    ],
+    // A definition that reads its own member, which is there, and another
+    // through an option.
+    &[
+        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :c/r {:m (option ?v)}))",
+        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        "(concept (?x :k/b* {:m ?v}) (?x :c/k ?v))",
+        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}) (?x :k/r* {:m (option ?v)}))",
+        "(concept (?x :k/r* {:m ?v}) (?x :c/k ?v))",
+    ],
+];
+
+/// Sets with a definition whose member is a constant.
+const CONSTANTS: [&[&str]; 8] = [
+    // A definition whose member is a constant, in its head or by an equality.
+    &[
+        r#"(concept (?x :k/b* {:m :open}) (?x :c/k _))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        r#"(concept (?x :k/b* {:m "t"}) (?x :c/k _))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        r#"(concept (?x :k/b* {:m true}) (?x :c/k _))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        r#"(concept (?x :k/b* {:m 1}) (?x :c/k _))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
+        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        r#"(concept (?x :k/b* {:m ?v}) (?x :c/k _) (?v = "t"))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
+        "(concept (?x :k/r* {:m ?v}) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        "(concept (?x :k/b* :open) (?x :c/k _))",
+        "(concept (?x :k/b* ?v) (?x :c/n ?v))",
+        "(concept (?x :k/r* ?v) (?x :k/b* ?v))",
+    ],
+    &[
+        r#"(concept (?x :k/b* {:m :open}) (?x :c/k _))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/n ?v))",
+        "(deduce (?x :out/a* ?v) (?x :k/b* {:m ?v}))",
+    ],
+    &[
+        r#"(concept (?x :k/b* {:m 1}) (?x :c/k _))"#,
+        "(concept (?x :k/b* {:m ?v}) (?x :c/any ?v))",
+        "(deduce (?x :out/a* ?v) (?x :k/b* {:m (natural ?v)}))",
     ],
 ];
 
@@ -174,6 +263,10 @@ async fn outcome(
     assert_eq!(check(&mut analyzer, BASE).refusals().count(), 0);
     let mut notebook = Notebook::open().await?;
     notebook.submit(BASE).await?;
+    // A number two types read.
+    notebook
+        .submit("(assert (c:7 :c/n 7)) (assert (c:7 :c/i 7))")
+        .await?;
     let mut held = vec![String::new(); set.len()];
     for document in documents {
         let written: Vec<&str> = document.iter().map(|at| set[*at].as_str()).collect();
@@ -235,9 +328,8 @@ async fn outcome(
 /// Every order and every split into documents of a set of definitions gives
 /// each one identity, the same when it is written again, and the same
 /// answers, whether the concepts hold many values or one.
-#[dialog_common::test]
-async fn it_gives_a_rule_one_identity_and_one_answer_in_every_arrival() -> Result<()> {
-    for set in SETS {
+async fn one_outcome_in_every_arrival(sets: &[&[&str]]) -> Result<()> {
+    for set in sets {
         for one in [false, true] {
             let set: Vec<String> = set
                 .iter()
@@ -256,13 +348,37 @@ async fn it_gives_a_rule_one_identity_and_one_answer_in_every_arrival() -> Resul
     Ok(())
 }
 
+/// [`CONCEPTS`] come to one outcome.
+#[dialog_common::test]
+async fn it_gives_a_concept_one_identity_and_one_answer_in_every_arrival() -> Result<()> {
+    one_outcome_in_every_arrival(&CONCEPTS).await
+}
+
+/// [`READERS`] come to one outcome.
+#[dialog_common::test]
+async fn it_gives_a_reader_one_identity_and_one_answer_in_every_arrival() -> Result<()> {
+    one_outcome_in_every_arrival(&READERS).await
+}
+
+/// [`MEMBERS`] come to one outcome.
+#[dialog_common::test]
+async fn it_reads_a_member_of_several_reads_alike_in_every_arrival() -> Result<()> {
+    one_outcome_in_every_arrival(&MEMBERS).await
+}
+
+/// [`CONSTANTS`] come to one outcome.
+#[dialog_common::test]
+async fn it_reads_a_constant_member_alike_in_every_arrival() -> Result<()> {
+    one_outcome_in_every_arrival(&CONSTANTS).await
+}
+
 /// A value of `any` read through a concept is answered as it is stored,
 /// whatever number type another definition of the concept reads.
 #[dialog_common::test]
 async fn it_answers_a_stored_number_as_it_is_beside_a_definition_of_integers() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(BASE).await?;
-    for definition in SETS[5] {
+    for definition in CONCEPTS[5] {
         let definition = definition.replace(":c/k", ":c/i");
         notebook.submit(&definition).await?;
     }
@@ -491,5 +607,83 @@ fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
     let refused: Vec<_> = checked.refusals().collect();
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(checked.steps().is_empty());
+    Ok(())
+}
+
+/// A definition that reads its own concept's member through an `option`
+/// gives a member that may be missing, whether the concept was defined
+/// before it or not, so beside one that always gives it, it is refused in
+/// either order, in one document or two.
+#[dialog_common::test]
+fn it_refuses_a_member_that_may_be_missing_beside_one_that_may_not_in_any_order() -> Result<()> {
+    let set = [
+        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m ?v}))",
+        "(concept (?x :k/b* {:m ?v}) (?x :k/b* {:m (option ?v)}))",
+    ];
+    for documents in arrivals(set.len()) {
+        let mut analyzer = Analyzer::new()?;
+        assert_eq!(check(&mut analyzer, BASE).refusals().count(), 0);
+        let mut refused = Vec::new();
+        for document in &documents {
+            let text: Vec<&str> = document.iter().map(|at| set[*at]).collect();
+            let checked = check(&mut analyzer, &text.join(" "));
+            refused.extend(checked.refusals().map(|refused| refused.refusal.clone()));
+        }
+        assert!(
+            matches!(refused.as_slice(), [Some(Error::Unlike(_, _, name))] if name == ":k/b*"),
+            "{documents:?}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A type a rule writes on what it reads is held against the claim it
+/// writes into, wherever it is written: over a concept no claim is written
+/// for the verdict is the one over a claim of `any` members, whole, as a
+/// member or in a record within.
+#[dialog_common::test]
+fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Result<()> {
+    const WORDS: [&str; 9] = [
+        "text", "natural", "integer", "float", "float32", "boolean", "entity", "bytes", "any",
+    ];
+    let mut refusals = 0;
+    for written in WORDS.iter().filter(|word| **word != "any") {
+        for into in WORDS {
+            for (head, read) in [
+                ("{:m ?v}", format!("{{:m ({written} ?v)}}")),
+                ("{:m ?v}", format!("{{:m {{:n ({written} ?v)}}}}")),
+                ("?v", format!("({written} ?v)")),
+            ] {
+                let mut verdicts = Vec::new();
+                for claim in ["", "(claim (:k/b* VALUE) :xyz.k/b)"] {
+                    let claim = claim.replace("VALUE", &head.replace("?v", "any"));
+                    let mut analyzer = Analyzer::new()?;
+                    assert_eq!(check(&mut analyzer, BASE).refusals().count(), 0);
+                    let program = format!(
+                        "(claim (:out/w* {into}) :xyz.out/w) {claim}
+                         (concept (?x :k/b* {head}) (?x :c/any ?v))
+                         (deduce (?x :out/w* ?v) (?x :k/b* {read}))"
+                    );
+                    let checked = check(&mut analyzer, &program);
+                    let refused: Vec<_> = checked
+                        .refusals()
+                        .map(|refused| match &refused.refusal {
+                            Some(Error::Mistyped(misfit)) => {
+                                (misfit.declared.clone(), misfit.bound.clone())
+                            }
+                            other => panic!("{program}: {other:?}"),
+                        })
+                        .collect();
+                    verdicts.push(refused);
+                }
+                assert_eq!(verdicts[0], verdicts[1], "{read} into {into}");
+                if *written == into || into == "any" {
+                    assert!(verdicts[0].is_empty(), "{read} into {into}: {verdicts:?}");
+                }
+                refusals += verdicts[0].len();
+            }
+        }
+    }
+    assert!(refusals > 100, "{refusals}");
     Ok(())
 }
