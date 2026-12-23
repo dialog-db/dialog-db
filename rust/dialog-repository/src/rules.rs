@@ -509,17 +509,51 @@ pub struct RuleCache {
     revocation_scans: AtomicUsize,
 }
 
-/// The committed trigger footprint at a branch head: every `on:`
-/// entity present in `dialog.rule/on` (inductive triggers) and
-/// `dialog.rule/reads` (deductive support edges). The O(1) gate commit-time
-/// dispatch intersects touched attributes against before any probe.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct TriggerFootprint {
-    /// `on:` entities some inductive rule watches.
-    pub(crate) on: BTreeSet<Entity>,
-    /// `on:` entities some deductive rule's body reads.
-    pub(crate) reads: BTreeSet<Entity>,
+/// Which index of the rule facts a dispatch looks a relation's `on:`
+/// entity up in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    /// `dialog.rule/on`: the inductive rules watching it.
+    On,
+    /// `dialog.rule/reads`: the deductive rules whose bodies read it.
+    Reads,
 }
+
+impl Trigger {
+    /// The attribute that holds the index.
+    pub(crate) fn attribute(self) -> Relation {
+        match self {
+            Trigger::On => on_attr(),
+            Trigger::Reads => reads_attr(),
+        }
+    }
+}
+
+/// What dispatches looked up in the rule facts of one line, "no rule"
+/// above all: a pure function of those facts.
+#[derive(Debug, Default)]
+struct Dispatched {
+    /// The inductive rules watching an `on:` entity.
+    on: HashMap<Entity, Arc<[Entity]>>,
+    /// The deductive rules whose bodies read an `on:` entity.
+    reads: HashMap<Entity, Arc<[Entity]>>,
+    /// Whether a concept carries the `dialog.concept/transient` marker.
+    transient: HashMap<Entity, bool>,
+}
+
+impl Dispatched {
+    fn index(&mut self, trigger: Trigger) -> &mut HashMap<Entity, Arc<[Entity]>> {
+        match trigger {
+            Trigger::On => &mut self.on,
+            Trigger::Reads => &mut self.reads,
+        }
+    }
+}
+
+/// How many answers each index of a [`Dispatched`] holds. An index that is
+/// full is emptied: the relations a replica writes are few, but an entry
+/// of a list is a relation of its own, and those are not.
+const DISPATCHED: usize = 4096;
 
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
@@ -545,10 +579,10 @@ pub(crate) struct RuleKey {
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
 }
 
-/// How many heads a rule cache holds the trigger footprint of
-/// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
-/// a stack, each at the head a commit builds on and the one it mints.
-const FOOTPRINTS: usize = 8;
+/// How many heads, or how many sets of rule facts, a rule cache holds what
+/// it read of: a primary and the durable layers of a stack, each at the
+/// head a commit builds on and the one it mints.
+const HEADS: usize = 8;
 
 #[derive(Debug, Default)]
 struct RuleCacheInner {
@@ -557,15 +591,21 @@ struct RuleCacheInner {
     /// attribute's `on:` entity and tagged with the head it was scanned
     /// at, so a head advance (commit/pull) re-scans it.
     derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
-    /// The committed trigger footprints, each as of the head it was
-    /// scanned at, the latest last: at most [`FOOTPRINTS`]. A stack's
-    /// primary and its durable layers share this cache and each line has
-    /// a head of its own, so one slot would be taken by each line in
-    /// turn and every dispatch would scan them all again.
-    footprints: VecDeque<(Revision, TriggerFootprint)>,
+    /// What dispatches looked up, by the rules root of the line
+    /// ([`RuleCache::rules_root`]), the latest last: at most [`HEADS`]. A
+    /// stack's primary and its durable layers share this cache, and one
+    /// slot would be taken by each line in turn. A pull, a merge, a reset
+    /// and a commit of a rule each leave a line with another rules root,
+    /// under which nothing is held yet.
+    dispatched: VecDeque<([u8; 32], Dispatched)>,
+    /// The trees whose whole trigger index a sync read
+    /// ([`probe_lines`]), the latest last: at most [`HEADS`].
+    ///
+    /// [`probe_lines`]: crate::repository::branch::transaction::induce::probe_lines
+    probed: VecDeque<[u8; 32]>,
     /// A superset of the identifiers the committed
     /// `dialog.attribute/revoked` facts name, each set as of a head, the
-    /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
+    /// latest last: at most [`HEADS`]. Scanned from a head's tree
     /// only where no commit reached the head (a pull, a merge, an open),
     /// and otherwise carried from the head a commit built on, with the
     /// identifiers the commit revokes added and none removed. What
@@ -574,15 +614,6 @@ struct RuleCacheInner {
     /// one held here is confirmed by an exact probe (see
     /// `transaction/induce/dormancy.rs`).
     revocations: VecDeque<(Revision, Arc<BTreeSet<String>>)>,
-    /// Committed inductive-rule entities watching an `on:` entity, as
-    /// of a branch head.
-    triggers: HashMap<Entity, (Revision, Vec<Entity>)>,
-    /// Committed deductive-rule entities whose bodies read an `on:`
-    /// entity, as of a branch head.
-    reads: HashMap<Entity, (Revision, Vec<Entity>)>,
-    /// Whether a concept carries the committed `dialog.concept/transient`
-    /// marker, as of a branch head.
-    transient: HashMap<Entity, (Revision, bool)>,
     /// A concept's assembled rule set -- built-in, committed, overlay,
     /// and its program analysis attached -- as of the [`RuleKey`] it
     /// was resolved from. Assembling it is most of what planning a warm
@@ -633,11 +664,12 @@ struct RuleCacheInner {
     /// branch's reads and a transaction's, whose staged rules key a set
     /// of their own, do not evict each other's.
     derivations: Vec<(RuleKey, Derivations)>,
-    /// A tree root and the rules root it carries: the root of the newest
+    /// Tree roots and the rules root each carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
-    /// commit that changes none, as the head it minted; any other head
-    /// is its own rules root.
-    rules_root: Option<(Root, Root)>,
+    /// commit that changes none, as the head it minted, the latest last:
+    /// at most [`HEADS`], so a commit that was not published leaves the
+    /// head it was built on its rules root. Any other head is its own.
+    rules_roots: VecDeque<(Root, Root)>,
 }
 
 /// What rule resolution decodes and builds that is a pure function of
@@ -989,10 +1021,13 @@ impl RuleCache {
     /// its own rules root, so its rule sets are assembled once again,
     /// never served stale.
     pub(crate) fn rules_root(&self, root: Root) -> Root {
-        match &self.inner.read().rules_root {
-            Some((head, rules)) if *head == root => *rules,
-            _ => root,
-        }
+        self.inner
+            .read()
+            .rules_roots
+            .iter()
+            .rev()
+            .find(|(head, _)| *head == root)
+            .map_or(root, |(_, rules)| *rules)
     }
 
     /// Note that the commit from the tree at `previous` to the tree at
@@ -1000,7 +1035,12 @@ impl RuleCache {
     /// `previous`.
     pub(crate) fn carry_rules_root(&self, previous: Root, root: Root) {
         let rules = self.rules_root(previous);
-        self.inner.write().rules_root = Some((root, rules));
+        let mut inner = self.inner.write();
+        inner.rules_roots.retain(|(head, _)| *head != root);
+        if inner.rules_roots.len() >= HEADS {
+            inner.rules_roots.pop_front();
+        }
+        inner.rules_roots.push_back((root, rules));
     }
 
     /// Every rule set aside over layers holding the rule facts `key`
@@ -1395,30 +1435,18 @@ impl RuleCache {
             || self.content.inductive.get_cached(&key).is_some()
     }
 
-    /// The committed trigger footprint if scanned at `head`; `None` if
-    /// absent or stale.
-    pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {
-        // The latest first, and by tree before the whole revision: a miss
-        // (every commit's new head) is then a hash compare per slot.
-        self.inner
-            .read()
-            .footprints
-            .iter()
-            .rev()
-            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
-            .map(|(_, footprint)| footprint.clone())
+    /// Whether a sync read the whole trigger index of the tree at `root`.
+    pub(crate) fn probed(&self, root: &[u8; 32]) -> bool {
+        self.inner.read().probed.contains(root)
     }
 
-    /// Record the committed trigger footprint at `head`.
-    pub(crate) fn record_footprint(&self, head: Revision, footprint: TriggerFootprint) {
+    /// Note that a sync read the whole trigger index of the tree at `root`.
+    pub(crate) fn record_probed(&self, root: [u8; 32]) {
         let mut inner = self.inner.write();
-        inner
-            .footprints
-            .retain(|(scanned_at, _)| scanned_at.tree != head.tree || *scanned_at != head);
-        if inner.footprints.len() >= FOOTPRINTS {
-            inner.footprints.pop_front();
+        if inner.probed.len() >= HEADS {
+            inner.probed.pop_front();
         }
-        inner.footprints.push_back((head, footprint));
+        inner.probed.push_back(root);
     }
 
     /// A superset of the identifiers the committed revocations name at
@@ -1438,7 +1466,7 @@ impl RuleCache {
     /// latest record, and the older falls out of the window in turn.
     pub(crate) fn record_revocations(&self, head: Revision, revoked: Arc<BTreeSet<String>>) {
         let mut inner = self.inner.write();
-        if inner.revocations.len() >= FOOTPRINTS {
+        if inner.revocations.len() >= HEADS {
             inner.revocations.pop_front();
         }
         inner.revocations.push_back((head, revoked));
@@ -1456,51 +1484,84 @@ impl RuleCache {
         self.revocation_scans.load(Ordering::Relaxed)
     }
 
-    /// Cached committed inductive-rule entities watching `on` if
-    /// scanned at `head`.
-    pub(crate) fn triggers(&self, on: &Entity, head: &Revision) -> Option<Vec<Entity>> {
-        match self.inner.read().triggers.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
-            _ => None,
+    /// What `ask` finds among the answers held under the rule facts
+    /// `rules` names.
+    fn dispatched<T>(
+        &self,
+        rules: &[u8; 32],
+        ask: impl FnOnce(&Dispatched) -> Option<T>,
+    ) -> Option<T> {
+        let inner = self.inner.read();
+        let (_, held) = inner.dispatched.iter().rev().find(|(at, _)| at == rules)?;
+        ask(held)
+    }
+
+    /// Hold an answer under the rule facts `rules` names.
+    fn record_dispatched(&self, rules: &[u8; 32], record: impl FnOnce(&mut Dispatched)) {
+        let mut inner = self.inner.write();
+        let held = &mut inner.dispatched;
+        if !held.iter().any(|(at, _)| at == rules) {
+            if held.len() >= HEADS {
+                held.pop_front();
+            }
+            held.push_back((*rules, Dispatched::default()));
+        }
+        if let Some((_, held)) = held.iter_mut().rev().find(|(at, _)| at == rules) {
+            record(held);
         }
     }
 
-    /// Record the committed inductive-rule entities watching `on` at
-    /// `head`.
-    pub(crate) fn record_triggers(&self, on: Entity, head: Revision, entities: Vec<Entity>) {
-        self.inner.write().triggers.insert(on, (head, entities));
+    /// The rules the committed index `trigger` files under `on`, if looked
+    /// up over the rule facts `rules` names: none, when there are none.
+    pub(crate) fn triggered(
+        &self,
+        trigger: Trigger,
+        on: &Entity,
+        rules: &[u8; 32],
+    ) -> Option<Arc<[Entity]>> {
+        self.dispatched(rules, |held| {
+            match trigger {
+                Trigger::On => &held.on,
+                Trigger::Reads => &held.reads,
+            }
+            .get(on)
+            .cloned()
+        })
     }
 
-    /// Cached committed deductive-rule entities reading `on` if
-    /// scanned at `head`.
-    pub(crate) fn reads(&self, on: &Entity, head: &Revision) -> Option<Vec<Entity>> {
-        match self.inner.read().reads.get(on) {
-            Some((scanned_at, entities)) if scanned_at == head => Some(entities.clone()),
-            _ => None,
-        }
+    /// Record the rules the committed index `trigger` files under `on`
+    /// over the rule facts `rules` names.
+    pub(crate) fn record_triggered(
+        &self,
+        trigger: Trigger,
+        on: Entity,
+        rules: &[u8; 32],
+        entities: Arc<[Entity]>,
+    ) {
+        self.record_dispatched(rules, |held| {
+            let index = held.index(trigger);
+            if index.len() >= DISPATCHED {
+                index.clear();
+            }
+            index.insert(on, entities);
+        });
     }
 
-    /// Record the committed deductive-rule entities reading `on` at
-    /// `head`.
-    pub(crate) fn record_reads(&self, on: Entity, head: Revision, entities: Vec<Entity>) {
-        self.inner.write().reads.insert(on, (head, entities));
+    /// Whether `concept` is marked transient over the rule facts `rules`
+    /// names, if looked up.
+    pub(crate) fn transient(&self, concept: &Entity, rules: &[u8; 32]) -> Option<bool> {
+        self.dispatched(rules, |held| held.transient.get(concept).copied())
     }
 
-    /// The cached committed transience verdict for `concept` if
-    /// scanned at `head`.
-    pub(crate) fn transient(&self, concept: &Entity, head: &Revision) -> Option<bool> {
-        match self.inner.read().transient.get(concept) {
-            Some((scanned_at, verdict)) if scanned_at == head => Some(*verdict),
-            _ => None,
-        }
-    }
-
-    /// Record the committed transience verdict for `concept` at `head`.
-    pub(crate) fn record_transient(&self, concept: Entity, head: Revision, verdict: bool) {
-        self.inner
-            .write()
-            .transient
-            .insert(concept, (head, verdict));
+    /// Record whether `concept` is marked transient over the rule facts
+    /// `rules` names.
+    pub(crate) fn record_transient(&self, concept: Entity, rules: &[u8; 32], verdict: bool) {
+        self.record_dispatched(rules, |held| {
+            if held.transient.len() >= DISPATCHED {
+                held.transient.clear();
+            }
+            held.transient.insert(concept, verdict);
+        });
     }
 }
 

@@ -669,6 +669,7 @@ pub(crate) struct Mint<'a, Changes> {
 /// What a staged revision recorded about itself, for a [`Mint`] amending
 /// it: its signed in-tree record and its causal context. Amending leaves
 /// both as they are; only the revision's tree changes.
+#[derive(Clone)]
 pub(crate) struct Amended {
     /// The revision's signed in-tree record.
     pub(crate) record: RevisionRecord,
