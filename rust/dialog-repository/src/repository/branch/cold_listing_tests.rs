@@ -11,6 +11,7 @@ use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::type_system::Type;
+use dialog_query::types::Type as ValueType;
 use dialog_query::{Parameters, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
@@ -113,7 +114,7 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
                 .iter()
                 .map(|state| Ok(state.parse::<Entity>()?))
                 .collect::<Result<Vec<_>>>()?;
-            let listed = Type::from(dialog_query::types::Type::Entity)
+            let listed = Type::from(ValueType::Entity)
                 .with_among(states)
                 .context("a listing of entities")?;
             Term::typed_var("state".to_string(), listed)

@@ -31,12 +31,18 @@ What this changes for you:
   within `unless`. It reads by the claim that lists those cases, in any order.
 - It is a type of the variable: the value is chosen among the listed cases
   before one is elected, in every premise that reads the variable. A value
-  written out is compared with the elected value, as before.
+  written out is compared with the one elected among the values of its type,
+  as before.
 - A variable read so may be written into a claim that lists every one of its
   cases, also where it is read from an attribute of `any` or `keyword`.
 - A listing no value of the claim fits is refused at the check,
   `Error::Refused`, as are two listings of one variable with no case in
   common, `Error::Disjoint`.
+- A type written on a variable that `=` ties to a constant, `(text ?v)
+  (?v = "t")`, is a value of that type equal to the constant, in either order.
+  It was refused, "(text \"t\") is not a term". A constant that is not of the
+  type is refused naming both, in an effect too, which took it and never
+  answered.
 - In a concept's head a listing is refused as before.
 - `dialog_query::type_system::Refinement` has a new public field, `among`: code
   that builds one by its fields has to name it. `Type::with_among` types a

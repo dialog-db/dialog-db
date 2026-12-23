@@ -545,7 +545,7 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
                 format!("(?t :c/text* _) (?t :c/any ([:{case} :huge] ?v))"),
                 1,
             ),
-            (format!("(?t :c/text* _) (?t :c/any ([:huge] ?v))"), 0),
+            ("(?t :c/text* _) (?t :c/any ([:huge] ?v))".into(), 0),
             (
                 format!("(?t :c/text* _) (unless (?t :c/any ([:{case}] _)))"),
                 1,

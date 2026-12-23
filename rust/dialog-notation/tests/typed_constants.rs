@@ -225,3 +225,50 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
     assert_eq!(format!("{one:?}"), format!("{other:?}"));
     Ok(())
 }
+
+/// A constant has a type, so over a claim of `any` it asks for the value
+/// elected among those of its type, as `(text ?v) (?v = "t")` does: a text
+/// and a keyword do not compete, and two keywords do.
+#[dialog_common::test]
+async fn it_compares_a_constant_with_the_value_elected_among_its_type() -> Result<()> {
+    for (ours, theirs, found) in [
+        ("\"t\"", ":done", 2),
+        (":done", "\"t\"", 2),
+        ("true", "\"t\"", 2),
+        (":done", ":draft", 1),
+        ("\"t\"", "\"u\"", 1),
+    ] {
+        let (mut main, mut other) = Notebook::open_two().await?;
+        for (notebook, value) in [(&mut main, ours), (&mut other, theirs)] {
+            notebook.submit(CLAIMS).await?;
+            notebook
+                .submit(&format!("(assert (t:1 :c/any {value}))"))
+                .await?;
+        }
+        for (at, value) in [ours, theirs].iter().enumerate() {
+            let rule = format!("(deduce (?t :out/v* [{at}]) (?t :c/any {value}))");
+            main.submit(&rule).await?;
+        }
+        main.branch
+            .set_upstream(&other.branch)
+            .perform(&main.operator)
+            .await?;
+        main.branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&main.operator)
+            .await?;
+        let elected = main.submit("(select (?t :c/any ?v))").await?.0;
+        assert_eq!(elected.len(), 1, "one is elected: {elected:?}");
+        for form in ["(?t :c/any VALUE)", "(?t :c/any ?v) (?v = VALUE)"] {
+            let mut selected = 0;
+            for value in [ours, theirs] {
+                let asked = format!("(select {})", form.replace("VALUE", value));
+                selected += main.submit(&asked).await?.0.len();
+            }
+            assert_eq!(selected, found, "{form}: {ours} beside {theirs}");
+        }
+        let ruled = main.submit("(select (?t :out/v* ?v))").await?.0;
+        assert_eq!(ruled.len(), found, "a rule, {ours} beside {theirs}");
+    }
+    Ok(())
+}
