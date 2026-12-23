@@ -600,6 +600,23 @@ Irakli, the same morning, three answers.
 - Of what marks a rule as one about syntax: "Classification can be stored as dialog. Prefixed attribute which is reserved for dialog." Decided. The agent's reading, to confirm: dialog writes the mark when the rule is installed, from the rule's own `:syntax/form` premise, one fact for each word its patterns take, so that the mark is the index by word; a rule with no such premise that concludes an author's own relation is an ordinary rule, found as any is. Its weak point, asked of the session below: where the reservation of `dialog.` is enforced, and whether a writer below the notation, or a peer by sync, can bring in such a fact.
 - Of partial replication: "Also lets spike partial replication question to ensure design holds and that we won't have to redo all afterwards". The session on it was told so: the spike first, a replica that starts without the rules compiling a form of one word and fetching that word's rules and no other's, and the document after it, from what the spike showed.
 
+Measured that day: the matcher as a formula that takes a form by its handle (branch `spike/syntax-match-by-handle`, `db1ee4a7`, a spike of about two hours by a session in its own environment; the agent that wrote this ran its 53 tests under both ways, all passing, and the measurement twice).
+- The lowered rule keeps the match as a premise and makes no value of the form:
+
+  ```clj
+  (deduce (?f :app.do/assert* ?fact)
+    (?f :syntax-rule/word* "app/do")
+    ({:of ?f :in "t<16 hex>" :pattern "p<id>"} syntax/match ?fact))
+  ```
+
+  The tree is in a table the driver holds for the compile; the formula finds it by the form's entity and runs the notation's matcher on it.
+- It gives the same results as the inverted way, every test, and costs the same for three rules and more for fifteen, a form against the expander: three rules 1.0 to 1.1 times where the inverted way is 0.9 to 1.2 in the same runs, which is no difference; the fifteen rules of the fixture 1.5 to 2.1 times where the inverted way is 1.1 to 1.4. The session's three runs gave the same order every time.
+- Why it grows with the rules of a word: the engine is handed a row for every pair of a form and a rule of its word, fitting or not (47,539 runs of the matcher gave 28,349 rows on the port), where the inverted way stores nothing for a pattern that does not fit.
+- What it found that matters more than which way: the engine's own work for a row, about 27 microseconds, is three times the matcher's. So what a design costs is set by how many rows the engine is given, more than by where the matcher runs.
+- How the engine's refusal of such a formula in a rule was opened, narrowly: the formula names a table, and a rule holding it is accepted only while that table is permitted on the thread, which the driver does while it compiles and asks its own rules. A stored rule holding it is still refused. Neither of the two conditions the engine's documentation sets for opening it is met.
+- Not built in it, and so not shown: a rule matching a form made in the middle of a query (such a form has no handle), and a query asking `syntax/match` of a form it read with `syntax/read`. The pattern is a key into the driver's table, not a quasi-quoted form. `syntax/value`, a form's value from its handle, is there and no test asks it.
+- Its reading, and the agent's: this is the path for showing and exploring, beside the inverted way as the path a compile takes. It answers his "could matcher be expressed as formula": yes, by handle, at no cost in a small rule set and at most twice the cost in a larger one.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
