@@ -150,7 +150,9 @@ pub enum RuleError {
     /// after which the cycle has two types, one of them new to it
     /// ([`TypedCycle::caused`](dialog_query::session::TypedCycle::caused)).
     /// The rule refused is the first of the commit's, by identity, that
-    /// causes it beside those before it. One there already, from a peer
+    /// causes it beside those before it. A commit bringing a rule that
+    /// every read would leave out of a cycle typed twice already is refused
+    /// as well, for that rule. Otherwise one there already, from a peer
     /// or an older release, refuses no commit: each rule of it whose install gave the
     /// cycle a second type is set aside
     /// ([`QuarantineReason::TypedRecursion`]). The relation named is the

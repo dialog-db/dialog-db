@@ -809,21 +809,24 @@ What this changes for you:
   many. A commit writing no rule takes no more.
 - A rule whose concept does not resolve reads nothing for this check, so
   it stops no commit that has nothing to do with it.
-- A commit is never refused for a cycle typed twice already, by a peer's
-  rules or an older release's: one reading the relation, adding another
-  rule of a type the cycle has, retracting, upgrading or migrating is
-  accepted, and a rule stays set aside. The rules added count as
-  installed last, so such a commit switches off none that answered before
-  it. It may itself write a rule that reads set aside at once, one of the
-  type that was set aside already. A retraction can bring back a rule that
+- A cycle typed twice already, by a peer's rules or an older release's,
+  refuses no commit for being there: one reading the relation, adding a
+  rule of the type that answers, retracting, saving again a rule held
+  already, upgrading or migrating is accepted, and a rule stays set aside.
+  The rules added count as installed last, so such a commit switches off
+  none that answered before it.
+- A commit bringing a rule that every read would leave out of such a
+  cycle, one of the type set aside there already, is refused too, with
+  the same error naming that rule, and writes nothing. A retraction can bring back a rule that
   was set aside, and with it leave out one installed after that.
   `dialog.rule/quarantined` names the rules left out.
 - A rule laid over a query (`QueryLayer::with`) that causes that shape
   fails the query, `EvaluationError::RefusedRule` with the
-  `typed-recursion: …` reason, by the same check a commit of it is
-  judged by. A query judges only the relations it reaches: a recursion
+  `typed-recursion: …` reason, as a commit of it is refused for causing
+  it. A query judges only the relations it reaches: a recursion
   it does not read fails the commit and not the query. One laid
-  over a cycle the rules beneath type twice fails nothing, so a
+  over a cycle the rules beneath type twice fails nothing, though it may
+  be left out itself where a commit of it is refused, so a
   subscription laying a rule keeps answering when a peer's rule types its
   cycle twice.
 - A peer's rule in that shape, which arrives already written, is set

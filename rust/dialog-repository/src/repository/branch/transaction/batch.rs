@@ -2078,8 +2078,10 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// rules in force once the commit's retractions are applied, gives the
 /// cycle a type it did not have without the commit. Nothing of the commit
 /// is written. A relation typed twice already, by a peer's rules or an
-/// older release's, refuses nothing: a rule of it is set aside
-/// ([`QuarantineReason::TypedRecursion`]).
+/// older release's, refuses nothing for being there: a rule of it is set
+/// aside ([`QuarantineReason::TypedRecursion`]). A rule the commit brings
+/// that every read would set aside so is refused, since its author can act
+/// on it here and it would not answer.
 /// Only a commit writing a rule that may be on a cycle of rules typing a
 /// relation twice, or may put a rule in force that is, is analysed
 /// ([`may_type_twice`]).

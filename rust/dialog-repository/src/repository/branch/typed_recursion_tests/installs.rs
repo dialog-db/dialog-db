@@ -8,7 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::caused::replace;
+use super::caused::{refused_for, replace};
 use super::*;
 
 /// Of `rules`, tried in turn, one that comes before every one of `beside`
@@ -31,6 +31,19 @@ fn at_both_ends(
     }
     let missing = || anyhow::anyhow!("no rule at both ends");
     Ok([least.ok_or_else(missing)?, greatest.ok_or_else(missing)?])
+}
+
+/// Numbers below what each is asked under, the same from one seed on every
+/// platform: SplitMix64.
+fn draws(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut state = seed;
+    move |below| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % below as u64) as usize
+    }
 }
 
 /// Assert `branch` sets aside `aside` alone, for a typed recursion, and
@@ -219,15 +232,7 @@ async fn shared_scenario<S: PeerSpace>(
         i1, i2, r, t, r2, ..
     } = Program::new(order)?;
     let rules = [&i1, &i2, &r, &t, &r2];
-    // SplitMix64: the same steps on every platform.
-    let mut state = 1363u64;
-    let mut draw = |below: usize| -> usize {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) % below as u64) as usize
-    };
+    let mut draw = draws(1363);
     let mut left_out = 0;
     for run in 0..12 {
         let one = seeded(&repo, operator, &format!("shared-one-{run}")).await?;
@@ -272,6 +277,140 @@ async fn shared_scenario<S: PeerSpace>(
         assert_eq!(seen[0], seen[2], "{run}, pulled after: {steps:?}");
     }
     assert!(left_out > 2, "{left_out} runs leave a rule out");
+    Ok(())
+}
+
+/// A cycle of integers that a peer's text rule typed twice, and is set
+/// aside for. A commit of one more rule that reads would leave out beside
+/// it, whichever identity it has and whether it types the cycle or closes
+/// it, is refused and named, alone or beside a sound rule, and writes
+/// nothing.
+async fn refused_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, r2 } = Program::new(order)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&t]).await?;
+    keeps_the_integers(&branch, operator, &t, "before").await?;
+    let [first, last] = at_both_ends(&[&i1, &i2, &r, &t], |at| {
+        copy(
+            order,
+            "x/v",
+            Some("text:"),
+            &format!("x/q{at}"),
+            Some("text:"),
+        )
+    })?;
+    let sound = copy(order, "x/v", Some("integer:"), "x/i", Some("integer:"))?;
+    let head = branch.revision();
+    for (name, rule) in [("first", &first), ("last", &last), ("closing", &r2)] {
+        for rules in [vec![rule], vec![rule, &sound]] {
+            let committed = install(&branch, operator, &rules).await;
+            assert_eq!(refused_for(name, &committed), rule.this(), "{name}");
+            assert_eq!(branch.revision(), head, "{name}: nothing is written");
+        }
+    }
+    keeps_the_integers(&branch, operator, &t, "after").await
+}
+
+/// Over the same cycle a commit of a rule that answers is accepted, and so
+/// is one of a fact, of a rule apart, of a text rule with the cycle opened
+/// in the same commit, and of the rules held already, saved again: a rule
+/// set aside before refuses none of them.
+async fn beside_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&t]).await?;
+    let sound = at_both_ends(&[&i1, &i2, &r, &t], |at| {
+        let from = format!("x/q{at}");
+        copy(order, "x/v", Some("integer:"), &from, Some("integer:"))
+    })?;
+    let apart = copy(order, "own/b", None, "own/a", None)?;
+    for rule in sound.iter().chain([&apart]) {
+        install(&branch, operator, &[rule]).await?;
+        keeps_the_integers(&branch, operator, &t, "a rule that answers").await?;
+    }
+    let entity: Entity = "id:e".parse()?;
+    let fact = the!("own/a").of(entity).is("a".to_string());
+    let transaction = branch.transaction().assert(fact);
+    transaction.commit().publish().perform(operator).await?;
+    keeps_the_integers(&branch, operator, &t, "a fact").await?;
+    install(&branch, operator, &[&t]).await?;
+    keeps_the_integers(&branch, operator, &t, "the one set aside, again").await?;
+    let text = copy(order, "x/v", Some("text:"), "x/m", Some("text:"))?;
+    replace(&branch, operator, &[&r], &[&text]).await?;
+    assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+    Ok(())
+}
+
+/// Over histories of rules a peer wrote in any order, a commit of one rule
+/// not held is refused where every read would leave it out, which is asked
+/// of a branch the rule reaches as a peer's does. One accepted answers, and
+/// one refused writes nothing. The one refused though it would answer gives
+/// a cycle typed twice a third type: that is refused whichever of the
+/// cycle's rules reads leave out.
+async fn alike_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, r2 } = Program::new(order)?;
+    let text = copy(order, "x/v", Some("text:"), "y/w", None)?;
+    let float = copy(order, "x/v", Some("float:"), "x/f", Some("float:"))?;
+    let rules = [&i1, &i2, &r, &t, &r2, &text, &float];
+    let mut draw = draws(1229);
+    let (mut accepted, mut refused) = (0, 0);
+    for run in 0..60 {
+        let names = [format!("local-{run}"), format!("planted-{run}")];
+        let branch = seeded(&repo, operator, &names[0]).await?;
+        let mut left: Vec<usize> = (0..rules.len()).collect();
+        let mut history = Vec::new();
+        for _ in 0..2 + draw(4) {
+            let at = left.swap_remove(draw(left.len()));
+            history.push(at);
+            plant(&branch, operator, &[rules[at]]).await?;
+        }
+        let at = left[draw(left.len())];
+        let rule = rules[at];
+        let name = format!("{run}: {history:?}, then {at}");
+        let planted = repo
+            .branch(names[1].as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        pull(&planted, &branch, operator).await?;
+        plant(&planted, operator, &[rule]).await?;
+        let (aside, _) = set_aside(&planted, operator).await?;
+        let head = branch.revision();
+        let committed = install(&branch, operator, &[rule]).await;
+        let out = aside.contains(&rule.this());
+        if out || committed.is_err() {
+            refused += 1;
+            assert_eq!(refused_for(&name, &committed), rule.this(), "{name}");
+            assert_eq!(branch.revision(), head, "{name}: nothing is written");
+            // The one type the others give no relation: a third one.
+            assert!(out || at == 6, "{name}: it would answer");
+        } else {
+            accepted += 1;
+            assert!(committed.is_ok(), "{name}: {committed:?}");
+            assert_eq!(set_aside(&branch, operator).await?.0, aside, "{name}");
+        }
+    }
+    assert!(
+        accepted > 9 && refused > 9,
+        "{accepted} accepted, {refused} refused"
+    );
     Ok(())
 }
 
@@ -438,6 +577,9 @@ providers!({
     it_keeps_a_sound_rule_installed_after_the_fault => sound_scenario,
     it_sets_aside_the_same_rule_where_each_replica_wrote_half => halves_scenario,
     it_sets_aside_the_same_rules_where_both_replicas_wrote_them => shared_scenario,
+    it_refuses_a_rule_that_every_read_would_leave_out => refused_scenario,
+    it_accepts_what_answers_beside_a_rule_set_aside => beside_scenario,
+    it_refuses_one_rule_where_reads_would_leave_it_out => alike_scenario,
     it_brings_the_later_rule_back_once_the_older_is_retracted => retracted_scenario,
     it_counts_a_rule_not_committed_as_installed_last => laid_scenario,
     it_counts_a_rule_asserted_again_from_then => again_scenario,

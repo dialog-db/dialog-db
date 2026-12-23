@@ -7,6 +7,7 @@
 //! `stack::separate_stores_tests` do. The check itself runs on wasm in the
 //! other cases of this suite; what differs here is where blocks come from.
 
+use super::caused::refused_for;
 use super::remote::Shared;
 use super::*;
 use crate::{Entry, Report, Resolved, Route, Tracking};
@@ -128,8 +129,17 @@ async fn offline_scenario<S: PeerSpace>(
     );
     assert_eq!(branch.revision(), before, "a refused commit writes nothing");
 
+    // The text rule there already, as a peer's, and one more: every read
+    // would leave it out, which what is held says.
     let integer = Some("integer:");
     let text = Some("text:");
+    plant(&branch, &operator, &[&t]).await?;
+    let before = branch.revision();
+    let more = copy(Order::Written, "x/v", text, "x/m", text)?;
+    let refused = install(&branch, &operator, &[&more]).await;
+    assert_eq!(refused_for("offline", &refused), more.this());
+    assert_eq!(branch.revision(), before, "a refused commit writes nothing");
+
     let closing = [
         &copy(Order::Written, "lib/a", integer, "lib/b", None)?,
         &copy(Order::Written, "lib/a", text, "x/s", text)?,

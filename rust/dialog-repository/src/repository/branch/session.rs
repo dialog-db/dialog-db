@@ -28,9 +28,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
-#[cfg(any(test, feature = "helpers"))]
-use dialog_query::session::QuarantineReason;
-use dialog_query::session::{ProgramAnalysis, Quarantine, TypedCycle};
+use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
@@ -3699,7 +3697,9 @@ impl QueryEnv<'_> {
     /// Refuse nothing, or the rule of `rules` that a commit staging
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
-    /// ([`recursion_caused`](Self::recursion_caused)). `waiting` are the
+    /// ([`recursion_caused`](Self::recursion_caused)), or one new here
+    /// that reads would leave out of a cycle typed twice already
+    /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
     pub(crate) async fn commits_recursion(
@@ -3725,7 +3725,71 @@ impl QueryEnv<'_> {
             return Ok(None);
         }
         let caused = staged.recursion_caused(&written, &typed_twice, false, Some(cycles));
-        caused.await
+        match caused.await? {
+            Some(caused) => Ok(Some(caused)),
+            None => staged.left_out_at_once(&written, program).await,
+        }
+    }
+
+    /// The rule of `written` that every read of `program`, the rules in
+    /// force once they are committed, would leave out over a cycle typed
+    /// twice, with why: the first by identity. The cycle was typed twice
+    /// without it, by a peer's rules, and the rules kept are those
+    /// installed before it, so it would not answer.
+    ///
+    /// Not one installed here already: the commit does not bring it, and a
+    /// document saved again is not refused for what arrived since.
+    async fn left_out_at_once(
+        &self,
+        written: &Written,
+        program: Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let concepts: BTreeMap<Entity, ConceptDescriptor> = program
+            .entries
+            .iter()
+            .map(|(node, descriptor, _)| (node.clone(), descriptor.clone()))
+            .collect();
+        let analysis = program.analysis();
+        for rule in written.0.iter() {
+            let this = rule.this();
+            let aside = analysis.quarantined().iter().find(|aside| {
+                matches!(aside.reason, QuarantineReason::TypedRecursion { .. })
+                    && aside.held.contains(&this)
+            });
+            let Some(aside) = aside else {
+                continue;
+            };
+            let keys = concepts.get(&aside.concept).map(derives_keys);
+            if !self.lists_under(&this, &keys.unwrap_or_default()).await? {
+                let reason = RuleError::typed_recursion(rule, aside.reason.clone());
+                return Ok(Some((this, reason)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether a line or a session layer lists `rule` as deriving one of
+    /// `keys`, whatever is staged over them. Asked of relations whose
+    /// rules were read already, so it reads what is held.
+    async fn lists_under(&self, rule: &Entity, keys: &[Entity]) -> Result<bool, EvaluationError> {
+        for key in keys {
+            let selector = Index::Deriving.selector(key);
+            let laid = self
+                .overlays()
+                .any(|overlay| rule_entities(overlay.scan(&selector)).contains(rule));
+            if laid {
+                return Ok(true);
+            }
+            for source in &self.sources {
+                let listed = self
+                    .durable_rule_entities(source, Index::Deriving, key)
+                    .await?;
+                if listed.iter().any(|(known, _)| known == rule) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Every rule-discovery read noted since `first`: what an entry
