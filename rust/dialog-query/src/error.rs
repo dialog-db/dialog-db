@@ -1077,11 +1077,11 @@ pub enum EvaluationError {
         cycle: Vec<crate::Entity>,
     },
 
-    /// A recursive concept's semi-naive fixpoint did not converge
-    /// within the round cap. A round derives at least one new row,
-    /// so purely fact-driven recursion terminates well under the
-    /// cap; hitting it means the rule set generates fresh values
-    /// every round (e.g. through a formula) and would spin forever.
+    /// A recursion that makes new values, through a formula say, went on
+    /// making them about the same things, and would do so without end or
+    /// past the bound its rules compare them with
+    /// ([`growth`](crate::concept::query::growth)). One that only passes on
+    /// the values facts hold ends by itself, and is never refused.
     #[error("Fixpoint for {concept} did not converge after {rounds} rounds")]
     FixpointDivergence {
         /// The queried recursive concept.

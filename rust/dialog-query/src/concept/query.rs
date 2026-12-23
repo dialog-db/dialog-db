@@ -4,6 +4,9 @@ pub mod adornment;
 pub mod affected;
 /// Semi-naive fixpoint evaluation for recursive concepts.
 pub mod fixpoint;
+/// Which recursions end by themselves, and when one that may not is
+/// stopped.
+pub mod growth;
 #[cfg(test)]
 mod invariants;
 /// How concept reads nest to any depth on a bounded stack.
