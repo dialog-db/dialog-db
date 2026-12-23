@@ -33,15 +33,26 @@
 //! reads it again on its side with what the change bound and binds
 //! the rest of it: a target concept's fields.
 //!
+//! Two bodies need no join. Where the body itself fixes its head to one
+//! entity, `this == page:1`, that entity is the only candidate there
+//! is ([`fixed_head`]). And where every derivation reads one cell, a
+//! single-valued attribute of one named entity, a change to that cell
+//! touches every derivation there is ([`reads_changed_cell`]), and every
+//! row of what applies the concept in turn ([`Reachable::whole`]): the
+//! discovery would join the whole query on each side of the change only
+//! to name every head it has, so it declines and the caller evaluates
+//! the query whole, once.
+//!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
 //! and re-derivation settles the truth per head. `None` means the
 //! discovery could not bound the affected set (recursion, a rule
-//! shape it does not handle, an unplannable sideways join) and the
-//! caller must fall back to full re-evaluation, which is always
-//! sound.
+//! shape it does not handle, an unplannable sideways join), or that the
+//! set is every head, and the caller must fall back to full
+//! re-evaluation, which is always sound.
 
 use std::collections::{BTreeSet, HashMap};
+use std::pin::pin;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
@@ -50,9 +61,11 @@ use futures_util::TryStreamExt as _;
 use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::constraint::Constraint;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
+use crate::pattern::Pattern;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -356,7 +369,13 @@ where
     let root = concept.this();
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
-    let Some(mut affected) = reached(vec![concept.clone()], &changes, &states).await? else {
+    let Some(reachable) = Reachable::from(vec![concept.clone()], after).await? else {
+        return Ok(None);
+    };
+    if reachable.whole(&changes, after).await?.contains(&root) {
+        return Ok(None);
+    }
+    let Some(mut affected) = reachable.affected(&changes, &states).await? else {
         return Ok(None);
     };
     Ok(affected.remove(&root).map(Heads::into_union))
@@ -391,7 +410,14 @@ where
         .map(|(query, _)| query.predicate.clone())
         .chain(derived.iter().map(|read| read.concept.clone()))
         .collect();
-    let Some(affected) = reached(targets, &changes, &states).await? else {
+    let Some(reachable) = Reachable::from(targets, after).await? else {
+        return Ok(None);
+    };
+    let whole = reachable.whole(&changes, after).await?;
+    if touches_all(body, &derived, &changes, &reachable.written(), &whole) {
+        return Ok(None);
+    }
+    let Some(affected) = reachable.affected(&changes, &states).await? else {
         return Ok(None);
     };
     if body.is_entity_local() && derived.is_empty() {
@@ -419,82 +445,159 @@ fn changes_of<'f>(asserted: &'f [Fact], retracted: &'f [Fact]) -> Vec<Change<'f>
         .collect()
 }
 
-/// The candidate heads of every concept reachable from `roots`, by
-/// concept, or `None` when the set cannot be bounded.
+/// The concepts reachable from some roots, each with its rules.
 ///
-/// Nested concept premises are followed to arbitrary depth: the
-/// reachable concepts form an acyclic graph (recursion anywhere in it
-/// returns `None`), each is resolved once, and affected sets are
-/// computed bottom-up, so a target's affected heads feed the premises
-/// that apply it.
-async fn reached<'a, Env, Before>(
-    roots: Vec<ConceptDescriptor>,
-    changes: &[Change<'_>],
-    states: &States<'a, Env, Before>,
-) -> Result<Option<HashMap<Entity, Heads>>, EvaluationError>
-where
-    Env: crate::Scope<'a>,
-    Before: Fn() -> Option<&'a Env> + ConditionalSync,
-{
-    // Collect the reachable concepts and their resolved rules, each
-    // with the reads of derived relations its attribute premises make.
-    let mut rules_of: HashMap<Entity, Vec<(DeductiveRule, Vec<DerivedRead>)>> = HashMap::new();
-    let mut targets_of: HashMap<Entity, BTreeSet<Entity>> = HashMap::new();
-    let mut queue = roots;
-    while let Some(descriptor) = queue.pop() {
-        let entity = descriptor.this();
-        if rules_of.contains_key(&entity) {
-            continue;
-        }
-        let bundle = Provider::<SelectRules>::execute(states.after, descriptor).await?;
-        if bundle.recursion().is_some() {
-            return Ok(None);
-        }
-        let mut rules = Vec::new();
-        let mut targets = BTreeSet::new();
-        for rule in bundle.rules() {
-            for premise in rule.analysis().premises() {
-                if let Some((query, _)) = concept_premise(premise) {
-                    targets.insert(query.predicate.this());
-                    queue.push(query.predicate.clone());
+/// Nested concept premises are followed to arbitrary depth. The reachable
+/// concepts form an acyclic graph, so what is known of them is computed
+/// bottom-up, in [`order`](Self::order).
+struct Reachable {
+    /// The rules of each concept, each rule with the reads of derived
+    /// relations its attribute premises make.
+    rules: HashMap<Entity, Vec<(DeductiveRule, Vec<DerivedRead>)>>,
+    /// The concepts, each after every concept its rules apply.
+    order: Vec<Entity>,
+}
+
+impl Reachable {
+    /// Resolves each concept reachable from `roots` once, or answers
+    /// `None` when there is recursion anywhere among them.
+    async fn from<'a, Env>(
+        roots: Vec<ConceptDescriptor>,
+        env: &'a Env,
+    ) -> Result<Option<Self>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let mut rules_of: HashMap<Entity, Vec<(DeductiveRule, Vec<DerivedRead>)>> = HashMap::new();
+        let mut targets_of: HashMap<Entity, BTreeSet<Entity>> = HashMap::new();
+        let mut queue = roots;
+        while let Some(descriptor) = queue.pop() {
+            let entity = descriptor.this();
+            if rules_of.contains_key(&entity) {
+                continue;
+            }
+            let bundle = Provider::<SelectRules>::execute(env, descriptor).await?;
+            if bundle.recursion().is_some() {
+                return Ok(None);
+            }
+            let mut rules = Vec::new();
+            let mut targets = BTreeSet::new();
+            for rule in bundle.rules() {
+                for premise in rule.analysis().premises() {
+                    if let Some((query, _)) = concept_premise(premise) {
+                        targets.insert(query.predicate.this());
+                        queue.push(query.predicate.clone());
+                    }
                 }
+                let mut derived = derived_reads(&rule.analysis().premises, env).await?;
+                // The relation's own read of what is stored under it reaches
+                // its heads by the facts changed, as any attribute read does.
+                derived.retain(|read| read.concept.this() != entity);
+                for read in &derived {
+                    targets.insert(read.concept.this());
+                    queue.push(read.concept.clone());
+                }
+                rules.push((rule.clone(), derived));
             }
-            let mut derived = derived_reads(&rule.analysis().premises, states.after).await?;
-            // The relation's own read of what is stored under it reaches
-            // its heads by the facts changed, as any attribute read does.
-            derived.retain(|read| read.concept.this() != entity);
-            for read in &derived {
-                targets.insert(read.concept.this());
-                queue.push(read.concept.clone());
-            }
-            rules.push((rule.clone(), derived));
+            targets_of.insert(entity.clone(), targets);
+            rules_of.insert(entity, rules);
         }
-        targets_of.insert(entity.clone(), targets);
-        rules_of.insert(entity, rules);
+
+        let mut order: Vec<Entity> = Vec::with_capacity(rules_of.len());
+        let mut placed: BTreeSet<Entity> = BTreeSet::new();
+        while order.len() < rules_of.len() {
+            let ready: Vec<Entity> = targets_of
+                .iter()
+                .filter(|(entity, targets)| !placed.contains(*entity) && targets.is_subset(&placed))
+                .map(|(entity, _)| entity.clone())
+                .collect();
+            if ready.is_empty() {
+                // Unreachable for an acyclic graph; bail rather than spin.
+                return Ok(None);
+            }
+            placed.extend(ready.iter().cloned());
+            order.extend(ready);
+        }
+        Ok(Some(Self {
+            rules: rules_of,
+            order,
+        }))
     }
 
-    // Bottom-up: a concept computes once every target it applies
-    // has. The graph is acyclic (recursion returned above), so this
-    // always makes progress.
-    let mut affected: HashMap<Entity, Heads> = HashMap::new();
-    let mut pending: Vec<Entity> = rules_of.keys().cloned().collect();
-    while !pending.is_empty() {
-        let ready: Vec<Entity> = pending
-            .iter()
-            .filter(|entity| {
-                targets_of[*entity]
-                    .iter()
-                    .all(|target| affected.contains_key(target))
-            })
-            .cloned()
-            .collect();
-        if ready.is_empty() {
-            // Unreachable for an acyclic graph; bail rather than spin.
-            return Ok(None);
+    /// The concepts every row of which the changes touch: some rule's every
+    /// derivation ([`touches_all`]), and each other rule derives nothing to
+    /// begin with. Most often that other rule is the one reading the
+    /// concept's own stored facts, of which a concept that is derived has
+    /// none. Where it has some, they may be many, and the change leaves
+    /// them be.
+    ///
+    /// It joins nothing, and where no change is to a cell some rule names
+    /// it reads nothing either.
+    async fn whole<'a, Env>(
+        &self,
+        changes: &[Change<'_>],
+        env: &'a Env,
+    ) -> Result<BTreeSet<Entity>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let written = self.written();
+        let mut whole = BTreeSet::new();
+        'concepts: for entity in &self.order {
+            let (touched, others): (Vec<_>, Vec<_>) =
+                self.rules[entity].iter().partition(|(rule, derived)| {
+                    touches_all(Body::of(rule), derived, changes, &written, &whole)
+                });
+            if touched.is_empty() {
+                continue;
+            }
+            for (rule, _) in others {
+                if !reads_nothing(&rule.analysis().premises, env).await? {
+                    continue 'concepts;
+                }
+            }
+            whole.insert(entity.clone());
         }
-        for entity in &ready {
+        Ok(whole)
+    }
+
+    /// The concepts that written facts alone fill: each has its one rule,
+    /// the one that selects its fields, and no field some other rule
+    /// derives.
+    fn written(&self) -> BTreeSet<Entity> {
+        let mut written = BTreeSet::new();
+        for entity in &self.order {
+            if let [(rule, derived)] = self.rules[entity].as_slice()
+                && rule.analysis().is_entity_local()
+                && derived.is_empty()
+                && rule
+                    .analysis()
+                    .premises()
+                    .filter_map(concept_premise)
+                    .all(|(query, _)| written.contains(&query.predicate.this()))
+            {
+                written.insert(entity.clone());
+            }
+        }
+        written
+    }
+
+    /// The candidate heads of every concept, or `None` when the set cannot
+    /// be bounded. A concept's affected heads feed the premises that apply
+    /// it.
+    async fn affected<'a, Env, Before>(
+        &self,
+        changes: &[Change<'_>],
+        states: &States<'a, Env, Before>,
+    ) -> Result<Option<HashMap<Entity, Heads>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+        Before: Fn() -> Option<&'a Env> + ConditionalSync,
+    {
+        let mut affected: HashMap<Entity, Heads> = HashMap::new();
+        for entity in &self.order {
             let mut heads = Heads::default();
-            for (rule, derived) in &rules_of[entity] {
+            for (rule, derived) in &self.rules[entity] {
                 if rule.analysis().is_entity_local() && derived.is_empty() {
                     local_heads(&rule.analysis().premises, changes, &mut heads);
                     continue;
@@ -509,9 +612,154 @@ where
             }
             affected.insert(entity.clone(), heads);
         }
-        pending.retain(|entity| !ready.contains(entity));
+        Ok(Some(affected))
     }
-    Ok(Some(affected))
+}
+
+/// The entity a body fixes its head to, when it does: its head variable
+/// is equal, directly or through other variables, to one constant entity.
+/// Every row of such a body is about that entity, on either side of a
+/// change.
+fn fixed_head(body: Body<'_>) -> Option<Entity> {
+    let equalities: Vec<(&Term<Any>, &Term<Any>)> = body
+        .premises()
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                match (&equality.this, &equality.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => Some((this, is)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut same = vec![body.head()];
+    let mut at = 0;
+    while let Some(name) = same.get(at).copied() {
+        at += 1;
+        for (this, is) in &equalities {
+            let other = match (this.name(), is.name()) {
+                (Some(this), _) if this == name => is,
+                (_, Some(is)) if is == name => this,
+                _ => continue,
+            };
+            match (other.as_constant(), other.name()) {
+                (Some(Value::Entity(entity)), _) => return Some(entity.clone()),
+                (None, Some(other)) if !same.contains(&other) => same.push(other),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Whether a body of `premises` derives nothing because an attribute it
+/// needs has no fact at all. Only the first fact is read.
+async fn reads_nothing<'a, Env>(premises: &[Premise], env: &'a Env) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let needed = premises.iter().find_map(|premise| match premise {
+        // What rules derive of a relation is no less a row of the body, so
+        // only a read of written facts alone is settled by one scan.
+        Premise::Assert(Proposition::Attribute(query))
+            if query.written_only() && query.the().as_constant().is_some() =>
+        {
+            Some(query)
+        }
+        _ => None,
+    });
+    let Some(query) = needed else {
+        return Ok(false);
+    };
+    let rows = (**query).clone().evaluate(env, Match::new().seed());
+    let mut rows = pin!(rows);
+    Ok(rows.try_next().await?.is_none())
+}
+
+/// Whether the changes touch every derivation of `body`, as its premises
+/// alone say: some premise it asserts reads a changed cell of an entity it
+/// names ([`reads_changed_cell`]), or a concept every row of which the
+/// changes touch (one of `whole`). A derivation holds by all of the
+/// premises its body asserts, so every one goes through that premise.
+///
+/// Not where the head is fixed: one entity is then all there is to derive
+/// again, whatever changed.
+///
+/// What it answers decides the cost and never the rows.
+fn touches_all(
+    body: Body<'_>,
+    derived: &[DerivedRead],
+    changes: &[Change<'_>],
+    written: &BTreeSet<Entity>,
+    whole: &BTreeSet<Entity>,
+) -> bool {
+    let touched = body.premises().iter().enumerate().any(|(at, premise)| {
+        let reads: Vec<Entity> = match premise {
+            Premise::Assert(Proposition::Concept(query)) => vec![query.predicate.this()],
+            Premise::Assert(Proposition::Attribute(_)) => derived
+                .iter()
+                .filter(|read| read.premise == at)
+                .map(|read| read.concept.this())
+                .collect(),
+            // An optional read and a negated one are neither: a row holds
+            // without the one, and by the absence of the other.
+            _ => return false,
+        };
+        reads.iter().any(|read| whole.contains(read))
+            || reads.iter().all(|read| written.contains(read))
+                && reads_changed_cell(premise, changes)
+    });
+    touched && fixed_head(body).is_none()
+}
+
+/// Whether an asserted premise reads a single-valued attribute of an entity
+/// it names, or applies to such an entity a concept whose every field is
+/// single-valued, and a fact it can match there changed. The caller knows
+/// that facts alone fill what it reads.
+///
+/// A many-valued read is none of it, since a derivation goes through one of
+/// the values and a change to one leaves the derivations through the
+/// others. Nor is a value other than the one the premise asks for: the rows
+/// hold, or do not, whatever became of it.
+fn reads_changed_cell(premise: &Premise, changes: &[Change<'_>]) -> bool {
+    let changed = |the: &Value, of: &Entity, is: Option<&Value>| {
+        changes.iter().any(|Change { fact, .. }| {
+            fact.of == *of
+                && is.is_none_or(|is| *is == fact.is)
+                && Value::from(Relation::from(fact.the.clone())) == *the
+        })
+    };
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => {
+            let (Some(the), Some(Value::Entity(of))) =
+                (query.the().as_constant(), query.of().as_constant())
+            else {
+                return false;
+            };
+            query.cardinality() == Cardinality::One && changed(the, of, query.is().as_constant())
+        }
+        Premise::Assert(Proposition::Concept(query)) => {
+            let Some(Value::Entity(this)) = query.terms.get("this").and_then(Term::as_constant)
+            else {
+                return false;
+            };
+            let fields = query.predicate.with();
+            fields
+                .iter()
+                .all(|(_, field)| field.cardinality() == Cardinality::One)
+                && fields.iter().any(|(name, field)| {
+                    let is = query.terms.get(name).and_then(Term::as_constant);
+                    !field.is_optional()
+                        && field
+                            .the()
+                            .attribute()
+                            .is_some_and(|the| changed(&Value::from(Relation::from(the)), this, is))
+                })
+        }
+        _ => false,
+    }
 }
 
 /// The heads an entity-local body's changes reach: a change to E's facts
@@ -645,6 +893,9 @@ where
 {
     let premises = body.premises();
     let mut heads = Heads::default();
+    // A body whose head is fixed has one candidate, which nothing need be
+    // joined to find: any change a premise can match may move its rows.
+    let fixed = fixed_head(body);
 
     for premise in premises {
         // Attribute premises (positive, optional, or negated) are
@@ -693,6 +944,10 @@ where
                     continue;
                 }
                 for side in bind.sides(change.exists) {
+                    if let Some(head) = &fixed {
+                        heads.on(side).insert(head.clone());
+                        continue;
+                    }
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
@@ -729,6 +984,10 @@ where
                         this.name(),
                         Value::Entity(entity.clone()),
                     ) {
+                        continue;
+                    }
+                    if let Some(head) = &fixed {
+                        heads.on(side).insert(head.clone());
                         continue;
                     }
                     let Some(env) = states.on(side) else {
@@ -774,6 +1033,10 @@ where
                     continue;
                 }
                 for side in &sides {
+                    if let Some(head) = &fixed {
+                        heads.on(*side).insert(head.clone());
+                        continue;
+                    }
                     let Some(env) = states.on(*side) else {
                         return Ok(None);
                     };
@@ -928,7 +1191,7 @@ mod tests {
     use super::*;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::descriptor::ConceptFieldDescriptor;
-    use crate::constraint::{Coalesce, Constraint, LessThan};
+    use crate::constraint::{Coalesce, Constraint, Equality, LessThan};
     use crate::parameters::Parameters;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -1367,6 +1630,327 @@ mod tests {
             affected_entities(&supervised, &[level], &[], &before_env, || Some(&after_env)).await?,
             Some(BTreeSet::from([bob])),
             "the level arriving is read as absent on the side before"
+        );
+        Ok(())
+    }
+
+    /// A rule whose head is one named entity, read through another
+    /// variable, joining the names of everyone.
+    fn roster(head: &Entity) -> anyhow::Result<(ConceptDescriptor, DeductiveRule)> {
+        let named = concept("name", "report/name", Type::String);
+        let roster = concept("name", "roster/name", Type::String);
+        let equal = |this: Term<Any>, is: Term<Any>| {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(
+                Equality::new(this, is),
+            )))
+        };
+        let rule = DeductiveRule::new(
+            roster.clone(),
+            vec![
+                premise(&named, &[("this", "someone"), ("name", "name")]),
+                equal(Term::var("this"), Term::var("page")),
+                equal(
+                    Term::Constant(Value::Entity(head.clone())),
+                    Term::var("page"),
+                ),
+            ],
+        )?;
+        Ok((roster, rule))
+    }
+
+    /// A body that fixes its head to one entity, here through another
+    /// variable, has that entity for its one candidate, and nothing is
+    /// joined to find it: the state before the change is never asked for.
+    #[dialog_common::test]
+    async fn it_joins_nothing_where_the_head_is_fixed() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let page = Entity::new()?;
+        let alice = Entity::new()?;
+        let (roster, rule) = roster(&page)?;
+        assert_eq!(fixed_head(Body::of(&rule)), Some(page.clone()));
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+
+        let renamed = fact("report/name", &alice, "Alice")?;
+        let unread = fact("report/title", &alice, "Dr")?;
+        let never = || -> Option<&TestEnv<'_>> { panic!("no state before is needed") };
+        assert_eq!(
+            affected_entities(&roster, &[], slice::from_ref(&renamed), &env, never).await?,
+            Some(BTreeSet::from([page])),
+            "whoever's name goes, the page is what it moves"
+        );
+        assert_eq!(
+            affected_entities(&roster, &[], &[unread], &env, never).await?,
+            Some(BTreeSet::new()),
+            "a title moves nothing"
+        );
+        Ok(())
+    }
+
+    /// A rule every derivation of which reads one named cell: a change to
+    /// the cell touches every row, so the discovery declines and joins
+    /// nothing. A change to anyone's name is found by a join as before. And
+    /// where the concept has stored rows of its own, which the cell does
+    /// not touch, the change is joined too.
+    #[dialog_common::test]
+    async fn it_declines_a_change_to_a_cell_every_row_reads() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let settings = Entity::new()?;
+        let alice = Entity::new()?;
+        branch
+            .transaction()
+            .assert(
+                the!("report/name")
+                    .of(alice.clone())
+                    .is("Alice".to_string()),
+            )
+            .assert(
+                the!("settings/title")
+                    .of(settings.clone())
+                    .is("Dr".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let named = concept("name", "report/name", Type::String);
+        let titled = concept("title", "settings/title", Type::String);
+        let greeted = concept("title", "report/greeted", Type::String);
+        let mut setting = application(&titled, &[("title", "title")]);
+        setting.terms.insert(
+            "this".into(),
+            Term::Constant(Value::Entity(settings.clone())),
+        );
+        let rule = DeductiveRule::new(
+            greeted.clone(),
+            vec![
+                premise(&named, &[("this", "this"), ("name", "name")]),
+                Premise::Assert(Proposition::Concept(setting)),
+            ],
+        )?;
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry.clone());
+
+        let title = fact("settings/title", &settings, "Dr")?;
+        assert_eq!(
+            affected_entities(&greeted, slice::from_ref(&title), &[], &env, || Some(&env)).await?,
+            None,
+            "the title is read by every row"
+        );
+        let other = fact("settings/title", &alice, "Ms")?;
+        assert_eq!(
+            affected_entities(&greeted, &[other], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::new()),
+            "another entity's title is read by none"
+        );
+        let name = fact("report/name", &alice, "Alice")?;
+        assert_eq!(
+            affected_entities(&greeted, &[name], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::from([alice.clone()])),
+            "a name is one row's"
+        );
+
+        branch
+            .transaction()
+            .assert(
+                the!("report/greeted")
+                    .of(Entity::new()?)
+                    .is("stored".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let env = TestEnv::new(&branch, &operator, registry);
+        assert_eq!(
+            affected_entities(&greeted, &[title], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::from([alice])),
+            "a stored row is none of what the title touches"
+        );
+        Ok(())
+    }
+
+    /// Rows of everyone with a name, each reading `reads` too, and what a
+    /// change of `asserted` reaches among them.
+    async fn reached_beside(
+        reads: Vec<Premise>,
+        also: Option<DeductiveRule>,
+        asserted: Fact,
+    ) -> anyhow::Result<Option<BTreeSet<Entity>>> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut seed = branch
+            .transaction()
+            .assert(the!("report/name").of(alice()?).is("Alice".to_string()));
+        if let Value::String(is) = &asserted.is {
+            seed = seed.assert(
+                the!("settings/title")
+                    .of(asserted.of.clone())
+                    .is(is.clone()),
+            );
+        }
+        seed.commit().publish().perform(&operator).await?;
+        let greeted = concept("title", "report/greeted", Type::String);
+        let mut premises = vec![premise(
+            &concept("name", "report/name", Type::String),
+            &[("this", "this"), ("name", "title")],
+        )];
+        premises.extend(reads);
+        let mut registry = RuleRegistry::new();
+        registry.register(DeductiveRule::new(greeted.clone(), premises)?)?;
+        if let Some(rule) = also {
+            registry.register(rule)?;
+        }
+        let env = TestEnv::new(&branch, &operator, registry);
+        Ok(affected_entities(&greeted, &[asserted], &[], &env, || Some(&env)).await?)
+    }
+
+    fn alice() -> anyhow::Result<Entity> {
+        Ok("id:alice".parse()?)
+    }
+
+    /// The title of the settings, `is`: a variable, or the one asked for.
+    fn setting(titled: &ConceptDescriptor, is: Term<Any>) -> anyhow::Result<ConceptQuery> {
+        let mut setting = application(titled, &[]);
+        setting.terms.insert(
+            "this".into(),
+            Term::Constant(Value::Entity("id:settings".parse()?)),
+        );
+        setting.terms.insert("title".into(), is);
+        Ok(setting)
+    }
+
+    /// Reads of the settings that not every row goes through, or not by
+    /// what changed: none makes the discovery decline, so the rows a change
+    /// reaches are still found one by one. Beside each is a read of the
+    /// same cell that every row does go through.
+    #[dialog_common::test]
+    async fn it_joins_a_change_that_not_every_row_goes_through() -> anyhow::Result<()> {
+        let settings: Entity = "id:settings".parse()?;
+        let titled = concept("title", "settings/title", Type::String);
+        let title = fact("settings/title", &settings, "Dr")?;
+        let everyone = Some(BTreeSet::from([alice()?]));
+        let free = || setting(&titled, Term::var("t"));
+        let read = |query: ConceptQuery| vec![Premise::Assert(Proposition::Concept(query))];
+
+        let reached = reached_beside(read(free()?), None, title.clone()).await?;
+        assert_eq!(reached, None, "every row reads the title");
+
+        // Another rule concludes titles too, so a row may stand on one no
+        // fact holds.
+        let conferred = concept("title", "settings/conferred", Type::String);
+        let second = DeductiveRule::new(
+            titled.clone(),
+            vec![premise(&conferred, &[("this", "this"), ("title", "title")])],
+        )?;
+        let reached = reached_beside(read(free()?), Some(second), title.clone()).await?;
+        assert_eq!(reached, everyone, "a title of two definitions");
+
+        // Rows hold by the absence of a hidden title, not through a title.
+        let hidden = || setting(&titled, Term::constant("hidden".to_string()));
+        let none = vec![Premise::Unless(Negation(Proposition::Concept(hidden()?)))];
+        let reached = reached_beside(none, None, title.clone()).await?;
+        assert_eq!(reached, everyone, "unless hidden");
+
+        // The rows ask for a title other than the one that changed.
+        let reached = reached_beside(read(hidden()?), None, title.clone()).await?;
+        assert_eq!(reached, Some(BTreeSet::new()), "another title asked for");
+        let asked = fact("settings/title", &settings, "hidden")?;
+        let reached = reached_beside(read(hidden()?), None, asked).await?;
+        assert_eq!(reached, None, "the title asked for");
+
+        // Rows go through one of many titles.
+        let many = ConceptDescriptor::try_from(vec![(
+            "title",
+            AttributeDescriptor::new(
+                "settings/title".parse()?,
+                "",
+                Cardinality::Many,
+                Some(Type::String),
+            ),
+        )])?;
+        let reached =
+            reached_beside(read(setting(&many, Term::var("t"))?), None, title.clone()).await?;
+        assert_eq!(reached, everyone, "one of many titles");
+
+        // The title is optional: a row holds without it.
+        let attribute = |the: &str| -> anyhow::Result<AttributeDescriptor> {
+            Ok(AttributeDescriptor::new(
+                the.parse()?,
+                "",
+                Cardinality::One,
+                Some(Type::String),
+            ))
+        };
+        let fields: Vec<(String, ConceptFieldDescriptor)> = vec![
+            (
+                "title".into(),
+                ConceptFieldDescriptor::optional(attribute("settings/title")?),
+            ),
+            (
+                "name".into(),
+                ConceptFieldDescriptor::required(attribute("settings/name")?),
+            ),
+        ];
+        let optional = ConceptDescriptor::try_from(fields)?;
+        let reached =
+            reached_beside(read(setting(&optional, Term::var("t"))?), None, title).await?;
+        assert!(reached.is_some(), "an optional title");
+        Ok(())
+    }
+
+    /// The head that a join gives rather than an equality: the page that
+    /// the settings show. It is found by the join, the one page of the
+    /// facts as they are, and is not taken as fixed.
+    #[dialog_common::test]
+    async fn it_joins_for_a_head_that_a_read_gives() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let settings: Entity = "id:settings".parse()?;
+        let page: Entity = "id:page".parse()?;
+        branch
+            .transaction()
+            .assert(the!("settings/page").of(settings.clone()).is(page.clone()))
+            .assert(the!("report/name").of(alice()?).is("Alice".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let roster = concept("name", "roster/name", Type::String);
+        let mut shown = application(
+            &concept("page", "settings/page", Type::Entity),
+            &[("page", "this")],
+        );
+        shown
+            .terms
+            .insert("this".into(), Term::Constant(Value::Entity(settings)));
+        let rule = DeductiveRule::new(
+            roster.clone(),
+            vec![
+                Premise::Assert(Proposition::Concept(shown)),
+                premise(
+                    &concept("name", "report/name", Type::String),
+                    &[("this", "someone"), ("name", "name")],
+                ),
+            ],
+        )?;
+        assert_eq!(fixed_head(Body::of(&rule)), None);
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+        let name = fact("report/name", &alice()?, "Alice")?;
+        assert_eq!(
+            affected_entities(&roster, &[name], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::from([page]))
         );
         Ok(())
     }

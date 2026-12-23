@@ -137,8 +137,8 @@ pub struct Line {
     /// `optional: true`: a read binds the field present or absent, and a
     /// write may leave it out.
     pub optional: bool,
-    /// `in:`, the layer: a label's name, `channel` for `:channel`, or
-    /// a variable as written, `?layer`.
+    /// `in:`, the layer: a label's name, `channel` for `:channel`, a
+    /// variable as written, `?layer`, or `_` for every layer.
     pub layer: Option<String>,
     /// The key, where the line is over a collection.
     pub key: Option<Key>,
@@ -271,6 +271,7 @@ fn fact_concept(
                 optional: field.optional,
                 layer: match &fact.layer {
                     Syntax::Blank => None,
+                    layer if *layer == phase::primitive::every() => Some("_".into()),
                     layer => Some(
                         layer
                             .as_label()

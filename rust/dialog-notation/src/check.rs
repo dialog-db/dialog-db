@@ -324,7 +324,7 @@ fn checked_leaving(
             }
             for rule in trial.retracting(step) {
                 // A rule the document defines again after retracting it
-                // stands, and so do the clauses it kept.
+                // stands.
                 if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
                     continue;
                 }
@@ -854,7 +854,7 @@ fn check_forms_leaving(
         })
         .collect();
     // In the document's order, as the branch applies it: a rule a later
-    // form defines again stands, and so do the clauses it kept.
+    // form defines again stands, and so do the definitions it gave.
     for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
@@ -1349,6 +1349,7 @@ mod tests {
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
             Error::Unlike(..) => "unlike",
+            Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",

@@ -135,6 +135,8 @@ mod concept_layer_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
+mod derived_standing_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod dormancy_tests;
@@ -164,6 +166,8 @@ mod missed_cycle_tests;
 mod named_layer_tests;
 #[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
