@@ -2034,12 +2034,11 @@ async fn evaluate_seed<'a, 'r>(
         let Some((matched, scope)) = seed(query, rows.clone()) else {
             return Ok(None);
         };
-        let plan = match premises {
-            Some(premises) => Planner::with_types(premises.to_vec(), rule.analysis().types.clone())
-                .plan(&scope)?,
-            None => rule.plan(&scope),
-        };
-        Ok(Some((plan, matched)))
+        let analysis = rule.analysis();
+        let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        let plan =
+            Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
+        Ok(plan.map(|plan| (plan, matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {
