@@ -1,4 +1,5 @@
 use super::Plan;
+use super::fit::{self, Checks, fitting};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -56,6 +57,10 @@ pub struct Conjunction {
     pub binds: Environment,
     /// Variables required in the environment to execute this join
     pub env: Environment,
+    /// Of the body of a rule, the entity it concludes about where the body
+    /// may bind it to what is none: no fact is about such a value, so the
+    /// row concludes nothing. `None` for most.
+    pub checks: Checks,
 }
 
 impl Conjunction {
@@ -220,11 +225,12 @@ impl Conjunction {
         // nested loop), so that choice is made per query inside
         // `evaluate_maybe_merge`. Any structurally ineligible conjunction
         // keeps the fold unchanged.
-        if let Some(variable) = self.merge_variable() {
-            return self.evaluate_maybe_merge(selection, env, variable, descent);
-        }
-
-        self.fold_within(selection, env, descent)
+        let checks = self.checks.clone();
+        let rows = match self.merge_variable() {
+            Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
+            None => self.fold_within(selection, env, descent),
+        };
+        fitting(rows, checks)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
@@ -253,7 +259,10 @@ impl Conjunction {
     {
         self.steps.into_iter().fold(
             Box::pin(selection) as Pin<Box<dyn Selection + 'a>>,
-            |selection, plan| plan.evaluate_boxed_within(selection, env, descent.clone()),
+            |selection, plan| {
+                let checks = plan.header().checks.clone();
+                plan.evaluate_boxed_within(fitting(selection, checks), env, descent.clone())
+            },
         )
     }
 
@@ -488,6 +497,9 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         Box::pin(crate::try_stream! {
+            // Every scan reads each row, so a row one of them cannot read
+            // by is no match of any.
+            let selection = fitting(selection, fit::all(&self.steps));
             let mut selection = Box::pin(selection.peekable());
 
             // Rows share one binding pattern, so the first says whether the

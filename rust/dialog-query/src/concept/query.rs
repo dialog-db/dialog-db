@@ -1735,7 +1735,11 @@ impl ConceptQuery {
                                     Ok(Binding::Present(value)) => Some(value),
                                     _ => None,
                                 };
-                                let Some(this) = read(&recall.entity) else { continue };
+                                // A head is about an entity, and an
+                                // entry's key is a text.
+                                let Some(this @ Value::Entity(_)) = read(&recall.entity) else {
+                                    continue;
+                                };
                                 // A seeded run's rows are the entity's; only
                                 // the free run of a constant entity is
                                 // matched against the entity asked for.
@@ -1749,8 +1753,8 @@ impl ConceptQuery {
                                 let Some(value) = read(&recall.value) else { continue };
                                 let key = match &recall.key {
                                     Some(operand) => match read(operand) {
-                                        Some(key) => Some(key),
-                                        None => continue,
+                                        Some(key @ Value::String(_)) => Some(key),
+                                        _ => continue,
                                     },
                                     None => None,
                                 };
@@ -1800,6 +1804,9 @@ impl ConceptQuery {
                                     continue;
                                 };
                                 let key = row.value_of(key_operand).cloned();
+                                if key.as_ref().is_some_and(|key| !matches!(key, Value::String(_))) {
+                                    continue;
+                                }
                                 let mut standing = row
                                     .standing_of(ConceptDescriptor::VALUE)
                                     .or_else(|| row.standing());

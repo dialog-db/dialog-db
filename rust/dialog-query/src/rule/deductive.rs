@@ -464,18 +464,38 @@ impl DeductiveRule {
     /// execution plan ([`Conjunction`]) ordered for the given bindings.
     /// Reuses the analysis-inferred types; planning never re-infers.
     pub fn plan(&self, scope: &Environment) -> Conjunction {
+        self.planned(self.planner(), scope)
+    }
+
+    /// The planner of this rule's body.
+    fn planner(&self) -> Planner {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+    }
+
+    /// Plan this rule's body with `planner`, in a scope that binds the
+    /// entity asked about, if any. A rule with one entity concludes about
+    /// it as `this`. The heads of any other share the body, each about an
+    /// entity of its own, so a row is left out for a head where that head
+    /// is read ([`Recall`](crate::recall::Recall)).
+    fn planned(&self, planner: Planner, scope: &Environment) -> Conjunction {
+        let planned = match self.writes().filter(|_| !self.is_shaped()) {
+            Some(writes) => {
+                let subjects: Vec<&str> = writes
+                    .assert
+                    .iter()
+                    .filter_map(|write| write.of.name())
+                    .collect();
+                planner.plan_about(scope, &subjects, false)
+            }
+            None => planner.plan_about(scope, &["this"], true),
+        };
+        planned.expect("an analyzed rule is plannable by construction")
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
     /// `ranged` by a range. See [`Planner::with_ranged`].
     pub fn plan_ranged(&self, scope: &Environment, ranged: &Environment) -> Conjunction {
-        Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .with_ranged(Some(ranged.clone()))
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+        self.planned(self.planner().with_ranged(Some(ranged.clone())), scope)
     }
 
     /// Returns an iterator over the required operand names of this

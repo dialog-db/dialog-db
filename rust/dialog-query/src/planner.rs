@@ -1,11 +1,14 @@
 mod conjunction;
 mod disjunction;
 mod feasibility;
+pub(crate) mod fit;
 mod plan;
 
 pub use conjunction::*;
 pub use disjunction::*;
 pub(crate) use feasibility::categorize;
+use fit::Fit;
+pub use fit::{Check, Checks};
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
@@ -86,7 +89,20 @@ impl Planner {
     /// Repeatedly selects the cheapest feasible premise until all
     /// premises have been ordered. Returns an error if some premise's
     /// prerequisites can never be satisfied by the others.
-    pub fn plan(mut self, scope: &Environment) -> Result<Conjunction, TypeError> {
+    pub fn plan(self, scope: &Environment) -> Result<Conjunction, TypeError> {
+        self.plan_about(scope, &[], false)
+    }
+
+    /// [`plan`](Self::plan), where a scope that binds one of `subjects`
+    /// binds it to an entity. With `concludes`, the rows are also what a
+    /// rule concludes about `this`, and one that holds no entity there is
+    /// left out ([`Conjunction::checks`]).
+    pub(crate) fn plan_about(
+        mut self,
+        scope: &Environment,
+        subjects: &[&str],
+        concludes: bool,
+    ) -> Result<Conjunction, TypeError> {
         // A concept premise that holds a map or a list of
         // terms is planned as the concept over the whole value and an
         // equality between the whole and the pattern. A rule's body
@@ -96,7 +112,7 @@ impl Planner {
         // Narrow the premises to their rule-level inferred kinds once,
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
-        self.narrow()?;
+        let types = self.narrow()?;
 
         let env = scope.clone();
         let mut bound = scope.clone();
@@ -108,6 +124,7 @@ impl Planner {
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
         let mut cost = 0;
+        let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), subjects);
 
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
@@ -168,6 +185,7 @@ impl Planner {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 _ => None,
             };
+            let checks = fit.step(&premise, |name| step_env.contains(name));
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -177,6 +195,7 @@ impl Planner {
                     ranges: shared.clone(),
                     viewed,
                     narrowing,
+                    checks,
                 },
             ));
         }
@@ -193,6 +212,7 @@ impl Planner {
             cost,
             binds,
             env,
+            checks: concludes.then(|| fit.conclusion()).flatten(),
         })
     }
 
@@ -232,7 +252,7 @@ impl Planner {
     /// then just once: `take()` leaves `types` as `None`, but a
     /// `Planner` is consumed by a single `plan` call, so `narrow`
     /// runs at most once per planner.
-    fn narrow(&mut self) -> Result<(), TypeError> {
+    fn narrow(&mut self) -> Result<Arc<TypeEnv>, TypeError> {
         let types = match self.types.take() {
             Some(types) => types,
             None => Arc::new(TypeEnv::infer(&self.premises).map_err(|err| {
@@ -297,7 +317,7 @@ impl Planner {
                 .map(|(name, kind)| (name.clone(), kind.clone()))
                 .collect();
         }
-        Ok(())
+        Ok(types)
     }
 
     /// Of `premise`, a formula under `unless`, each output variable the

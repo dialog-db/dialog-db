@@ -535,6 +535,7 @@ impl ConceptRules {
             ranges: None,
             viewed: None,
             narrowing: None,
+            checks: None,
         };
         let recall = Recall {
             rule: source.memo_key(),
@@ -551,6 +552,7 @@ impl ConceptRules {
             cost,
             binds,
             env: scope.clone(),
+            checks: None,
         }
     }
 }

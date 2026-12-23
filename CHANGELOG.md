@@ -1082,12 +1082,7 @@ What this changes for you:
   failed its reads for it, where the slot is `this` of a concept, the
   parameter naming a field's layer, the `the`, `of`, `in` or `cause` of a
   direct read of cardinality one, or the `of` of a direct read of a derived
-  relation. Two faults
-  like it remain: some values that reach a slot through a variable under
-  `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
-  deduction writing about a value that is no entity
-  ([#1264](https://github.com/dialog-db/dialog-db/issues/1264)), still fail
-  the reads.
+  relation.
 - A `type` constraint of integers counts a natural among them. A rule
   demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
   an integer or as a natural, and so does one demanding `{int}` beside a
@@ -1183,6 +1178,58 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
+
+Fixes [#1264](https://github.com/dialog-db/dialog-db/issues/1264) and
+[#1265](https://github.com/dialog-db/dialog-db/issues/1265).
+
+A premise is read by an entity, by the entity a layer is, by a symbol, by
+whether a fact was deduced and by a claim's cause. A variable in such a
+slot could hold another value, given by the fallback of a `coalesce`, a
+member of a map or a fact of any type, and reading by it failed the read.
+A rule concluding about `?v`, where a fact holds 7 for it, failed every
+read of what it concluded. No check could refuse either rule, as each is
+sound for the rows that fit. Such a row now matches nothing, or concludes
+nothing, and every other row is as it was.
+
+What this changes for you:
+
+- Under `when`, a row holding a value a slot does not take matches nothing.
+  A deduction failed the reads of what it concludes for it, the rows of
+  every other rule and stored fact among them, and answers the other rows
+  now. An induction's firing on such a row was set aside and reported under
+  `dialog.rule/set-aside`, and is no match now.
+- A deduction concludes nothing about a value that is no entity, and
+  nothing into a keyed collection under a key that is no text. Another
+  head of the same rule still concludes from the row. Nothing reports the
+  rows left out.
+- Every claim's `cause` is 32 zero bytes, and a constant or a variable in
+  that slot matches it when it is equal to it, as in any other. The empty
+  byte string, and a longer one whose first 32 bytes are zero, matched it
+  in some reads and in some orders of the premises. A constant that is not
+  the cause was ignored by most reads, and matches nothing in all.
+- An optional read whose `cause` or `deduced` a row already binds is a
+  mismatch where it finds no fact, as one whose value is bound is. It
+  failed the read.
+- `Conjunction` and `Header` in `dialog_query` have a new field, `checks`,
+  the variables a plan has to check. It is `None` for a join through
+  fields of a declared type.
+
+Why: what a check accepts must run, and one row, a peer's among them, must
+not fail the rows beside it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no rule's identity changes. A stored rule
+  that failed the reads of what it concludes answers for the rows that fit.
+- A stored rule holding a constant `cause` other than 32 zero bytes
+  answers nothing by that premise now, where most reads ignored the
+  constant. The notation and the derive macros write no such constant; a
+  rule written as JSON or built from `AttributeQuery` can hold one. There
+  is nothing to run.
+- An older release reads what this one writes, and fails the reads this one
+  answers.
 
 ### `command` is gone: a command is a claim, sent by its `!` name
 

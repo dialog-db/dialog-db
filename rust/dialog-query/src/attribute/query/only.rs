@@ -489,12 +489,6 @@ where
         {
             return;
         }
-        // Every claim's cause is the same bytes, the winner's included:
-        // the candidate passes when its cause names them.
-        let cause_term = selector.cause();
-        let cause = cause_term.is_blank()
-            || super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?;
-
         let challengers = Provider::<Select<'_>>::execute(
             env,
             challenged(selector.source(), &candidate, selector.bound_layer())?,
@@ -520,7 +514,6 @@ where
         // scan that found the candidate did.
         if let Some(winner) = winner
             && winner.value()?.reads_as(&value)
-            && cause
         {
             yield candidate;
         }
@@ -579,12 +572,6 @@ where
             return;
         };
         if winner.is != *claim.is() {
-            return;
-        }
-        let cause_term = selector.cause();
-        if !cause_term.is_blank()
-            && !super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?
-        {
             return;
         }
         let mut row = base;
@@ -857,9 +844,7 @@ impl AttributeQueryOnly {
                 // Resolve variables from the incoming match so that bindings
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
-                // A scan reads written facts: asked for deduced ones
-                // alone, it has none.
-                if resolved.deduced_only() {
+                if resolved.matches_none() {
                     continue;
                 }
 

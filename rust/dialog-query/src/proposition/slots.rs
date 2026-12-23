@@ -10,15 +10,10 @@
 //!
 //! - A rule is refused as it compiles where such a slot holds a constant
 //!   of another type (`readable_constants` in [`rule`](crate::rule)).
-//! - A value that arrives through a variable cannot be refused then. A
-//!   premise under `unless` gives its variables no type, so a row may hold
-//!   another there: nothing matches it (`negate` in the planner's `plan`).
-//!
-//! Under `when` a premise gives the variable its slot's type, and a scan
-//! that binds the variable passes over a value of another. That does not
-//! hold of every way a variable is bound: a `coalesce` fallback, a member
-//! of a map, an absent optional field and a `cause` an equality gives can
-//! still fail the read (dialog-db/dialog-db#1265).
+//! - A value that arrives through a variable cannot be refused then: a
+//!   `coalesce` fallback, a member of a map or an optional field may give
+//!   the variable another. A row that holds such a value matches nothing
+//!   (`fit` in the [planner](crate::planner)).
 //!
 //! Every premise kind and every field of a read is matched here with no
 //! wildcard: adding one does not compile until it says what it needs.

@@ -1,3 +1,4 @@
+use super::fit::{Check, Checks};
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -62,6 +63,10 @@ pub struct Header {
     /// once when the plan step is built; `None` in the common case so
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
+    /// The variables an earlier step or the caller may bind to a value a
+    /// slot of this step does not take. `None` for most steps, which are
+    /// then evaluated as they are.
+    pub checks: Checks,
 }
 
 /// The ranges a rule's comparisons give the reads among its premises. One
@@ -311,16 +316,12 @@ impl Plan {
         }
     }
 
-    /// The variables of this step that stand in a slot taking values of
-    /// one type, with that type (see [`slots`](crate::proposition::slots)).
-    fn typed_variables(&self) -> Vec<(String, ValueType)> {
+    /// The checks of every variable of this step that stands in a slot
+    /// taking values of one type (see [`slots`](crate::proposition::slots)).
+    fn slot_checks(&self) -> Vec<Check> {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
             self.as_premise();
-        proposition
-            .slots()
-            .into_iter()
-            .filter_map(|slot| Some((slot.variable?.to_string(), slot.needs)))
-            .collect()
+        proposition.slots().iter().filter_map(Check::of).collect()
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a
@@ -472,7 +473,7 @@ where
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
         // nothing, so it reads by no candidate's value.)
-        let typed = inner.typed_variables();
+        let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
         // Box both streams: `Plan::Negate` calls back into
@@ -482,9 +483,7 @@ where
         let seeds: Pin<Box<dyn Selection + 'a>> =
             Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
                 candidate.share();
-                let readable = typed.iter().all(|(name, needs)| {
-                    !matches!(candidate.view(name), Some(Some(held)) if held.data_type() != *needs)
-                });
+                let readable = checks.iter().all(|check| check.admits(&candidate));
                 let seed = readable.then(|| candidate.clone());
                 let caller = Arc::new(candidate);
                 kept.lock().expect("negation lock").push(caller.clone());

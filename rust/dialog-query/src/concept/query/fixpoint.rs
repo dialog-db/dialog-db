@@ -626,15 +626,27 @@ fn add_terms(scope: &mut Environment, reading: &ConceptQuery) {
 
 /// Project a rule's result match into a conclusion [`Row`]: one
 /// entry per conclusion operand bound to a present value; operands
-/// resolved to `Absent` (or never bound) are omitted.
-pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Row {
+/// resolved to `Absent` (or never bound) are omitted. `None` for a match
+/// no fact can be concluded from: one about what is no entity, or into a
+/// keyed collection under a key that is no text.
+pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
     let mut row = Row::new();
     for operand in descriptor.operands() {
         if let Ok(Binding::Present(value)) = matched.lookup(&Term::<Any>::var(&operand)) {
             row.insert(operand, value);
         }
     }
-    row
+    let keyed = descriptor
+        .with()
+        .iter()
+        .filter(|(_, field)| matches!(field.the(), The::Collection { .. }))
+        .all(|(name, _)| {
+            matches!(
+                row.get(&The::key_operand(name)),
+                None | Some(Value::String(_))
+            )
+        });
+    (keyed && matches!(row.get("this"), Some(Value::Entity(_)))).then_some(row)
 }
 
 /// Enumerate the cartesian product of per-occurrence row choices as
@@ -841,8 +853,17 @@ where
             .partition(|premise| premise.feasible(&scope).is_ok());
         base = later;
         if !ready.is_empty() {
+            // An occurrence joined so far bound the entity it reads by to
+            // one the table holds.
+            let subjects: Vec<&str> = split
+                .occurrences
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !siblings.contains(index))
+                .filter_map(|(_, occurrence)| occurrence.terms.get("this")?.name())
+                .collect();
             let plan = Planner::with_types(ready, types.clone())
-                .plan(&scope)
+                .plan_about(&scope, &subjects, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
@@ -921,7 +942,7 @@ fn join_sibling(partials: Vec<Match>, occurrence: &ConceptQuery, rows: &[&Answer
 /// [`project`], yielding nothing when a required operand is missing:
 /// a fold that bound a required head field `Absent` derived no row.
 pub(crate) fn project_complete(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
-    let row = project(descriptor, matched);
+    let row = project(descriptor, matched)?;
     descriptor
         .required_operands()
         .all(|operand| row.contains_key(&operand))
@@ -1107,13 +1128,12 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
-                table.insert(
-                    &ProgramAnalysis::node(&member.descriptor),
-                    Answer::new(
-                        project(&member.descriptor, &matched),
-                        standing_of(&member.descriptor, &matched),
-                    ),
-                );
+                if let Some(row) = project(&member.descriptor, &matched) {
+                    table.insert(
+                        &ProgramAnalysis::node(&member.descriptor),
+                        Answer::new(row, standing_of(&member.descriptor, &matched)),
+                    );
+                }
             }
         }
     }
