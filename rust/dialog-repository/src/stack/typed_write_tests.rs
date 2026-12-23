@@ -1,8 +1,10 @@
 //! A single-valued write replaces what a reader of the written value's
 //! type reads, and nothing else, in every layer alike: a number written
 //! through one claim of a relation leaves the text written through
-//! another. The primary, a durable layer, the stack's session, a session
-//! layer and a branch's overlay all answer what the primary does.
+//! another, and a read that names no type answers the last written. The
+//! primary, a durable layer, the stack's session, a session layer and a
+//! branch's overlay all answer what the primary does, whether a commit
+//! writes, a rule a command fires, or a rule a message fires.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -14,7 +16,10 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::types::Any;
-use dialog_query::{AttributeQuery, Cardinality as Read, Premise, Proposition, Term};
+use dialog_query::{
+    AttributeQuery, Cardinality as Read, InductiveRule, Premise, Proposition, Term,
+};
+use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -25,7 +30,7 @@ use crate::{LayerDeclaration, LayerType, Stack};
 const LAYERS: [&str; 3] = ["memory:notes", "session:", "session:state"];
 
 /// The types the cell is read as, each a claim of the one relation.
-const TYPES: [&str; 4] = ["text", "integer", "float", "entity"];
+const TYPES: [&str; 5] = ["text", "integer", "float", "entity", "any"];
 
 fn entity(text: &str) -> Entity {
     text.parse().expect("an entity")
@@ -35,29 +40,43 @@ fn text(text: &str) -> Value {
     Value::String(text.into())
 }
 
-/// One write of the cell: a value under cardinality one, or a retraction.
+/// One write of the cell: a value under cardinality one, a value under
+/// many, or a retraction.
 #[derive(Clone, Debug)]
 enum Write {
     Put(Value),
+    Add(Value),
     Take(Value),
 }
-use Write::{Put, Take};
+use Write::{Add, Put, Take};
+
+/// How a program's writes are made: by the commit itself, by a rule a
+/// dispatched command fires, or by a rule a message sent to a channel
+/// fires. A rule makes the single-valued writes; the commit the others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Writer {
+    Commit,
+    Command,
+    Message,
+}
 
 /// The programs, each a run of writes of the one cell, and what the text,
-/// integer, float and entity claims of it then read.
-fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 4])> {
+/// integer, float and entity claims of it and a read of no type then read.
+fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 5])> {
     let int = |number: i64| Value::SignedInt(number.into());
     let case = |name: &str| Value::Entity(entity(name));
     let none = Vec::new;
-    vec![
+    let float = |number: f64| Value::Float(number);
+    let mut programs = vec![
         // A text and a number, in both orders, and the second taken back.
         (
             vec![Put(text("v")), Put(int(-7))],
             [
                 vec![text("v")],
                 vec![int(-7)],
-                vec![Value::Float(-7.0)],
+                vec![float(-7.0)],
                 none(),
+                vec![int(-7)],
             ],
         ),
         (
@@ -65,17 +84,44 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 4])> {
             [
                 vec![text("v")],
                 vec![int(-7)],
-                vec![Value::Float(-7.0)],
+                vec![float(-7.0)],
                 none(),
+                vec![text("v")],
+            ],
+        ),
+        (
+            vec![Put(text("v")), Put(int(-8))],
+            [
+                vec![text("v")],
+                vec![int(-8)],
+                vec![float(-8.0)],
+                none(),
+                vec![int(-8)],
+            ],
+        ),
+        (
+            vec![Put(int(-8)), Put(text("v"))],
+            [
+                vec![text("v")],
+                vec![int(-8)],
+                vec![float(-8.0)],
+                none(),
+                vec![text("v")],
             ],
         ),
         (
             vec![Put(text("v")), Put(int(-7)), Take(int(-7))],
-            [vec![text("v")], none(), none(), none()],
+            [vec![text("v")], none(), none(), none(), vec![text("v")]],
         ),
         (
             vec![Put(int(-7)), Put(text("v")), Take(text("v"))],
-            [none(), vec![int(-7)], vec![Value::Float(-7.0)], none()],
+            [
+                none(),
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![int(-7)],
+            ],
         ),
         // Each still replaces the value of its own type.
         (
@@ -83,26 +129,62 @@ fn programs() -> Vec<(Vec<Write>, [Vec<Value>; 4])> {
             [
                 vec![text("w")],
                 vec![int(-8)],
-                vec![Value::Float(-8.0)],
+                vec![float(-8.0)],
                 none(),
+                vec![int(-8)],
             ],
         ),
         // A case of a listing beside a text, and a case replacing another.
         (
             vec![Put(text("v")), Put(case("case:a")), Put(case("case:b"))],
-            [vec![text("v")], none(), none(), vec![case("case:b")]],
+            [
+                vec![text("v")],
+                none(),
+                none(),
+                vec![case("case:b")],
+                vec![case("case:b")],
+            ],
         ),
         // Numbers are one kind, whichever claim writes them: one replaces
         // another, unless the cell reads as the written one already.
         (
-            vec![Put(Value::Float(-4.5)), Put(int(-7))],
-            [none(), vec![int(-7)], vec![Value::Float(-7.0)], none()],
+            vec![Put(float(-4.5)), Put(int(-7))],
+            [
+                none(),
+                vec![int(-7)],
+                vec![float(-7.0)],
+                none(),
+                vec![int(-7)],
+            ],
         ),
         (
-            vec![Put(Value::Float(-4.5)), Put(int(-5))],
-            [none(), vec![int(-5)], vec![Value::Float(-4.5)], none()],
+            vec![Put(float(-4.5)), Put(int(-5))],
+            [
+                none(),
+                vec![int(-5)],
+                vec![float(-4.5)],
+                none(),
+                vec![float(-4.5)],
+            ],
         ),
-    ]
+    ];
+    // A value the cell holds already beside others is written again, and
+    // replaces the one a read returned (#1291): whichever of three values,
+    // added in whichever order.
+    for (first, second, third) in [("p", "q", "r"), ("q", "r", "p"), ("r", "p", "q")] {
+        for again in [first, second, third] {
+            programs.push((
+                vec![
+                    Add(text(first)),
+                    Add(text(second)),
+                    Add(text(third)),
+                    Put(text(again)),
+                ],
+                [vec![text(again)], none(), none(), none(), vec![text(again)]],
+            ));
+        }
+    }
+    programs
 }
 
 /// The cell read as `kind` in `layer`, or in every layer of a branch.
@@ -111,6 +193,7 @@ fn read(kind: &str, layer: Option<&str>) -> Result<PremiseQuery> {
         "text" => Term::<Any>::from(&Term::<String>::var("value")),
         "integer" => Term::<Any>::from(&Term::<i64>::var("value")),
         "float" => Term::<Any>::from(&Term::<f64>::var("value")),
+        "any" => Term::<Any>::var("value"),
         _ => Term::<Any>::from(&Term::<Entity>::var("value")),
     };
     let mut query = AttributeQuery::new(
@@ -141,9 +224,13 @@ fn put(changes: &mut Changes, write: &Write, layer: &str) -> Result<()> {
     let of = entity("t:0");
     match (write.clone(), layer) {
         (Put(value), "memory:") => changes.associate(the, of, value, Cardinality::One),
+        (Add(value), "memory:") => changes.associate(the, of, value, Cardinality::Many),
         (Take(value), "memory:") => changes.dissociate(the, of, value),
         (Put(value), _) => {
             changes.associate_in(entity(layer), the, of, value, Cardinality::One);
+        }
+        (Add(value), _) => {
+            changes.associate_in(entity(layer), the, of, value, Cardinality::Many);
         }
         (Take(value), _) => changes.dissociate_in(entity(layer), the, of, value),
     }
@@ -167,57 +254,300 @@ async fn stack<S: PeerSpace>((session, peer): &(Peer<S, Session>, Peer<S>)) -> R
     Ok(branch.stack().perform(session).await?)
 }
 
-/// Every program in every layer, its writes one by one and in one
-/// transaction: each claim reads what it reads in the primary, asked anew
-/// and kept live.
-async fn writes_alike<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+/// The relation a command's value of `value`'s type is under.
+fn command_relation(value: &Value) -> &'static str {
+    match value {
+        Value::String(_) => "cmd.put/text",
+        Value::Entity(_) => "cmd.put/case",
+        Value::Float(_) => "cmd.put/float",
+        _ => "cmd.put/integer",
+    }
+}
+
+/// The rules that write a command's value into the cell of its target in
+/// `layer`, one for each type of value.
+fn rules(layer: &str) -> Result<Vec<InductiveRule>> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    [
+        ("cmd.put/text", "Text"),
+        ("cmd.put/case", "Entity"),
+        ("cmd.put/float", "Float"),
+        ("cmd.put/integer", "SignedInteger"),
+    ]
+    .iter()
+    .map(|(the, kind)| {
+        Ok(serde_json::from_value(json!({
+            "assert!": { "with": { "value": {
+                "the": "p/x", "as": kind, "cardinality": "one", "in": layer
+            } } },
+            "when": [{
+                "assert": { "with": {
+                    "value": { "the": the, "as": kind },
+                    "target": { "the": "cmd.put/target", "as": "Entity" }
+                } },
+                "where": {
+                    "this": var("command"),
+                    "value": var("value"),
+                    "target": var("this")
+                }
+            }]
+        }))?)
+    })
+    .collect()
+}
+
+/// `value` as a command of its own, a row of `channel`.
+fn command(changes: &mut Changes, value: &Value, channel: &str) -> Result<()> {
+    let relation = command_relation(value);
+    let this = entity(&format!("put:{}", value.to_reference()));
+    let rows = [
+        (relation, value.clone()),
+        ("cmd.put/target", Value::Entity(entity("t:0"))),
+    ];
+    for (the, is) in rows {
+        let (channel, this) = (entity(channel), this.clone());
+        changes.associate_in(channel, the.parse()?, this, is, Cardinality::Many);
+    }
+    Ok(())
+}
+
+/// What each type reads of the cell in `layer`, asked anew.
+async fn answers<S: PeerSpace>(
+    stack: &Stack,
+    env: &Peer<S, Session>,
+    layer: Option<&str>,
+) -> Result<Vec<Vec<Value>>> {
+    let mut answers = Vec::new();
+    for kind in TYPES {
+        let query = stack.query().select(read(kind, layer)?);
+        let rows: Vec<PremiseRow> = query.perform(env).try_vec().await?;
+        answers.push(values(&rows));
+    }
+    Ok(answers)
+}
+
+/// What each type reads of the cell in `layer` of a new stack once
+/// `batches`, a commit each, are written by `writer`, asked anew; a
+/// subscription kept throughout answers the same.
+async fn written<S: PeerSpace>(
+    peers: &(Peer<S, Session>, Peer<S>),
+    batches: &[&[Write]],
+    layer: &str,
+    writer: Writer,
+) -> Result<Vec<Vec<Value>>> {
     let env = &peers.0;
+    let stack = stack(peers).await?;
+    if writer != Writer::Commit {
+        let mut installs = stack.transaction();
+        for rule in rules(layer)? {
+            installs = installs.assert(rule);
+        }
+        installs.commit().publish().perform(env).await?;
+    }
+    let mut readers = Vec::new();
+    for kind in TYPES {
+        readers.push(stack.subscribe(read(kind, Some(layer))?));
+    }
+    stack.settle(env).await?;
+    let mut live: Vec<Vec<Value>> = vec![Vec::new(); TYPES.len()];
+    for batch in batches {
+        let mut changes = Changes::new();
+        for write in *batch {
+            match (writer, write) {
+                (Writer::Command, Put(value)) => command(&mut changes, value, "channel:")?,
+                (Writer::Message, Put(value)) => command(&mut changes, value, "channel:box")?,
+                _ => put(&mut changes, write, layer)?,
+            }
+        }
+        stack.assert(changes).perform(env).await?;
+        stack.schedule_poll();
+        stack.settle(env).await?;
+        for (held, reader) in live.iter_mut().zip(&mut readers) {
+            for delta in reader.poll() {
+                for gone in values(&delta.retracted) {
+                    held.retain(|value| *value != gone);
+                }
+                held.extend(values(&delta.asserted));
+            }
+        }
+    }
+    let answers = answers(&stack, env, Some(layer)).await?;
+    assert_eq!(live, answers, "live: {batches:?} in {layer} by {writer:?}");
+    Ok(answers)
+}
+
+/// Every program in every layer, by every writer: its writes one by one
+/// read as expected.
+async fn writes_alike<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
     for (program, expected) in programs() {
+        let batches: Vec<&[Write]> = program.chunks(1).collect();
         for layer in ["memory:"].iter().chain(&LAYERS) {
-            for together in [false, true] {
-                // One transaction holds the last of its own numbers for a
-                // cell, whatever the ones before it read as.
-                if together && matches!(program[0], Put(Value::Float(_))) {
-                    continue;
-                }
-                let stack = stack(peers).await?;
-                let mut readers = Vec::new();
-                for kind in TYPES {
-                    readers.push(stack.subscribe(read(kind, Some(layer))?));
-                }
-                stack.settle(env).await?;
-                let mut batches = vec![Changes::new()];
-                for write in &program {
-                    put(batches.last_mut().expect("a batch"), write, layer)?;
-                    if !together {
-                        batches.push(Changes::new());
-                    }
-                }
-                let mut live: Vec<Vec<Value>> = vec![Vec::new(); TYPES.len()];
-                for batch in batches {
-                    stack.assert(batch).perform(env).await?;
-                    stack.settle(env).await?;
-                    for (held, reader) in live.iter_mut().zip(&mut readers) {
-                        for delta in reader.poll() {
-                            for gone in values(&delta.retracted) {
-                                held.retain(|value| *value != gone);
-                            }
-                            held.extend(values(&delta.asserted));
-                        }
-                    }
-                }
-                for (at, kind) in TYPES.iter().enumerate() {
-                    let said = format!("{program:?} in {layer} as {kind}, together: {together}");
-                    let rows: Vec<PremiseRow> = stack
-                        .query()
-                        .select(read(kind, Some(layer))?)
-                        .perform(env)
-                        .try_vec()
-                        .await?;
-                    assert_eq!(values(&rows), expected[at], "asked anew: {said}");
-                    assert_eq!(live[at], expected[at], "live: {said}");
+            for writer in [Writer::Commit, Writer::Command, Writer::Message] {
+                let answers = written(peers, &batches, layer, writer).await?;
+                assert_eq!(answers, expected, "{program:?} in {layer} by {writer:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Two values one commit writes into one cell: in every layer the read is
+/// the primary's, whichever of the two is written first, since a commit
+/// writes at one time.
+async fn commits_at_one_time<S: PeerSpace>(peers: &(Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let pairs = [
+        [Put(text("v")), Put(Value::SignedInt((-7i64).into()))],
+        [Put(text("v")), Put(Value::SignedInt((-8i64).into()))],
+        [Put(text("v")), Put(Value::Entity(entity("case:a")))],
+        [Add(text("p")), Add(text("q"))],
+        [Add(text("r")), Add(text("q"))],
+    ];
+    for pair in pairs {
+        let [one, other] = pair.clone();
+        let swapped = [other, one];
+        for writer in [Writer::Commit, Writer::Command, Writer::Message] {
+            let expected = written(peers, &[&pair], "memory:", writer).await?;
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                for batch in [&pair, &swapped] {
+                    let answers = written(peers, &[batch], layer, writer).await?;
+                    assert_eq!(answers, expected, "{batch:?} in {layer} by {writer:?}");
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Three rows whose order within a layer and whose hashes go round: in
+/// one session layer a value written before another, in a second layer one
+/// whose hash lies between theirs. The last written of all is read across
+/// the layers, whatever the layers are named and whichever is written,
+/// and so read, first.
+async fn reads_the_last_across_layers<S: PeerSpace>(
+    peers: &(Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let mut tags: Vec<Value> = ["p", "q", "r"].map(text).to_vec();
+    tags.sort_by_key(Value::tiebreak);
+    let [least, middle, greatest] = [&tags[0], &tags[1], &tags[2]];
+    let names = ["session:", "session:a", "session:b"];
+    for pair in names {
+        for lone in names.iter().filter(|name| **name != pair) {
+            let writes = [(greatest, pair), (least, pair), (middle, *lone)];
+            // The greatest before the least, in one layer; the middle at
+            // any place among them.
+            for order in [[0, 1, 2], [0, 2, 1], [2, 0, 1]] {
+                let stack = stack(peers).await?;
+                for at in order {
+                    let (value, layer) = writes[at];
+                    let mut changes = Changes::new();
+                    put(&mut changes, &Add(value.clone()), layer)?;
+                    stack.assert(changes).perform(env).await?;
+                }
+                let last = writes[order[2]].0.clone();
+                let answers = answers(&stack, env, None).await?;
+                assert_eq!(answers[0], [last.clone()], "{order:?} {pair} {lone}");
+                assert_eq!(answers[4], [last], "{order:?} {pair} {lone}");
+            }
+        }
+    }
+    // One commit writes two layers: it writes them at one time.
+    for (one, other) in [(least, greatest), (greatest, least)] {
+        for flip in [false, true] {
+            let stack = stack(peers).await?;
+            let mut writes = [(one, "session:a"), (other, "session:b")];
+            if flip {
+                writes.reverse();
+            }
+            let mut changes = Changes::new();
+            for (value, layer) in writes {
+                put(&mut changes, &Put(value.clone()), layer)?;
+            }
+            stack.assert(changes).perform(env).await?;
+            assert_eq!(answers(&stack, env, None).await?[4], [greatest.clone()]);
+        }
+    }
+    Ok(())
+}
+
+/// Two links of one chain are two commits: what the second writes is the
+/// newer, read by a third link before the chain publishes and after.
+#[dialog_common::test]
+async fn it_reads_the_later_link_of_a_chain() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for number in [-7i64, -8] {
+        for flip in [false, true] {
+            for layer in ["memory:"].iter().chain(&LAYERS) {
+                let stack = stack(&peers).await?;
+                let mut writes = [text("v"), Value::SignedInt(number.into())];
+                if flip {
+                    writes.reverse();
+                }
+                let [first, second] = writes.map(|value| {
+                    let mut changes = Changes::new();
+                    put(&mut changes, &Put(value), layer).expect("a write");
+                    changes
+                });
+                let mut chain = stack
+                    .transaction()
+                    .assert(first)
+                    .commit()
+                    .perform(env)
+                    .await?;
+                let mut chain = chain
+                    .transaction()
+                    .assert(second)
+                    .commit()
+                    .perform(env)
+                    .await?;
+                let expected = if flip {
+                    text("v")
+                } else {
+                    Value::SignedInt(number.into())
+                };
+                let rows: Vec<PremiseRow> = chain
+                    .transaction()
+                    .query()
+                    .select(read("any", Some(layer))?)
+                    .perform(env)
+                    .try_vec()
+                    .await?;
+                assert_eq!(values(&rows), [expected.clone()], "staged in {layer}");
+                chain.publish().perform(env).await?;
+                let answers = answers(&stack, env, Some(layer)).await?;
+                assert_eq!(answers[4], [expected], "published in {layer}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A restored stack reads each cell of its session layers as the stack
+/// that was backed up did.
+#[dialog_common::test]
+async fn it_keeps_the_last_written_through_a_backup() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for (program, expected) in programs() {
+        for layer in ["session:", "session:state"] {
+            let repo = test_repo(env, &peers.1).await;
+            let branch = repo.branch("main").open().perform(env).await?;
+            let stack = branch.stack().perform(env).await?;
+            for write in &program {
+                let mut changes = Changes::new();
+                put(&mut changes, write, layer)?;
+                stack.assert(changes).perform(env).await?;
+            }
+            let bytes = serde_json::to_vec(&stack.backup())?;
+            let handle = repo.branch("main").open().perform(env).await?;
+            let restored = handle
+                .stack()
+                .restore(serde_json::from_slice(&bytes)?)
+                .perform(env)
+                .await?;
+            let answers = answers(&restored, env, Some(layer)).await?;
+            assert_eq!(answers, expected, "{program:?} in {layer}");
         }
     }
     Ok(())
@@ -253,17 +583,29 @@ async fn it_replaces_a_value_of_the_written_type_alone_in_every_layer() -> Resul
 }
 
 #[dialog_common::test]
+async fn it_orders_no_two_writes_of_one_commit() -> Result<()> {
+    commits_at_one_time(&test_session_with_peer().await).await
+}
+
+#[dialog_common::test]
+async fn it_reads_the_last_written_across_session_layers() -> Result<()> {
+    reads_the_last_across_layers(&test_session_with_peer().await).await
+}
+
+#[dialog_common::test]
 async fn it_replaces_a_value_of_the_written_type_alone_in_an_overlay() -> Result<()> {
     overlays_alike(&test_session_with_peer().await).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser
-/// the two tests above run the same programs on the volatile provider.
+/// the tests above run the same programs on the volatile provider.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_replaces_a_value_of_the_written_type_alone_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let peers = filesystem_session_with_peer(root.path()).await?;
     writes_alike(&peers).await?;
+    commits_at_one_time(&peers).await?;
+    reads_the_last_across_layers(&peers).await?;
     overlays_alike(&peers).await
 }

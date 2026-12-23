@@ -430,7 +430,12 @@ impl Staged {
     /// query merges with that tree's rows. The window is shared with the
     /// other stores one read meets.
     pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
-        self.0.facts.select_within(window, manifest)
+        self.0
+            .facts
+            .select_within(window, manifest)
+            .into_iter()
+            .map(|row| row.fact)
+            .collect()
     }
 
     /// Sort keys of every fact this store hides beneath it, keyed under
