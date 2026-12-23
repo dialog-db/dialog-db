@@ -342,6 +342,7 @@ where
             );
             return Ok(screened);
         };
+        let mut covered = Vec::new();
         let candidates = local.stream_range(range, storage);
         futures_util::pin_mut!(candidates);
         while let Some(candidate) = futures_util::StreamExt::next(&mut candidates).await {
@@ -352,20 +353,32 @@ where
             if !datum.versions().any(|version| superseded.contains(version)) {
                 continue;
             }
-            screened.covered.push((candidate.key, datum.clone()));
+            covered.push((candidate.key, datum.clone()));
         }
-        screened.superseded = superseded;
+        if !covered.is_empty() {
+            screened.covering = Some(Box::new(Covering {
+                superseded,
+                covered,
+            }));
+        }
     }
     Ok(screened)
 }
 
-/// One change of the history region, with the claims it covers.
+/// One change of the history region, with what it covers. Small on purpose:
+/// it is the result of every future [`screen_history`] buffers.
 struct Screened {
-    /// The change itself.
-    change: Change<Key, State<Datum>>,
-    /// The versions the record supersedes, when it covers any claim here.
+    /// The change itself, and in the end those it makes.
+    changes: Vec<Change<Key, State<Datum>>>,
+    /// What it covers of the receiver's snapshot, when it covers any.
+    covering: Option<Box<Covering>>,
+}
+
+/// What a record covers of the receiver's snapshot.
+struct Covering {
+    /// The versions the record supersedes.
     superseded: Vec<Version>,
-    /// The entries of the receiver's snapshot holding one of them.
+    /// The entries holding one of them.
     covered: Vec<(Key, Datum)>,
 }
 
@@ -373,9 +386,8 @@ impl Screened {
     /// A change that covers nothing.
     fn plain(change: Change<Key, State<Datum>>) -> Self {
         Self {
-            change,
-            superseded: Vec::new(),
-            covered: Vec::new(),
+            changes: vec![change],
+            covering: None,
         }
     }
 }
@@ -399,8 +411,18 @@ impl Retired {
     /// covers a guarded remove, with the entry standing on its surviving
     /// claims beside it when some do, at all three orderings.
     fn settle(&mut self, screened: Screened) -> Vec<Change<Key, State<Datum>>> {
-        let mut changes = vec![screened.change];
-        for (key, held) in screened.covered {
+        let Screened {
+            mut changes,
+            covering,
+        } = screened;
+        let Some(covering) = covering else {
+            return changes;
+        };
+        let Covering {
+            superseded,
+            covered,
+        } = *covering;
+        for (key, held) in covered {
             let Some(keys) = covered_keys(&key) else {
                 continue;
             };
@@ -410,11 +432,11 @@ impl Retired {
             };
             if !standing
                 .versions()
-                .any(|version| screened.superseded.contains(version))
+                .any(|version| superseded.contains(version))
             {
                 continue;
             }
-            let surviving = standing.retire_covered(&screened.superseded);
+            let surviving = standing.retire_covered(&superseded);
             for key in keys {
                 changes.push(Change::Remove(Entry::new(
                     key.clone(),
