@@ -125,11 +125,17 @@ pub enum Extent {
     /// of the range starts from and its size is estimated by. A short
     /// range lies in them.
     Edges,
-    /// The one block under the root that holds all of it, and nothing where
-    /// the root shows that it takes several: a guess for a reader that will
-    /// want some of the range and does not know which yet. It costs one
-    /// block at most, whatever the range holds.
+    /// The few blocks that hold all of it, and nothing where the nodes above
+    /// show that it takes more than [`TOGETHER`](Self::TOGETHER) of them:
+    /// a guess for a reader that will want some of the range and does not
+    /// know which yet. What it costs is bounded whatever the range holds.
     Together,
+}
+
+impl Extent {
+    /// The most blocks [`Together`](Self::Together) brings: a fixed number,
+    /// so a guess never costs more for more held in its range.
+    pub const TOGETHER: usize = 4;
 }
 
 /// A hint that a selector's blocks should replicate ahead of demand.

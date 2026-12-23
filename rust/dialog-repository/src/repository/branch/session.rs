@@ -27,7 +27,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::{Reach, on_entity};
+use dialog_query::rule::statement::{Reach, attribute_on, on_entity, reads_attr};
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
@@ -37,10 +37,11 @@ use dialog_query::source::{
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::join_all;
+use futures_util::future::{Either, join_all, select};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -2789,6 +2790,12 @@ impl<'a> QueryEnv<'a> {
     }
 }
 
+/// The most relations a read follows its rules through ahead of reading
+/// them ([`QueryEnv::foretell_rules`]). Past any program written by hand,
+/// and a bound on what a rule filed as reading everything makes a read
+/// fetch.
+const FORETOLD: usize = 256;
+
 /// What `read` answers of each of `sources`, in their order, read
 /// together: a stack of cold lines waits for the slowest and not for each
 /// in turn. A line alone is read in place.
@@ -3286,18 +3293,112 @@ impl QueryEnv<'_> {
             .map(|source| source.as_view().plan_cache())
             .unwrap_or_default();
         // A rule's body is stored under the rule's own entity, which its
-        // lookup is what tells. In a small tree the bodies share one block,
-        // whichever the lookup finds, so that block is asked for beside the
-        // lookup. A larger tree has them in several, and none is guessed.
-        Provider::<Preload>::execute(
-            self,
-            PreloadRequest {
-                selector: Selector::new().of_starting_with("rule:"),
-                extent: Extent::Together,
-                likelihood: Likelihood::Likely,
-            },
-        )
-        .await;
+        // lookup is what tells. In a small tree the bodies share a few
+        // blocks, whichever the lookup finds, so those are asked for beside
+        // the lookup. A larger tree has them in many, and none is guessed.
+        let bodies = Selector::new().of_starting_with("rule:");
+        let ahead = self.foretell(bodies, Extent::Together).await;
+        if ahead {
+            let assembled = pin!(self.assemble(input, plan_cache, key, at));
+            let foretold = pin!(self.foretell_rules(input));
+            return match select(assembled, foretold).await {
+                Either::Left((assembled, _)) => assembled,
+                Either::Right((_, assembled)) => assembled.await,
+            };
+        }
+        self.assemble(input, plan_cache, key, at).await
+    }
+
+    /// Follow the rules a read of `concept` reaches by the relations each
+    /// is filed as reading, and ask for the body of each as it is found.
+    ///
+    /// The assembly beside this one follows them by their bodies, each a
+    /// block of its own in a large tree and only there to be fetched once
+    /// the one before it is read. What a rule reads is filed in a few
+    /// blocks that many rules share, so this one is soon ahead of it.
+    /// Nothing is answered from here. What a peer files a rule as reading,
+    /// or an older release did not file, costs fetches or saves none, at
+    /// most of what [`FORETOLD`] relations lead to.
+    async fn foretell_rules(&self, concept: &ConceptDescriptor) {
+        let mut followed: HashSet<Entity> = HashSet::new();
+        let mut frontier: Vec<Entity> = Vec::new();
+        for (_, field) in concept.with().iter() {
+            if let Some(the) = field.the().attribute()
+                && let Some(on) = on_entity(&the)
+                && followed.insert(on.clone())
+            {
+                frontier.push(on);
+            }
+        }
+        while !frontier.is_empty() {
+            let mut following = Vec::new();
+            for on in frontier.drain(..) {
+                for source in &self.sources {
+                    following.push(self.foretell_deriving(source, on.clone()));
+                }
+            }
+            for on in join_all(following).await.into_iter().flatten() {
+                if followed.len() < FORETOLD && followed.insert(on.clone()) {
+                    if let Some(the) = attribute_on(&on) {
+                        self.foretell(Selector::new().the(the), Extent::Edges).await;
+                    }
+                    frontier.push(on);
+                }
+            }
+        }
+    }
+
+    /// Ask for the bodies of the rules `source` files as deriving `on`, and
+    /// say what it files those rules as reading.
+    async fn foretell_deriving(&self, source: &Source, on: Entity) -> Vec<Entity> {
+        let mut reading = Vec::new();
+        for rule in self.foreseen(source, derives_selector(&on)).await {
+            self.foretell(source_selector(&rule.of), Extent::Whole)
+                .await;
+            let reads = Selector::new()
+                .the(reads_attr())
+                .of_starting_with(rule.of.as_str());
+            reading.push(self.foreseen(source, reads));
+        }
+        let read = join_all(reading).await.into_iter().flatten();
+        read.filter_map(|fact| match fact.is {
+            Value::Entity(on) => Some(on),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Ask for `extent` of `selector` to be fetched, and say whether that
+    /// was taken up: not where nothing is fetched ahead.
+    async fn foretell(&self, selector: Selector<Constrained>, extent: Extent) -> bool {
+        let hint = PreloadRequest {
+            selector,
+            extent,
+            likelihood: Likelihood::Likely,
+        };
+        Provider::<Preload>::execute(self, hint).await
+    }
+
+    /// The facts of `selector` in `source`, for a guess: none where they do
+    /// not read, which whoever reads them for an answer meets.
+    async fn foreseen(&self, source: &Source, selector: Selector<Constrained>) -> Vec<Fact> {
+        let Ok(rows) = select_from_source(source, self.env, selector).await else {
+            return Vec::new();
+        };
+        let rows: Vec<_> = rows.collect().await;
+        rows.into_iter()
+            .filter_map(|row| row.ok()?.to_owned().ok())
+            .collect()
+    }
+
+    /// [`assemble_bundle`](Self::assemble_bundle), of what its reads answer.
+    async fn assemble(
+        &self,
+        input: &ConceptDescriptor,
+        plan_cache: PlanCache,
+        key: &RuleKey,
+        at: u64,
+    ) -> Result<(ConceptRules, Vec<Entry>), EvaluationError> {
         let mut skipped = Vec::new();
         let bundle = self.resolve_bundle(input, plan_cache, &mut skipped).await?;
         let analysis = self.program_analysis(input, &bundle).await?;

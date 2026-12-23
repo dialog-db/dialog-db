@@ -139,6 +139,18 @@ pub fn on_entity(attribute: &CorpusRelation) -> Option<Entity> {
     ["on:", attribute.as_str()].concat().parse().ok()
 }
 
+/// The attribute `on` is the trigger-index entity of: what [`on_entity`]
+/// was given. None for the cover key of a domain's half, which stands for
+/// no one attribute, and for an entity that is no such key.
+pub fn attribute_on(on: &Entity) -> Option<CorpusRelation> {
+    let attribute = on.as_str().strip_prefix("on:")?;
+    let (_, name) = attribute.split_once('/')?;
+    if name.starts_with('_') {
+        return None;
+    }
+    attribute.parse().ok()
+}
+
 /// What a rule reaches through one concept field: a single attribute,
 /// or one keyed half of a domain. Induction tracks a rule's reach in
 /// these units — the attributes a stimulus touches, the attributes a

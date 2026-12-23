@@ -315,16 +315,24 @@ async fn warm_source(
     let visits = tree.traverse_available_within(&storage, scope);
     futures_util::pin_mut!(visits);
     if request.extent == Extent::Together {
-        // The walk hands out the root before it asks for anything beneath,
-        // and then all of the range that the root routes to.
-        let Some(Ok(Visit::Present(root))) = visits.next().await else {
-            return Ok(());
-        };
-        if let NodeBody::Index(index) = root.body()
-            && index.children_within(Bound::Included(scope[0].end().as_slice()))?
-                <= index.route(scope[0].start())? + 1
-        {
-            let _ = visits.next().await;
+        // The walk hands out a node before it asks for anything beneath it,
+        // and then for all of that at once.
+        let mut asked = 1;
+        while asked > 0 {
+            let Some(Ok(Visit::Present(node))) = visits.next().await else {
+                return Ok(());
+            };
+            asked -= 1;
+            if let NodeBody::Index(index) = node.body() {
+                let within = index.children_within(Bound::Included(scope[0].end().as_slice()))?;
+                let beneath = within.saturating_sub(index.route(scope[0].start())?);
+                // Of several nodes that have more beneath them nothing more
+                // is asked for: the range is no short one.
+                if asked > 0 || beneath > Extent::TOGETHER {
+                    return Ok(());
+                }
+                asked = beneath;
+            }
         }
         return Ok(());
     }
