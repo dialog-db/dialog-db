@@ -2562,10 +2562,11 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
 }
 
 /// One block of a replica's own claim, the layer's newest, is on no
-/// store: an interior block under the root, which the stack reads
-/// nowhere on its own account, so it opens with nothing reported, and
-/// which an assertion into the layer, a retraction from it and a rule
-/// reading it all read. Each is refused with its own error, naming the
+/// store: a block under the root where the rules a write reaches are
+/// looked up. The stack does not read it as it opens, so it opens with
+/// nothing reported, and a commit asserting into the layer, one
+/// retracting from it and one whose rule reads it all look rules up
+/// there. Each is refused with its own error, naming the
 /// layer, the tree and the block, whatever order they run in, on the
 /// first run of each and the run after it: the assertion and the
 /// retraction with `LayerUnread`, the commit whose rule reads the layer,
@@ -2616,14 +2617,7 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         .open()
         .perform(&recording)
         .await?;
-    let stack = branch.stack().perform(&recording).await?;
-    stack
-        .transaction()
-        .assert(tagged("plain"))
-        .commit()
-        .publish()
-        .perform(&recording)
-        .await?;
+    branch.stack().perform(&recording).await?;
     let own_reads = recording.asked();
     let beyond: Vec<Blake3Hash> =
         reachable_blocks(&a.operator, a.stack.primary().of(), once(root.clone()))
@@ -2673,8 +2667,8 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         }
     };
 
-    // The block: the first of the tree's blocks the stack does not read
-    // on its own account that each of the three meets, the same for all.
+    // The block: the first of the tree's blocks opening does not read
+    // that each of the three meets, the same for all.
     let mut met = Vec::new();
     for write in [Assertion, Retraction, RuleRead] {
         let (failing, _, stack) = open(beyond.clone()).await?;
