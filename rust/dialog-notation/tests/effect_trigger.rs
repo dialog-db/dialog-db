@@ -8,6 +8,7 @@
 //!   ones hold beside it;
 //! - a head that is a concept fires when the concept comes to hold or
 //!   changes, in a field the effect names or in another;
+//! - an effect fires on what holds already as it is installed;
 //! - an `induce` written with no `:on` fires on every premise.
 //!
 //! Each runs on the volatile and the filesystem providers, in the
@@ -41,6 +42,7 @@ const CLAIMS: &str = r#"(claim (:c/done text) :app.c/done)
 (claim (:c/note text) :app.c/note)
 (claim (:o/v* text) :app.o/v)
 (claim (:o/hold boolean) :app.o/hold)
+(claim (:o/tag* text) :app.o/tag)
 (claim (:o/out* text) :app.o/out)
 (claim (:o/count integer) :app.o/count)
 (concept (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
@@ -454,6 +456,153 @@ where
     Ok(())
 }
 
+/// An effect needing two facts that may come in either order: fired by
+/// one it ships only where the address came first; fired by the concept
+/// of the two it ships at the second, whichever that is, and once.
+async fn fires_when_the_second_of_two_comes<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let claims = "(claim (:order/paid boolean) :app.order/paid)
+        (claim (:order/address text) :app.order/address)
+        (claim (:order/shipping text) :app.order/shipping)
+        (claim (:order/shipped integer) :app.order/shipped)";
+    let on_paid = "(effect (?x :order/paid true) :name :app/ship
+  (?x :order/address ?a)
+  (assert (?x :order/shipping ?a)))";
+    let on_ready = "(concept (?x :order/ready {:address ?a})
+  (?x :order/paid true)
+  (?x :order/address ?a))
+(effect (?x :order/ready {:address ?a}) :name :app/ship
+  (assert (?x :order/shipping ?a)))";
+    // Counts each firing.
+    let counts = "(effect (?x :order/ready {:address ?a}) :name :app/count
+        (?x :order/shipped ?n) ({:of ?n :with 1} math/sum ?m)
+        (assert (?x :order/shipped ?m)))";
+    let ready = format!("{on_ready}\n{counts}");
+    let paid = |x: &str| format!("(assert ({x} :order/paid true))");
+    let address = |x: &str| format!(r#"(assert ({x} :order/address "here"))"#);
+    for (rules, both) in [(on_paid, false), (ready.as_str(), true)] {
+        let name = dialog_peer::helpers::unique_name("branch");
+        let branch = repository.branch(name).open().perform(&operator).await?;
+        let mut n = Notebook::on(operator.clone(), branch)?;
+        n.submit(&format!("{claims}\n{rules}")).await?;
+        n.submit("(assert (x:1 :order/shipped 0)) (assert (x:2 :order/shipped 0))")
+            .await?;
+        n.submit(&address("x:1")).await?;
+        n.submit(&paid("x:2")).await?;
+        let shipping = "(select (?x :order/shipping ?a))";
+        assert_eq!(rows(&mut n, shipping).await?, Vec::<String>::new());
+        n.submit(&paid("x:1")).await?;
+        n.submit(&address("x:2")).await?;
+        let (first, second) = (
+            r#"(x:1 :order/shipping "here")"#.to_string(),
+            r#"(x:2 :order/shipping "here")"#.to_string(),
+        );
+        let expected = if both {
+            vec![first, second]
+        } else {
+            vec![first]
+        };
+        assert_eq!(rows(&mut n, shipping).await?, expected, "{rules}");
+        if both {
+            n.submit("(assert (x:3 :order/shipped 0))").await?;
+            assert_eq!(
+                rows(&mut n, "(select (?x :order/shipped ?n))").await?,
+                [
+                    "(x:1 :order/shipped 1)",
+                    "(x:2 :order/shipped 1)",
+                    "(x:3 :order/shipped 0)"
+                ],
+                "each fires once"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A derived head that comes to hold as an `unless` in its deduction
+/// clears fires; a retraction of the head's own fact fires nothing.
+async fn a_retraction_fires_what_it_derives<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let opened = r#"(effect (?x :o/open* ?v) :name :app/opened
+        (assert (?x :o/out* ?v)))"#;
+    for installed in INSTALLED {
+        let mut n = holding(&operator, &repository, opened, installed).await?;
+        n.submit(
+            r#"(assert (x:1 :o/hold true)) (assert (x:1 :o/v* "a"))
+               (assert (x:2 :o/hold true)) (assert (x:2 :o/v* "b"))"#,
+        )
+        .await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{installed:?}");
+        n.submit("(retract (x:1 :o/hold true))").await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#],
+            "{installed:?}"
+        );
+
+        // Two values of the head, and the effect's write taken back: a
+        // firing on the value left would write it again.
+        let copies = COPIES.replace(":c/done _", ":o/tag* _");
+        let mut n = holding(&operator, &repository, &copies, installed).await?;
+        n.submit(
+            r#"(assert (x:1 :o/v* "a"))
+               (assert (x:1 :o/tag* "s")) (assert (x:1 :o/tag* "t"))"#,
+        )
+        .await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#],
+            "{installed:?}"
+        );
+        n.submit(r#"(retract (x:1 :o/out* "a"))"#).await?;
+        n.submit(r#"(retract (x:1 :o/tag* "s"))"#).await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{installed:?}");
+    }
+    Ok(())
+}
+
+/// An effect fires on what holds already at the commit that installs it:
+/// the one submitting it, or the first after a pull that brought it.
+async fn fires_on_what_holds_when_installed<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let facts = r#"(assert (x:1 :c/done "d")) (assert (x:1 :o/v* "a"))"#;
+    let mut n = holding(&operator, &repository, "", Installed::Live).await?;
+    n.submit(facts).await?;
+    n.submit(COPIES).await?;
+    assert_eq!(out(&mut n).await?, [r#"(x:1 :o/out* "a")"#]);
+
+    let mut n = holding(&operator, &repository, "", Installed::Live).await?;
+    n.submit(facts).await?;
+    let from = holding(&operator, &repository, COPIES, Installed::Live).await?;
+    n.branch
+        .set_upstream(&from.branch)
+        .perform(&operator)
+        .await?;
+    n.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    n.branch.refresh(&operator).await?;
+    n.submit("(assert (x:9 :o/hold true))").await?;
+    assert_eq!(out(&mut n).await?, [r#"(x:1 :o/out* "a")"#]);
+    Ok(())
+}
+
 /// A session and a fresh repository, on the volatile provider.
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
@@ -487,6 +636,15 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    fires_when_the_second_of_two_comes:
+        it_fires_when_the_second_of_two_comes_on_a_volatile_branch,
+        it_fires_when_the_second_of_two_comes_on_a_filesystem_branch;
+    a_retraction_fires_what_it_derives:
+        a_retraction_fires_what_it_derives_on_a_volatile_branch,
+        a_retraction_fires_what_it_derives_on_a_filesystem_branch;
+    fires_on_what_holds_when_installed:
+        it_fires_on_what_holds_when_installed_on_a_volatile_branch,
+        it_fires_on_what_holds_when_installed_on_a_filesystem_branch;
     fires_on_its_head:
         it_fires_on_its_head_on_a_volatile_branch,
         it_fires_on_its_head_on_a_filesystem_branch;

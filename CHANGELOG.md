@@ -32,11 +32,33 @@ What this changes for you:
 - An effect writes for the facts of its head that are new, and no longer
   again for every older one that holds.
 - A head that is a concept fires when the concept comes to hold for an
-  entity and when any field of it changes. A retraction that leaves it
-  holding fires nothing.
-- To react to more than one relation, write one effect for each, or an
-  `induce` with no `:on`, which fires on every premise as before.
-- Installing an effect still fires it on the facts that hold already.
+  entity and when any field of it changes. It may come to hold by a
+  retraction, where an `unless` of it clears. A retraction of the head's own
+  fact fires nothing.
+- **Rewrite** an effect that needs two stored facts which may come in either
+  order. This one also shipped when the address came last, and no longer
+  does:
+
+  ```clj
+  (effect (?x :order/paid true) :name :app/ship
+    (?x :order/address ?a)
+    (assert (?x :order/shipping ?a)))
+  ```
+
+  Name the two as a concept and make it the head. It fires once, at the
+  second of the two:
+
+  ```clj
+  (concept (?x :order/ready {:address ?a})
+    (?x :order/paid true)
+    (?x :order/address ?a))
+  (effect (?x :order/ready {:address ?a}) :name :app/ship
+    (assert (?x :order/shipping ?a)))
+  ```
+
+- An `induce` with no `:on` fires on every premise, as before.
+- Installing an effect still fires it on the facts that hold already, and so
+  does the first commit after a pull that brought it.
 - A commit that installs an effect was refused, `InductionDivergence`, where
   the effect fed itself through a premise that is not its head. It lands
   now. One that feeds itself through its head is refused as before.

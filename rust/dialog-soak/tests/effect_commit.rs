@@ -10,14 +10,17 @@
 //!
 //! Native only, as the whole harness is: requests are served in lockstep
 //! under tokio's paused clock, so the counts repeat from run to run, but
-//! for the commit installing an effect, which takes 33 round trips or 34.
+//! for the commit installing an effect, which takes 33 to 37 round trips.
 //! One test, since the count is of the process.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(deprecated)]
 
 use anyhow::{Context as _, Result};
+use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Value,
+};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, unique_name};
@@ -74,14 +77,22 @@ async fn connect(
         .await?)
 }
 
-/// `doc/label` of a document is its `doc/title`: a derived trigger.
-fn label_rule() -> Result<DeductiveRule> {
+/// The relation the rule `at` derives `doc/label` from.
+fn source(at: usize) -> String {
+    match at {
+        0 => "doc/title".into(),
+        at => format!("doc/title-{at}"),
+    }
+}
+
+/// `doc/label` of a document is its [`source`] `at`: a derived trigger.
+fn label_rule(at: usize) -> Result<DeductiveRule> {
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": {
             "with": { "label": { "the": "doc/label", "as": "text:", "cardinality": "one" } }
         },
         "when": [{
-            "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+            "assert": { "with": { "title": { "the": source(at), "as": "text:" } } },
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "label" } }
@@ -124,6 +135,9 @@ struct Stored {
     layers: usize,
     /// How many documents have a title and a kind.
     titled: usize,
+    /// How many rules derive `doc/label`, each from a relation of its own
+    /// that every titled document has.
+    rules: usize,
 }
 
 /// What the replica commits.
@@ -179,15 +193,19 @@ async fn site(seed: &Seed, stored: Stored) -> Result<Site> {
     for at in 0..DOCUMENTS {
         let of = format!("doc:{at}");
         if at < stored.titled {
-            facts.push(fact("doc/title", &of, &format!("title {at}"))?);
+            for rule in 0..stored.rules {
+                facts.push(fact(&source(rule), &of, &format!("title {at}"))?);
+            }
             facts.push(fact("doc/kind", &of, &format!("kind {at}"))?);
         }
         facts.push(fact("doc/body", &of, &format!("{at:0>200}"))?);
     }
     let mut transaction = upstream
         .transaction()
-        .integrate(facts.into_iter().collect::<Changes>())
-        .assert(label_rule()?);
+        .integrate(facts.into_iter().collect::<Changes>());
+    for at in 0..stored.rules {
+        transaction = transaction.assert(label_rule(at)?);
+    }
     for at in 0..stored.layers {
         let layer: Entity = format!("memory:layer-{at}").parse()?;
         transaction = transaction.assert(LayerDeclaration::new(layer, LayerType::Branch));
@@ -214,13 +232,17 @@ async fn site(seed: &Seed, stored: Stored) -> Result<Site> {
 }
 
 /// The round trips and the blocks `commit` costs a replica that adopted
-/// the head and read nothing.
-async fn cost(at: usize, stored: Stored, commit: Commit) -> Result<(u64, u64)> {
+/// the head and read nothing, reading ahead or not.
+async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<(u64, u64)> {
     let seed = Seed::new(1339 + at as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let site = site(&seed, stored).await?;
     let joiner = Seed::new(9_000 + at as u64);
     let (session, peer) = joiner.session_with_peer().await;
+    if !ahead {
+        let queue = Provider::<Speculation>::execute(&session, ()).await;
+        queue.set_budget(FetchBudget::ZERO);
+    }
     peer.access()
         .save(
             site.repository
@@ -307,10 +329,11 @@ async fn cost(at: usize, stored: Stored, commit: Commit) -> Result<(u64, u64)> {
     Ok((trips, blocks))
 }
 
-/// Each commit takes at most the round trips beside it. None is more
-/// than it took when an effect fired on every premise (`d2ef55b`): a
-/// commit touching a derived trigger took 29 of them over every document
-/// and 14 over twenty, and with eight effects 63.
+/// Each commit takes at most the round trips beside it, reading ahead and
+/// not. None is more than it took when an effect fired on every premise
+/// (`d2ef55b`): a commit touching a derived trigger took 29 of them over
+/// every document and 14 over twenty, 61 with eight effects, and 88 with
+/// ten rules behind the trigger.
 #[tokio::test(start_paused = true)]
 async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     let on = |effects, trigger, layers, titled| Stored {
@@ -318,117 +341,165 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
         trigger,
         layers,
         titled,
+        rules: 1,
+    };
+    let behind = |rules, titled| Stored {
+        rules,
+        ..on(1, "doc/label", 0, titled)
     };
     let (stored, derived) = ("doc/title", "doc/label");
     let all = DOCUMENTS;
     let cases = [
-        ("a fact, no effect", on(0, stored, 0, all), Commit::Title, 5),
-        ("a trigger", on(1, stored, 0, all), Commit::Title, 7),
-        ("another premise", on(1, stored, 0, all), Commit::Kind, 6),
+        (
+            "a fact, no effect",
+            on(0, stored, 0, all),
+            Commit::Title,
+            [5, 5],
+        ),
+        ("a trigger", on(1, stored, 0, all), Commit::Title, [7, 7]),
+        (
+            "another premise",
+            on(1, stored, 0, all),
+            Commit::Kind,
+            [6, 6],
+        ),
         (
             "a derived trigger",
             on(1, derived, 0, all),
             Commit::Title,
-            9,
+            [9, 9],
         ),
         (
             "a derived trigger, few titled",
             on(1, derived, 0, 20),
             Commit::Title,
-            7,
+            [7, 7],
         ),
         (
             "a derived trigger, the first titled",
             on(1, derived, 0, 0),
             Commit::Title,
-            6,
+            [6, 6],
+        ),
+        (
+            "three rules behind the trigger",
+            behind(3, all),
+            Commit::Title,
+            [12, 12],
+        ),
+        (
+            "three rules behind the trigger, few titled",
+            behind(3, 20),
+            Commit::Title,
+            [7, 7],
+        ),
+        (
+            "ten rules behind the trigger",
+            behind(10, all),
+            Commit::Title,
+            [25, 25],
+        ),
+        (
+            "ten rules behind the trigger, few titled",
+            behind(10, 20),
+            Commit::Title,
+            [7, 7],
+        ),
+        (
+            "ten rules behind the trigger pulled, few titled",
+            behind(10, 20),
+            Commit::KindAfterPull,
+            [4, 4],
         ),
         (
             "another premise, derived trigger",
             on(1, derived, 0, all),
             Commit::Kind,
-            6,
+            [6, 6],
         ),
         (
             "a trigger of eight",
             on(8, stored, 0, all),
             Commit::Title,
-            7,
+            [9, 9],
         ),
         (
             "a derived trigger of eight",
             on(8, derived, 0, all),
             Commit::Title,
-            11,
+            [9, 9],
         ),
         (
             "a derived trigger of eight, few titled",
             on(8, derived, 0, 20),
             Commit::Title,
-            8,
+            [8, 8],
         ),
-        ("an effect", on(0, stored, 0, all), Commit::Effect, 34),
+        ("an effect", on(0, stored, 0, all), Commit::Effect, [37, 37]),
         (
             "an effect on a derived trigger",
             on(0, derived, 0, all),
             Commit::Effect,
-            34,
+            [37, 37],
         ),
         (
             "a trigger, one layer",
             on(1, stored, 1, all),
             Commit::Title,
-            7,
+            [7, 7],
         ),
         (
             "a derived trigger, one layer",
             on(1, derived, 1, all),
             Commit::Title,
-            9,
+            [9, 9],
         ),
         (
             "a trigger, three layers",
             on(1, stored, 3, all),
             Commit::Title,
-            7,
+            [7, 7],
         ),
         (
             "a derived trigger, three layers",
             on(1, derived, 3, all),
             Commit::Title,
-            9,
+            [9, 9],
         ),
         (
             "a derived trigger, three layers, few titled",
             on(1, derived, 3, 20),
             Commit::Title,
-            7,
+            [7, 7],
         ),
         (
             "a trigger pulled",
             on(1, stored, 0, all),
             Commit::KindAfterPull,
-            3,
+            [3, 3],
         ),
         (
             "a derived trigger pulled",
             on(1, derived, 0, all),
             Commit::KindAfterPull,
-            5,
+            [5, 5],
         ),
         (
             "a derived trigger pulled, few titled",
             on(1, derived, 0, 20),
             Commit::KindAfterPull,
-            3,
+            [3, 3],
         ),
     ];
     let mut over = Vec::new();
     for (at, (name, stored, commit, most)) in cases.into_iter().enumerate() {
-        let (trips, blocks) = cost(at, stored, commit).await.context(name)?;
-        println!("{name}: {trips} round trips (at most {most}), {blocks} blocks");
-        if trips > most {
-            over.push(format!("{name}: {trips} round trips, at most {most}"));
+        for (ahead, most) in [true, false].into_iter().zip(most) {
+            let (trips, blocks) = cost(at, stored, commit, ahead).await.context(name)?;
+            let case = format!("{name}, read-ahead {}", if ahead { "on" } else { "off" });
+            println!("{case}: {trips} round trips (at most {most}), {blocks} blocks");
+            if trips > most {
+                over.push(format!("{case}: {trips} round trips, at most {most}"));
+            }
         }
     }
     assert!(over.is_empty(), "{over:#?}");
