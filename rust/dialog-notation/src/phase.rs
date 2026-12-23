@@ -285,13 +285,27 @@ pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
     wrapped(written, "option")
 }
 
-/// The type word and the term of a typed term, `(text ?x)`.
+/// The type word and the term of a typed term, `(text ?x)`, as the engine
+/// types it: a `keyword` is the entity it names, and `any` types nothing.
 pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
+    match written_type(written)? {
+        ("keyword", inner) => Some(("entity", inner)),
+        ("any", _) => None,
+        typed => Some(typed),
+    }
+}
+
+/// The type word and the term of a typed term as it is written,
+/// `(text ?x)`, `(keyword ?x)` or `(any ?x)`: any type a claim declares by
+/// a word, which chooses the claim of that type
+/// ([`claim::Relations::fitting`]).
+pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
     match written {
         Syntax::Application(operator, operand) if operand.terms.is_empty() => {
             match (&**operator, operand.items.as_slice()) {
                 (Syntax::Reference(word), [inner])
-                    if crate::primitive::TYPES.contains(&word.as_str())
+                    if (crate::primitive::TYPES.contains(&word.as_str())
+                        || matches!(word.as_str(), "keyword" | "any"))
                         && matches!(inner, Syntax::Variable(_) | Syntax::Blank) =>
                 {
                     Some((word, inner))
@@ -300,6 +314,31 @@ pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
             }
         }
         _ => None,
+    }
+}
+
+/// `written`, a value a fact holds, with what is written `(any ?x)` bare:
+/// `any` chooses a claim, and says nothing of the variable. A member that
+/// may be missing keeps its `any`: none is read yet, and the refusal says
+/// it as written.
+pub(crate) fn without_any(written: &Syntax) -> Syntax {
+    if let Some(("any", inner)) = written_type(written) {
+        return inner.clone();
+    }
+    if let Some(inner) = option(written) {
+        return apply("option", vec![without_any(inner)]);
+    }
+    match written {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| match option(value).and_then(written_type) {
+                    Some(("any", _)) => (key.clone(), value.clone()),
+                    _ => (key.clone(), without_any(value)),
+                })
+                .collect(),
+        ),
+        written => written.clone(),
     }
 }
 
