@@ -2,7 +2,8 @@
 //! what the rule can reach, however many rules the branch holds, and a
 //! commit of facts no rule for the check at all.
 //!
-//! The cases count the blocks fetched, and the rules the graph a commit
+//! The cases count the blocks fetched, the round trips that took, and the
+//! rules the graph a commit
 //! leaves holds, which are the ones it read. What the crate's tests
 //! compare a verdict with reads every rule, and is off here
 //! (`RuleCache::uncompared`).
@@ -31,14 +32,29 @@ fn link(to: &str, from: &str) -> Result<DeductiveRule> {
 struct Fetched {
     blocks: u64,
     bytes: u64,
+    /// The fetches that waited for the answer of one before, and one.
+    trips: u64,
+}
+
+impl Fetched {
+    /// What `env` counted since it was last reset.
+    fn of<P>(env: &Counting<P>) -> Self {
+        let (blocks, bytes) = env.fetched_blocks();
+        Fetched {
+            blocks,
+            bytes,
+            trips: env.round_trips(),
+        }
+    }
 }
 
 /// What a fresh replica of a branch holding `held` rules apart, a chain of
 /// five and one reading any relation fetches to do each of: the commit of a
 /// fact, of a rule apart from every rule, of a rule at the end of the
 /// chain, of a rule reading what the one reading any relation concludes,
-/// and a read of the chain's end. The first is what a commit costs whatever
-/// it writes.
+/// and a read of the chain's end; and a read of what the rule at the end of
+/// the chain concludes, straight after its commit. The first is what a commit
+/// costs whatever it writes.
 #[derive(Debug)]
 struct Costs {
     height: u64,
@@ -47,6 +63,7 @@ struct Costs {
     chained: Fetched,
     any: Fetched,
     read: Fetched,
+    then_read: Fetched,
 }
 
 /// How many levels the tree `branch` stands at has.
@@ -89,6 +106,7 @@ async fn costs<S: PeerSpace>(
     shared.main.push().perform(&owner).await?;
 
     let mut fetched = Vec::new();
+    let mut then_read = None;
     for (act, (operator, profile)) in replicas.iter().enumerate() {
         let branch = shared.replica(&owner, operator, profile).await?;
         branch
@@ -97,7 +115,7 @@ async fn costs<S: PeerSpace>(
             .await?;
         let cache = branch.rule_cache();
         cache.uncompared.store(true, Ordering::Relaxed);
-        let env = Counting::new(operator.clone());
+        let env = Counting::new(operator.clone()).in_rounds().on_demand();
         let transaction = branch.transaction();
         let transaction = match act {
             0 => transaction.assert(the!("own/a").of("id:own".parse::<Entity>()?).is(1i64)),
@@ -107,10 +125,7 @@ async fn costs<S: PeerSpace>(
             _ => {
                 let rows = branch.select(query("c/r5", None, None)?);
                 rows.perform(&env).try_vec().await?;
-                fetched.push(Fetched {
-                    blocks: env.count("Hydrate"),
-                    bytes: env.fetched_bytes(),
-                });
+                fetched.push(Fetched::of(&env));
                 continue;
             }
         };
@@ -122,10 +137,13 @@ async fn costs<S: PeerSpace>(
             2 => assert_eq!(kept, Some(6), "the chain is read, and no other rule"),
             _ => assert_eq!(kept, Some(2), "a read of any relation reaches no rule"),
         }
-        fetched.push(Fetched {
-            blocks: env.count("Hydrate"),
-            bytes: env.fetched_bytes(),
-        });
+        fetched.push(Fetched::of(&env));
+        if act == 2 {
+            env.reset();
+            let rows = branch.select(query("own/a", None, None)?);
+            rows.perform(&env).try_vec().await?;
+            then_read = Some(Fetched::of(&env));
+        }
     }
     let [fact, apart, chained, any, read] = fetched[..] else {
         anyhow::bail!("five replicas");
@@ -137,6 +155,7 @@ async fn costs<S: PeerSpace>(
         chained,
         any,
         read,
+        then_read: then_read.ok_or_else(|| anyhow::anyhow!("a read after a commit"))?,
     })
 }
 
@@ -190,6 +209,31 @@ async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
         assert!(
             more(costs.chained) <= costs.read.blocks,
             "{held} held: more than the first read of the chain's end: {costs:?}"
+        );
+        // The lookups that wait for none go beside what the commit reads
+        // anyway. A rule reached waits for the one before it: a key and a
+        // body each, at most.
+        for (name, of, rules) in [
+            ("apart", costs.apart, 0),
+            ("chained", costs.chained, CHAIN),
+            ("any", costs.any, 1),
+        ] {
+            assert!(
+                of.trips <= costs.fact.trips + 1 + 2 * rules,
+                "{held} held, {name}: more round trips than its chain: {costs:?}"
+            );
+        }
+        // What the check fetched is kept: a read of what the rule concludes
+        // waits for the facts alone, and the two together for no more than a
+        // commit that checks nothing and that read.
+        assert!(
+            costs.then_read.trips <= costs.height
+                && costs.then_read.blocks + CHAIN <= costs.chained.blocks + costs.read.blocks,
+            "{held} held: the read fetches rules again: {costs:?}"
+        );
+        assert!(
+            costs.chained.trips + costs.then_read.trips <= costs.fact.trips + costs.read.trips + 1,
+            "{held} held: the check adds round trips to the two: {costs:?}"
         );
     }
     Ok(())

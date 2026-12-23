@@ -1,3 +1,4 @@
+use dialog_corpus::PreloadRequest;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -318,7 +319,21 @@ pub struct Counting<P> {
     /// The rounds `Hydrate` is answered in, where it is
     /// ([`Counting::in_rounds`]).
     rounds: Option<Arc<Mutex<Rounds>>>,
+    /// The blocks `Hydrate` fetched, each fetch counted once.
+    blocks: Arc<Mutex<Blocks>>,
+    /// Whether hints of what to fetch ahead are taken by nobody
+    /// ([`Counting::on_demand`]).
+    on_demand: bool,
     loads: Loads<P>,
+}
+
+/// See [`Counting::fetched_blocks`].
+#[derive(Default)]
+struct Blocks {
+    /// The blocks a fetch is out for.
+    open: HashSet<Blake3Hash>,
+    fetched: u64,
+    bytes: u64,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Counting<P> {
@@ -514,6 +529,8 @@ impl<P: CountedLoads> Counting<P> {
             forks: Arc::new(Mutex::new(InFlight::default())),
             fetched: Arc::new(AtomicU64::new(0)),
             rounds: None,
+            blocks: Arc::default(),
+            on_demand: false,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -577,6 +594,22 @@ impl<P> Counting<P> {
         self
     }
 
+    /// The blocks fetched from a remote so far, and their bytes. A block
+    /// asked for while a fetch of it is out is answered by that fetch, as
+    /// an operator answers it ([`Hydrate`](crate::Hydrate)), and counts
+    /// once here; [`count`](Self::count) tallies each request.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let blocks = self.blocks.lock();
+        (blocks.fetched, blocks.bytes)
+    }
+
+    /// Take no hint of what to fetch ahead: what is fetched is what is
+    /// read, the same on every run.
+    pub fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
     /// The round trips fetches took so far, each waiting for an answer of
     /// the one before, where they are answered
     /// [in rounds](Self::in_rounds).
@@ -606,6 +639,7 @@ impl<P> Counting<P> {
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
         self.fetched.store(0, Ordering::Relaxed);
+        *self.blocks.lock() = Blocks::default();
         if let Some(rounds) = &self.rounds {
             rounds.lock().begun = 0;
         }
@@ -663,6 +697,8 @@ where
         } else if let Some(write) = slot.downcast_mut::<Option<nodes::Write<CorpusNode>>>() {
             let write = write.take().expect("the input is taken once");
             return (self.loads.write)(self, write).map(answered::<C>);
+        } else if self.on_demand && slot.is::<Option<PreloadRequest>>() {
+            return Resume::now(answered::<C>(false));
         }
         let input = input.expect("the input is taken only by a load");
         Resume::later(self.counted(input))
@@ -680,6 +716,12 @@ impl<P> Counting<P> {
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
+        let block = (&input as &dyn Any)
+            .downcast_ref::<<crate::Hydrate as Command>::Input>()
+            .map(|request| request.digest.clone());
+        let leads = block
+            .as_ref()
+            .is_some_and(|block| self.blocks.lock().open.insert(block.clone()));
         *self.counts.lock().entry(name).or_insert(0) += 1;
 
         // What costs a round trip, and what does not.
@@ -738,6 +780,9 @@ impl<P> Counting<P> {
             }
         };
         gauge.lock().current -= 1;
+        if let Some(block) = block.filter(|_| leads) {
+            self.blocks.lock().open.remove(&block);
+        }
         // What a `Hydrate` answers with is the block it fetched.
         if name.contains("hydrate::Hydrate")
             && let Some(Ok(Some(block))) =
@@ -745,6 +790,11 @@ impl<P> Counting<P> {
         {
             self.fetched
                 .fetch_add(block.len() as u64, Ordering::Relaxed);
+            if leads {
+                let mut blocks = self.blocks.lock();
+                blocks.fetched += 1;
+                blocks.bytes += block.len() as u64;
+            }
         }
 
         output
