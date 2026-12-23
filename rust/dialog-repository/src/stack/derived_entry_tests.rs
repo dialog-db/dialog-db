@@ -1218,7 +1218,7 @@ async fn keeps_a_held_value_written_and_retracted<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
-    for layer in ["memory:", "memory:notes"] {
+    for layer in ["memory:", "memory:notes", "session:a"] {
         for (held, beside) in [
             (&["w"][..], false),
             (&["w"], true),

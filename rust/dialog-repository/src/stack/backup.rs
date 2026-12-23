@@ -61,6 +61,7 @@ use dialog_corpus::{Change, Changes, Entity, Relation, Update as _, Value};
 use serde::{Deserialize, Serialize};
 
 use super::{OpenStack, Stack};
+use crate::Moment;
 use crate::placement::{
     LegacyLayer, LegacyType, is_channel, is_session, layer_type_attr, revision_attr, session_layer,
 };
@@ -236,6 +237,9 @@ impl Backup {
         dropped.sort_by_key(|legacy| legacy.layer.to_string());
         let names: HashSet<Entity> = dropped.iter().map(|legacy| legacy.layer.clone()).collect();
         let mut stale = HashSet::new();
+        // One time for every layer: the backup keeps which row of a cell
+        // is the newer within a layer, and not between two.
+        let written = Moment::next();
         for layer in &self.layers {
             let Some(memory) = target(&layer.layer) else {
                 continue;
@@ -245,7 +249,7 @@ impl Backup {
             } else {
                 layer.rows.clone()
             };
-            memory.apply(rows)?;
+            memory.replay(rows, written)?;
             if !layer.recorded_in(own_backup) {
                 stale.insert(layer.layer.clone());
             }
@@ -314,7 +318,7 @@ impl Stack {
         let mut empty = HashSet::new();
         let mut sessions = Vec::new();
         for (layer, memory) in &self.sessions() {
-            let backed = LayerBackup::of(layer.clone(), memory, memory.revision().hash.as_bytes());
+            let backed = LayerBackup::of(layer.clone(), memory, memory.settled().as_bytes());
             if backed.rows.is_empty() {
                 empty.insert(layer.clone());
             } else {

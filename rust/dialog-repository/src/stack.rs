@@ -975,6 +975,9 @@ mod layer_change_tests;
 mod derived_entry_tests;
 
 #[cfg(test)]
+mod typed_write_tests;
+
+#[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

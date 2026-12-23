@@ -397,24 +397,6 @@ pub(crate) async fn resolve_against(
     Ok(news)
 }
 
-/// Whether a write of `fact` under cardinality one into `layer`, which
-/// holds it, is news: a read of the layer returns another value. Never
-/// into a session layer, whose rows have no order: writing one it holds
-/// changes nothing there.
-pub(crate) async fn succeeds_in(
-    view: &QueryEnv<'_>,
-    fact: &Fact,
-    layer: &Entity,
-) -> Result<bool, CommitError> {
-    if is_session(layer) {
-        return Ok(false);
-    }
-    let stratum = fact.is.stratum();
-    let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
-    claims.retain(|claim| claim.value.stratum() == stratum);
-    Ok(elected(claims.iter()).is_some_and(|claim| !claim.value.reads_as(&fact.is)))
-}
-
 /// The candidate a read returns of `pool`: the newest.
 fn elected<'a>(pool: impl Iterator<Item = &'a Candidate>) -> Option<&'a Candidate> {
     let pool: Vec<&Candidate> = pool.collect();
@@ -527,6 +509,25 @@ async fn claims_in(
         });
     }
     Ok(claims)
+}
+
+/// Whether a read of one value of the cell of `fact` in `layer`, as
+/// `view` holds it, returns its value: whether a write of it there under
+/// cardinality one would change nothing.
+pub(crate) async fn reads_as(
+    view: &QueryEnv<'_>,
+    layer: &Entity,
+    fact: &Fact,
+) -> Result<bool, CommitError> {
+    let stratum = fact.is.stratum();
+    let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
+    claims.retain(|claim| claim.value.stratum() == stratum);
+    let newest = Cardinality::One.elect(
+        claims
+            .iter()
+            .map(|claim| (&claim.value, claim.standing.as_ref())),
+    );
+    Ok(newest.is_some_and(|index| claims[index].value.reads_as(&fact.is)))
 }
 
 /// The stored claims a cell holds as `view` reads them, each with its
