@@ -50,6 +50,7 @@
 //! afterwards.
 
 use super::ConceptQuery;
+use super::affected::{MovedRead, moved_reads};
 use super::nesting::Descent;
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
@@ -1344,29 +1345,19 @@ enum BaseSource {
     /// A positive attribute premise: a matching new fact binds its
     /// slots directly. Boxed to keep the variant sizes even.
     Attribute(Box<(Term<Relation>, Term<Entity>, Term<Any>)>),
-    /// A positive out-of-component concept premise over an
-    /// entity-local target: a new fact's subject binds its `this`
-    /// slot (over-approximated; re-derivation settles truth).
-    LocalConcept { this: Term<Any> },
-    /// Never sourced by a fact (constraints, formulas).
+    /// Never sourced by a fact: a constraint, a formula, or a concept,
+    /// whose moved rows source it ([`Moves`]).
     Inert,
     /// A shape additive seeding cannot handle soundly: a negated or
     /// optional premise a new fact matches can *retract* derived
-    /// rows, and a non-local nested concept cannot bound its heads.
+    /// rows.
     Unsupported,
 }
 
 /// Classify a base premise for addition-seeding, given the changed
 /// facts. Negated and optional premises are only `Unsupported` when
 /// an addition can actually match them.
-async fn classify_base<'a, Env>(
-    premise: &Premise,
-    additions: &[Fact],
-    env: &'a Env,
-) -> Result<BaseSource, EvaluationError>
-where
-    Env: crate::Scope<'a>,
-{
+fn classify_base(premise: &Premise, additions: &[Fact]) -> BaseSource {
     fn slots(query: &crate::AttributeQuery) -> (Term<Relation>, Term<Entity>, Term<Any>) {
         (query.the().clone(), query.of().clone(), query.is().clone())
     }
@@ -1380,7 +1371,7 @@ where
         })
     }
 
-    Ok(match premise {
+    match premise {
         Premise::Assert(Proposition::Attribute(query)) => {
             BaseSource::Attribute(Box::new(slots(query)))
         }
@@ -1406,29 +1397,71 @@ where
                 BaseSource::Inert
             }
         }
-        Premise::Assert(Proposition::Concept(query)) => {
-            let bundle = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
-            let local = bundle.recursion().is_none()
-                && bundle.rules().all(|rule| rule.analysis().is_entity_local());
-            let Some(this) = query.terms.get("this") else {
-                return Ok(BaseSource::Unsupported);
-            };
-            if local {
-                BaseSource::LocalConcept { this: this.clone() }
-            } else {
-                BaseSource::Unsupported
-            }
-        }
-        Premise::Unless(Negation(Proposition::Concept(_))) => {
-            if additions.is_empty() {
-                BaseSource::Inert
-            } else {
-                // An addition can grow the negated set and retract
-                // derived rows: not additively seedable.
-                BaseSource::Unsupported
-            }
-        }
         _ => BaseSource::Inert,
+    }
+}
+
+/// What the changes moved of the derived rows the base premises of the
+/// component's rules read ([`moved_reads`]): a concept's rows, and those
+/// of a relation that rules outside the component derive.
+#[derive(Default)]
+struct Moves(HashMap<(Entity, usize), Vec<MovedRead>>);
+
+impl Moves {
+    /// The moves the changes make, or `None` when they cannot be bounded
+    /// and the table must be built anew.
+    async fn of<'a, Env>(
+        members: &HashMap<Entity, Member>,
+        additions: &[Fact],
+        deletions: &[Fact],
+        env: &'a Env,
+    ) -> Result<Option<Moves>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let mut places = Vec::new();
+        let mut bodies = Vec::new();
+        for (entity, member) in members {
+            for (at, split) in member.rules.iter().enumerate() {
+                places.push((entity.clone(), at));
+                bodies.push(split.base.as_slice());
+            }
+        }
+        let moved = moved_reads(&bodies, additions, deletions, env).await?;
+        Ok(moved.map(|moved| Moves(places.into_iter().zip(moved).collect())))
+    }
+
+    /// The moves under the rule of `member` at `rule`.
+    fn under(&self, member: &Entity, rule: usize) -> &[MovedRead] {
+        self.0
+            .get(&(member.clone(), rule))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a derivation may have been lost through one of the reads.
+    fn lose(&self) -> bool {
+        self.0.values().flatten().any(|read| !read.lost.is_empty())
+    }
+
+    /// Whether a derivation may have been gained through one of the reads.
+    fn gain(&self) -> bool {
+        self.0
+            .values()
+            .flatten()
+            .any(|read| !read.gained.is_empty())
+    }
+}
+
+/// Whether a reducing rule derives rows of the component. Its folded rows
+/// are a function of its whole body relation: a changed fact *replaces*
+/// the group's row rather than adding or removing one, which neither
+/// phase models, so the table is built anew.
+fn reduces(members: &HashMap<Entity, Member>) -> bool {
+    members.values().any(|member| {
+        member
+            .rules
+            .iter()
+            .any(|split| !split.rule.reduce().is_empty())
     })
 }
 
@@ -1485,18 +1518,18 @@ fn pattern_slot<T: Typed>(
 
 /// Extend a previously computed fixpoint with newly added base
 /// facts: semi-naive continuation. For every rule, each new fact is
-/// bound into the base premise it can match (or, for an
-/// out-of-component entity-local concept premise, the fact's
-/// subject binds the premise's `this` slot); recursive occurrences
+/// bound into the base premise it can match (or, for one that reads
+/// the rows rules outside the component derive, each entity the facts
+/// gain a row at binds the premise's entity slot); recursive occurrences
 /// read the *retained totals*; the remaining base premises join
 /// sideways top-down. Newly staged rows then drive the ordinary
 /// delta rounds to convergence.
 ///
 /// Returns `Ok(None)` when the rule set cannot be extended
 /// additively — a negated or optional premise a new fact matches
-/// (the addition could *retract* rows), or a non-local nested
-/// concept — in which case the caller rebuilds from scratch, which
-/// is always sound. Deletions must never reach this function; the
+/// (the addition could *retract* rows), or derived rows read whose
+/// change cannot be bounded or takes some away — in which case the
+/// caller rebuilds from scratch, which is always sound. Deletions must never reach this function; the
 /// caller rebuilds for those.
 pub async fn extend<'a, Env>(
     root: &ConceptDescriptor,
@@ -1508,14 +1541,23 @@ pub async fn extend<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    extend_within(root, analysis, env, table, additions, &Descent::default()).await
+    let members = discover(root, analysis, env).await?;
+    match Moves::of(&members, additions, &[], env).await? {
+        Some(moves) if !moves.lose() => {
+            let descent = Descent::default();
+            extend_within(root, &members, &moves, env, table, additions, &descent).await
+        }
+        _ => Ok(None),
+    }
 }
 
-/// [`extend`], the reads of the rules' bodies polled on `descent`: that
-/// of the read the component is evaluated for.
-pub(crate) async fn extend_within<'a, Env>(
+/// [`extend`] over the component's `members`, with what the changes moved
+/// of the derived rows they read, the reads of the rules' bodies polled on
+/// `descent`: that of the read the component is evaluated for.
+async fn extend_within<'a, Env>(
     root: &ConceptDescriptor,
-    analysis: &ProgramAnalysis,
+    members: &HashMap<Entity, Member>,
+    moves: &Moves,
     env: &'a Env,
     table: &mut InMemoryAnswerTable,
     additions: &[Fact],
@@ -1525,37 +1567,27 @@ where
     Env: crate::Scope<'a>,
 {
     let root_entity = ProgramAnalysis::node(root);
-    let members = discover(root, analysis, env).await?;
-    // A reducing seed rule's folded rows are a function of its whole
-    // body relation: a new fact *replaces* the group's aggregate row
-    // rather than adding one, which additive seeding cannot model.
-    // Rebuild from scratch instead.
-    if members.values().any(|member| {
-        member
-            .rules
-            .iter()
-            .any(|split| !split.rule.reduce().is_empty())
-    }) {
+    if reduces(members) {
         return Ok(None);
     }
-    let subjects: BTreeSet<Entity> = additions.iter().map(|fact| fact.of.clone()).collect();
 
-    for member in members.values() {
-        for split in &member.rules {
+    for (entity, member) in members {
+        for (at, split) in member.rules.iter().enumerate() {
             // Classify every base premise first: any unsupported
             // shape aborts the extension before rows are staged.
             let mut classified = Vec::with_capacity(split.base.len());
             for premise in &split.base {
-                match classify_base(premise, additions, env).await? {
+                match classify_base(premise, additions) {
                     BaseSource::Unsupported => return Ok(None),
                     source => classified.push(source),
                 }
             }
 
+            // The bindings each new fact contributes through each source
+            // premise.
+            let mut sources: Vec<Vec<(Match, Environment)>> = Vec::new();
             for source in classified.iter() {
-                // The bindings each new fact contributes through
-                // this source premise.
-                let mut seeds: Vec<(Match, Environment)> = Vec::new();
+                let mut seeds = Vec::new();
                 match source {
                     BaseSource::Attribute(slots) => {
                         let (the, of, is) = slots.as_ref();
@@ -1586,29 +1618,35 @@ where
                             }
                         }
                     }
-                    BaseSource::LocalConcept { this } => {
-                        for entity in &subjects {
-                            let mut matched = Match::eager();
-                            let mut scope = Environment::new();
-                            if bind_source_slot(
-                                &mut matched,
-                                &mut scope,
-                                this.as_constant(),
-                                this.name(),
-                                Value::Entity(entity.clone()),
-                            ) {
-                                seeds.push((matched, scope));
-                            }
-                        }
-                    }
                     BaseSource::Inert | BaseSource::Unsupported => continue,
                 }
+                sources.push(seeds);
+            }
+            for read in moves.under(entity, at) {
+                let mut seeds = Vec::new();
+                for gained in &read.gained {
+                    let mut matched = Match::eager();
+                    let mut scope = Environment::new();
+                    if bind_source_slot(
+                        &mut matched,
+                        &mut scope,
+                        read.this.as_constant(),
+                        read.this.name(),
+                        Value::Entity(gained.clone()),
+                    ) && split.takes(&matched)
+                    {
+                        seeds.push((matched, scope));
+                    }
+                }
+                sources.push(seeds);
+            }
 
+            for seeds in sources {
                 // The source premise stays in the sideways join: with
                 // its slots bound it re-verifies as a point lookup
                 // (preserving cardinality-one winner semantics), and
-                // a concept source's remaining fields bind from its
-                // goal-directed evaluation.
+                // what else a read of derived rows binds is bound from
+                // its goal-directed evaluation.
                 let rest: Vec<Premise> = split.base.clone();
 
                 for (seed_match, seed_scope) in seeds {
@@ -1662,7 +1700,7 @@ where
         }
     }
 
-    delta_rounds(&root_entity, &members, table, env, descent).await?;
+    delta_rounds(&root_entity, members, table, env, descent).await?;
     Ok(Some(table.total(&root_entity)))
 }
 
@@ -1685,8 +1723,9 @@ where
 /// the rest are read from surviving state. The gate is
 /// conservative: if two or more of a rule's base premises match any
 /// deletion, or a deletion matches a negated or optional premise (a
-/// deletion there can make rows *appear*), `Ok(None)` is returned
-/// and the caller rebuilds.
+/// deletion there can make rows *appear*), or moves derived rows read
+/// in a way that cannot be bounded or adds some, `Ok(None)` is
+/// returned and the caller rebuilds.
 pub async fn retract<'a, Env>(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
@@ -1697,14 +1736,23 @@ pub async fn retract<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    retract_within(root, analysis, env, table, deletions, &Descent::default()).await
+    let members = discover(root, analysis, env).await?;
+    match Moves::of(&members, &[], deletions, env).await? {
+        Some(moves) if !moves.gain() => {
+            let descent = Descent::default();
+            retract_within(root, &members, &moves, env, table, deletions, &descent).await
+        }
+        _ => Ok(None),
+    }
 }
 
-/// [`retract`], the reads of the rules' bodies polled on `descent`:
-/// that of the read the component is evaluated for.
-pub(crate) async fn retract_within<'a, Env>(
+/// [`retract`] over the component's `members`, with what the changes moved
+/// of the derived rows they read, the reads of the rules' bodies polled on
+/// `descent`: that of the read the component is evaluated for.
+async fn retract_within<'a, Env>(
     root: &ConceptDescriptor,
-    analysis: &ProgramAnalysis,
+    members: &HashMap<Entity, Member>,
+    moves: &Moves,
     env: &'a Env,
     table: &mut InMemoryAnswerTable,
     deletions: &[Fact],
@@ -1714,19 +1762,9 @@ where
     Env: crate::Scope<'a>,
 {
     let root_entity = ProgramAnalysis::node(root);
-    let members = discover(root, analysis, env).await?;
-    // A deletion shrinks a reducing seed rule's groups, replacing
-    // aggregate rows rather than removing them; DRed's per-row
-    // suspicion cannot model that. Rebuild from scratch instead.
-    if members.values().any(|member| {
-        member
-            .rules
-            .iter()
-            .any(|split| !split.rule.reduce().is_empty())
-    }) {
+    if reduces(members) {
         return Ok(None);
     }
-    let subjects: BTreeSet<Entity> = deletions.iter().map(|fact| fact.of.clone()).collect();
 
     // Suspects per member, keyed like the table.
     let mut suspects: HashMap<Entity, BTreeMap<Vec<u8>, Row>> = HashMap::new();
@@ -1738,20 +1776,20 @@ where
     // through the premise it matched select every consistent row.
     // A source that binds no head operand suspects the member's
     // whole table — conservative, settled by re-derivation.
-    for member in members.values() {
+    for (node, member) in members {
         let operands: BTreeSet<&str> = iter::once("this")
             .chain(member.descriptor.with().keys())
             .collect();
-        for split in &member.rules {
-            let mut matchable = 0usize;
+        for (at, split) in member.rules.iter().enumerate() {
+            // The premises a deletion can match, by position.
+            let mut matchable: BTreeSet<usize> = BTreeSet::new();
             let mut patterns: Vec<Vec<(String, Value)>> = Vec::new();
-            for premise in &split.base {
-                match classify_base(premise, deletions, env).await? {
+            for (position, premise) in split.base.iter().enumerate() {
+                match classify_base(premise, deletions) {
                     BaseSource::Unsupported => return Ok(None),
                     BaseSource::Inert => {}
                     BaseSource::Attribute(slots) => {
                         let (the, of, is) = slots.as_ref();
-                        let mut hit = false;
                         for fact in deletions {
                             let mut pattern = Vec::new();
                             let matches =
@@ -1767,38 +1805,27 @@ where
                                     &mut pattern,
                                 ) && pattern_slot(is, fact.is.clone(), &operands, &mut pattern);
                             if matches {
-                                hit = true;
+                                matchable.insert(position);
                                 patterns.push(pattern);
                             }
                         }
-                        if hit {
-                            matchable += 1;
-                        }
                     }
-                    BaseSource::LocalConcept { this } => {
-                        if !subjects.is_empty() {
-                            matchable += 1;
-                        }
-                        for entity in &subjects {
-                            let value = Value::Entity(entity.clone());
-                            match this.as_constant() {
-                                Some(expected) if *expected != value => {}
-                                Some(_) => patterns.push(Vec::new()),
-                                None => match this.name() {
-                                    Some(name) if operands.contains(name) => {
-                                        patterns.push(vec![(name.to_string(), value)]);
-                                    }
-                                    _ => patterns.push(Vec::new()),
-                                },
-                            }
-                        }
+                }
+            }
+            for read in moves.under(node, at) {
+                for lost in &read.lost {
+                    let mut pattern = Vec::new();
+                    let value = Value::Entity(lost.clone());
+                    if pattern_slot(&read.this, value, &operands, &mut pattern) {
+                        matchable.insert(read.premise);
+                        patterns.push(pattern);
                     }
                 }
             }
             // Two matchable premises in one body: a derivation could
             // have consumed two deleted things at once, and the
             // one-position-at-a-time walk would miss it.
-            if matchable >= 2 {
+            if matchable.len() >= 2 {
                 return Ok(None);
             }
 
@@ -1927,7 +1954,7 @@ where
     }
 
     // Phase 3: propagate anything the re-insertions enable.
-    delta_rounds(&root_entity, &members, table, env, descent).await?;
+    delta_rounds(&root_entity, members, table, env, descent).await?;
     Ok(Some(()))
 }
 
@@ -2055,27 +2082,10 @@ impl Continuation {
         let prior = self.table.lock().expect("fixpoint table lock").take();
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
-            Some(mut table) if has_changes => {
-                let retracted = if self.deletions.is_empty() {
-                    Some(())
-                } else {
-                    retract_within(root, analysis, env, &mut table, &self.deletions, descent)
-                        .await?
-                };
-                match retracted {
-                    None => None,
-                    Some(()) => {
-                        if self.additions.is_empty() {
-                            let rows = table.total(&ProgramAnalysis::node(root));
-                            Some((table, rows))
-                        } else {
-                            extend_within(root, analysis, env, &mut table, &self.additions, descent)
-                                .await?
-                                .map(|rows| (table, rows))
-                        }
-                    }
-                }
-            }
+            Some(mut table) if has_changes => self
+                .maintain(root, analysis, env, &mut table, descent)
+                .await?
+                .map(|rows| (table, rows)),
             _ => None,
         };
         let (table, rows) = match maintained {
@@ -2088,6 +2098,39 @@ impl Continuation {
         };
         *self.table.lock().expect("fixpoint table lock") = Some(table);
         Ok(rows)
+    }
+
+    /// Carry `table` over the poll's changes, or `None` when they are ones
+    /// neither phase models and it must be built anew.
+    async fn maintain<'a, Env>(
+        &self,
+        root: &ConceptDescriptor,
+        analysis: &ProgramAnalysis,
+        env: &'a Env,
+        table: &mut InMemoryAnswerTable,
+        descent: &Descent<'a>,
+    ) -> Result<Option<Vec<Answer>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let (added, deleted) = (&self.additions, &self.deletions);
+        let members = discover(root, analysis, env).await?;
+        let Some(moves) = Moves::of(&members, added, deleted, env).await? else {
+            return Ok(None);
+        };
+        // A fact that is added may take a derived row away, and one that
+        // is deleted may leave one to be derived.
+        if (!deleted.is_empty() || moves.lose())
+            && retract_within(root, &members, &moves, env, table, deleted, descent)
+                .await?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        if added.is_empty() && !moves.gain() {
+            return Ok(Some(table.total(&ProgramAnalysis::node(root))));
+        }
+        extend_within(root, &members, &moves, env, table, added, descent).await
     }
 }
 

@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription to a recursion follows the derived rows its rules read
+
+(#1317)
+
+A standing read of a recursive relation is kept from poll to poll and moved by
+what changed. Where a rule of the recursion read a relation that other rules
+derive, the changed fact was compared with that relation's name, and not with
+those of the facts it is derived from, so the change was ignored. The kept rows
+now follow a derived relation as they follow a stored one.
+
+What this changes for you:
+
+- A subscription to a recursion no longer misses a row that a derived member
+  brings, nor keeps one it took away. This holds for a member read positively,
+  under `unless`, as optional, or as one value of several, and for facts that
+  arrive by a pull.
+- A change to a concept that a rule of the recursion reads under `unless`
+  moves the rows it reaches, where every change rebuilt them all before.
+- The rows are still built anew where what moved cannot be bounded: when a fact
+  is withdrawn under a member whose own rule reads other entities, and when a
+  fact changes under a member that is itself a recursion. A change that no such
+  member rests on rebuilds nothing.
+
+Why: a page that showed such a subscription lacked rows, with nothing reported.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
