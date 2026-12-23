@@ -100,7 +100,7 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
-- **Rules reading another concept's optional field** (#PRN): nothing is
+- **Rules reading another concept's optional field** (#1364): nothing is
   rewritten, and no rule changes its identity. A stored rule answers the
   rows without the field once its replica runs this release; a replica on an
   older one still leaves them out.
@@ -2665,7 +2665,7 @@ Why: what the check accepts must run (`.claude/rules/design-principles.md`). Fou
 
 ### A concept that reads another concept's optional field keeps the rows without it
 
-[#PRN](https://github.com/dialog-db/dialog-db/pull/PRN), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+[#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
 
 `(concept (?t :c/outer {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))`
 left out every row where `:y` is missing, and said nothing, while a concept
