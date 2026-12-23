@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>steady scrolling over a made-up list</title>
+<style>
+  body { margin: 0; font: 15px/20px sans-serif; }
+  steady-scroll { height: 800px; width: 600px; border: 1px solid #ccc; }
+  steady-scroll::part(above), steady-scroll::part(below) {
+    background: repeating-linear-gradient(#fff 0 60px, #f2f2f2 60px 61px);
+  }
+  .row { padding: 6px 12px; border-bottom: 1px solid #eee; }
+  .row img { display: block; }
+</style>
+<div id="app"></div>
+<script type="module">
+  import "/steady-scroll.js";
+  // A made-up source of rows, for `rows=`, `late=` (ms a window takes to be
+  // answered), `skew=` (how wrong the counts are: 0.05 is 5% too many),
+  // `anchor=` (the browser's own scroll anchoring), `follow=`, `start=`.
+  const options = new URLSearchParams(location.search);
+  const late = Number(options.get("late") || 0);
+  const skew = Number(options.get("skew") || 0);
+  let length = Number(options.get("rows") || 10000);
+  const words = "the window is data and one query reads the rows in it while scrolling writes the window ".split(" ");
+  function text(n) {
+    // Between 3 and 90 words, by the row's number, most of them short.
+    const h = (Math.imul(n + 1, 2654435761) >>> 0) / 2 ** 32;
+    const long = Math.floor(3 + h * h * 87);
+    return Array.from({ length: long }, (_, i) => words[(n + i) % words.length]).join(" ");
+  }
+  const pictured = (n) => n % 20 === 7;
+  const rows = new Map();
+  function make(n) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.dataset.n = n;
+    row.textContent = `${n}. ${text(n)}`;
+    if (pictured(n)) {
+      const image = document.createElement("img");
+      image.src = `/picture/${n}?${performance.now()}`;
+      row.append(image);
+    }
+    return row;
+  }
+  const list = document.createElement("steady-scroll");
+  if (options.has("follow")) list.setAttribute("follow", "");
+  if (options.get("anchor") === "auto") list.style.overflowAnchor = "auto";
+  document.getElementById("app").append(list);
+  let shown = [0, 0];
+  const log = (window.log = []);
+  function draw(from, to) {
+    from = Math.max(0, from);
+    to = Math.min(length, to);
+    shown = [from, to];
+    for (const [n, row] of rows) {
+      if (n < from || n >= to) { row.remove(); rows.delete(n); }
+    }
+    let next = null;
+    for (let n = to - 1; n >= from; n--) {
+      let row = rows.get(n);
+      if (!row) {
+        rows.set(n, (row = make(n)));
+        list.insertBefore(row, next);
+      }
+      next = row;
+    }
+    const wrong = (n) => (n === 0 ? 0 : Math.max(1, Math.round(n * (1 + skew))));
+    list.setAttribute("before", wrong(from));
+    list.setAttribute("after", wrong(length - to));
+  }
+  const unskew = (n) => Math.round(n / (1 + skew));
+  list.addEventListener("window", ({ detail }) => {
+    log.push([performance.now(), detail.from, detail.to]);
+    // What a rule would do with a count that is off: the first key asked
+    // for is as wrong as the count is.
+    const from = unskew(detail.from);
+    const to = from + (detail.to - detail.from);
+    if (late) setTimeout(() => draw(from, to), late);
+    else draw(from, to);
+  });
+  window.list = list;
+  window.draw = draw;
+  window.post = () => { length += 1; draw(...shown); };
+  window.length_ = () => length;
+  const start = Number(options.get("start") ?? length - 50);
+  draw(start, start + 50);
+</script>
