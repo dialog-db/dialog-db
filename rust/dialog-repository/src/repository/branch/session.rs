@@ -2919,21 +2919,19 @@ impl<'a> QueryEnv<'a> {
         // demand-reads; closure depth then finds it local.
         // A verdict on a commit reads what the commit's rules reach and
         // asks for no more: they may be few of the rules a line holds.
-        let hinted = match self.verdict {
-            Some(_) => Vec::new(),
-            None => vec![conclusion_attr(), derives_attr(), source_attr()],
-        };
-        for attribute in hinted {
-            let listening = Provider::<Preload>::execute(
-                self,
-                PreloadRequest {
-                    selector: Selector::new().the(attribute),
-                    likelihood: Likelihood::Likely,
-                },
-            )
-            .await;
-            if !listening {
-                break;
+        if self.verdict.is_none() {
+            for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
+                let listening = Provider::<Preload>::execute(
+                    self,
+                    PreloadRequest {
+                        selector: Selector::new().the(attribute),
+                        likelihood: Likelihood::Likely,
+                    },
+                )
+                .await;
+                if !listening {
+                    break;
+                }
             }
         }
         let claims = self
@@ -3550,11 +3548,12 @@ impl QueryEnv<'_> {
             .await?;
         // Boxed, as is what a commit's walk adds to `program`: a query
         // laying no rule, nearly every one, carries none of it.
-        if !self.overlay.is_empty() {
+        if self.overlay.rules().is_some() {
             Box::pin(self.refuse_laid_recursion(&program)).await?;
         }
+        let node = program.root();
         let analysis = program.analysis();
-        analysis.check(input)?;
+        analysis.check_from(&node, input)?;
         // A read of a relation on a cycle evaluates the cycle's rules of
         // every type, which the analysis leaves one type of and none
         // (`QuarantineReason::TypedRecursion`), and reads their answers
@@ -3562,7 +3561,7 @@ impl QueryEnv<'_> {
         // together, and a read under another type than the cycle's must
         // still see what the cycle derives through rules declaring none.
         let bundle = match every {
-            Some(every) if analysis.is_recursive(&ProgramAnalysis::node(input)) => *every,
+            Some(every) if analysis.is_recursive(&node) => *every,
             _ => bundle,
         };
         for quarantine in analysis.quarantined() {
@@ -3590,7 +3589,7 @@ impl QueryEnv<'_> {
             }
         }
         let bundle = bundle.without(&learned).with_program(analysis.clone());
-        let bundle = if analysis.is_recursive(&ProgramAnalysis::node(input)) {
+        let bundle = if analysis.is_recursive(&node) {
             bundle.with_recursion(analysis)
         } else {
             bundle
@@ -6055,6 +6054,11 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// The node of the concept the rules were walked from first.
+    fn root(&self) -> Entity {
+        self.entries[0].0.clone()
+    }
+
     /// The program analysis of these rules.
     fn analysis(self) -> Arc<ProgramAnalysis> {
         Arc::new(ProgramAnalysis::analyze_with(

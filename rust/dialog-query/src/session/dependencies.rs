@@ -2662,20 +2662,30 @@ impl ProgramAnalysis {
     /// queried concept may be unknown to the analysis (never
     /// registered); its embedded `conforms` targets seed the walk.
     pub fn check(&self, descriptor: &ConceptDescriptor) -> Result<Closure, EvaluationError> {
+        self.check_from(&Self::node(descriptor), descriptor)
+    }
+
+    /// [`check`](Self::check) of a concept whose [`node`](Self::node) the
+    /// caller has.
+    pub fn check_from(
+        &self,
+        node: &Entity,
+        descriptor: &ConceptDescriptor,
+    ) -> Result<Closure, EvaluationError> {
         // Closure over the analysis edges, seeded with the queried
         // concept's structural closure for the unregistered case.
         let mut order: Vec<Node> = Vec::new();
         let mut seen: HashSet<Node> = HashSet::new();
-        let mut structural = VecDeque::from([descriptor.clone()]);
-        while let Some(descriptor) = structural.pop_front() {
-            let node = Node::Concept(Self::node(&descriptor));
+        let mut structural = VecDeque::from([(node.clone(), descriptor.clone())]);
+        while let Some((node, descriptor)) = structural.pop_front() {
+            let node = Node::Concept(node);
             if !seen.insert(node.clone()) {
                 continue;
             }
             order.push(node.clone());
             if !self.edges.contains_key(&node) {
                 for (target, _) in selecting_edges(&descriptor, &self.derived) {
-                    structural.push_back(target);
+                    structural.push_back((Self::node(&target), target));
                 }
             }
         }

@@ -1653,7 +1653,7 @@ where
         None => Composite::of(view.to_source()),
     };
     // The rules the link writes, by the names they lead from and to.
-    let mut own_rules = RuleGraph::default();
+    let mut own_rules: Option<RuleGraph> = None;
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -1677,7 +1677,8 @@ where
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
             // next is fetched in the same round trips.
-            own_rules = alongside(typed, || Box::pin(read_triggers(view.clone(), env))).await?;
+            let triggers = || Box::pin(read_triggers(view.clone(), env));
+            own_rules = Some(alongside(typed, triggers).await?);
         }
     }
     // The layers a write named for them (`in:`) can land in: the
@@ -2011,7 +2012,7 @@ where
     };
     let rule_cache = view.rule_cache();
     let rule_edits = if touches_rule_facts {
-        RuleEdit::of(&changes, &rule_cache, &own_rules)
+        RuleEdit::of(&changes, &rule_cache, own_rules.get_or_insert_default())
     } else {
         None
     };
@@ -2055,7 +2056,7 @@ where
                 previous.as_ref().map(|revision| *revision.tree.hash()),
                 Some(*minted.revision.tree.hash()),
                 edits,
-                &own_rules,
+                own_rules.get_or_insert_default(),
             );
         }
     }
