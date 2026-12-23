@@ -82,7 +82,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -125,7 +125,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -437,15 +437,19 @@ where
         // becomes a full-evaluation candidate; an installed deductive
         // rule (its `dialog.rule/reads` rows) makes its conclusions
         // derived-touched, so rules premised on the newly derivable
-        // concepts re-evaluate. So does a retracted one: what another
-        // rule derives where it answered nothing (`unless`), or what it
-        // stood over in a cell of one value, comes to hold without it.
+        // concepts re-evaluate. So does one whose retraction arrived: what
+        // another rule derives where it answered nothing (`unless`), or
+        // what it stood over in a cell of one value, comes to hold without
+        // it. One this commit retracts itself wakes nothing: it answers
+        // until the commit has landed, so what it concludes would fire.
         let on = on_attr();
         let reads = reads_attr();
         let mut installed: BTreeSet<Entity> = BTreeSet::new();
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
         let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
-        for instruction in &stimulus.rows[..stimulus.installable] {
+        let arriving = |at: &usize| round == 1 && arrived.contains(at);
+        let installable = &stimulus.rows[..stimulus.installable];
+        for (at, instruction) in installable.iter().enumerate() {
             match instruction {
                 Instruction::Assert(a, _) if a.the == on => {
                     installed.insert(a.of.clone());
@@ -457,7 +461,7 @@ where
                     the,
                     of,
                     is: Value::Bytes(bytes),
-                }) if *the == *SOURCE => withdrawn.push((of, bytes)),
+                }) if *the == *SOURCE && arriving(&at) => withdrawn.push((of, bytes)),
                 _ => {}
             }
         }
@@ -537,11 +541,16 @@ where
         // Trigger-indexed discovery: footprint gate, then one
         // `dialog.rule/on` lookup (head-cached) per surviving attribute.
         // Nothing ever enumerates all rules.
-        // The lookups are made together, so none waits for another.
-        let keys: Vec<Entity> = touched.iter().flat_map(Reach::probes).collect();
-        let found = keys.iter().map(|on| dispatch.triggers(on, &overlay, env));
-        let mut candidates: BTreeSet<Entity> =
-            try_join_all(found).await?.into_iter().flatten().collect();
+        let mut candidates: BTreeSet<Entity> = dispatch
+            .rules(
+                Watch::On,
+                touched.iter().flat_map(Reach::probes),
+                &overlay,
+                env,
+            )
+            .await?
+            .into_iter()
+            .collect();
         candidates.extend(installed.iter().cloned());
 
         // Attributes that changed derivedly: a candidate premised on
@@ -681,7 +690,8 @@ where
                         Some((view, landing)) => before(view, *landing),
                         None => arrivals_undone(&view, composite, stimulus.placed(&arrived)),
                     });
-                    fire_triggered(
+                    // Boxed, so a commit that fires none does not carry it.
+                    Box::pin(fire_triggered(
                         &rule,
                         trigger,
                         transient_head,
@@ -689,7 +699,7 @@ where
                         &view,
                         before.as_ref(),
                         &mut emits,
-                    )
+                    ))
                     .await?
                 }
                 (false, None) => {
@@ -1032,8 +1042,8 @@ impl OverlayTriggers {
     }
 
     /// Whether `entity`'s body is retracted from `holder`.
-    fn removes(&self, holder: &Holder, entity: &Entity) -> bool {
-        self.removed.contains(&(holder.clone(), entity.clone()))
+    fn removes(&self, holder: Option<&Entity>, entity: &Entity) -> bool {
+        !self.removed.is_empty() && self.removed.contains(&(holder.cloned(), entity.clone()))
     }
 
     /// The rules this slice holds under `key` of `index` (`on` or
@@ -1047,7 +1057,7 @@ impl OverlayTriggers {
             .get(key)
             .into_iter()
             .flatten()
-            .filter(|(holder, entity)| !overlay.removes(holder, entity))
+            .filter(|(holder, entity)| !overlay.removes(holder.as_ref(), entity))
             .map(|(_, entity)| entity.clone())
     }
 }
@@ -1139,6 +1149,25 @@ static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
 
+/// An index a rule is found by.
+#[derive(Clone, Copy)]
+enum Watch {
+    /// `dialog.rule/on`: the inductive rules watching a relation.
+    On,
+    /// `dialog.rule/reads`: the deductive rules whose bodies read one.
+    Reads,
+}
+
+impl Watch {
+    /// This index of `slice`.
+    fn of(self, slice: &OverlayTriggers) -> &HashMap<Entity, Vec<(Holder, Entity)>> {
+        match self {
+            Watch::On => &slice.on,
+            Watch::Reads => &slice.reads,
+        }
+    }
+}
+
 impl<'a> Dispatch<'a> {
     /// Resolve the dispatch of an induction over `composite` with the
     /// primary at `view`: the primary's committed slice, each durable
@@ -1161,9 +1190,9 @@ impl<'a> Dispatch<'a> {
     }
 
     /// The lines rules run from, the primary's first, each by its holder.
-    fn lines(&self) -> impl Iterator<Item = (Holder, &Dispatch<'a>)> {
+    fn lines(&self) -> impl Iterator<Item = (Option<&Entity>, &Dispatch<'a>)> {
         let layers = self.layers.iter();
-        once((None, self)).chain(layers.map(|(layer, line)| (Some(layer.clone()), line)))
+        once((None, self)).chain(layers.map(|(layer, line)| (Some(layer), line)))
     }
 
     /// Whether an inductive rule is stored in any layer rules run from.
@@ -1216,83 +1245,91 @@ impl<'a> Dispatch<'a> {
         })
     }
 
-    /// The inductive-rule entities watching `on`: each committed slice
-    /// (footprint-gated, head-cached), what the session layers hold, and
-    /// the overlay's, minus rules the overlay retracts from where they
-    /// are held.
-    async fn triggers<Env: RuleEnv>(
+    /// The rule entities `index` files under any of `keys`: each committed
+    /// slice's (footprint-gated, head-cached), what the session layers
+    /// hold, and the overlay's, minus rules the overlay retracts from where
+    /// they are held.
+    ///
+    /// What a line answers from its footprint or its cache is answered
+    /// here, and only what is left is read: together, so none waits for
+    /// another. A commit nothing watches sets up no read.
+    async fn rules<Env: RuleEnv>(
         &self,
-        on: &Entity,
+        index: Watch,
+        keys: impl Iterator<Item = Entity>,
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
-        let committed = try_join_all(
-            self.lines()
-                .map(|(_, line)| line.committed_triggers(on, env)),
-        );
         let mut entities: Vec<Entity> = Vec::new();
-        for ((holder, _), found) in self.lines().zip(committed.await?) {
-            let stands = |entity: &Entity| !overlay.removes(&holder, entity);
-            entities.extend(found.into_iter().filter(stands));
+        let mut unread = Vec::new();
+        for key in keys {
+            for (holder, line) in self.lines() {
+                match line.known(index, &key) {
+                    Some(found) => entities.extend(
+                        found
+                            .into_iter()
+                            .filter(|entity| !overlay.removes(holder, entity)),
+                    ),
+                    None => unread.push((holder, line, key.clone())),
+                }
+            }
+            entities.extend(OverlayTriggers::under(index.of(&self.held), &key, overlay));
+            entities.extend(OverlayTriggers::under(index.of(overlay), &key, overlay));
         }
-        entities.extend(OverlayTriggers::under(&self.held.on, on, overlay));
-        entities.extend(OverlayTriggers::under(&overlay.on, on, overlay));
+        if !unread.is_empty() {
+            let read = unread
+                .iter()
+                .map(|(_, line, key)| line.committed_rules(index, key, env));
+            for ((holder, ..), found) in unread.iter().zip(try_join_all(read).await?) {
+                let stands = |entity: &Entity| !overlay.removes(*holder, entity);
+                entities.extend(found.into_iter().filter(stands));
+            }
+        }
         Ok(entities)
     }
 
-    /// The inductive-rule entities watching `on` in this line's
-    /// committed tree (footprint-gated, head-cached).
-    async fn committed_triggers<Env: RuleEnv>(
+    /// The rule entities this line's committed tree files under `key`,
+    /// where the footprint or the cache says; `None` where the tree is to
+    /// be read.
+    fn known(&self, index: Watch, key: &Entity) -> Option<Vec<Entity>> {
+        let Some(head) = &self.head else {
+            return Some(Vec::new());
+        };
+        let cache = self.view.rule_cache();
+        match index {
+            Watch::On if !self.footprint.on.contains(key) => Some(Vec::new()),
+            Watch::Reads if !self.footprint.reads.contains(key) => Some(Vec::new()),
+            Watch::On => cache.triggers(key, head),
+            Watch::Reads => cache.reads(key, head),
+        }
+    }
+
+    /// The rule entities this line's committed tree files under `key`,
+    /// read from it, and cached at its head.
+    async fn committed_rules<Env: RuleEnv>(
         &self,
-        on: &Entity,
+        index: Watch,
+        key: &Entity,
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
         let Some(head) = &self.head else {
             return Ok(Vec::new());
         };
-        if !self.footprint.on.contains(on) {
-            return Ok(Vec::new());
-        }
-        let cache = self.view.rule_cache();
-        if let Some(entities) = cache.triggers(on, head) {
-            return Ok(entities);
-        }
-        let selector = Selector::new().the(on_attr()).is(Value::Entity(on.clone()));
-        let entities: Vec<Entity> = committed(&self.view, selector, env)
-            .await?
-            .into_iter()
-            .map(|claim| claim.of)
-            .collect();
-        cache.record_triggers(on.clone(), head.clone(), entities.clone());
-        Ok(entities)
-    }
-
-    /// The deductive-rule entities whose bodies read `on` in this line's
-    /// committed tree (footprint-gated, head-cached).
-    async fn committed_readers<Env: RuleEnv>(
-        &self,
-        on: &Entity,
-        env: &Env,
-    ) -> Result<Vec<Entity>, CommitError> {
-        let Some(head) = &self.head else {
-            return Ok(Vec::new());
+        let the = match index {
+            Watch::On => on_attr(),
+            Watch::Reads => reads_attr(),
         };
-        if !self.footprint.reads.contains(on) {
-            return Ok(Vec::new());
-        }
-        let cache = self.view.rule_cache();
-        if let Some(entities) = cache.reads(on, head) {
-            return Ok(entities);
-        }
-        let selector = Selector::new()
-            .the(reads_attr())
-            .is(Value::Entity(on.clone()));
+        let selector = Selector::new().the(the).is(Value::Entity(key.clone()));
         let entities: Vec<Entity> = committed(&self.view, selector, env)
             .await?
             .into_iter()
             .map(|claim| claim.of)
             .collect();
-        cache.record_reads(on.clone(), head.clone(), entities.clone());
+        let cache = self.view.rule_cache();
+        match index {
+            Watch::On => cache.record_triggers(key.clone(), head.clone(), entities.clone()),
+            Watch::Reads => cache.record_reads(key.clone(), head.clone(), entities.clone()),
+        }
         Ok(entities)
     }
 
@@ -1315,20 +1352,8 @@ impl<'a> Dispatch<'a> {
     ) -> Result<(), CommitError> {
         let mut frontier: Vec<Reach> = touched.iter().cloned().collect();
         while let Some(reach) = frontier.pop() {
-            let mut readers: Vec<Entity> = Vec::new();
-            for on in reach.probes() {
-                let committed = try_join_all(
-                    self.lines()
-                        .map(|(_, line)| line.committed_readers(&on, env)),
-                );
-                for ((holder, _), found) in self.lines().zip(committed.await?) {
-                    let stands = |entity: &Entity| !overlay.removes(&holder, entity);
-                    readers.extend(found.into_iter().filter(stands));
-                }
-                readers.extend(OverlayTriggers::under(&self.held.reads, &on, overlay));
-                readers.extend(OverlayTriggers::under(&overlay.reads, &on, overlay));
-            }
-
+            let probes = reach.probes().into_iter();
+            let readers = self.rules(Watch::Reads, probes, overlay, env).await?;
             for reader in readers {
                 let Some(body) = self.deductive(&reader, overlay, env).await? else {
                     continue;
@@ -1440,26 +1465,48 @@ impl<'a> Dispatch<'a> {
         if self.held.transient.contains(concept) {
             return Ok(true);
         }
-        // Every line is asked at once: most concepts are marked in none,
-        // which every line has to say.
-        let marked = self.lines().map(|(_, line)| line.marked(concept, env));
+        // Most concepts are marked in no line, which every line has to
+        // say: the ones whose markers are not held are read at once.
+        let mut unread = Vec::new();
+        for (_, line) in self.lines() {
+            match line.markers() {
+                Some(marked) if marked.contains(concept) => return Ok(true),
+                Some(_) => {}
+                None if line.head.is_none() => {}
+                None => unread.push(line),
+            }
+        }
+        if unread.is_empty() {
+            return Ok(false);
+        }
+        let marked = unread.iter().map(|line| line.marked(concept, env));
         let marked = try_join_all(marked).await?;
         Ok(marked.contains(&true))
     }
 
-    /// Whether this line's committed tree marks `concept` transient,
-    /// head-cached.
+    /// The concepts this line's committed tree marks transient, where they
+    /// were read at its head.
+    fn markers(&self) -> Option<Arc<HashSet<Entity>>> {
+        self.view.rule_cache().transient(self.head.as_ref()?)
+    }
+
+    /// Whether this line's committed tree marks `concept` transient, read
+    /// from it, and cached at its head.
+    ///
+    /// Every marker is read at once, by the attribute: beside the trigger
+    /// index, where a replica that dispatches holds the block already. One
+    /// asked for by its concept is kept with that entity's facts, a round
+    /// trip of its own on a replica that holds none of them.
     async fn marked<Env: RuleEnv>(&self, concept: &Entity, env: &Env) -> Result<bool, CommitError> {
         let Some(head) = &self.head else {
             return Ok(false);
         };
+        let markers = Selector::new().the(transient_attr());
+        let markers = committed(&self.view, markers, env).await?;
+        let marked: HashSet<Entity> = markers.into_iter().map(|marker| marker.of).collect();
+        let verdict = marked.contains(concept);
         let cache = self.view.rule_cache();
-        if let Some(verdict) = cache.transient(concept, head) {
-            return Ok(verdict);
-        }
-        let selector = Selector::new().the(transient_attr()).of(concept.clone());
-        let verdict = !committed(&self.view, selector, env).await?.is_empty();
-        cache.record_transient(concept.clone(), head.clone(), verdict);
+        cache.record_transient(head.clone(), marked.into());
         Ok(verdict)
     }
 

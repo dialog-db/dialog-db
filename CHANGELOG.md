@@ -45,13 +45,17 @@ What this changes for you:
   ([#1370](https://github.com/dialog-db/dialog-db/issues/1370)): a commit on
   the branch alone made between the pull and that commit, and a layer whose
   tree does not read then, as on a replica that is offline. The commit
-  lands, and the layer is logged.
+  lands, and the layer is logged. Where both replicas wrote the layer, that
+  first commit reads both sides; one after it reads one side alone until the
+  two are merged, and an effect that needed the other loses its firing, as
+  before.
 - A derived row that comes to hold as a pull installs or retracts a rule
   fires at the first commit after the pull. A rule retracted by the
   commit itself still answers within it
   ([#1356](https://github.com/dialog-db/dialog-db/issues/1356)), so a row
-  that holds without it fires nothing, and editing a rule, which retracts
-  one and installs another, loses such a row.
+  that holds without it fires nothing. Editing a rule, which retracts one
+  and installs another, loses such a row, and fires on what the rule as it
+  was derives from the facts of that commit, as it did before.
 - **Rewrite** an effect that needs two stored facts which may come in either
   order. This one also shipped when the address came last, and no longer
   does:

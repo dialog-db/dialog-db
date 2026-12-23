@@ -888,11 +888,12 @@ where
     Ok(())
 }
 
-/// What a commit does with a rule it retracts itself, until
-/// dialog-db/dialog-db#1356 is closed: the rule still answers within that
-/// commit. A derived row that holds without it fires nothing, then or
-/// later, and one only it derives fires. Both are wrong, and this holds
-/// them to be changed with #1356.
+/// What a commit does with a rule it retracts itself. The rule still
+/// answers within that commit, until dialog-db/dialog-db#1356 is closed:
+/// a derived row that holds without it fires nothing, then or later, and
+/// where another rule of the relation is installed in its place, a row only
+/// the retracted one derives fires. Both are wrong, and this holds them to
+/// be changed with #1356. Retracted alone, it fires nothing, which is right.
 async fn answers_with_a_rule_the_commit_retracts<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
@@ -929,16 +930,23 @@ where
     }
 
     // Retracted beside a fact it reads.
-    let rules = format!("{claims}\n{noted}\n{blocked}");
-    let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
-    let mut changes = swap(claims, noted, "")?;
-    changes.merge(text(None, "app.c/note", "x:1", "c")?);
-    commits(&mut n, changes).await?;
-    assert_eq!(
-        rows(&mut n, "(select (?x :o/blocked ?v))").await?,
-        Vec::<String>::new()
-    );
-    assert_eq!(out(&mut n).await?, [r#"(x:1 :o/out* "c")"#]);
+    for (into, fired) in [("", false), (done, true)] {
+        let rules = format!("{claims}\n{noted}\n{blocked}");
+        let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
+        let mut changes = swap(claims, noted, into)?;
+        changes.merge(text(None, "app.c/note", "x:1", "c")?);
+        commits(&mut n, changes).await?;
+        assert_eq!(
+            rows(&mut n, "(select (?x :o/blocked ?v))").await?,
+            Vec::<String>::new()
+        );
+        let expected: &[&str] = if fired {
+            &[r#"(x:1 :o/out* "c")"#]
+        } else {
+            &[]
+        };
+        assert_eq!(out(&mut n).await?, expected, "{into}");
+    }
     Ok(())
 }
 

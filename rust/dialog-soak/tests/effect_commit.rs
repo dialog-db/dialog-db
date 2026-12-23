@@ -423,7 +423,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             Commit::Title,
             [5, 5],
         ),
-        ("a trigger", on(1, stored, 0, all), Commit::Title, [7, 7]),
+        ("a trigger", on(1, stored, 0, all), Commit::Title, [6, 6]),
         (
             "another premise",
             on(1, stored, 0, all),
@@ -434,49 +434,49 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger",
             on(1, derived, 0, all),
             Commit::Title,
-            [9, 9],
+            [8, 8],
         ),
         (
             "a derived trigger, few titled",
             on(1, derived, 0, 20),
             Commit::Title,
-            [7, 7],
+            [6, 6],
         ),
         (
             "a derived trigger, the first titled",
             on(1, derived, 0, 0),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "three rules behind the trigger",
             behind(3, all),
             Commit::Title,
-            [12, 12],
+            [11, 11],
         ),
         (
             "three rules behind the trigger, few titled",
             behind(3, 20),
             Commit::Title,
-            [7, 7],
+            [6, 6],
         ),
         (
             "ten rules behind the trigger",
             behind(10, all),
             Commit::Title,
-            [25, 25],
+            [24, 24],
         ),
         (
             "ten rules behind the trigger, few titled",
             behind(10, 20),
             Commit::Title,
-            [7, 7],
+            [6, 6],
         ),
         (
             "ten rules behind the trigger pulled, few titled",
             behind(10, 20),
             Commit::KindAfterPull,
-            [4, 4],
+            [3, 3],
         ),
         (
             "another premise, derived trigger",
@@ -488,19 +488,19 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a trigger of eight",
             on(8, stored, 0, all),
             Commit::Title,
-            [9, 9],
+            [8, 8],
         ),
         (
             "a derived trigger of eight",
             on(8, derived, 0, all),
             Commit::Title,
-            [9, 9],
+            [8, 8],
         ),
         (
             "a derived trigger of eight, few titled",
             on(8, derived, 0, 20),
             Commit::Title,
-            [8, 8],
+            [7, 7],
         ),
         ("an effect", on(0, stored, 0, all), Commit::Effect, [37, 37]),
         (
@@ -513,49 +513,49 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a trigger, one layer",
             on(1, stored, 1, all),
             Commit::Title,
-            [7, 7],
+            [6, 6],
         ),
         (
             "a derived trigger, one layer",
             on(1, derived, 1, all),
             Commit::Title,
-            [9, 9],
+            [8, 8],
         ),
         (
             "a trigger, three layers",
             on(1, stored, 3, all),
             Commit::Title,
-            [7, 7],
+            [6, 6],
         ),
         (
             "a derived trigger, three layers",
             on(1, derived, 3, all),
             Commit::Title,
-            [9, 9],
+            [8, 8],
         ),
         (
             "a derived trigger, three layers, few titled",
             on(1, derived, 3, 20),
             Commit::Title,
-            [7, 7],
+            [6, 6],
         ),
         (
             "a trigger pulled",
             on(1, stored, 0, all),
             Commit::KindAfterPull,
-            [3, 3],
+            [2, 2],
         ),
         (
             "a derived trigger pulled",
             on(1, derived, 0, all),
             Commit::KindAfterPull,
-            [5, 5],
+            [4, 4],
         ),
         (
             "a derived trigger pulled, few titled",
             on(1, derived, 0, 20),
             Commit::KindAfterPull,
-            [3, 3],
+            [2, 2],
         ),
     ];
     let mut over = Vec::new();
@@ -572,10 +572,10 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
 
     // A fact a pull brings in durable layers: the first commit after it,
     // and the first two. On `d2ef55b` an effect reacted to it at the
-    // second at the earliest, so the two together are what is compared:
-    // 7, 15 and 43 round trips there for a head of any layer, by one,
-    // three and ten layers, and 8, 16 and 44 for a derived one. The first
-    // alone took 6 for a derived head and one layer, and takes 7.
+    // second at the earliest. None is more than it took there, the first
+    // alone or the two together: 5, 11 and 32 round trips for the first
+    // with a head of any layer, by one, three and ten layers, and 6, 12 and
+    // 33 with a derived one.
     let pulled = Commit::KindsAfterLayerPull;
     let mut moved = Vec::new();
     for (at, layers) in [1, 3, 10].into_iter().enumerate() {
@@ -602,25 +602,25 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 "a head of the primary",
                 within("memory:"),
                 pulled("doc/title"),
-                most([[4, 5], [6, 7], [13, 14]]),
+                most([[3, 4], [5, 6], [12, 13]]),
             ),
             (
                 "a head of the layer",
                 within("memory:layer-0"),
                 pulled("doc/title"),
-                most([[4, 5], [6, 7], [13, 14]]),
+                most([[3, 4], [5, 6], [12, 13]]),
             ),
             (
                 "a head of any layer",
                 any(stored),
                 pulled("doc/title"),
-                most([[5, 6], [7, 8], [14, 15]]),
+                most([[4, 5], [6, 7], [13, 14]]),
             ),
             (
                 "a derived head",
                 any(derived),
                 pulled("doc/title"),
-                most([[7, 8], [9, 10], [16, 17]]),
+                most([[6, 7], [8, 9], [15, 16]]),
             ),
         ]);
     }

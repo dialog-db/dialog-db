@@ -116,9 +116,13 @@ impl Stimulus {
     }
 
     fn run(&mut self, layer: Entity, rows: Vec<Instruction>) {
-        if !rows.is_empty() {
-            self.runs.push((self.rows.len(), layer));
-            self.rows.extend(rows);
+        if rows.is_empty() {
+            return;
+        }
+        self.runs.push((self.rows.len(), layer));
+        match self.rows.is_empty() {
+            true => self.rows = rows,
+            false => self.rows.extend(rows),
         }
     }
 

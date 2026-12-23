@@ -101,7 +101,8 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             })
     };
     let layers = layers(view, reads, changes, &watermark.tree, &archive, env);
-    let (rows, mut arrivals) = try_join(primary, layers).await?;
+    // Boxed, so a commit nothing arrived before does not carry it.
+    let (rows, mut arrivals) = Box::pin(try_join(primary, layers)).await?;
     arrivals.rows.insert(0, (memory_layer(), rows));
     Ok(arrivals)
 }
