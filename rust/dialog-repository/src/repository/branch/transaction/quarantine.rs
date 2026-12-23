@@ -11,17 +11,20 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::Branch;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use anyhow::Result;
 use dialog_corpus::Entity;
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term};
 use dialog_storage::provider::storage::VolatileSpace;
 
-type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
+type Operator = Peer<VolatileSpace, Session>;
 
 /// `test/p(x) := base :- test/base(x) = base, unless test/q(x) = true`.
 fn negating() -> Result<DeductiveRule> {
@@ -79,7 +82,11 @@ async fn read(branch: &Branch, operator: &Operator, of: &Entity, name: &str) -> 
 }
 
 /// Commits `rule` on `branch`.
-async fn install(branch: &Branch, operator: &Operator, rule: DeductiveRule) -> Result<()> {
+async fn install<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rule: DeductiveRule,
+) -> Result<()> {
     branch
         .transaction()
         .assert(rule)
@@ -154,9 +161,9 @@ async fn it_sets_aside_the_negating_rule_installed_last() -> Result<()> {
 
 /// Saving the older rule of the cycle again, unchanged, leaves the later
 /// one set aside, on a replica that pulls it too.
-#[dialog_common::test]
-async fn it_sets_aside_the_later_rule_once_the_older_is_saved_again() -> Result<()> {
-    let (operator, profile) = test_session_with_peer().await;
+async fn saved_again_scenario<S: PeerSpace>(
+    (operator, profile): (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
     let repo = test_repo(&operator, &profile).await;
     for (name, older, later) in [
         ("negating", negating()?, closing()?),
@@ -175,6 +182,20 @@ async fn it_sets_aside_the_later_rule_once_the_older_is_saved_again() -> Result<
         assert_eq!(quarantined(&replica, &operator).await?, vec![later.this()]);
     }
     Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_the_later_rule_once_the_older_is_saved_again() -> Result<()> {
+    saved_again_scenario(test_session_with_peer().await).await
+}
+
+/// The same on the filesystem provider. Native only, as that provider is;
+/// the test above runs on wasm.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_the_later_rule_once_the_older_is_saved_again_on_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    saved_again_scenario(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// Two replicas each install one rule of the cycle without seeing the
@@ -243,7 +264,10 @@ async fn replicas_installing_a_cycle_concurrently_set_aside_the_same_rule() -> R
 }
 
 /// The rules `branch` sets aside, read as `dialog.rule/quarantined`.
-async fn quarantined(branch: &Branch, operator: &Operator) -> Result<Vec<Entity>> {
+async fn quarantined<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<Entity>> {
     let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({ "with": {
         "concept": { "the": "dialog.rule/quarantined", "as": "entity:" }
     }}))?;
