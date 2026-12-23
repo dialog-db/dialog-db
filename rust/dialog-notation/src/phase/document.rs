@@ -7,14 +7,14 @@
 //! stays declared for the documents after it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
 
-use super::claim::{Cardinality, Claim, Relations, Type};
+use super::claim::{Cardinality, Claim, Concept, Defined, Relations, Type};
 use super::expand::{Expanded, Rule, Rules, Walk, owned, placed, several};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
@@ -437,19 +437,128 @@ fn declare_with(
         .filter(|at| derives(&trees[*at], rules))
         .collect();
     let mut said = Vec::new();
+    let mut defined = Vec::new();
     // The concepts an earlier document inferred the claims of, which a
     // definition of one of them here must give the same record.
     let prior = relations.clone();
     for _ in 0..=deriving.len() + 1 {
         let before = relations.clone();
         relations.begin_pass();
-        said = infer(trees, &deriving, relations, &prior, rules);
+        defined.clear();
+        said = infer(trees, &deriving, relations, &prior, rules, &mut defined);
         if *relations == before {
             break;
         }
     }
+    if !defined.is_empty() {
+        relations.define(&defined);
+        settle_reads(relations);
+    }
     refused.extend(said);
     refused
+}
+
+/// Find what a read of each concept binds, for the check of a write
+/// ([`Claim::reads`]), from every definition held, this document's and
+/// the ones before it, whatever order they came in: a concept is what its
+/// definitions are between them ([`super::claim::either`]).
+///
+/// The concepts one reads are found before it. Among concepts that read
+/// each other none is known at first: each round types the definitions
+/// that read what the round before told anew, once all they read is
+/// known. One defined only through itself holds nothing, and reads as its
+/// claim says; one whose type does not come to rest reads as `any`.
+pub(crate) fn settle_reads(relations: &mut Relations) {
+    let held = relations.defined().clone();
+    let concepts: Vec<&Concept> = held.keys().collect();
+    let at: BTreeMap<&Concept, usize> = concepts.iter().copied().zip(0..).collect();
+    let definitions: Vec<(usize, &Defined)> = held
+        .values()
+        .enumerate()
+        .flat_map(|(at, definitions)| definitions.iter().map(move |known| (at, &**known)))
+        .collect();
+    let mut defining: Vec<Vec<usize>> = vec![Vec::new(); concepts.len()];
+    // The concepts each definition reads, and each concept reads.
+    let mut needs: Vec<BTreeSet<usize>> = Vec::new();
+    let mut reads: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); concepts.len()];
+    for (index, (concept, definition)) in definitions.iter().enumerate() {
+        let needed: BTreeSet<usize> = definition
+            .when
+            .iter()
+            .filter_map(|premise| super::fact_parts(premise)?.1.as_label())
+            .flat_map(|name| relations.claims(name))
+            .filter_map(|claim| at.get(&(claim.name.clone(), claim.the.clone())).copied())
+            .collect();
+        defining[*concept].push(index);
+        reads[*concept].extend(&needed);
+        needs.push(needed);
+    }
+    relations.forget_reads();
+    for group in super::closure::groups(&reads) {
+        let within: BTreeSet<usize> = group.iter().copied().collect();
+        let mut typed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
+        let mut found: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
+        let mut restless: BTreeSet<usize> = BTreeSet::new();
+        let mut due: BTreeSet<usize> = within
+            .iter()
+            .flat_map(|at| &defining[*at])
+            .copied()
+            .collect();
+        let mut round = 0;
+        while !due.is_empty() {
+            round += 1;
+            let mut told: BTreeSet<usize> = BTreeSet::new();
+            for index in std::mem::take(&mut due) {
+                let (concept, definition) = definitions[index];
+                let known = |need: &usize| !within.contains(need) || found.contains_key(need);
+                if needs[index].iter().all(known) {
+                    typed.insert(
+                        index,
+                        Arc::new(resolve::defined_type(definition, relations).bounded()),
+                    );
+                    told.insert(concept);
+                }
+            }
+            let mut changed: BTreeMap<usize, Arc<Type>> = BTreeMap::new();
+            for concept in told {
+                // Each is bounded already, and what several are between
+                // them is once all are told, in whatever order.
+                let mut definitions = defining[concept].iter().filter_map(|at| typed.get(at));
+                let between = definitions.next().map(|first| match definitions.next() {
+                    None => first.clone(),
+                    Some(second) => {
+                        let both = super::claim::either(first, second);
+                        let all =
+                            definitions.fold(both, |all, next| super::claim::either(&all, next));
+                        Arc::new(all.bounded())
+                    }
+                });
+                if let Some(read) = between
+                    && !restless.contains(&concept)
+                    && found.get(&concept) != Some(&read)
+                {
+                    let read = match round > 2 * within.len() + 2 {
+                        true => {
+                            restless.insert(concept);
+                            Arc::new(Type::Any)
+                        }
+                        false => read,
+                    };
+                    changed.insert(concept, read);
+                }
+            }
+            for (concept, read) in &changed {
+                relations.read_as_found(concepts[*concept], read);
+            }
+            due = within
+                .iter()
+                .flat_map(|at| &defining[*at])
+                .filter(|index| needs[**index].iter().any(|need| changed.contains_key(need)))
+                .copied()
+                .collect();
+            found.extend(changed);
+        }
+    }
 }
 
 /// One pass of [`declare_with`] over the forms of `trees` at `deriving`:
@@ -462,6 +571,7 @@ fn infer(
     relations: &mut Relations,
     prior: &Relations,
     rules: &Rules,
+    defined: &mut Vec<(usize, Concept, Arc<Defined>)>,
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     let mut inferred = Vec::new();
@@ -506,6 +616,7 @@ fn infer(
             if let Ok(found) = &concept {
                 keep_derived(core, found.as_ref(), relations);
             }
+            let kept = inferred.len();
             match concept {
                 // Every definition of a concept that infers its claim gives
                 // its head the same members.
@@ -562,6 +673,15 @@ fn infer(
                 Ok(Some(claim)) => inferred.push(claim),
                 Ok(None) => {}
                 Err(error) => refused.push((at, (vec![Segment::Item(0)], error))),
+            }
+            if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
+                let concept = (claim.name.clone(), claim.the.clone());
+                let definition = Defined {
+                    head: head.form.clone(),
+                    when: core.when.iter().map(|member| member.form.clone()).collect(),
+                    value: claim.value.clone(),
+                };
+                defined.push((at, concept, Arc::new(definition)));
             }
         }
     }

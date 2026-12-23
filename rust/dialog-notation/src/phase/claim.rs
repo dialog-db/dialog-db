@@ -60,7 +60,8 @@
 //!
 //! What a `concept` declares is said in one place, [`Relations::concept`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use dialog_corpus::Value;
 
@@ -109,7 +110,65 @@ pub struct Field {
     pub optional: bool,
 }
 
+/// How many members, those of its records within records counted, the type
+/// a concept's value reads as may have ([`Type::bounded`]).
+const MEMBERS: usize = 1000;
+
 impl Type {
+    /// The type, where it has more than [`MEMBERS`] members, without the
+    /// levels of records past those that come to as many: a record there
+    /// is one of no members, so it is told from any other type still, and
+    /// beside the record it was, it is a record ([`either`]). A
+    /// record of members each of the record before doubles its type at
+    /// every step, in a document as long as the steps are many. The
+    /// outermost level, which a head writes out, is always kept, and a
+    /// claim declares no record within a record, so no write is told
+    /// otherwise for what is left out.
+    pub(crate) fn bounded(self) -> Type {
+        /// The records of `kinds`, those that key a collection among them.
+        fn members<'a>(kinds: impl Iterator<Item = &'a Type>) -> Vec<&'a Type> {
+            kinds
+                .filter_map(|mut kind| {
+                    while let Type::Keyed { value, .. } = kind {
+                        kind = value;
+                    }
+                    match kind {
+                        Type::Record(members) => Some(members),
+                        _ => None,
+                    }
+                })
+                .flatten()
+                .map(|(_, field)| &field.kind)
+                .collect()
+        }
+        fn cut(kind: &mut Type, levels: usize) {
+            match kind {
+                Type::Keyed { value, .. } => cut(value, levels),
+                Type::Record(members) if levels == 0 => members.clear(),
+                Type::Record(members) => {
+                    for (_, field) in members {
+                        cut(&mut field.kind, levels - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut level = members(std::iter::once(&self));
+        let mut count = level.len();
+        let mut levels = 1;
+        while !level.is_empty() {
+            level = members(level.into_iter());
+            count += level.len();
+            if count > MEMBERS && !level.is_empty() {
+                let mut bounded = self;
+                cut(&mut bounded, levels);
+                return bounded;
+            }
+            levels += 1;
+        }
+        self
+    }
+
     /// The type as a claim writes it.
     pub fn form(&self) -> Syntax {
         match self {
@@ -538,9 +597,27 @@ pub struct Claim {
     /// it as arithmetic of the variable is
     /// ([`super::view::arithmetic_misfit`]).
     pub(crate) read_as: BTreeMap<String, Vec<Type>>,
+    /// What a read of a concept binds, where `value` does not say: a
+    /// variable its head concludes, `(concept (?x :k/w ?v) …)`, and a
+    /// record's member read from one, which `value` types as the record of
+    /// no members. Only the check of a write asks ([`reads`](Self::reads)):
+    /// a concept can gain a definition of another type later, so what
+    /// reads match and rules compile to stays with `value`.
+    pub(crate) read: Option<Arc<Type>>,
 }
 
 impl Claim {
+    /// The type its value is declared or inferred as.
+    pub(crate) fn value(&self) -> &Type {
+        &self.value
+    }
+
+    /// The type of what a read of it binds, for the check of a write, as
+    /// far as its definitions are known ([`read`](Self::read)).
+    pub(crate) fn reads(&self) -> &Type {
+        self.read.as_deref().unwrap_or(&self.value)
+    }
+
     /// What it is called where a use names it: `claim:` or `concept:`
     /// and the reference of the form that declared it.
     pub fn refers(&self) -> String {
@@ -957,6 +1034,7 @@ impl Claim {
             form: tree.clone(),
             concept: false,
             read_as: BTreeMap::new(),
+            read: None,
         };
         Ok((claim, name_at))
     }
@@ -1030,7 +1108,54 @@ impl Claim {
             form,
             concept: true,
             read_as: BTreeMap::new(),
+            read: None,
         }
+    }
+}
+
+/// The listing of every case `kinds` list, sorted, so neither the order
+/// of `kinds` nor of a listing's cases changes it. `None` where one of
+/// them is no listing.
+pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
+    let mut cases = BTreeSet::new();
+    for kind in kinds {
+        let Type::Enum(listing) = kind else {
+            return None;
+        };
+        cases.extend(listing.iter().cloned());
+    }
+    Some(Type::Enum(cases.into_iter().collect()))
+}
+
+/// The type of a value that is of `one` or of `other`: of two records of
+/// the same members, member by member, and of two of other members, a
+/// record of none, which is what one of them may have been left as
+/// ([`Type::bounded`]); of two listings, the cases they list between them
+/// ([`listed`]); and `any` of two other types.
+pub(crate) fn either(one: &Type, other: &Type) -> Type {
+    match (one, other) {
+        (one, other) if one == other => one.clone(),
+        (Type::Record(members), Type::Record(others))
+            if !members.is_empty()
+                && members
+                    .iter()
+                    .map(|(name, _)| name)
+                    .eq(others.iter().map(|(name, _)| name)) =>
+        {
+            Type::Record(
+                members
+                    .iter()
+                    .zip(others)
+                    .map(|((name, field), (_, of))| {
+                        let kind = either(&field.kind, &of.kind);
+                        let optional = field.optional || of.optional;
+                        (name.clone(), Field { kind, optional })
+                    })
+                    .collect(),
+            )
+        }
+        (Type::Record(_), Type::Record(_)) => Type::Record(Vec::new()),
+        (one, other) => listed(&[one.clone(), other.clone()]).unwrap_or(Type::Any),
     }
 }
 
@@ -1117,6 +1242,29 @@ pub struct Relations {
     /// no more of them than one document asks, however many selects it
     /// runs ([`crate::phase::fold`]).
     transient: Vec<(String, String)>,
+    /// Every definition of a concept held, a document's or an earlier
+    /// one's: what a read of the concept binds is found from all of them.
+    defined: Uncompared<BTreeMap<Concept, Vec<Arc<Defined>>>>,
+    /// The definitions the document last read gave, each by the tree that
+    /// gave it, as [`fresh`](Self::fresh) is of the clauses it kept.
+    fresh_definitions: Uncompared<Vec<(usize, Concept, Arc<Defined>)>>,
+    /// The concepts the document being read lets go a definition of: each
+    /// reads as its claim says while it is read, whatever is held of it
+    /// ([`leave`](Self::leave)).
+    leaving: Uncompared<BTreeSet<Concept>>,
+}
+
+/// A concept, by its name and the attribute it derives into.
+pub(crate) type Concept = (String, String);
+
+/// A definition of a concept, as what a read of it binds is found from it
+/// ([`Claim::read`]): the head and the premises, and the type the claim it
+/// infers gives the value.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Defined {
+    pub(crate) head: Syntax,
+    pub(crate) when: Vec<Syntax>,
+    pub(crate) value: Type,
 }
 
 impl Relations {
@@ -1251,6 +1399,68 @@ impl Relations {
         self.rechannel();
     }
 
+    /// Hold `defined`, the definitions a document gives concepts, each
+    /// with the tree that gives it, beside the ones before it; one held
+    /// already is held once.
+    pub(crate) fn define(&mut self, defined: &[(usize, Concept, Arc<Defined>)]) {
+        self.fresh_definitions.0 = defined.to_vec();
+        for (_, concept, definition) in defined {
+            let held = self.defined.entry(concept.clone()).or_default();
+            if !held.contains(definition) {
+                held.push(definition.clone());
+            }
+        }
+    }
+
+    /// Hold `definition` of `concept`, whose every rule is retracted, no
+    /// more.
+    pub(crate) fn undefine(&mut self, concept: &Concept, definition: &Defined) {
+        if let Some(held) = self.defined.get_mut(concept) {
+            held.retain(|known| **known != *definition);
+            if held.is_empty() {
+                self.defined.remove(concept);
+            }
+        }
+    }
+
+    /// Every definition of a concept held, by the concept.
+    pub(crate) fn defined(&self) -> &BTreeMap<Concept, Vec<Arc<Defined>>> {
+        &self.defined
+    }
+
+    /// The definitions the document last read gave, each with the tree
+    /// that gave it.
+    pub(crate) fn fresh_definitions(&self) -> &[(usize, Concept, Arc<Defined>)] {
+        &self.fresh_definitions
+    }
+
+    /// Have the concepts `leaving`, and no other, read as their claims say
+    /// once what reads bind is next found.
+    pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
+        self.leaving.0 = leaving;
+    }
+
+    /// Have what a read of `concept` binds be `read`.
+    pub(crate) fn read_as_found(&mut self, concept: &Concept, read: &Arc<Type>) {
+        if self.leaving.contains(concept) {
+            return;
+        }
+        let (name, the) = concept;
+        for claim in self.claims.get_mut(name).into_iter().flatten() {
+            if claim.concept && claim.the == *the {
+                claim.read = (**read != claim.value).then(|| read.clone());
+            }
+        }
+    }
+
+    /// Have every concept read as its claim says, before what its
+    /// definitions bind is found: one none is held of stays so.
+    pub(crate) fn forget_reads(&mut self) {
+        for claim in self.claims.values_mut().flatten() {
+            claim.read = None;
+        }
+    }
+
     /// The attribute of every claim of cardinality one: a relation a read
     /// of which the engine elects one value a subject of. An unstarred
     /// concept's claim is one (it elects one whole candidate across its
@@ -1370,6 +1580,7 @@ impl Relations {
     /// ([`fresh`](Self::fresh)).
     pub(crate) fn begin_document(&mut self) {
         self.fresh.clear();
+        self.fresh_definitions.0.clear();
         self.forget_transient();
         self.begin_declaration();
     }
