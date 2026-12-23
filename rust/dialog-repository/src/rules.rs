@@ -1386,6 +1386,15 @@ impl RuleCache {
         self.content.bodies.get_cached(&BodyKey::of(rule, bytes))
     }
 
+    /// Whether `rule` stored as `bytes` was decoded before, whichever
+    /// kind of rule it is.
+    #[cfg(test)]
+    pub(crate) fn decoded(&self, rule: &Entity, bytes: &[u8]) -> bool {
+        let key = BodyKey::of(rule, bytes);
+        self.content.bodies.get_cached(&key).is_some()
+            || self.content.inductive.get_cached(&key).is_some()
+    }
+
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
     pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {

@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read that looks up rules no longer fetches every rule ahead
+
+Issue [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+
+A replica that holds only part of a branch fetches the rest as it reads.
+Its first lookup of rules asked for three whole ranges of rule facts to be
+fetched ahead, so a cold read brought something of every rule the branch
+holds. It now fetches the rules the read reaches and no others.
+
+What this changes for you:
+
+- A cold read fetches less, the more so the more rules the branch holds.
+  With 10,000 unrelated rules, the first read of a derived relation fetches
+  6 blocks (0.58 MB) where it fetched 161 (7.16 MB).
+- It may take one or two more round trips. At 50 ms a request, the end of
+  a chain of 100 rules answers in 3.50 s where it took 3.45 s on a link of
+  unlimited bandwidth, and in 5.5 s where it took 8.1 s at 20 Mbit/s.
+- A commit no longer leaves those ranges for the next read to fetch.
+- The first commit after a branch is opened still reads the relations every
+  rule watches or reads. #1305 stays open for that.
+
+Why: the ranges were fetched to make a chain of rules local before it was
+walked, but rules are looked up through other indexes than the one that was
+fetched, so the walk waited as long as before and the fetch was wasted.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task

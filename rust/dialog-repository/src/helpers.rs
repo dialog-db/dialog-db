@@ -313,6 +313,7 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     loads: Loads<P>,
 }
 
@@ -471,6 +472,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            fetched: Arc::new(Mutex::new(Vec::new())),
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -540,8 +542,16 @@ impl<P> Counting<P> {
         self.count("archive::Get")
     }
 
-    /// Clear the tally and the observed concurrency.
+    /// The blocks fetched from a remote, in the order they arrived: what
+    /// every `Hydrate` answered, tree nodes and spilled values alike, so a
+    /// test can say what was fetched and not only how much.
+    pub fn fetched(&self) -> Vec<Arc<Vec<u8>>> {
+        self.fetched.lock().clone()
+    }
+
+    /// Clear the tally, the observed concurrency and the fetched blocks.
     pub fn reset(&self) {
+        self.fetched.lock().clear();
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
@@ -606,6 +616,7 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
@@ -651,6 +662,12 @@ impl<P> Counting<P> {
         yield_once().await;
         let output = self.inner.execute(input).await;
         gauge.lock().current -= 1;
+        if name == type_name::<crate::Hydrate>()
+            && let Some(Ok(Some(block))) =
+                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+        {
+            self.fetched.lock().push(block.clone());
+        }
 
         output
     }
