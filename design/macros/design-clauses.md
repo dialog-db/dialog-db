@@ -516,6 +516,27 @@ Compared that night: a form pattern lowered to engine patterns, as the slice doe
 
 The agent's reading of it, to confirm (call 24): what is stored and synced is the rule as its author wrote it, and lowering is done where the rule is used, as a view of it. Then his "invisible to the author" holds either way, #1189 stores what the author wrote, and which way a pattern is matched is the compiler's to choose and to change. It leaves his point of the evening open, that a member of a set belongs in the engine for rules about data: `collection/member` stands for that whichever way forms are matched.
 
+Measured that night, after the queries' cost was taken apart (branch `perf/syntax-rules-query-stage`, by a session in its own environment; then merged with the extended slice on `spike/syntax-rules-combined`, `76fdbcba`, where the agent that wrote this ran the 43 tests, all passing, and this measurement, once, on a quiet machine):
+
+| forms | through the engine | values | storing | queries | decoding | today's expander | ratio |
+|---|---|---|---|---|---|---|---|
+| 1 | 1.40 ms | 0.17 | 0.04 | 1.05 | 0.16 | 0.24 ms | 5.7 |
+| 10 | 6.2 ms | 1.2 | 0.3 | 3.5 | 1.2 | 1.7 ms | 3.6 |
+| 100 | 50.2 ms | 11.0 | 2.3 | 25.3 | 10.4 | 17.1 ms | 2.9 |
+| 1000 | 504 ms | 108 | 24 | 250 | 103 | 173 ms | 2.9 |
+
+- From 6.6 times to 2.9 at a thousand forms, and from 72 times to 5.7 for one form alone (26 ms to 1.4).
+- What was found and removed, each a general change with a test and none special to syntax: a view of a composite compared with itself was read through (`8a7d032c`); a pattern built its value a part at a time, writing it again at each (`0d251374`, the largest: the queries at 1000 forms from 914 to 370 ms); a read with no line assembled its rule set for every query, where now it may keep them, and the driver writes its rules once (`d2b48721`, `b9bcb5cf`: one form from 14.6 to 1.3 ms); a read of one entity walked every entity's folded rows (`5c07241b`, which was a cost growing with the square of the forms); a form concluded alone was hashed to be named (`5555f09`).
+- Its instruction counts, which do not move with the machine's load: the queries at 300 forms from 15.8 to 6.6 thousand million; one form from 1,345 to 153 million for twelve queries of which one is cold.
+- The first query of a set of rules still assembles the rule set, about 14 ms, once. Half of that is writing patterns as text to name a pattern's whole variable.
+- What it says is left, and that it is the shape and not a slow spot: each form is one value; each of the four lowered rules takes it apart again; the answer is built as a new value, read back into a tree by the driver and written again as a value to check it; a part of a value has no bytes of its own, so naming it writes it again. Making every form's value and entity up front, 0.11 ms a form, and storing, are two thirds of the expander's whole cost before a rule has run.
+- Run by it at its head: `dialog-query` 1,565 passed, `dialog-corpus` 381, `dialog-repository --lib` 1,862, the notation's lib and nine targets, all passing. Clippy fails with one error, a function never used in `dialog-notation/src/data.rs`, which it takes to be on the base. Not run by anyone: the perf gate and the soak gate.
+- Its calls, to confirm: a new public `KeptRules` and `QueryLayer::keeping` in `dialog-repository`, honoured only by a read with no line (against a cache the store owns); a form concluded alone is checked by its value and not hashed.
+
+Started from there that night, each a session in its own environment: the shape itself, a form read once and its result built once, with the expander's cost as the goal (`perf/syntax-rules-one-reading`); and the repository's perf and soak gates run on the base and on the head, to say whether any existing path got slower (`spike/syntax-rules-gates`).
+
+The whole notation suite was run on the extended slice (`feat/syntax-rules-on-engine`, `cfb2d99f`) by the agent that wrote this: 123 test targets, the lib and the doc tests, 1,516 passed, none failed, 8 ignored.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
