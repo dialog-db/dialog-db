@@ -14,9 +14,12 @@
 //!   news and pass through (a same-key contest between two unobserved
 //!   byte-variants of the same fact falls to the tree's deterministic
 //!   hash race — both assert the same value).
-//! - **R2** — incoming removes pass through untouched; the tree's
-//!   byte-guarded remove (only delete what matches exactly) is already
-//!   the correct observed-remove rule.
+//! - **R2** — incoming removes of an entry the upstream no longer holds
+//!   pass through; the tree's byte-guarded remove (only delete what
+//!   matches exactly) is already the correct observed-remove rule. An
+//!   entry the upstream *changed*, which a differential says as a remove
+//!   and an add at one key, is not removed: the versions of it that went
+//!   are retired by R3, and those that stay are not news.
 //! - **R3** — incoming history records that *cover* claims (a
 //!   retraction's `cause`, a replace's `supersedes`) are applied to the
 //!   local live set: for each covered version still live locally, a
@@ -410,46 +413,90 @@ where
     let context: Arc<Context> = context.into();
     async_stream::try_stream! {
         futures_util::pin_mut!(changes);
+        // The remove just read, until the change after it says whether the
+        // upstream dropped the entry or changed it.
+        let mut held: Option<Entry<Key, State<Datum>>> = None;
         while let Some(change) = futures_util::StreamExt::next(&mut changes).await {
             match change? {
-                Change::Add(entry) => match &entry.value {
-                    // Legacy tombstones from pre-observed-remove trees
-                    // never propagate: deletion travels as history now.
-                    State::Removed => continue,
-                    State::Added(datum) => {
-                        // R1, per CLAIM: an entry stands for every claim
-                        // version it collapses (same-value claims share
-                        // one key), and each is screened independently.
-                        // An observed claim is never news — either it is
-                        // still live locally (the contest fuses it back
-                        // in) or some local record covered it
-                        // (re-applying it would resurrect a deletion) —
-                        // so observed versions are STRIPPED; the entry
-                        // passes on its unobserved claims alone, and is
-                        // dropped when none remain. Entries without
-                        // version tags (unversioned writes) cannot be
-                        // reasoned about and pass through.
-                        let observed: Vec<_> = datum
-                            .versions()
-                            .filter(|version| context.observes(version))
-                            .copied()
-                            .collect();
-                        if observed.is_empty() {
-                            yield Change::Add(entry);
-                            continue;
-                        }
-                        let Some(surviving) = datum.retire_covered(&observed) else {
-                            continue;
-                        };
-                        yield Change::Add(Entry::new(entry.key, State::Added(surviving)));
+                Change::Remove(entry) => {
+                    if let Some(removed) = held.replace(entry) {
+                        yield Change::Remove(removed);
                     }
-                },
-                // R2: guarded removes pass through; integrate applies
-                // them only when the local bytes match exactly.
-                remove @ Change::Remove(_) => yield remove,
+                }
+                Change::Add(entry) => {
+                    let (removed, replaced) = match held.take() {
+                        Some(old) if old.key == entry.key => (None, Some(old)),
+                        other => (other, None),
+                    };
+                    if let Some(removed) = removed {
+                        yield Change::Remove(removed);
+                    }
+                    let (removed, news) = screen_entry(replaced, entry, &context);
+                    if let Some(removed) = removed {
+                        yield Change::Remove(removed);
+                    }
+                    if let Some(news) = news {
+                        yield Change::Add(news);
+                    }
+                }
             }
         }
+        // R2: guarded removes pass through; integrate applies them only
+        // when the local bytes match exactly.
+        if let Some(removed) = held {
+            yield Change::Remove(removed);
+        }
     }
+}
+
+/// Screen one entry the upstream holds and the sync base does not, by the
+/// receiver's `context` (R1). `replaced` is the entry the base holds at the
+/// same key, when the upstream changed one rather than adding one. Answers
+/// the entry to remove and the one to add.
+///
+/// R1 is per CLAIM: an entry stands for every claim version it collapses
+/// (same-value claims share one key), and each is screened independently.
+/// An observed claim is never news: either it is still live locally (the
+/// contest fuses it back in) or some local record covered it (re-applying it
+/// would resurrect a deletion). So observed versions are stripped; the entry
+/// passes on its unobserved claims alone, and is dropped when none remain.
+/// Entries without version tags (unversioned writes) cannot be reasoned
+/// about and pass through.
+///
+/// The entry replaced is removed only beside an entry that passes whole and
+/// never where it held versions: the upstream still holds the fact, and of
+/// the versions it dropped, the records that cover them retire the
+/// receiver's copies (R3). Removing it beside a stripped entry would retire
+/// the versions both sides hold, which nothing covered, and with them, in
+/// the end, a fact nobody retracted.
+fn screen_entry(
+    replaced: Option<Entry<Key, State<Datum>>>,
+    entry: Entry<Key, State<Datum>>,
+    context: &Context,
+) -> (
+    Option<Entry<Key, State<Datum>>>,
+    Option<Entry<Key, State<Datum>>>,
+) {
+    let State::Added(datum) = &entry.value else {
+        // Legacy tombstones from pre-observed-remove trees never
+        // propagate: deletion travels as history now.
+        return (replaced, None);
+    };
+    let observed: Vec<Version> = datum
+        .versions()
+        .filter(|version| context.observes(version))
+        .copied()
+        .collect();
+    if observed.is_empty() {
+        let versioned = datum.version.is_some();
+        let removed = replaced.filter(|old| {
+            !(versioned && matches!(&old.value, State::Added(old) if old.version.is_some()))
+        });
+        return (removed, Some(entry));
+    }
+    let surviving = datum.retire_covered(&observed);
+    let news = surviving.map(|datum| Entry::new(entry.key, State::Added(datum)));
+    (None, news)
 }
 
 /// Wrap a data-region differential, collecting the version of every
@@ -1060,3 +1107,6 @@ mod screen_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod changed_entry_tests;
