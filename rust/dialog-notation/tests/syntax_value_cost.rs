@@ -8,7 +8,8 @@
 //! ```
 //!
 //! Each line starts `VALUE` and gives the median of [`RUNS`] runs in
-//! microseconds, for all the forms of the line together. Native only:
+//! microseconds, for all the forms of the line together: `entity` builds
+//! the value and names it, `entity_of` names a value already built. Native only:
 //! a browser's test has no clock this reads, and the same code is
 //! checked for what it answers on both targets by
 //! `tests/syntax_identity.rs`.
@@ -72,6 +73,11 @@ fn measure(name: &str, trees: &[Syntax]) {
             black_box(value.reference());
         }
     });
+    let entity_of = median(|| {
+        for value in &values {
+            black_box(Syntax::entity_of(value).expect("an entity"));
+        }
+    });
     let from_value = median(|| {
         for value in &values {
             black_box(Syntax::try_from(value).expect("a tree"));
@@ -83,7 +89,7 @@ fn measure(name: &str, trees: &[Syntax]) {
         }
     });
     println!(
-        "VALUE {name:<24} forms={:<4} parts={parts:<6} bytes={size:<7} value={value:>10.1}us entity={entity:>10.1}us encode={encode:>10.1}us reference={reference:>9.1}us from_value={from_value:>9.1}us decode={decode:>9.1}us value/byte={:>6.1}ns",
+        "VALUE {name:<24} forms={:<4} parts={parts:<6} bytes={size:<7} value={value:>10.1}us entity={entity:>10.1}us encode={encode:>10.1}us reference={reference:>9.1}us entity_of={entity_of:>9.1}us from_value={from_value:>9.1}us decode={decode:>9.1}us value/byte={:>6.1}ns",
         trees.len(),
         value * 1e3 / size as f64,
     );

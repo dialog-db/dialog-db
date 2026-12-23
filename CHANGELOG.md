@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A form's value is written once, and costs a tenth of what it did
+
+On the branch `perf/syntax-value-cost`; no pull request yet.
+
+`Syntax::value()` built the composite a tree is kept as from the leaves up,
+one finished composite at each node. A composite that holds another is
+written from it, so every node read back the bytes of everything under it
+and wrote them again: a form whose value is 688 bytes wrote 8,728 bytes in
+56 composites to make it, and what a form cost grew with its size times its
+depth. The tree is now drafted whole and written once, and the encoder
+allocates a few times for a composite where it allocated several times for
+each slot. The values, their bytes and their references are the same.
+
+What this changes for you:
+
+- `Syntax::value()` and `Syntax::encode()` take about a tenth of the time:
+  60 µs where they took 590 µs for that form, and 13.7 ms where they took
+  136.7 ms for the 379 forms of the notation's fixture documents (debug
+  profile). A tree of applications nested 32 deep takes 91 µs where it took
+  7.3 ms.
+- `Syntax::entity_of(&value)` names a tree from the value `Syntax::value()`
+  gave, without building it again. `Syntax::entity()` still builds the value
+  to name it; a caller that wants both calls `value()`, then `entity_of`.
+- `dialog_corpus::CompositeDraft` puts a composite together from values and
+  other drafts and writes it once with `build()`: the composite
+  `Composite::map`, `Composite::list` and `Composite::set` make of the same
+  parts, refused where they refuse. Use it for any composite built from the
+  leaves up; the nested constructors are unchanged.
+- `Composite::reference()` hashes each key and scalar of a composite once,
+  however often the composite uses it, and takes a little over half the
+  time on a form's value. The reference is the same.
+
+Why: a design under evaluation keeps every form of a source text as a value,
+so this is paid once a form.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).

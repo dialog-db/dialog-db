@@ -90,8 +90,9 @@ fn it_names_and_encodes_every_fixture_form_as_recorded() {
 /// The value of a tree is one value however it is reached: the tree
 /// read back from it, or from its bytes, has that value again (a struct
 /// reads back in the order of its keys, so the tree itself may differ
-/// from the one written), and a value read out of its bytes has the
-/// reference of the one built.
+/// from the one written), a value read out of its bytes has the
+/// reference of the one built, and the entity named from the value is
+/// the tree's.
 #[dialog_common::test]
 fn it_reads_every_fixture_form_back_from_its_value() {
     let mut read = 0;
@@ -110,6 +111,11 @@ fn it_reads_every_fixture_form_back_from_its_value() {
             "{name} by reference"
         );
         assert_eq!(decoded.entity(), tree.entity(), "{name} by entity");
+        assert_eq!(
+            Syntax::entity_of(&value),
+            tree.entity(),
+            "{name} named from its value"
+        );
         read += 1;
     }
     assert!(read > 100, "the fixtures' forms have values: {read}");
