@@ -29,7 +29,7 @@
 //!   the walk: the queue still holds only descriptions.
 
 use std::mem;
-use std::ops::Bound;
+use std::ops::{Bound, RangeInclusive};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -149,15 +149,20 @@ where
             let request = Arc::new(request);
             let walked = request.clone();
             let future = async move {
-                // Every line is walked at once: a read needs the first row
-                // of each before it answers any.
                 // Warming is advisory: an error ends its source's walk
                 // silently, and the demand read that actually needs the
                 // data owns the failure.
-                let walks = sources
-                    .into_iter()
-                    .map(|source| warm_source(source, &routes, env, &walked));
-                join_all(walks).await;
+                let walk = |source| warm_source(source, &routes, env, &walked);
+                if sources.len() > 1 {
+                    // Every line is walked at once: a read needs the first
+                    // row of each before it answers any.
+                    join_all(sources.into_iter().map(walk)).await;
+                } else {
+                    // Most reads have one line, and hint often.
+                    for only in sources {
+                        let _ = walk(only).await;
+                    }
+                }
                 likelihood
             };
             self.inflight.push(Job {
@@ -295,12 +300,19 @@ async fn warm_source(
         range.start().as_ref().to_vec(),
         range.end().as_ref().to_vec(),
     );
-    let scope = match request.extent {
-        Extent::Whole | Extent::Together => vec![first..=last],
-        Extent::Edges => vec![first.clone()..=first, last.clone()..=last],
+    let (whole, edges);
+    let scope: &[RangeInclusive<Vec<u8>>] = match request.extent {
+        Extent::Whole | Extent::Together => {
+            whole = [first..=last];
+            &whole
+        }
+        Extent::Edges => {
+            edges = [first.clone()..=first, last.clone()..=last];
+            &edges
+        }
     };
 
-    let visits = tree.traverse_available_within(&storage, &scope);
+    let visits = tree.traverse_available_within(&storage, scope);
     futures_util::pin_mut!(visits);
     if request.extent == Extent::Together {
         // The walk hands out the root before it asks for anything beneath,
