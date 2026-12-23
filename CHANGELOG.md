@@ -3672,6 +3672,33 @@ Why: what `distinct` gives is a set, and a reader that never saw the definition 
 
 - A set is a composite of a new kind, its body's head kind `3`, in layout 0. No release holds a composite: v0.5.0 writes no map, list or set and does not know their types. It can still meet one: a peer on this release can sync a fact holding a set to a v0.5.0 replica. v0.5.0's key parser rejects a value type it does not know (`value_payload_len` in `dialog-corpus/src/key/varkey.rs`), and its scan turns a key that does not parse into `InvalidKey` ("scanned entry's key does not parse", `dialog-corpus/src/tree.rs`) rather than skipping it, so a v0.5.0 read whose scan ranges over that fact fails, while reads that range over none answer as before. This is read from v0.5.0's source, not run against a v0.5.0 build; how its sync handles the blocks that hold such a fact was not traced. This is a breaking change for mixed-version branches: once a branch holds a set, keep v0.5.0 replicas off it. A v0.5.x release that sets such facts aside instead of failing is tracked in #1072. Nothing stored is rewritten. Facts that a `distinct` fold derives are derived again by this release, so they are sets once its rules run; nothing need be run.
 
+### A rule sends one command for one number, whatever types it was read through
+
+For [#1374](https://github.com/dialog-db/dialog-db/issues/1374).
+
+A commit's row that sets off an inductive rule is read as the type of the
+field it matches, as a stored row is, and a number the rule writes is held in
+the type the written field declares. Before, the row was taken as it was
+stored. So a rule reading an `integer` field of many values, set off by a
+stored natural `7`, sent its command twice: with the integer `7` and with the
+natural `7`.
+
+What this changes for you:
+
+- Such a rule sends one command for each number. So does one that reads the
+  number through two fields of different number types.
+- `Batch::induced` holds a number in the type the head declares: an
+  `integer:` head sends `Value::SignedInt(7)` where it could send
+  `Value::UnsignedInt(7)`. A `number:` head sends the narrowest type that
+  holds the number, and a head with no type sends it as the body reads it: as
+  it was written, where the one field read has no type either, and in the
+  narrowest type where several untyped fields meet in the variable.
+- Stored facts are as before: a number is stored the same whatever type
+  holds it, so nothing is rewritten.
+
+Why: which of a commit's rows sets a rule off, and which premise is read
+first, are the engine's choices, and neither may change what a rule does.
+
 ### Breaking: a rule may need a relation derived, and a branch with no rule deriving it sets the rule aside and says so
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` (§3 "Electors and aggregators"; calls table, C33 item 1).

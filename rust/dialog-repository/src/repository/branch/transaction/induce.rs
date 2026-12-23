@@ -91,9 +91,10 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::source::Unplaced;
+use dialog_query::type_system::Type as Kind;
 use dialog_query::{
-    Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term,
+    Any, Binding, ConceptQuery, Constraint, Environment, EvaluationError, InductiveRule, Match,
+    Planner, Premise, Proposition, Term, Type,
 };
 use futures_util::{StreamExt as _, TryStreamExt};
 
@@ -2199,9 +2200,10 @@ fn seed_groups(query: &dialog_query::ConceptQuery, rows: &[Fact]) -> Vec<Vec<usi
 }
 
 /// Binds `rows` into `query`: each row's value where its attribute
-/// matches a field, the key too for a collection field, and its subject
-/// as `this`. `None` when a row matches no field or contradicts a
-/// binding (a constant it does not read as, or another row's value).
+/// matches a field, read as the field's type, the key too for a collection
+/// field, and its subject as `this`. `None` when a row matches no field,
+/// holds what its field's type does not read, or contradicts a binding (a
+/// constant it does not read as, or another row's value).
 fn seed<'r>(
     query: &dialog_query::ConceptQuery,
     rows: impl IntoIterator<Item = &'r Fact>,
@@ -2215,12 +2217,15 @@ fn seed<'r>(
             if !Reach::of(relation).covers(&row.the) {
                 continue;
             }
-            if !bind_seed(
-                &mut matched,
-                &mut scope,
-                query.terms.get(name),
-                row.is.clone(),
-            ) {
+            // The field's type reads the row's value, as a scan reads it: a
+            // rule names a variable without its type, so a natural `7`
+            // under an integer field would bind as stored where the row is
+            // the seed, and as an integer where it is scanned.
+            let value = match field.descriptor().content_type() {
+                Some(declared) => Kind::from(declared).view(row.is.clone())?,
+                None => row.is.clone(),
+            };
+            if !bind_seed(&mut matched, &mut scope, query.terms.get(name), value) {
                 return None;
             }
             // A collection premise binds the entry's key too: the
@@ -2717,16 +2722,93 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
             continue;
         }
         let layer = named.filter(|layer| *layer != memory_layer());
+        // A write that declares no type holds what the body reads.
+        let kind = write.attribute.content_type().map(Kind::from);
+        let name = write.value().name();
+        let inferred = name.and_then(|name| rule.analysis().types.get(name));
+        let met = || name.is_some_and(|name| meets(rule, name));
         cells.push((
             polarity,
             of,
             attribute,
-            value,
+            held_as(kind.as_ref().or(inferred), met, value),
             write.attribute.cardinality(),
             layer,
         ));
     }
     Ok(cells)
+}
+
+/// Whether `rule` binds the variable `name` in several places: more than
+/// one field, or a field and an equality. Each can hold the value in a
+/// type of its own.
+fn meets(rule: &InductiveRule, name: &str) -> bool {
+    rule.analysis()
+        .premises
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Assert(
+                proposition @ (Proposition::Concept(_)
+                | Proposition::Attribute(_)
+                | Proposition::OptionalAttribute(_)
+                | Proposition::Constraint(Constraint::Equality(_))),
+            ) => Some(proposition.parameters()),
+            _ => None,
+        })
+        .map(|terms| {
+            terms
+                .iter()
+                .filter(|(_, term)| term.name() == Some(name))
+                .count()
+        })
+        .sum::<usize>()
+        > 1
+}
+
+/// `value` as a write of the type `kind` holds it: a number in the type,
+/// or in the narrowest that holds it where `kind` is numbers of several,
+/// and any other value as it is. Where nothing says the value is a number
+/// (an `any` field read into an `any` one) it stays as it was written, or,
+/// `met` in several places, is held in the narrowest. Never another number.
+///
+/// A body may read one number through two types, and which of them a match
+/// binds follows the order its premises run in. A fact is stored the same
+/// either way, but a command is handed on as the match holds it, so `7` and
+/// `7.0` would be two.
+fn held_as(kind: Option<&Kind>, met: impl FnOnce() -> bool, value: Value) -> Value {
+    const NARROWEST_FIRST: [Type; 4] = [
+        Type::UnsignedInt,
+        Type::SignedInt,
+        Type::Float,
+        Type::Decimal,
+    ];
+    if !value.data_type().is_number() {
+        return value;
+    }
+    // What holds more than numbers says nothing of the type of one.
+    let kind = kind.filter(|kind| !kind.primitive_part().contains(Type::String));
+    if kind.is_none() && !met() {
+        return value;
+    }
+    let one = kind.filter(|kind| {
+        !matches!(kind, Kind::Primitive(_))
+            || NARROWEST_FIRST
+                .iter()
+                .filter(|number| kind.primitive_part().contains(**number))
+                .count()
+                == 1
+    });
+    let held = |kind: &Kind| {
+        kind.view(value.clone())
+            .filter(|viewed| viewed.same_number(&value))
+    };
+    let viewed = match one {
+        Some(kind) => held(kind),
+        None => NARROWEST_FIRST
+            .into_iter()
+            .find_map(|number| held(&Kind::from(number))),
+    };
+    viewed.unwrap_or(value)
 }
 
 /// The writes into layers among `changes`, as instructions: what a round's
@@ -2912,6 +2994,9 @@ mod oracle {
 }
 
 mod dormancy;
+
+#[cfg(test)]
+mod seeded_number_tests;
 
 #[cfg(test)]
 mod subject_tests;
