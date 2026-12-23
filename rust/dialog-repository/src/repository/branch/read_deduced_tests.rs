@@ -13,9 +13,9 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::error::EvaluationError;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::source::Unplaced;
 use dialog_query::types::Any;
 use dialog_query::{
     AttributeQuery, AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery,
@@ -27,7 +27,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, Stack, session_layer};
+use crate::{Branch, Entry, Stack, session_layer};
 
 /// The relation a rule deduces into.
 const DEDUCED: &str = "probe.read/deduced";
@@ -1214,8 +1214,9 @@ async fn layered<S: PeerSpace>(
 /// answers through the stack, and the branch, which holds the primary
 /// alone, reads only what cites the primary alone. A deduction whose
 /// premises each name their own layer is not evaluated within the read's
-/// layer: read `:in` a variable, one citing two layers with no order is
-/// refused with `EvaluationError::UnorderedLayers`.
+/// layer: read `:in` a variable, one citing two layers with no order lies
+/// in neither, so the read leaves it out, answers the others and reports
+/// it ([`Entry::Unplaced`], #1139).
 async fn cited_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1407,15 +1408,47 @@ async fn cited_layers_scenario<S: PeerSpace>(
     );
     let plain = stack_rows(&stack, session, read_of(JOINED, Term::blank()), &["this"]).await?;
     assert!(plain.contains(&"id:f".to_string()), "{plain:?}");
-    let refused = layered(&stack, session, PLACED).await;
+    let query = PremiseQuery::new(vec![read_of(PLACED, Term::var("where"))], ["this", "where"])?;
+    let (rows, report) = stack
+        .query()
+        .select(query)
+        .perform(session)
+        .try_report()
+        .await?;
+    assert_eq!(
+        spelled(rows, &["this", "where"]),
+        vec![
+            at("a", &session_name),
+            at("b", &session_name),
+            at("c", &session_name),
+            at("d", &state),
+            at("e", &memory),
+            at("g", &session_name),
+        ],
+        "every deduction of premises naming their own layers but the ones citing two above the \
+         primary"
+    );
+    assert_eq!(
+        report.entries(),
+        vec![Entry::Unplaced(Unplaced {
+            rule: Some(placed.this()),
+            relation: PLACED.to_string(),
+            layers: vec![session_name.clone(), state.clone()],
+        })],
+        "which the read reports, once"
+    );
+    let (_, report) = stack
+        .query()
+        .select(PremiseQuery::new(
+            vec![read_of(PLACED, Term::blank())],
+            ["this"],
+        )?)
+        .perform(session)
+        .try_report()
+        .await?;
     assert!(
-        matches!(
-            refused.as_ref().map_err(|error| error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<EvaluationError>())),
-            Err(Some(EvaluationError::UnorderedLayers { .. }))
-        ),
-        "premises naming their own layers, citing two above the primary: {refused:?}"
+        report.is_empty(),
+        "a read naming no layer leaves none out: {report:?}"
     );
     Ok(())
 }

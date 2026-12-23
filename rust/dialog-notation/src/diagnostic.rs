@@ -25,7 +25,9 @@ pub enum Severity {
 }
 
 /// What a read left out: something its derivation reached and did not
-/// take part, so the read may answer fewer rows than the document says.
+/// take part, so the read may answer differently than the document says: fewer
+/// rows, or a row under `unless` and another fold than what is left out
+/// would give.
 /// Never a refusal: a write whose read left something out is applied
 /// with the rows its read gave (`design/macros/design-partial-writes.md`).
 #[derive(Clone, Debug, PartialEq, Eq)]

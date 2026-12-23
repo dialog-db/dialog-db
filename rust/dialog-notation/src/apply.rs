@@ -610,7 +610,7 @@ pub struct Answers {
     /// Each form that asks, in the order written.
     pub forms: Vec<FormAnswer>,
     /// What is to be said of what the answers' reads left out, a warning
-    /// at each form that may answer fewer rows than the store holds.
+    /// at each form that may answer differently for it.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -623,8 +623,8 @@ pub struct FormAnswer {
     /// Its answer, or why it has none: its own, whatever the other
     /// forms answer.
     pub answered: Result<Vec<Syntax>, LiveError>,
-    /// What its reads left out, each once: it may answer fewer rows than
-    /// the store holds.
+    /// What its reads left out, each once: it may answer differently for
+    /// it.
     pub left_out: Vec<LeftOut>,
 }
 

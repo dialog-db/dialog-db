@@ -1,6 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
+use crate::attribute::layer::by_place;
 use crate::attribute::query::pipelined;
 use crate::corpus::{Constrained, CorpusRelation, Selector, decode_value};
 use crate::environment::Environment;
@@ -324,6 +325,12 @@ impl AttributeQueryAll {
     /// cell on two layers as two rows.
     pub(crate) fn binds_layer(&self) -> bool {
         self.bound_layer().is_some()
+    }
+
+    /// Whether this scan answers a fact once for each layer that holds it
+    /// ([`each_place`](crate::attribute::layer::each_place)).
+    pub(crate) fn by_place(&self) -> bool {
+        self.held_layer().is_some_and(by_place)
     }
 
     /// The named layer term a scan that [binds each row's
@@ -1035,11 +1042,12 @@ impl AttributeQueryAll {
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
                 // came from, in a stream of its own (see
-                // `extend_layered`). Any other scan reads its rows bare,
+                // `extend_layered`), and so does one answering a fact
+                // once for each layer that holds it. Any other scan reads its rows bare,
                 // and pays nothing for the layer: with `in` a constant
                 // the selector reads that layer alone, so every row is
                 // its.
-                if selection.binds_layer() {
+                if selection.binds_layer() || selection.by_place() {
                     let layered = Box::pin(reading.extend_layered(env, &base, input));
                     for await extension in layered {
                         yield extension?;
