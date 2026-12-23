@@ -26,13 +26,17 @@ use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::pattern;
 pub use crate::planner::Plan;
+use crate::planner::fit::Given;
 pub use crate::planner::{Conjunction, Planner};
 pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
+use crate::rule::canonical::{
+    Canonical, Identity, canonicalize, canonicalize_writes, exact_writes,
+};
 use crate::rule::reference;
+use crate::rule::source::{self, SourceMap};
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
@@ -464,18 +468,38 @@ impl DeductiveRule {
     /// execution plan ([`Conjunction`]) ordered for the given bindings.
     /// Reuses the analysis-inferred types; planning never re-infers.
     pub fn plan(&self, scope: &Environment) -> Conjunction {
+        self.planned(self.planner(), scope)
+    }
+
+    /// The planner of this rule's body.
+    fn planner(&self) -> Planner {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+    }
+
+    /// Plan this rule's body with `planner`, in a scope that binds the
+    /// entity asked about, if any. A rule with one entity concludes about
+    /// it as `this`. The heads of any other share the body, each about an
+    /// entity of its own, so a row is left out for a head where that head
+    /// is read ([`Recall`](crate::recall::Recall)).
+    fn planned(&self, planner: Planner, scope: &Environment) -> Conjunction {
+        let planned = match self.writes().filter(|_| !self.is_shaped()) {
+            Some(writes) => {
+                let subjects: Vec<&str> = writes
+                    .assert
+                    .iter()
+                    .filter_map(|write| write.of.name())
+                    .collect();
+                planner.plan_about(scope, Given::Entities(&subjects), false)
+            }
+            None => planner.plan_about(scope, Given::Entities(&["this"]), true),
+        };
+        planned.expect("an analyzed rule is plannable by construction")
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
     /// `ranged` by a range. See [`Planner::with_ranged`].
     pub fn plan_ranged(&self, scope: &Environment, ranged: &Environment) -> Conjunction {
-        Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .with_ranged(Some(ranged.clone()))
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+        self.planned(self.planner().with_ranged(Some(ranged.clone())), scope)
     }
 
     /// Returns an iterator over the required operand names of this
@@ -515,10 +539,9 @@ impl DeductiveRule {
     pub fn canonical_descriptor(&self) -> Option<DeduceDescriptor> {
         let identity = self.canonical_spelling();
         let writes = identity.writes.as_ref()?;
-        Some(DeduceDescriptor::new(
-            writes.assert.clone(),
-            &identity.premises,
-        ))
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), &identity.premises);
+        descriptor.deduce.needs = identity.needs.clone();
+        Some(descriptor)
     }
 
     /// A folding rule in its canonical spelling, in the descriptor of one
@@ -546,7 +569,9 @@ impl DeductiveRule {
             ),
             None => (&self.analysis.premises, writes),
         };
-        Some(DeduceDescriptor::new(writes.assert.clone(), premises))
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), premises);
+        descriptor.deduce.needs = self.analysis.needs().to_vec();
+        Some(descriptor)
     }
 
     /// The head's spelling: what the identity leaves out. Two rules of
@@ -731,21 +756,12 @@ impl DeductiveRule {
             let deferred = match &analysis.canonical {
                 Some(_) => None,
                 None => {
-                    let canonical = match analysis.writes() {
-                        Some(writes) => canonicalize_writes(writes, &analysis.premises),
-                        None if analysis.reduce.is_empty() => canonicalize_writes(
-                            &Writes::of_concept(&analysis.conclusion, Polarity::Assert),
-                            &analysis.premises,
-                        ),
-                        None => {
-                            let reduce: Vec<(String, ReduceSpec)> = analysis
-                                .reduce
-                                .iter()
-                                .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
-                                .collect();
-                            canonicalize(&analysis.conclusion, &analysis.premises, &reduce)
-                        }
-                    }
+                    let canonical = spell(
+                        &analysis.conclusion,
+                        &analysis.premises,
+                        analysis.writes(),
+                        &analysis.reduce,
+                    )
                     .expect(DEFERRED);
                     Some(Arc::new(canonical.identity))
                 }
@@ -873,6 +889,23 @@ impl DeductiveRule {
         body::encode(holds_pattern, &self.canonical_folding()).expect(SPELLED)
     }
 
+    /// The rule's body in a canonical spelling that tells apart whatever
+    /// answers differently, encoded: what names something by what a rule
+    /// answers. The same bytes for every order of the premises, every
+    /// naming of the variables and either way of writing an equality.
+    ///
+    /// It is not what the identity hashes: an identity holds a number
+    /// constant of a premise as the value it is, so `1` and `1.0` spell
+    /// one rule, whose stored body ([`encode`](Self::encode)) keeps the
+    /// types it was written with, in the order they were written in where
+    /// nothing else tells two premises apart. A number a head writes is
+    /// the value it is here too. `None` for a folding rule, and for one
+    /// too symmetric to be labelled so.
+    pub fn exact_spelling(&self) -> Option<Vec<u8>> {
+        let spelling = self.canonical_spelling();
+        exact_writes(spelling.writes.as_ref()?, &spelling.premises).ok()
+    }
+
     /// This rule's content-addressed identity: `rule:` and the base58 of
     /// the merkle reference of its canonical spelling (see
     /// [`reference`](crate::rule::reference)). A pure function of that
@@ -920,14 +953,83 @@ impl DeductiveRule {
             .map_err(body::BodyError::Undecodable)?;
         Ok(rule)
     }
+
+    /// This rule's source map (see [`source`](crate::rule::source)): the
+    /// names a report about its stored body prints, as its author wrote
+    /// them, read from the rule as it was written ([`Authored`], or the
+    /// analysis where the written spelling is the working one) against the
+    /// canonical labelling of that spelling. The labelling is not kept: it
+    /// is taken again here, and only for a rule whose head names a layer
+    /// variable, the one name a report prints; it is checked to spell the
+    /// rule's identity, so the map names what the stored body holds.
+    /// `None` for every other rule, and for one decoded from a current
+    /// body, which holds no name as written.
+    ///
+    /// [`Authored`]: crate::rule::analyzer::Authored
+    pub fn source_map(&self) -> Option<SourceMap> {
+        let analysis = &*self.analysis;
+        let authored = analysis.authored.as_deref();
+        let writes = authored
+            .and_then(|authored| authored.writes.as_deref())
+            .or(analysis.writes());
+        let printed = source::printed(&analysis.conclusion, writes);
+        if printed.is_empty() {
+            return None;
+        }
+        let premises = authored.map_or(analysis.premises.as_slice(), |authored| {
+            authored.premises.as_slice()
+        });
+        let reduce = authored.map_or(analysis.reduce.as_slice(), |authored| {
+            authored.reduce.as_slice()
+        });
+        let canonical = spell(&analysis.conclusion, premises, writes, reduce).ok()?;
+        if canonical.identity != **self.canonical_spelling() {
+            return None;
+        }
+        SourceMap::of_labels(&canonical.labels, &printed)
+    }
+
+    /// This rule's canonical spelling: the variables named as its stored
+    /// body names them.
+    pub(crate) fn canonical_identity(&self) -> &Identity {
+        self.canonical_spelling()
+    }
+}
+
+/// The canonical spelling of a rule concluding `conclusion` from
+/// `premises`, by `writes` or the folds of `reduce`: what a rule the
+/// engine writes for itself takes on first ask, and what a source map is
+/// read against.
+fn spell(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+    reduce: &[ReduceEntry],
+) -> Result<Canonical, TypeError> {
+    match writes {
+        Some(writes) => canonicalize_writes(writes, premises),
+        None if reduce.is_empty() => {
+            canonicalize_writes(&Writes::of_concept(conclusion, Polarity::Assert), premises)
+        }
+        None => {
+            let reduce: Vec<(String, ReduceSpec)> = reduce
+                .iter()
+                .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                .collect();
+            canonicalize(conclusion, premises, &reduce)
+        }
+    }
 }
 
 /// A rule written against a concept is serialized as that concept's
-/// descriptor, as it always was; any other as its set of writes.
+/// descriptor, as it always was; any other, and one needing a relation
+/// derived, which that descriptor has no place for, as its set of writes.
 impl Serialize for DeductiveRule {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.definition() {
-            Some(definition) if !self.is_shaped() => definition.serialize(serializer),
+            Some(definition) if !self.is_shaped() || !self.analysis.needs().is_empty() => {
+                definition.serialize(serializer)
+            }
             _ => self.descriptor().serialize(serializer),
         }
     }

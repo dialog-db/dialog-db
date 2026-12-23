@@ -1793,12 +1793,18 @@ fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
         .filter_map(|rest| taken_row(rest, bindings))
         .find_map(|taken| taken.iter().next())
     {
-        Some((label, item)) => Err(Error::Refused(format!(
-            "`{label}: {item}` is a named part, and nothing here takes one: a form's parts \
-             are written bare, and a record's fields as keys, `{{:{label} {item}}}`"
-        ))),
+        Some((label, item)) => Err(named_part(label, item)),
         None => Ok(()),
     }
+}
+
+/// The refusal of `label: item`, a part written with a name where nothing
+/// takes one.
+pub(crate) fn named_part(label: &str, item: &Syntax) -> Error {
+    Error::Refused(format!(
+        "`{label}: {item}` is a named part, and nothing here takes one: a form's parts \
+         are written bare, and a record's fields as keys, `{{:{label} {item}}}`"
+    ))
 }
 
 /// Every `... p` of a run: each `p`.

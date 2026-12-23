@@ -7,6 +7,7 @@ use crate::environment::Environment;
 use crate::formula::number::Numeric;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::estimate_cost;
@@ -19,8 +20,8 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn,
-    TypeError as CorpusTypeError, ValueDataType, memory_layer,
+    CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, ValueDataType,
+    memory_layer,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -64,20 +65,6 @@ pub(crate) enum Placed {
 /// back, hash to the identity it was stored under, and answer as it did,
 /// and before facts lost their cause every claim read as these bytes.
 pub(crate) const CAUSE: [u8; 32] = [0; 32];
-
-/// Whether `value`, standing where a `cause` term does, names the cause
-/// every claim reads as ([`CAUSE`]). A byte string is read as a cause
-/// always was: its first 32 bytes, padded with zeros. Any other value is a
-/// type error.
-pub(crate) fn names_the_cause(value: Value) -> Result<bool, CorpusTypeError> {
-    match value {
-        Value::Bytes(bytes) => Ok(bytes.iter().take(CAUSE.len()).all(|byte| *byte == 0)),
-        other => Err(CorpusTypeError::TypeMismatch(
-            ValueDataType::Bytes,
-            other.data_type(),
-        )),
-    }
-}
 
 /// Base EAV scan query that yields all matching facts.
 ///
@@ -299,10 +286,13 @@ impl AttributeQueryAll {
         self.deduced == boxed_layer::Deduced::Written
     }
 
-    /// Whether this scan can yield no row at all for its `deduced:`: a
-    /// scan reads written facts, so it yields none under `true`.
-    pub(crate) fn deduced_only(&self) -> bool {
+    /// Whether this scan can yield no row at all: under `deduced: true`,
+    /// as a scan reads written facts, and under a `cause` that is not
+    /// every claim's ([`CAUSE`]), as no claim has another.
+    pub(crate) fn matches_none(&self) -> bool {
         self.deduced == boxed_layer::Deduced::Inferred
+            || matches!(&self.cause, Term::Constant(cause)
+                if !matches!(cause, Value::Bytes(bytes) if *bytes == CAUSE))
     }
 
     /// Bind `deduced:`, when it names a variable, to `false`: a scanned
@@ -341,6 +331,14 @@ impl AttributeQueryAll {
     /// is read back from.
     pub(crate) fn bound_layer(&self) -> Option<&Term<Entity>> {
         self.held_layer().filter(|layer| layer.name().is_some())
+    }
+
+    /// The layer term a cardinality-one read elects within: the constant
+    /// it names, or the variable it binds each row's layer to. `None` for
+    /// a read that names no layer, which elects across every layer.
+    pub(crate) fn elected_layer(&self) -> Option<&Term<Entity>> {
+        self.held_layer()
+            .filter(|layer| layer.is_constant() || layer.name().is_some())
     }
 
     /// The one layer this scan reads, when it names one (`in:` a
@@ -562,6 +560,30 @@ impl AttributeQueryAll {
             || absent(self.cause.name())
             || absent(self.layer().name())
             || absent(self.named_deduced().and_then(Term::name))
+    }
+
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        let AttributeQueryAll {
+            the,
+            of,
+            // Any value.
+            is: _,
+            cause,
+            // The layer and the `deduced:` term, read by their accessors.
+            extent: _,
+            deduced: _,
+            // The name the read's claims are cited under.
+            source: _,
+            ranged: _,
+            exact: _,
+        } = self;
+        visit(Slot::new("the", ValueDataType::Symbol, the));
+        visit(Slot::new("of", ValueDataType::Entity, of));
+        visit(Slot::new("cause", ValueDataType::Bytes, cause));
+        visit(Slot::new("in", ValueDataType::Entity, self.layer()));
+        visit(Slot::new("deduced", ValueDataType::Boolean, self.deduced()));
     }
 
     /// How this scan binds the rows it reads, decided once per scan: a
@@ -1000,9 +1022,7 @@ impl AttributeQueryAll {
                 }
 
                 let selection = selector.resolve(&base);
-                // A scan reads written facts: asked for deduced ones
-                // alone, it has none.
-                if selection.deduced_only() {
+                if selection.matches_none() {
                     continue;
                 }
                 let input: Selector<Constrained> = (&selection).try_into()?;
@@ -2939,28 +2959,6 @@ mod tests {
         let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
         let results = query.perform(&source).try_vec().await?;
         assert_eq!(results.len(), 2, "10 is below the bound");
-        Ok(())
-    }
-
-    /// A `cause` term reads every claim's cause as 32 zero bytes, what an
-    /// empty per-fact cause read as before facts lost it: a byte string
-    /// names it when its first 32 bytes are zero, as a cause was read from
-    /// one, and any other value is a type error.
-    #[dialog_common::test]
-    fn it_reads_every_cause_as_zero_bytes() -> anyhow::Result<()> {
-        assert!(names_the_cause(Value::Bytes(CAUSE.to_vec()))?);
-        assert!(names_the_cause(Value::Bytes(Vec::new()))?);
-        assert!(names_the_cause(Value::Bytes(
-            [vec![0; 32], vec![1]].concat()
-        ))?);
-        assert!(!names_the_cause(Value::Bytes(vec![1; 32]))?);
-        assert!(matches!(
-            names_the_cause(Value::String("cause".into())),
-            Err(CorpusTypeError::TypeMismatch(
-                ValueDataType::Bytes,
-                ValueDataType::String
-            ))
-        ));
         Ok(())
     }
 }

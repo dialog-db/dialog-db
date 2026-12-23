@@ -309,7 +309,7 @@ impl Error {
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
-            Error::Concluded(a) => Error::Concluded(a),
+            Error::Concluded(a) => Error::Concluded(say(&a)),
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
@@ -336,11 +336,13 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
+            Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
-            Error::Unruled(rule, by) => Error::Unruled(rule, say(&by)),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
+            Error::Bare(form) => Error::Bare(say(&form)),
+            Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
             Error::StarredView(relation) => Error::StarredView(relation),
@@ -1033,6 +1035,18 @@ pub enum Error {
          relation's name, `:app.todo/flip`"
     )]
     Unnamed(String, String),
+    /// Attributes written on a form that writes once, beside its facts,
+    /// that nothing reads there, `(assert (todo:1 :todo/title "milk") :in
+    /// :session)`: their names, `:in`, in order. A rule is called by its
+    /// `:name` and fires on its `:on`; a write is neither, and a fact's
+    /// layer is part of the fact.
+    #[error(
+        "{attributes} is written beside the facts of a form that writes once, where nothing \
+         reads it: a layer is written inside the fact, `(assert (todo:1 :todo/title \"milk\" \
+         :in :session))`, and anything else said of it is another fact",
+        attributes = .0.join(" and ")
+    )]
+    Unread(Vec<String>),
     /// A `deduce` written with `:on`, the value given as written: a
     /// deduction holds while its premises hold and fires on nothing. An
     /// effect, an `induce`, fires on a relation.
@@ -1052,17 +1066,11 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
-    /// A stored rule's retraction, `(retract rule:…)`, the rule given, of
-    /// a rule a form before it in the document retracts already, the
-    /// form given as written: a revoke of the effect, or another
-    /// retraction. Applied, it would find no rule to retract.
-    #[error("{0} is retracted already, by {1}, earlier in the document: a rule is retracted once")]
-    Unruled(String, String),
-    /// A top-level `assert`, `retract`, `assert*` or `retract*` written
-    /// with premises, the form as written: retired once `effect` landed
-    /// (R58). A top-level write writes once, and what is written whenever
-    /// a fact comes to hold is an effect, which names the fact it fires on
-    /// and is called by a name a revoke takes.
+    /// A top-level `assert` or `retract` written with premises, the form
+    /// as written: retired once `effect` landed (R58). A top-level write
+    /// writes once, and what is written whenever a fact comes to hold is
+    /// an effect, which names the fact it fires on and is called by a name
+    /// a revoke takes.
     #[error(
         "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
          writes once: write what is written when a fact comes to hold as an effect, \
@@ -1070,6 +1078,20 @@ pub enum Error {
          :todo/status ?next)))`"
     )]
     PremisedWrite(String),
+    /// A fact written on its own that is no command, the fact as written:
+    /// only a command with no subject, a relation whose name ends in `!`,
+    /// is sent so. Nothing says whether any other fact is asserted or
+    /// asked for.
+    #[error(
+        "{0} is a fact on its own, and only a command is written so, naming no entity, \
+         `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
+         sent: to write the fact once, with no variable in it, say `(assert {0})`"
+    )]
+    Bare(String),
+    /// A spelling an earlier release read and this one does not: what was
+    /// written, and what is written instead.
+    #[error("{0} is no longer written: {1}")]
+    Retired(String, String),
     /// A rule whose value is kept as a shape, and that cannot be: the
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]

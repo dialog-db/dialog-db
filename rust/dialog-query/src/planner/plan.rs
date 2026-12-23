@@ -1,3 +1,4 @@
+use super::fit::Check;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -23,7 +24,6 @@ use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
-use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -312,6 +312,14 @@ impl Plan {
         }
     }
 
+    /// The checks of every variable of this step that stands in a slot
+    /// taking values of one type (see [`slots`](crate::proposition::slots)).
+    fn slot_checks(&self) -> Vec<Check> {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
+            self.as_premise();
+        proposition.slots().iter().filter_map(Check::of).collect()
+    }
+
     /// Whether this step reads facts that may reach a rule: a formula, a
     /// constraint, a resolver, and a written-only scan read none.
     pub(crate) fn reads(&self) -> bool {
@@ -456,6 +464,12 @@ where
             return;
         }
 
+        // A negated premise gives its variables no type, so a candidate
+        // may hold a number where the premise reads by an entity. Reading
+        // by it would fail. It names nothing, so nothing matches it: the
+        // candidate passes without being read. (The bulk read above binds
+        // nothing, so it reads by no candidate's value.)
+        let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
         // Box both streams: `Plan::Negate` calls back into
@@ -463,13 +477,14 @@ where
         // be infinitely self-referential. Erasing them to trait objects
         // breaks the recursion.
         let seeds: Pin<Box<dyn Selection + 'a>> =
-            Box::pin(stream::iter(candidates).map(move |mut candidate: Match| {
+            Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
                 candidate.share();
-                let seed = candidate.clone();
+                let readable = checks.iter().all(|check| check.admits(&candidate));
+                let seed = readable.then(|| candidate.clone());
                 let caller = Arc::new(candidate);
                 kept.lock().expect("negation lock").push(caller.clone());
-                Ok(seed.within(caller))
-            }));
+                Some(Ok(seed?.within(caller)))
+            })));
         let output: Pin<Box<dyn Selection + 'a>> =
             Box::pin(inner.evaluate_within(seeds, env, descent));
         tokio::pin!(output);

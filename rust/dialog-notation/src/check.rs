@@ -13,6 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::phase::claim::Concept;
 use crate::written::{Segment, Written};
 use dialog_corpus::Value;
 
@@ -216,11 +217,28 @@ pub fn check_trees(analyzer: &mut Analyzer, trees: Vec<Syntax>) -> Checked {
 }
 
 fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
+    checked_leaving(analyzer, parsed, BTreeSet::new())
+}
+
+/// [`checked`], of a document that lets go definitions of the concepts
+/// `leaving`. Which it lets go is known once its rules are compiled, so
+/// it is checked again where there are any: a write of what one of them
+/// binds is refused, not judged by the definition it retracts.
+fn checked_leaving(
+    analyzer: &mut Analyzer,
+    parsed: crate::parse::Parsed,
+    leaving: BTreeSet<Concept>,
+) -> Checked {
+    let again = parsed.clone();
     let (mut checked, trees) = Checked::of(parsed);
     if checked.refusals().next().is_some() {
         return checked;
     }
     let mut trial = analyzer.clone();
+    let left = !leaving.is_empty();
+    if left {
+        trial.leave(leaving);
+    }
     let analysis = trial.analyze(&trees);
     checked.diagnostics = analysis.diagnostics.clone();
     if checked.refusals().next().is_none() {
@@ -285,17 +303,9 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
             error,
         ));
     }
-    for (origin, error) in retracted_again(&steps, &forms, &stored, &trial, &trees) {
-        checked.diagnostics.push(Diagnostic::refused(
-            trees.get(origin).cloned(),
-            vec![Segment::Item(origin)],
-            error,
-        ));
-    }
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
-        as_written(diagnostic, &trees, &checked.written);
     }
     if checked.refusals().next().is_none() {
         // In the document's order, as the branch applies it: a clause
@@ -323,6 +333,9 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         }
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
+        }
+        if !left && !trial.left().is_empty() {
+            return checked_leaving(analyzer, again, trial.left().clone());
         }
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
@@ -597,63 +610,6 @@ fn unlabeled(tree: &Syntax, steps: &[Step], trees: &[Syntax], origin: usize) -> 
     ))
 }
 
-/// Each `(retract rule:…)` among `steps`, at the forms `forms` gives,
-/// of a rule a step before it in the document retracts already and none
-/// installs again between: a revoke that takes the effect, as `analyzer`
-/// knows the rules kept on the branch with `stored`, the rules the
-/// document installs, or another retraction. Applied, it would find no
-/// rule ([`crate::ApplyError::NotARule`]), so it is refused here,
-/// [`Error::Unruled`], naming the form that retracts it first.
-fn retracted_again(
-    steps: &[Step],
-    forms: &[usize],
-    stored: &[(usize, Syntax, Vec<dialog_corpus::Entity>)],
-    analyzer: &Analyzer,
-    trees: &[Syntax],
-) -> Vec<(usize, Error)> {
-    if !steps.iter().any(|step| matches!(step, Step::Revoke { .. })) {
-        return Vec::new();
-    }
-    let mut trial = analyzer.clone();
-    let mut stored = stored.to_vec();
-    stored.sort_by_key(|(origin, _, _)| *origin);
-    let mut pending = stored.into_iter().peekable();
-    let mut taken: BTreeMap<dialog_corpus::Entity, usize> = BTreeMap::new();
-    let mut refused = Vec::new();
-    for (step, origin) in steps.iter().zip(forms) {
-        match step {
-            Step::Deduce(rule) => {
-                taken.remove(&rule.this());
-            }
-            Step::Induce(rule) => {
-                taken.remove(&rule.this());
-            }
-            Step::Unrule(_) | Step::Revoke { .. } => {
-                while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
-                    trial.keep_stored(at, &tree, rules);
-                }
-                if let Step::Unrule(rule) = step
-                    && let Some(earlier) = taken.get(rule)
-                    && earlier != origin
-                {
-                    let by = trees
-                        .get(*earlier)
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
-                    refused.push((*origin, Error::Unruled(rule.to_string(), by)));
-                    continue;
-                }
-                for rule in trial.retracting(step) {
-                    trial.unrule(&rule);
-                    taken.insert(rule, *origin);
-                }
-            }
-            _ => {}
-        }
-    }
-    refused
-}
-
 /// Keep under `analyzer` every shape the forms `trees` of one document
 /// define, before any of them is compiled, so that what a form means
 /// does not hang on where it is written: a select or a rule written
@@ -770,6 +726,32 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
 pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
+    let before = analyzer.clone();
+    let mut leaving = BTreeSet::new();
+    // Once more at most: a document read as leaving some is given back.
+    loop {
+        match check_forms_leaving(analyzer, text, leaving) {
+            Ok(checked) => return checked,
+            Err(left) => {
+                *analyzer = before.clone();
+                leaving = left;
+            }
+        }
+    }
+}
+
+/// [`check_forms`], of a document that lets go definitions of the concepts
+/// `leaving` ([`checked_leaving`]). Where it lets go some and `leaving`
+/// names none, they are given back in place of the document.
+fn check_forms_leaving(
+    analyzer: &mut Analyzer,
+    text: &str,
+    leaving: BTreeSet<Concept>,
+) -> Result<Checked, BTreeSet<Concept>> {
+    let left = !leaving.is_empty();
+    if left {
+        analyzer.leave(leaving);
+    }
     let (mut checked, trees) = Checked::of(parse_document(text));
     checked.whole = false;
     let analysis = analyzer.analyze_forms(&trees);
@@ -888,6 +870,10 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
             }
         }
     }
+    analyzer.undefine_refused(&refused);
+    if !left && !analyzer.left().is_empty() {
+        return Err(analyzer.left().clone());
+    }
     analyzer.settle_derived();
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
@@ -947,37 +933,14 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
         spell(diagnostic, &names(&analysis.analyzed));
-        as_written(diagnostic, &trees, &checked.written);
     }
     unread(&mut checked, &trees, analyzer, &refused);
-    checked
+    Ok(checked)
 }
 
 /// `diagnostic` as a person reads it: a derived attribute it names is
 /// written as the name it is written by, `names` holding Dialog-DB's
 /// name for each the document's trees wrote, never the hash of it.
-/// `diagnostic` with the write an [`Error::Unlisted`] is about said as
-/// its author wrote it, `(:k/set! {:subject ?t :to ?l})`, not as the fact
-/// a rule about syntax made of it, `(?invocation :k/set! …)`.
-fn as_written(diagnostic: &mut Diagnostic, trees: &[Syntax], written: &Written) {
-    let Some(Error::Unlisted(unlisted)) = &mut diagnostic.refusal else {
-        return;
-    };
-    let Some((Segment::Item(at), inside)) = diagnostic.path.split_first() else {
-        return;
-    };
-    let Some(node) = trees
-        .get(*at)
-        .and_then(|tree| crate::phase::node_at(tree, inside))
-    else {
-        return;
-    };
-    if let Some(said) = crate::print::print_at(node, &diagnostic.path, written) {
-        unlisted.write = said;
-        diagnostic.message = Error::Unlisted(unlisted.clone()).to_string();
-    }
-}
-
 fn spell(diagnostic: &mut Diagnostic, names: &BTreeMap<String, String>) {
     // A reserved name is said as the document wrote it.
     if matches!(diagnostic.refusal, Some(Error::Reserved(_))) {
@@ -1047,6 +1010,14 @@ fn clashes<'s>(
 fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
     let said = crate::written::description(written.comments(&[Segment::Item(origin)]));
     let mut analyzed = analyzed.clone();
+    // A write made once takes it as it does any attribute, after its fact.
+    let once = analyzed
+        .applies()
+        .and_then(crate::phase::Kind::of)
+        .is_some_and(crate::phase::Kind::once);
+    if let (true, Some(said)) = (once, &said) {
+        return crate::phase::read::described(analyzed, said.clone());
+    }
     if let (Some(said), Syntax::Application(_, operand)) = (said, &mut analyzed) {
         operand
             .terms
@@ -1398,11 +1369,13 @@ mod tests {
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
             Error::Untriggered(_) => "untriggered",
+            Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
             Error::Ambiguous(..) => "ambiguous",
-            Error::Unruled(..) => "unruled",
             Error::PremisedWrite(_) => "premised-write",
+            Error::Bare(_) => "bare",
+            Error::Retired(..) => "retired",
         }
     }
 

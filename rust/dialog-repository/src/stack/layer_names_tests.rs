@@ -25,6 +25,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::canonical::Label;
 use dialog_query::{
     AttributeQuery, ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule,
     InductiveRule, Parameters,
@@ -1637,6 +1638,76 @@ fn in_format_3(rule: &Decoded) -> Result<Vec<u8>> {
     })
 }
 
+/// A rule naming `control:` that needs a relation derived, or is named as
+/// an effect too, needs it still once
+/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) renames it
+/// `channel:` (#1129): it moves to the identity of the rule naming
+/// `channel:` and needing the same, whose body is all that identity
+/// holds. The bodies arrive as a peer's do.
+async fn needing_rename_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let needing = |layer: &str| -> Result<Vec<Decoded>> {
+        let needs = || vec!["doc/derived".to_string()];
+        let label = Label {
+            name: Some("app/see".into()),
+            trigger: Some("cmd.ping/target".into()),
+        };
+        let mut rules = Vec::new();
+        for rule in loopback_rules(layer)?.into_iter().skip(1).take(3) {
+            match rule {
+                Decoded::Deductive(rule) => {
+                    rules.push(Decoded::Deductive(rule.needing(needs())?));
+                }
+                Decoded::Inductive(rule) => {
+                    let rule = rule.needing(needs())?;
+                    rules.push(Decoded::Inductive(rule.clone().labeled(label.clone())?));
+                    rules.push(Decoded::Inductive(rule));
+                }
+            }
+        }
+        Ok(rules)
+    };
+    let (control, channel) = (needing("control:")?, needing("channel:")?);
+    let mut stored = Changes::new();
+    for rule in &control {
+        associate(
+            &mut stored,
+            source_attr(),
+            &rule.this(),
+            Value::Bytes(rule.encode()),
+        );
+    }
+    arrive(&branch, operator, stored).await?;
+    branch.refresh(operator).await?;
+
+    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    branch.refresh(operator).await?;
+    let mut moved: Vec<(Entity, Entity)> = control
+        .iter()
+        .zip(&channel)
+        .map(|(old, new)| (old.this(), new.this()))
+        .collect();
+    moved.sort();
+    let mut reinstalled = upgraded.reinstalled.clone();
+    reinstalled.sort();
+    assert_eq!(reinstalled, moved, "{upgraded:?}");
+    for new in &channel {
+        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &new.this())
+            .await?
+            .into_iter()
+            .map(|fact| fact.is)
+            .collect();
+        assert_eq!(held, vec![Value::Bytes(new.encode())]);
+    }
+    let again = branch.upgrade_rules().perform(operator).await?;
+    assert_eq!(again.revision, None, "{again:?}");
+    Ok(())
+}
+
 /// Rules an earlier release's replica synced here naming its loopback,
 /// `control:`, in a head, a premise, or a term a premise binds a layer
 /// variable to, deductive and inductive, stored in format 3 or in the
@@ -2954,8 +3025,13 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
         for rule in [&mail, &moving] {
             let mut installed = Changes::new();
             rule.clone().assert(&mut installed);
-            for (_, the, change) in installed.iter() {
-                if let dialog_corpus::Change::Assert(..) = change {
+            // The rule's own facts, as the earlier release wrote them:
+            // it wrote no source map.
+            for (of, the, change) in installed.iter() {
+                if let dialog_corpus::Change::Assert(..) = change
+                    && *of == rule.this()
+                    && !the.as_str().starts_with("dialog.source/")
+                {
                     associate(&mut stored, the.clone(), &shared, change.value().clone());
                 }
             }
@@ -2970,11 +3046,15 @@ async fn left_beside_moved_scenario<S: PeerSpace>(
             "{other}: two bodies under the shared entity"
         );
         // What the rule naming `mail:box` holds there, body and indexes:
-        // the facts its install writes, under the shared entity.
+        // the facts its install writes of the rule, under the shared
+        // entity, but the source map the earlier release did not write.
         let mut alone = Changes::new();
         mail.clone().assert(&mut alone);
         let mut expected: Vec<(String, Value)> = alone
             .iter()
+            .filter(|(of, the, _)| {
+                **of == mail.this() && !the.as_str().starts_with("dialog.source/")
+            })
             .filter_map(|(_, the, change)| match change {
                 dialog_corpus::Change::Assert(..) => {
                     Some((the.to_string(), change.value().clone()))
@@ -3191,6 +3271,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 control_rename_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_keeps_what_a_renamed_rule_needs_derived() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                needing_rename_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

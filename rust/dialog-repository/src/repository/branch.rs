@@ -129,6 +129,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_merge_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod derived_optional_tests;
@@ -158,6 +160,8 @@ mod log_tests;
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
+#[cfg(test)]
+mod named_layer_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
@@ -214,6 +218,8 @@ mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
 #[cfg(test)]
+mod source_map_tests;
+#[cfg(test)]
 mod storable_rule_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
@@ -229,6 +235,8 @@ mod supplied_tests;
 mod typed_read_tests;
 #[cfg(test)]
 mod undecodable_tests;
+#[cfg(test)]
+mod unfit_value_tests;
 #[cfg(test)]
 mod unlike_tests;
 #[cfg(test)]

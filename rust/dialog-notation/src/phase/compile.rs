@@ -230,14 +230,7 @@ pub(crate) fn compiled_with(
 /// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity/from ?invocation)`,
 /// from constants alone. Any other definition is as it is.
 fn sent(definition: &Definition) -> Result<Definition, Error> {
-    let derivation = |premise: &Premise| {
-        matches!(premise, Premise::Formula { name, output: Syntax::Variable(_), .. }
-            if name == "entity/from")
-    };
-    if definition.when.is_empty()
-        || !definition.unless.is_empty()
-        || !definition.when.iter().all(derivation)
-    {
+    if definition.when.is_empty() || !definition.writes_once() {
         return Ok(definition.clone());
     }
     let mut sent = definition.clone();
@@ -497,7 +490,7 @@ fn rules(
     }
     let kind = match definition.kind {
         Kind::Deduce => crate::compile::Kind::Deduce,
-        Kind::Induce => crate::compile::Kind::Induce,
+        Kind::Induce | Kind::Assert | Kind::Retract => crate::compile::Kind::Induce,
     };
     crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
 }

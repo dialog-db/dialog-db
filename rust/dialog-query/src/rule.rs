@@ -30,6 +30,7 @@ use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::type_system::wire::{uninhabited, unspellable};
+use crate::types::Any;
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -52,6 +53,8 @@ pub mod premises;
 mod strict_tests;
 
 pub(crate) mod reference;
+/// A rule's source map: its variables as its author wrote them.
+pub mod source;
 /// Rules as statements: `dialog.rule/*` vocabulary and install-by-assert.
 pub mod statement;
 /// Type inference over a rule's premises.
@@ -675,6 +678,9 @@ fn compile_rule_as<T: Compile>(
     };
     let authored_reduce = reduce.clone();
     encodable_constants(&conclusion, &premises, &reduce)?;
+    if spelling == Spelling::Stored {
+        readable_constants(&premises)?;
+    }
     if let Some(writes) = &writes {
         for (_, write) in writes.iter() {
             for term in [Some(&write.of), write.key.as_ref()]
@@ -1075,6 +1081,33 @@ fn encodable_constants(
         }
     }
     Ok(())
+}
+
+/// Refuse a premise holding a constant that names nothing to read
+/// ([`Proposition::slots`]): evaluating it fails, which would fail every
+/// read of what the rule concludes, and every commit that wakes the rule.
+/// Of several, the one named is the least, so the order the premises are
+/// written in does not choose it.
+fn readable_constants(premises: &[Premise]) -> Result<(), TypeError> {
+    let mut unreadable: BTreeSet<(String, String, &str)> = BTreeSet::new();
+    for premise in premises {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        for slot in proposition.slots() {
+            if let Some(value) = slot.misread() {
+                let spelled = Term::<Any>::Constant(value.clone());
+                let value = serde_json::to_string(&spelled).unwrap_or_else(|_| spelled.to_string());
+                unreadable.insert((slot.name.to_string(), value, slot.expected()));
+            }
+        }
+    }
+    match unreadable.pop_first() {
+        Some((slot, value, expected)) => Err(TypeError::UnreadableConstant {
+            slot,
+            value,
+            expected: expected.to_string(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Helper for the [`Display`] impls on [`DeductiveRule`] and

@@ -69,6 +69,65 @@ pub(crate) fn optional_only(trees: &[Syntax], found: &[(String, String)]) -> BTr
         .collect()
 }
 
+/// The nodes of a graph, `edges` the nodes each reads, in groups that read
+/// each other, each group after the groups it reads: Tarjan's strongly
+/// connected components, on a stack of its own, so a chain may be of any
+/// length.
+pub(crate) fn groups(edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    let mut order: Vec<Option<usize>> = vec![None; edges.len()];
+    let mut low = vec![0; edges.len()];
+    let mut open = vec![false; edges.len()];
+    let mut pending = Vec::new();
+    let mut met = 0;
+    for root in 0..edges.len() {
+        if order[root].is_some() {
+            continue;
+        }
+        let mut path = vec![(root, edges[root].iter())];
+        order[root] = Some(met);
+        low[root] = met;
+        met += 1;
+        open[root] = true;
+        pending.push(root);
+        while let Some((node, rest)) = path.last_mut() {
+            let node = *node;
+            match rest.next() {
+                Some(&next) => match order[next] {
+                    None => {
+                        order[next] = Some(met);
+                        low[next] = met;
+                        met += 1;
+                        open[next] = true;
+                        pending.push(next);
+                        path.push((next, edges[next].iter()));
+                    }
+                    Some(at) if open[next] => low[node] = low[node].min(at),
+                    Some(_) => {}
+                },
+                None => {
+                    path.pop();
+                    if let Some((parent, _)) = path.last() {
+                        low[*parent] = low[*parent].min(low[node]);
+                    }
+                    if order[node] == Some(low[node]) {
+                        let mut group = Vec::new();
+                        while let Some(member) = pending.pop() {
+                            open[member] = false;
+                            group.push(member);
+                            if member == node {
+                                break;
+                            }
+                        }
+                        groups.push(group);
+                    }
+                }
+            }
+        }
+    }
+    groups
+}
+
 /// `head` and `body` closed over the body's equalities: each class of
 /// variables tied to a constant replaced by it, each other class by one
 /// of its variables, and the equalities that tied them left out. A

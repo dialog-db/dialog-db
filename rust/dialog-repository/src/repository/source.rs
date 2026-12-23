@@ -244,6 +244,15 @@ impl<'a> View<'a> {
         self.live.branch()
     }
 
+    /// The branch this view reads at a revision of: the one behind it, or
+    /// the one its snapshot is a staged revision of.
+    pub(crate) fn named(&self) -> Option<&'a Branch> {
+        match self.live {
+            Live::Branch(branch) => Some(branch),
+            Live::Snapshot(snapshot) => snapshot.staged_on(),
+        }
+    }
+
     /// The revision this view names: `None` for a branch with no
     /// commits yet.
     pub(crate) fn revision(&self) -> Option<&Revision> {
@@ -300,7 +309,7 @@ impl<'a> View<'a> {
         &self,
         operator: &Capability<Operator>,
     ) -> Option<BranchMetadata> {
-        self.branch()
+        self.named()
             .map(|branch| branch.metadata_at(operator, self.revision()))
     }
 

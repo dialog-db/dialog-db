@@ -214,7 +214,7 @@ use crate::schema::Replica;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
-use layout::Layout;
+use layout::{Layout, Resolved};
 use subscribe::Subscriptions;
 
 /// What opening a stack and reading through it need of the
@@ -642,11 +642,9 @@ impl Stack {
     /// The layers this stack holds, by name: the three every stack has,
     /// [`MEMORY`](crate::MEMORY), the primary, first, then its own,
     /// [`SESSION`](crate::SESSION), then the loopback,
-    /// [`CHANNEL`](crate::CHANNEL); then the durable layers declared,
-    /// those declared when the stack opened in name order and those
-    /// declared since in the order they were, then the session layers the
-    /// stack created, then the channels it created, each in the order it
-    /// created them.
+    /// [`CHANNEL`](crate::CHANNEL); then the durable layers declared, in
+    /// name order, then the session layers the stack created, then the
+    /// channels it created, each of those in the order it created them.
     pub fn layers(&self) -> Vec<Entity> {
         [memory_layer(), session_layer(), channel_layer()]
             .into_iter()
@@ -732,8 +730,7 @@ impl Stack {
         head: Option<&crate::Revision>,
         env: &Env,
     ) -> Result<bool, CommitError> {
-        self.resolve_at(head, env).await?;
-        let durables = self.inner.layout.durables();
+        let durables = self.resolve_at(head, env).await?.durables;
         if !durables.stale(head) {
             return Ok(false);
         }
@@ -743,15 +740,21 @@ impl Stack {
 
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare, when the stack last read either elsewhere,
-    /// and build what changed (see [`layout`]). A change schedules a
-    /// poll.
+    /// and build what changed (see [`Layout::resolve`]). A change
+    /// schedules a poll.
     pub(crate) async fn resolve_at<Env: OpenStackEnv>(
         &self,
         head: Option<&crate::Revision>,
         env: &Env,
-    ) -> Result<(), CommitError> {
-        self.inner.layout.resolve(head, crate::erased(env)).await?;
-        Ok(())
+    ) -> Result<Resolved, CommitError> {
+        self.inner.layout.resolve(head, crate::erased(env)).await
+    }
+
+    /// The stack's layout, for a test to land a read in the middle of
+    /// another.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.inner.layout
     }
 
     /// Hold `declaration` in this stack: a
@@ -952,6 +955,18 @@ mod separate_stores_tests;
 
 #[cfg(test)]
 mod variable_layer_tests;
+
+#[cfg(test)]
+mod layer_rows_tests;
+
+#[cfg(test)]
+mod later_links_tests;
+
+#[cfg(test)]
+mod layout_race_tests;
+
+#[cfg(test)]
+mod withdrawn_layers_tests;
 
 #[cfg(test)]
 mod layer_change_tests;
@@ -2801,11 +2816,11 @@ mod tests {
     }
 
     /// A counting subscription counts the rows its reads give to its
-    /// evaluations, after the layers merge: a claim held by two layers
-    /// of a read that binds each row's layer is one row, and counts once.
-    /// Two claims that differ count twice.
+    /// evaluations, after the layers merge: a read that binds each row's
+    /// layer reads a claim two layers hold as a row of each, and counts
+    /// both, as it does two claims that differ.
     #[dialog_common::test]
-    async fn it_counts_a_claim_two_layers_hold_once() -> Result<()> {
+    async fn it_counts_a_claim_in_each_layer_holding_it() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -2827,8 +2842,8 @@ mod tests {
         let query = selected_query().with_layer(Term::var("where"));
         assert_eq!(
             first_read(stack.subscription(query).counting(), &operator).await?,
-            3,
-            "doc:1's claim in both layers counts once, doc:2's two claims twice"
+            4,
+            "doc:1's claim is a row of each layer, and so are doc:2's two claims"
         );
         Ok(())
     }

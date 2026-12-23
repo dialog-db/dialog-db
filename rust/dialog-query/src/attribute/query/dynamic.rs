@@ -6,6 +6,7 @@ use crate::environment::Environment;
 use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
+use crate::proposition::slots::Slot;
 use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
@@ -61,6 +62,15 @@ pub enum DynamicAttributeQuery {
 }
 
 impl DynamicAttributeQuery {
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        match self {
+            DynamicAttributeQuery::All(query) => query.each_slot(visit),
+            DynamicAttributeQuery::Only(query) => query.each_slot(visit),
+        }
+    }
+
     /// Create a new attribute query with the given cardinality.
     ///
     /// `None` or `Some(Cardinality::Many)` → `All` variant.

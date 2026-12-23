@@ -59,7 +59,8 @@ pub struct Layered<'a> {
     /// [`memory:`](crate::MEMORY).
     pub layers: Vec<Entity>,
     /// The rows, in the order a [`Select`] of the same selector yields
-    /// them.
+    /// them. A claim is one a layer: a fact two layers hold is two rows,
+    /// where a [`Select`] yields one.
     pub rows: LayeredStream<'a>,
 }
 

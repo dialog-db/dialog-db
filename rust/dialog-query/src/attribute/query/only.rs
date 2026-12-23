@@ -7,6 +7,7 @@ use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::{Cardinality, estimate_cost};
@@ -22,6 +23,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
+use std::mem::take;
 use std::pin::Pin;
 
 /// An election winner: the fact and the standing it was stored with.
@@ -91,9 +93,10 @@ fn challenged(
     let claim = candidate.prove(source)?;
     let attribute = CorpusRelation::try_from(Value::from(claim.the().clone()))?;
     let selector = Selector::new().the(attribute).of(claim.of().clone());
-    // A read that binds each row's layer elects within the layer: the
-    // challengers are the layer's own, read from the candidate's `in`
-    // binding. Any other read elects across the layers as one cell.
+    // A read of one layer, and one that binds each row's, elects within
+    // the layer: the challengers are the layer's own, the one the read
+    // names or the candidate's `in` binding. Any other read elects across
+    // the layers as one cell.
     Ok(match layer {
         Some(term) => {
             let layer = candidate.lookup(&Term::<Any>::from(term))?.content()?;
@@ -103,100 +106,27 @@ fn challenged(
     })
 }
 
-/// A row the sliding window elects among: a bare row, every row then
-/// lying in the one layer the scan reads, or a row with the index of
-/// the layer it was read from, which then bounds its cell, so the same
-/// cell on two layers is two rows.
-trait Windowed: Sized {
-    /// The row.
-    fn view(&self) -> &FactView;
-
-    /// Whether `other` lies in this row's cell. Compares the raw key
-    /// bytes, so nothing materializes while the window slides within a
-    /// cell.
-    #[inline(always)]
-    fn shares_cell(&self, other: &Self) -> Result<bool, DialogCorpusError> {
-        Ok(self.view().the_bytes()? == other.view().the_bytes()?
-            && self.view().of_bytes()? == other.view().of_bytes()?)
-    }
-
-    /// The row of the cell that stands, of this one and `challenger`,
-    /// under `ranking` when the read picks by one, comparing values as
-    /// `lens` reads them.
-    fn elect(
-        self,
-        challenger: Self,
-        ranking: Option<&Ranking>,
-        lens: Option<&Kind>,
-    ) -> Result<Self, DialogCorpusError>;
-
-    /// The row and the index of its layer, when it carries one.
-    fn into_parts(self) -> (FactView, Option<LayerIndex>);
-}
-
-impl Windowed for FactView {
-    #[inline(always)]
-    fn view(&self) -> &FactView {
-        self
-    }
-
-    #[inline(always)]
-    fn elect(
-        self,
-        challenger: Self,
-        ranking: Option<&Ranking>,
-        lens: Option<&Kind>,
-    ) -> Result<Self, DialogCorpusError> {
-        elect(ranking, lens, self, challenger)
-    }
-
-    #[inline(always)]
-    fn into_parts(self) -> (FactView, Option<LayerIndex>) {
-        (self, None)
-    }
-}
-
-impl Windowed for (FactView, LayerIndex) {
-    #[inline(always)]
-    fn view(&self) -> &FactView {
-        &self.0
-    }
-
-    #[inline(always)]
-    fn shares_cell(&self, other: &Self) -> Result<bool, DialogCorpusError> {
-        Ok(self.1 == other.1 && self.0.shares_cell(&other.0)?)
-    }
-
-    #[inline(always)]
-    fn elect(
-        self,
-        challenger: Self,
-        ranking: Option<&Ranking>,
-        lens: Option<&Kind>,
-    ) -> Result<Self, DialogCorpusError> {
-        Ok((elect(ranking, lens, self.0, challenger.0)?, self.1))
-    }
-
-    #[inline(always)]
-    fn into_parts(self) -> (FactView, Option<LayerIndex>) {
-        (self.0, Some(self.1))
-    }
+/// Whether `other` lies in the cell of `row`: the claims of one attribute
+/// on one entity. Compares the raw key bytes, so nothing materializes
+/// while the window slides within a cell.
+#[inline(always)]
+fn shares_cell(row: &FactView, other: &FactView) -> Result<bool, DialogCorpusError> {
+    Ok(row.the_bytes()? == other.the_bytes()? && row.of_bytes()? == other.of_bytes()?)
 }
 
 /// Slide `window` over `row`: the window holds the standing row of the
 /// current cell, and yields it when a row of another cell closes the
 /// cell. The window's row is the one elected among the cell's rows.
-/// Inlined, as the window was before it was written once for both
-/// kinds of row: called per row, with the row moved in.
+/// Inlined: called per row, with the row moved in.
 #[inline(always)]
-fn slide<R: Windowed>(
-    window: &mut Option<R>,
-    row: R,
+fn slide(
+    window: &mut Option<FactView>,
+    row: FactView,
     ranking: Option<&Ranking>,
     is: &Term<Any>,
-) -> Result<Option<R>, DialogCorpusError> {
+) -> Result<Option<FactView>, DialogCorpusError> {
     if let Some(current) = window
-        && current.shares_cell(&row)?
+        && shares_cell(current, &row)?
     {
         let current = window.take().expect("the window holds the cell's row");
         *window = Some(contend(current, row, ranking, is)?);
@@ -215,29 +145,29 @@ fn slide<R: Windowed>(
 /// whatever type, stands and is read through the type as the cell
 /// closes (see [`admitted`]), which passes over an unread one.
 #[inline(always)]
-fn contend<R: Windowed>(
-    current: R,
-    challenger: R,
+fn contend(
+    current: FactView,
+    challenger: FactView,
     ranking: Option<&Ranking>,
     is: &Term<Any>,
-) -> Result<R, DialogCorpusError> {
-    if unread(challenger.view()) {
+) -> Result<FactView, DialogCorpusError> {
+    if unread(&challenger) {
         return Ok(current);
     }
-    if unread(current.view()) {
+    if unread(&current) {
         return Ok(challenger);
     }
     let lens = is.kind();
     let lens = lens.as_ref();
     if lens.is_some() {
-        if !reads(lens, challenger.view()) {
+        if !reads(lens, &challenger) {
             return Ok(current);
         }
-        if !reads(lens, current.view()) {
+        if !reads(lens, &current) {
             return Ok(challenger);
         }
     }
-    current.elect(challenger, ranking, lens)
+    elect(ranking, lens, current, challenger)
 }
 
 /// Whether `row` is a claim this replica cannot read yet, passing it over (see
@@ -407,12 +337,17 @@ fn admitted_placed(
 }
 
 /// `base` extended by the winner of each cell of `input`, each row read
-/// with its layer and the cell bounded by it: the sliding window of a
-/// read binding each row's layer, `in` a variable, which elects within
-/// the layer. `constraint` is the scan's constant value, if any.
+/// with its layer and the cell bounded by it: the read binding each row's
+/// layer, `in` a variable, which elects within the layer. `constraint` is
+/// the scan's constant value, if any.
+///
+/// The rows run in the order of the cells and, within one, of the values,
+/// so the claims two layers hold of a cell interleave: the cell is held
+/// with the standing row of every layer until a row of another cell
+/// closes it for all of them.
 ///
 /// A stream of its own, boxed by the caller, so that the layers, the
-/// window and the row with its index are this stream's state and not
+/// cell and the row with its index are this stream's state and not
 /// the plain read's: `evaluate`'s generator is built per scan and holds
 /// its locals for every row of its input, and a generator holds every
 /// branch's locals at once, so the layered read's sat in the plain
@@ -433,21 +368,32 @@ where
     let is = selector.is();
     try_stream! {
         let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
-        let mut window: Option<(FactView, LayerIndex)> = None;
+        let mut cell: Vec<(LayerIndex, FactView)> = Vec::new();
         let mut placement: Option<Placement> = None;
         for await row in rows {
-            let Some(closed) = slide(&mut window, row?, ranking, is)? else {
-                continue;
-            };
-            let (winner, at) = closed.into_parts();
-            let layer = at.map(|at| &layers[usize::from(at)]);
-            if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
-                yield extension;
+            let (row, layer) = row?;
+            let mut closed = Vec::new();
+            if let Some((_, held)) = cell.first()
+                && !shares_cell(held, &row)?
+            {
+                closed = take(&mut cell);
+            }
+            match cell.iter().position(|(at, _)| *at == layer) {
+                Some(at) => {
+                    let (_, standing) = cell.remove(at);
+                    cell.insert(at, (layer, contend(standing, row, ranking, is)?));
+                }
+                None => cell.push((layer, row)),
+            }
+            for (at, winner) in closed {
+                let layer = Some(&layers[usize::from(at)]);
+                if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
+                    yield extension;
+                }
             }
         }
-        if let Some(closed) = window.take() {
-            let (winner, at) = closed.into_parts();
-            let layer = at.map(|at| &layers[usize::from(at)]);
+        for (at, winner) in cell {
+            let layer = Some(&layers[usize::from(at)]);
             if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
                 yield extension;
             }
@@ -488,15 +434,9 @@ where
         {
             return;
         }
-        // Every claim's cause is the same bytes, the winner's included:
-        // the candidate passes when its cause names them.
-        let cause_term = selector.cause();
-        let cause = cause_term.is_blank()
-            || super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?;
-
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.bound_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer())?,
         )
         .await?;
 
@@ -519,7 +459,6 @@ where
         // scan that found the candidate did.
         if let Some(winner) = winner
             && winner.value()?.reads_as(&value)
-            && cause
         {
             yield candidate;
         }
@@ -553,7 +492,7 @@ where
         let claim = candidate.prove(selector.source())?;
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.bound_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer())?,
         )
         .await?;
         let mut winner: Option<FactView> = None;
@@ -580,12 +519,6 @@ where
         if winner.is != *claim.is() {
             return;
         }
-        let cause_term = selector.cause();
-        if !cause_term.is_blank()
-            && !super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?
-        {
-            return;
-        }
         let mut row = base;
         if super::all::agreed(selector.merge(&mut row, winner, standing, stamp.as_ref()))? {
             yield row;
@@ -609,6 +542,12 @@ pub struct AttributeQueryOnly {
 }
 
 impl AttributeQueryOnly {
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        self.query.each_slot(visit)
+    }
+
     /// Whether `other` reads what this query reads, bound as it binds
     /// and choosing alike (see [`AttributeQueryAll::reads_as`]).
     pub(crate) fn reads_as(&self, other: &Self) -> bool {
@@ -850,9 +789,7 @@ impl AttributeQueryOnly {
                 // Resolve variables from the incoming match so that bindings
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
-                // A scan reads written facts: asked for deduced ones
-                // alone, it has none.
-                if resolved.deduced_only() {
+                if resolved.matches_none() {
                     continue;
                 }
 
@@ -940,9 +877,9 @@ impl AttributeQueryOnly {
                     // premise probing the same entities only ever hints
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
-                    let bound_layer = selector.bound_layer().cloned();
+                    let elected_layer = selector.elected_layer().cloned();
                     let candidates = Box::pin(pipelined(candidates, env, move |candidate| {
-                        challenged(&source, candidate, bound_layer.as_ref()).ok()
+                        challenged(&source, candidate, elected_layer.as_ref()).ok()
                     }));
                     // Each cell gives one row, and a range can find a cell twice.
                     let mut answered: HashSet<(Relation, Entity)> = HashSet::new();
