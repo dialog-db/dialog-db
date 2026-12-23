@@ -14,6 +14,21 @@ says how to cut a release.
 
 ## Unreleased
 
+### A value read through a claim of `any` is refused into a listing however it is written
+
+(#1368)
+
+A value read through a claim of `any` was refused where a rule or an effect
+asserted it into a listing, `[:done]`, and taken where one retracted it,
+wrote it under a key, or sent it from a view.
+
+What this changes for you:
+
+- Those are `Error::Unlisted` at the check too. Read the value through a
+  claim of the listing as well, or tie it to a listed case, `(?v = :done)`.
+
+Why: an unlisted case was stored under a claim that does not list it.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).

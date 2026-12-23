@@ -1112,18 +1112,16 @@ fn given_a_case(variable: &str, listing: &[String], premises: &[Syntax]) -> bool
     })
 }
 
-/// Whether `variable` is read through a concept no claim is written for, by
-/// a premise of `premises` or by one tied to it by an equality: the claim to
-/// write for that concept, where its definitions known here give cases of
+/// The claim to write for a concept no claim is written for, through which
+/// `variable`, or one tied to it by an equality, is read: where its definitions known here give cases of
 /// `listing`, the first by its text whatever order the premises are in.
 fn unclaimed(
     variable: &str,
     listing: &[String],
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<Option<String>> {
+) -> Option<String> {
     let tied = tied_to(variable, premises);
-    let mut through = false;
     let mut claims = std::collections::BTreeSet::new();
     for premise in premises {
         let premise = super::view::unelected(premise);
@@ -1138,9 +1136,6 @@ fn unclaimed(
             continue;
         };
         let mut found = Vec::new();
-        kinds(&value, claim.written(), &mut found);
-        through |= found.iter().any(|(name, _)| tied.contains(name.as_str()));
-        let mut found = Vec::new();
         kinds(&value, claim.reads(), &mut found);
         if found.iter().any(|(name, kind)| {
             tied.contains(name.as_str())
@@ -1150,14 +1145,14 @@ fn unclaimed(
             claims.insert(claim.to_write());
         }
     }
-    through.then(|| claims.pop_first())
+    claims.pop_first()
 }
 
 /// The refusal of `write`, which gives `variable` where `declared` stands,
 /// a listing, and of which `types` says no type, as it is read through a
-/// concept no claim is written for ([`unclaimed`]): what a retraction, an
-/// entry under a key and a page's send are refused with, as an assertion is
-/// ([`unlisted`]).
+/// claim of `any` or a concept no claim is written for: what a retraction,
+/// an entry under a key and a page's send are refused with, as an assertion
+/// is ([`unlisted`]).
 pub(crate) fn unsaid(
     write: &str,
     variable: &str,
@@ -1179,7 +1174,19 @@ pub(crate) fn unsaid(
     if given_a_case(variable, listing, premises) {
         return None;
     }
-    let claim = unclaimed(variable, listing, premises, relations)?;
+    // What no fact reads, the value of a fallback, is not judged here (#1316).
+    let tied = tied_to(variable, premises);
+    let mut read = Vec::new();
+    for premise in premises
+        .iter()
+        .filter(|premise| fact_parts(premise).is_some())
+    {
+        premise.variables(&mut read);
+    }
+    if !read.iter().any(|name| tied.contains(name.as_str())) {
+        return None;
+    }
+    let claim = unclaimed(variable, listing, premises, relations);
     Some(Error::Unlisted(Box::new(crate::Unlisted {
         write: write.to_string(),
         variable: format!("?{variable}"),
@@ -1387,7 +1394,7 @@ fn unlisted(
                     variable: format!("?{variable}"),
                     listing: kind.form().to_string(),
                     bound: said,
-                    claim: unclaimed(&variable, listing, premises, relations).flatten(),
+                    claim: unclaimed(&variable, listing, premises, relations),
                 })),
             ));
         }
