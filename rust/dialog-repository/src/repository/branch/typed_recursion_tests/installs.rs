@@ -1,0 +1,348 @@
+//! Which rule of a cycle typed twice is set aside: the one whose install
+//! gave the cycle its second type. The rules are taken in the order of
+//! their installs, the hash settling those of one revision, and each that
+//! would type a cycle twice beside the ones kept before it is left out. So
+//! a rule that was working stays, whichever identity the later one has,
+//! and a sound rule installed after the fault is not taken in its place.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use super::caused::replace;
+use super::*;
+
+/// Of `rules`, tried in turn, one that comes before every one of `beside`
+/// by identity, and one that comes after every one.
+fn at_both_ends(
+    beside: &[&DeductiveRule],
+    mut rules: impl FnMut(usize) -> Result<DeductiveRule>,
+) -> Result<[DeductiveRule; 2]> {
+    let (mut least, mut greatest) = (None, None);
+    for at in 0..1000 {
+        let rule = rules(at)?;
+        if beside.iter().all(|other| rule.this() < other.this()) {
+            least.get_or_insert(rule);
+        } else if beside.iter().all(|other| rule.this() > other.this()) {
+            greatest.get_or_insert(rule);
+        }
+        if least.is_some() && greatest.is_some() {
+            break;
+        }
+    }
+    let missing = || anyhow::anyhow!("no rule at both ends");
+    Ok([least.ok_or_else(missing)?, greatest.ok_or_else(missing)?])
+}
+
+/// Assert `branch` sets aside `aside` alone, for a typed recursion, and
+/// answers `x/v` and `y/w` with alice's integer.
+async fn keeps_the_integers<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    aside: &DeductiveRule,
+    name: &str,
+) -> Result<()> {
+    let (alice, _) = entities()?;
+    let (quarantined, errors) = set_aside(branch, operator).await?;
+    assert_eq!(quarantined, vec![aside.this()], "{name}: {errors:?}");
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [(rule, error)] if *rule == aside.this() && error.starts_with("typed-recursion: ")
+        ),
+        "{name}: {errors:?}"
+    );
+    for the in ["x/v", "y/w"] {
+        assert_eq!(
+            read(branch, operator, the, None).await?,
+            vec![row(&alice, "integer:1")],
+            "{name}: {the}"
+        );
+    }
+    Ok(())
+}
+
+/// Rules of integers that work, and a later one of text that closes a
+/// cycle of theirs, or concludes into one: the later is set aside whether
+/// its identity is before or after theirs, and the older answer as before.
+async fn later_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, .. } = Program::new(order)?;
+    let text = Some("text:");
+    let ends = at_both_ends(&[&i1, &i2, &r], |at| {
+        copy(order, "x/v", text, &format!("x/q{at}"), text)
+    })?;
+    for (at, later) in ends.iter().enumerate() {
+        let name = format!("into-{at}");
+        let branch = seeded(&repo, operator, &name).await?;
+        install(&branch, operator, &[&i1, &i2, &r]).await?;
+        plant(&branch, operator, &[later]).await?;
+        keeps_the_integers(&branch, operator, later, &name).await?;
+    }
+    let closers = at_both_ends(&[&i1, &r], |at| {
+        order.rule(serde_json::json!({
+            "deduce": { "with": { "v": field("x/v", text) } },
+            "when": [{
+                "assert": { "with": { "value": field("y/w", None) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } }
+                }
+            }, {
+                "assert": { "with": { "value": field(&format!("x/q{at}"), None) } },
+                "where": { "this": { "?": { "name": "this" } }, "value": { "?": {} } }
+            }]
+        }))
+    })?;
+    for (at, later) in closers.iter().enumerate() {
+        let name = format!("closing-{at}");
+        let branch = seeded(&repo, operator, &name).await?;
+        install(&branch, operator, &[&i1, &r]).await?;
+        plant(&branch, operator, &[later]).await?;
+        keeps_the_integers(&branch, operator, later, &name).await?;
+    }
+    Ok(())
+}
+
+/// A cycle a peer's rule typed twice, and a sound rule of the cycle's
+/// first type committed after: the commit is accepted, the peer's stays
+/// the one set aside, and the new one answers, whichever its identity.
+async fn sound_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let integer = Some("integer:");
+    let ends = at_both_ends(&[&i1, &i2, &r, &t], |at| {
+        copy(order, "x/v", integer, &format!("x/q{at}"), integer)
+    })?;
+    for (at, sound) in ends.iter().enumerate() {
+        let name = format!("sound-{at}");
+        let branch = seeded(&repo, operator, &name).await?;
+        install(&branch, operator, &[&i1, &i2, &r]).await?;
+        plant(&branch, operator, &[&t]).await?;
+        install(&branch, operator, &[sound]).await?;
+        keeps_the_integers(&branch, operator, &t, &name).await?;
+        for at in 0..1000 {
+            let from = format!("x/q{at}");
+            if copy(order, "x/v", integer, &from, integer)?.this() == sound.this() {
+                let the: dialog_query::Relation = from.parse()?;
+                branch
+                    .transaction()
+                    .assert(the.of(alice.clone()).is(7i64))
+                    .commit()
+                    .publish()
+                    .perform(operator)
+                    .await?;
+                break;
+            }
+        }
+        assert_eq!(
+            read(&branch, operator, "y/w", None).await?,
+            vec![row(&alice, "integer:1"), row(&alice, "integer:7")],
+            "{name}: the sound rule answers"
+        );
+    }
+    Ok(())
+}
+
+/// Two replicas each install one half of a cycle, neither seeing the
+/// other's, and pull from each other: both set aside the same rule and
+/// answer the same, opened again too, and so does one that pulls both.
+async fn halves_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    for (at, halves) in [
+        [vec![&i1, &i2, &r], vec![&t]],
+        [vec![&i1, &i2, &t], vec![&r]],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let names = [format!("one-{at}"), format!("other-{at}")];
+        let one = seeded(&repo, operator, &names[0]).await?;
+        let other = repo
+            .branch(names[1].as_str())
+            .open()
+            .perform(operator)
+            .await?;
+        pull(&other, &one, operator).await?;
+        install(&one, operator, &halves[0]).await?;
+        install(&other, operator, &halves[1]).await?;
+        pull(&one, &other, operator).await?;
+        pull(&other, &one, operator).await?;
+        pull(&one, &other, operator).await?;
+        let third = format!("third-{at}");
+        let fresh = repo.branch(third.as_str()).open().perform(operator).await?;
+        pull(&fresh, &other, operator).await?;
+        let mut seen = Vec::new();
+        for name in names.iter().chain([&third]) {
+            let reopened = repo.branch(name.as_str()).open().perform(operator).await?;
+            for replica in [&one, &other, &fresh, &reopened] {
+                seen.push((
+                    set_aside(replica, operator).await?,
+                    read(replica, operator, "x/v", None).await?,
+                    read(replica, operator, "y/w", None).await?,
+                ));
+            }
+        }
+        let ((quarantined, errors), ..) = &seen[0];
+        assert_eq!(quarantined.len(), 1, "{at}: {errors:?}");
+        for other in &seen {
+            assert_eq!(*other, seen[0], "{at}");
+        }
+    }
+    Ok(())
+}
+
+/// The later rule of a cycle typed twice comes back into force once the
+/// older rule closing the cycle is retracted.
+async fn retracted_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&t]).await?;
+    keeps_the_integers(&branch, operator, &t, "before").await?;
+    replace(&branch, operator, &[&i2], &[]).await?;
+    assert_eq!(set_aside(&branch, operator).await?, (vec![], vec![]));
+    assert_eq!(
+        read(&branch, operator, "x/v", None).await?,
+        vec![row(&alice, "integer:1"), row(&alice, "text:one")]
+    );
+    Ok(())
+}
+
+/// A rule not committed yet counts as installed last: laid over a read of
+/// a cycle a peer typed twice, one of the later type is left out, whether
+/// its identity is before every rule held or after, and those held answer
+/// as without it.
+async fn laid_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let Program { i1, i2, r, t, .. } = Program::new(order)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&t]).await?;
+    let text = Some("text:");
+    let ends = at_both_ends(&[&i1, &i2, &r, &t], |at| {
+        // Of `x/m`, whose value would answer, and of the absence of one
+        // more relation, so that there are many of them.
+        order.rule(serde_json::json!({
+            "deduce": { "with": { "v": field("x/v", text) } },
+            "when": [{
+                "assert": { "with": { "value": field("x/m", text) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } }
+                }
+            }],
+            "unless": [{
+                "assert": { "with": { "value": field(&format!("x/q{at}"), None) } },
+                "where": { "this": { "?": { "name": "this" } }, "value": { "?": {} } }
+            }]
+        }))
+    })?;
+    for laid in &ends {
+        for the in ["x/v", "y/w"] {
+            let answers = branch
+                .query()
+                .with(laid)
+                .select(query(the, None, None)?)
+                .perform(operator)
+                .try_vec()
+                .await?;
+            assert_eq!(spelled(&answers)?, vec![row(&alice, "integer:1")], "{the}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule of text that waited for a relation since before a cycle of
+/// integers was installed, and is brought into force by a rule a peer
+/// installs after it: the fault came with that install, so the rule that
+/// waited is set aside and those that worked stay.
+async fn waited_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, .. } = Program::new(order)?;
+    let waiting = waiting_copy(order, "x/v", "x/s")?;
+    let deriving = copy(order, "q/d", None, "x/m", None)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    install(&branch, operator, &[&waiting]).await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    plant(&branch, operator, &[&deriving]).await?;
+    keeps_the_integers(&branch, operator, &waiting, "waited").await
+}
+
+/// Every case, on one provider.
+macro_rules! cases {
+    ($provider:ident, $root:ident = $make:expr, $session:expr, {
+        $($name:ident => $scenario:ident),* $(,)?
+    }) => {
+        mod $provider {
+            use super::*;
+
+            $(
+                #[dialog_common::test]
+                async fn $name() -> Result<()> {
+                    let $root = $make;
+                    let (session, peer) = $session;
+                    for order in Order::ALL {
+                        $scenario(&session, &peer, order).await?;
+                    }
+                    Ok(())
+                }
+            )*
+        }
+    };
+}
+
+macro_rules! providers {
+    ($cases:tt) => {
+        // The volatile provider needs no root.
+        cases!(volatile, _root = (), test_session_with_peer().await, $cases);
+
+        // Native only: the filesystem provider is the native one. In the
+        // browser a branch is kept in IndexedDB and OPFS, and the web run
+        // of the `volatile` cases pins the same scenarios there.
+        #[cfg(not(target_arch = "wasm32"))]
+        cases!(
+            filesystem,
+            root = tempfile::tempdir()?,
+            filesystem_session_with_peer(root.path()).await?,
+            $cases
+        );
+    };
+}
+
+providers!({
+    it_sets_aside_the_later_rule_whatever_its_identity => later_scenario,
+    it_keeps_a_sound_rule_installed_after_the_fault => sound_scenario,
+    it_sets_aside_the_same_rule_where_each_replica_wrote_half => halves_scenario,
+    it_brings_the_later_rule_back_once_the_older_is_retracted => retracted_scenario,
+    it_counts_a_rule_not_committed_as_installed_last => laid_scenario,
+    it_counts_a_rule_that_waited_from_when_its_need_is_derived => waited_scenario,
+});

@@ -798,7 +798,6 @@ async fn keyed_scenario<S: PeerSpace>(
                     "{name}, in one commit: {committed:?}"
                 );
                 orders.truncate(2);
-                let mut asides = Vec::new();
                 for (arrival, positions) in orders.iter().enumerate() {
                     let name = format!("{name}-peer-{arrival}");
                     let branch = seeded(&repo, operator, &name).await?;
@@ -806,7 +805,12 @@ async fn keyed_scenario<S: PeerSpace>(
                         plant(&branch, operator, &[rules[*at]]).await?;
                     }
                     let (aside, errors) = set_aside(&branch, operator).await?;
-                    assert_eq!(aside.len(), 1, "{name}: {aside:?}");
+                    let last = positions.last().expect("rules");
+                    assert_eq!(
+                        aside,
+                        vec![rules[*last].this()],
+                        "{name}: the last to arrive"
+                    );
                     assert!(
                         errors
                             .iter()
@@ -816,9 +820,7 @@ async fn keyed_scenario<S: PeerSpace>(
                     let reading = copy(order, "z/a", None, "k.d/c", Some("integer:"))?;
                     install(&branch, operator, &[&reading]).await?;
                     read(&branch, operator, "z/a", None).await?;
-                    asides.push(aside);
                 }
-                assert_eq!(asides[0], asides[1], "{name}: the same rule in every order");
             }
         }
     }

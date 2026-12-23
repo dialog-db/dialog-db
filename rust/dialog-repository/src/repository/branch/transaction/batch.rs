@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{induce, succession_in_own};
+use super::induce::{induce, read_triggers, succession_in_own};
 use super::succession;
 use super::withdraw;
 use super::{
@@ -37,11 +37,12 @@ use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
+use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
-use crate::rules::graph::{RuleEdit, RuleGraph, may_recur};
+use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
 use crate::stack::durable::{
     Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
     point, read_failure,
@@ -1673,7 +1674,9 @@ where
             })
         };
         if let Some(typed) = typed {
-            own_rules = typed.await?;
+            // Where the look waits for a remote, what the commit reads
+            // next is fetched in the same round trips.
+            own_rules = alongside(typed, || Box::pin(read_triggers(view.clone(), env))).await?;
         }
     }
     // The layers a write named for them (`in:`) can land in: the
@@ -2076,9 +2079,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// is written. A relation typed twice already, by a peer's rules or an
 /// older release's, refuses nothing: a rule of it is set aside
 /// ([`QuarantineReason::TypedRecursion`]).
-/// Only a commit writing a rule that may be on a cycle of rules, or on a
-/// cycle's relation, or may put a rule in force that is, is analysed
-/// ([`may_recur`]).
+/// Only a commit writing a rule that may be on a cycle of rules typing a
+/// relation twice, or may put a rule in force that is, is analysed
+/// ([`may_type_twice`]).
 ///
 /// The rules are read where they are. A replica holding part of them
 /// fetches the rest, and where it cannot fetch one now the commit is not
@@ -2118,7 +2121,7 @@ async fn refuse_typed_recursion(
     let Some(held) = unheld.pass(view.rules_around(&own, leaving).await)? else {
         return Ok(own);
     };
-    if !may_recur(&held, &own) {
+    if !may_type_twice(&held, &own) {
         #[cfg(test)]
         beneath.assert_judged(layers(), rules, &None, true).await;
         return Ok(own);

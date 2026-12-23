@@ -418,7 +418,8 @@ async fn attribute_scenario<S: PeerSpace>(
         }
 
         let planted = seeded(&repo, operator, &format!("{name}-peer")).await?;
-        plant(&planted, operator, &every).await?;
+        plant(&planted, operator, &base).await?;
+        plant(&planted, operator, &[&pool["t"]]).await?;
         let (aside, _) = set_aside(&planted, operator).await?;
         assert_eq!(aside, vec![pool["t"].this()], "{name}: before any read");
         assert_eq!(

@@ -107,10 +107,18 @@ pub enum RuleError {
         relation: String,
     },
     /// The rule needs a relation derived that its body does not read by
-    /// name: a commit writing one is refused. What a rule derives is what
-    /// brings such a rule into force, and it is found by what it reads. One
-    /// a peer wrote is a rule all the same.
+    /// name: a commit writing one is refused, and so is a read it is laid
+    /// over. What a rule derives is what brings such a rule into force, and
+    /// it is found by what it reads. One a peer wrote is set aside.
     NeedsUnread {
+        /// The relation needed.
+        relation: String,
+    },
+    /// The rule needs a relation derived and reads it, and no
+    /// `dialog.rule/reads` fact of it says so: a peer wrote the rule and
+    /// not the fact, or it has not arrived. What derives the relation does
+    /// not find the rule, so it is set aside until the fact is there.
+    NeedsUnlisted {
         /// The relation needed.
         relation: String,
     },
@@ -185,15 +193,17 @@ impl RuleError {
             RuleError::Placed { .. } => "placed",
             RuleError::Needs { .. } => "needs",
             RuleError::NeedsUnread { .. } => "needs-unread",
+            RuleError::NeedsUnlisted { .. } => "needs-unlisted",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
         }
     }
 
-    /// Whether the error depends on which other rules the branch holds:
+    /// Whether the error depends on what else the branch holds of rules:
     /// a cycle does, and lifts once a rule of it is retracted; so does a
-    /// relation needed, once a rule derives it; so does a relation a
+    /// relation needed, once a rule derives it, or once the rule is listed
+    /// as reading it; so does a relation a
     /// cycle types twice, once a rule of the cycle or of the other type
     /// is. Every other kind is the rule's own, fixed for its bytes under
     /// this release.
@@ -204,6 +214,7 @@ impl RuleError {
                 | RuleError::ReadsItself { .. }
                 | RuleError::TypedRecursion { .. }
                 | RuleError::Needs { .. }
+                | RuleError::NeedsUnlisted { .. }
         )
     }
 
@@ -287,7 +298,8 @@ impl RuleError {
             RuleError::Cycle { .. }
             | RuleError::ReadsItself { .. }
             | RuleError::TypedRecursion { .. }
-            | RuleError::Needs { .. } => None,
+            | RuleError::Needs { .. }
+            | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
         }
     }
@@ -350,6 +362,11 @@ impl Display for RuleError {
                 f,
                 "the rule needs {relation} derived and does not read it by name: read it in \
                  the rule's body, or leave it out of what the rule needs"
+            ),
+            RuleError::NeedsUnlisted { relation } => write!(
+                f,
+                "the rule needs {relation} derived, and no dialog.rule/reads fact lists it as \
+                 reading it, so the rule is set aside"
             ),
             RuleError::Needs { relation } => write!(
                 f,

@@ -49,9 +49,10 @@ async fn refused<S: PeerSpace>(
     assert_eq!(branch.revision(), before, "{name}: nothing is written");
 }
 
-/// A rule apart from those held, one on top of them, one beneath them and
-/// one beside a cycle are cleared; one closing a cycle, or concluding into
-/// one, is not.
+/// A rule apart from those held, one on top of them, one beneath them, one
+/// beside a cycle and one closing a cycle of one type or concluding into it
+/// under that type are cleared; one giving the cycle a second type is not,
+/// and is refused.
 async fn clearing_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -69,10 +70,10 @@ async fn clearing_scenario<S: PeerSpace>(
         ("extending", "c/r6", "c/r5", true),
         ("beneath", "c/r0", "x/n", true),
         ("into the chain", "c/r3", "z/a", true),
-        ("closing", "c/r0", "c/r6", false),
+        ("closing", "c/r0", "c/r6", true),
         ("apart from the cycle", "z/c", "z/a", true),
         ("reading the cycle", "z/d", "c/r2", true),
-        ("into the cycle", "c/r1", "z/a", false),
+        ("into the cycle", "c/r1", "z/a", true),
     ] {
         let rule = link(to, from)?;
         assert_eq!(
@@ -81,6 +82,15 @@ async fn clearing_scenario<S: PeerSpace>(
             "{name}"
         );
     }
+    let text = Some("text:");
+    let second = copy(Order::Written, "c/r1", text, "x/s", text)?;
+    let clearances = branch.rule_cache().cleared.load(Ordering::Relaxed);
+    let before = branch.revision();
+    let committed = install(&branch, operator, &[&second]).await;
+    assert_eq!(refused_on("c/r1", "second", &committed), second.this());
+    assert_eq!(branch.revision(), before, "nothing is written");
+    let after = branch.rule_cache().cleared.load(Ordering::Relaxed);
+    assert_eq!(after, clearances, "a second type is not cleared");
     let (alice, _) = entities()?;
     assert_eq!(
         read(&branch, operator, "z/d", None).await?,

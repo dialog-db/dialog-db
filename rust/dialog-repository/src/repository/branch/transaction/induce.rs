@@ -1029,6 +1029,13 @@ static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
 
+/// Read the rule triggers `view` holds, as its next induction does
+/// ([`Dispatch::resolve`]), which then finds them held by the head. What
+/// fails here is left to that one to fail.
+pub(super) async fn read_triggers<Env: RuleEnv>(view: View<'_>, env: &Env) {
+    let _ = Dispatch::resolve(view, env).await;
+}
+
 impl<'a> Dispatch<'a> {
     /// Resolve the dispatch of an induction over `composite` with the
     /// primary at `view`: the primary's committed slice, each durable

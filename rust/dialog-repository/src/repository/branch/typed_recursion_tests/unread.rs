@@ -1,8 +1,9 @@
 //! That a rule needing a relation derived reads it: a commit writing one
-//! that does not is refused, and one a peer wrote stops nothing, and is set
-//! aside and reported once it is in force on a cycle. So does one a peer
-//! wrote without an index fact of it: neither makes a verdict depend on
-//! what was committed before, or on how rules are split into commits.
+//! that does not is refused, and one a peer wrote stops nothing, is left out
+//! of every read for what it is, and is reported for that. So is one a peer
+//! wrote without the index fact saying it reads what it needs. Neither
+//! switches a healthy rule off, or makes a verdict depend on what was
+//! committed before, or on how rules are split into commits.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -14,8 +15,13 @@ use super::*;
 
 /// `x/v` as text from `x/s`, needing `q/d` derived and not reading it.
 fn unread() -> Result<DeductiveRule> {
+    unread_from("x/s")
+}
+
+/// `x/v` as text from `from`, needing `q/d` derived and not reading it.
+fn unread_from(from: &str) -> Result<DeductiveRule> {
     let text = Some("text:");
-    let rule = copy(Order::Written, "x/v", text, "x/s", text)?;
+    let rule = copy(Order::Written, "x/v", text, from, text)?;
     Ok(rule.needing(vec!["q/d".to_string()])?)
 }
 
@@ -48,7 +54,8 @@ async fn refused_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
 
 /// A peer's such rule, which would type a cycle twice once `q/d` is
 /// derived: the commit deriving it lands, the replica upgrades, and the
-/// rule is set aside and reported by the reads, which answer as without it.
+/// rule is reported for what it is, no rule being quarantined. The reads
+/// answer as without it.
 async fn tolerated_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -68,13 +75,8 @@ async fn tolerated_scenario<S: PeerSpace>(
     branch.upgrade_rules().perform(operator).await?;
     branch.refresh(operator).await?;
     let (aside, errors) = set_aside(&branch, operator).await?;
-    assert_eq!(aside, vec![unread.this()], "{errors:?}");
-    assert!(
-        errors
-            .iter()
-            .any(|(rule, error)| *rule == unread.this() && error.starts_with("typed-recursion: ")),
-        "{errors:?}"
-    );
+    assert_eq!(aside, Vec::<Entity>::new(), "{errors:?}");
+    reported_alone(&errors, &unread.this(), Broken::Unread, "main");
     assert_eq!(read(&branch, operator, "x/v", None).await?, integer);
     Ok(())
 }
@@ -125,15 +127,30 @@ impl Broken {
         }
     }
 
+    /// What the rule is reported as.
+    fn reported(self) -> &'static str {
+        match self {
+            Self::Unread => "needs-unread: ",
+            Self::Unlisted => "needs-unlisted: ",
+        }
+    }
+
+    /// The rule, `x/v` as text from `from`.
+    fn rule(self, from: &str) -> Result<DeductiveRule> {
+        match self {
+            Self::Unread => unread_from(from),
+            Self::Unlisted => waiting_copy(Order::Written, "x/v", from),
+        }
+    }
+
+    /// Land the rule, from `from`, as a peer's data arrives.
     async fn plant<S: PeerSpace>(
         self,
         branch: &Branch,
         operator: &Peer<S, Session>,
+        from: &str,
     ) -> Result<Entity> {
-        let rule = match self {
-            Self::Unread => unread()?,
-            Self::Unlisted => waiting_copy(Order::Written, "x/v", "x/s")?,
-        };
+        let rule = self.rule(from)?;
         match self {
             Self::Unread => plant(branch, operator, &[&rule]).await?,
             Self::Unlisted => {
@@ -144,10 +161,22 @@ impl Broken {
     }
 }
 
+/// Assert `errors` is `rule` alone, reported as what `broken` is.
+fn reported_alone(errors: &[(Entity, String)], rule: &Entity, broken: Broken, name: &str) {
+    assert!(
+        matches!(
+            errors,
+            [(reported, error)] if reported == rule && error.starts_with(broken.reported())
+        ),
+        "{name}: {errors:?}"
+    );
+}
+
 /// Beside a cycle and such a rule: the commit deriving what it needs lands
 /// first, last, after one that reads the cycle, and in one commit with it,
-/// and laid over a read. Each way a rule of the cycle is set aside and
-/// reported, and the same is answered. Beside a rule that is read and listed each way is refused.
+/// and laid over a read. Each way the rule is left out and reported for what
+/// it is, no rule is quarantined, and the same is answered. Beside a rule
+/// that is read and listed each way is refused.
 async fn apart_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let (alice, _) = entities()?;
@@ -167,7 +196,6 @@ async fn apart_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
         &[&[&deriving, &reading]],
     ];
     for broken in [None, Some(Broken::Unread), Some(Broken::Unlisted)] {
-        let mut left = None;
         for (at, split) in splits.iter().enumerate() {
             let named = broken.map_or("whole", Broken::name);
             let name = format!("{named}-{at}");
@@ -188,35 +216,22 @@ async fn apart_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
                 assert_eq!(refused, vec![deriving.this()], "{name}");
                 continue;
             };
-            let aside = broken.plant(&branch, operator).await?;
+            let left_out = broken.plant(&branch, operator, "x/s").await?;
             for commit in *split {
                 install(&branch, operator, commit).await?;
             }
-            // Which rule of the cycle reads leave out goes by identity, so
-            // it may be another than the peer's. It is the same each way.
             let (quarantined, errors) = set_aside(&branch, operator).await?;
-            assert!(!quarantined.is_empty(), "{name}: it is reported");
-            for rule in &quarantined {
-                let known = *rule == aside || cycle.iter().any(|known| known.this() == *rule);
-                assert!(known, "{name}: {rule} is on the cycle: {errors:?}");
-            }
-            assert!(
-                errors.len() == quarantined.len()
-                    && errors
-                        .iter()
-                        .all(|(_, error)| error.starts_with("typed-recursion: ")),
-                "{name}: {errors:?}"
-            );
+            assert_eq!(quarantined, Vec::<Entity>::new(), "{name}: {errors:?}");
+            reported_alone(&errors, &left_out, broken, &name);
             let answers = read(&branch, operator, "x/v", None).await?;
             let stored = read(&branch, operator, "x/n", Some("integer:")).await?;
             assert_eq!(stored, vec![row(&alice, "integer:1")], "{name}");
-            let reads = (quarantined, answers);
-            assert_eq!(*left.get_or_insert(reads.clone()), reads, "{name}");
+            assert_eq!(answers, vec![row(&alice, "integer:1")], "{name}");
         }
         if let Some(broken) = broken {
             let branch = seeded(&repo, operator, &format!("{}-laid", broken.name())).await?;
             plant(&branch, operator, &cycle.each_ref()).await?;
-            broken.plant(&branch, operator).await?;
+            broken.plant(&branch, operator, "x/s").await?;
             let laid = branch
                 .query()
                 .with(&deriving)
@@ -224,9 +239,97 @@ async fn apart_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
                 .perform(operator)
                 .try_vec()
                 .await?;
-            let (_, answers) = left.expect("each split was read");
-            assert_eq!(spelled(&laid)?, answers, "laid, it answers as committed");
+            let integer = vec![row(&alice, "integer:1")];
+            assert_eq!(spelled(&laid)?, integer, "laid, it answers as committed");
         }
+    }
+    Ok(())
+}
+
+/// Eight of a peer's such rules, of either kind and of identities before
+/// and after every rule of the cycle, each beside a cycle of integers and a
+/// rule deriving what it needs, arriving before them and after: every rule
+/// of the cycle answers, and the peer's alone is reported, for what it is.
+async fn healthy_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let Program { i1, i2, r, .. } = Program::new(Order::Written)?;
+    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    let healthy = [&i1, &i2, &r, &deriving];
+    let integer = vec![row(&alice, "integer:1")];
+    for broken in [Broken::Unread, Broken::Unlisted] {
+        let (mut least, mut greatest) = (0, 0);
+        for from in ["x/s", "x/m", "x/t", "x/u"] {
+            let this = broken.rule(from)?.this();
+            least += usize::from(healthy.iter().all(|rule| this < rule.this()));
+            greatest += usize::from(healthy.iter().all(|rule| this > rule.this()));
+            for first in [true, false] {
+                let name = format!("{}-{from}-{first}", broken.name()).replace('/', "-");
+                let branch = seeded(&repo, operator, &name).await?;
+                if first {
+                    broken.plant(&branch, operator, from).await?;
+                    install(&branch, operator, &healthy).await?;
+                } else {
+                    install(&branch, operator, &healthy).await?;
+                    broken.plant(&branch, operator, from).await?;
+                }
+                let (quarantined, errors) = set_aside(&branch, operator).await?;
+                assert_eq!(quarantined, Vec::<Entity>::new(), "{name}: {errors:?}");
+                reported_alone(&errors, &this, broken, &name);
+                for the in ["x/v", "y/w"] {
+                    assert_eq!(
+                        read(&branch, operator, the, None).await?,
+                        integer,
+                        "{name}: {the}"
+                    );
+                }
+            }
+        }
+        assert!(
+            least + greatest > 0,
+            "{broken:?}: an identity decides nothing"
+        );
+    }
+    Ok(())
+}
+
+/// Two replicas get the same rules in opposite orders, one of them by
+/// pull: an integer cycle, a text rule closing it with a second type and a
+/// rule left out for what it is. Both set aside the same ones, and answer
+/// the same.
+async fn either_way_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
+    let deriving = copy(Order::Written, "q/d", None, "x/m", None)?;
+    for broken in [Broken::Unread, Broken::Unlisted] {
+        let named = broken.name();
+        let one = seeded(&repo, operator, &format!("{named}-one")).await?;
+        let other = seeded(&repo, operator, &format!("{named}-other")).await?;
+        install(&one, operator, &[&i1, &i2, &r, &deriving]).await?;
+        plant(&other, operator, &[&t]).await?;
+        let left_out = broken.plant(&other, operator, "x/s").await?;
+        let elsewhere = repo.branch(format!("{named}-elsewhere").as_str());
+        let elsewhere = elsewhere.open().perform(operator).await?;
+        pull(&elsewhere, &other, operator).await?;
+        pull(&elsewhere, &one, operator).await?;
+        pull(&one, &other, operator).await?;
+        let mut seen = Vec::new();
+        for replica in [&one, &elsewhere] {
+            let (quarantined, errors) = set_aside(replica, operator).await?;
+            assert_eq!(quarantined.len(), 1, "{named}: {errors:?}");
+            assert!(!quarantined.contains(&left_out), "{named}: {errors:?}");
+            let own = errors.iter().filter(|(rule, _)| *rule == left_out);
+            reported_alone(&own.cloned().collect::<Vec<_>>(), &left_out, broken, named);
+            let answers = (
+                read(replica, operator, "x/v", None).await?,
+                read(replica, operator, "y/w", None).await?,
+            );
+            seen.push((quarantined, errors, answers));
+        }
+        assert_eq!(seen[0], seen[1], "{named}");
     }
     Ok(())
 }
@@ -309,6 +412,20 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 apart_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_sets_no_healthy_rule_aside_for_one_left_out() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                healthy_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_leaves_out_the_same_rules_on_two_replicas() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                either_way_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

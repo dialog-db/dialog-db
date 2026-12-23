@@ -36,7 +36,7 @@ use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::try_join_all;
+use futures_util::future::{join_all, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -55,7 +55,7 @@ use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
 use crate::repository::branch::transaction::DurableLayer;
 use crate::repository::ephemeral::Window;
-use crate::repository::fetch::Driven;
+use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::need_unread;
@@ -3634,7 +3634,9 @@ impl QueryEnv<'_> {
             false,
         );
         apart.layers = self.layers.clone();
-        match Box::pin(apart.recursion_caused(&Written::from_iter(laid), &roots, true)).await? {
+        match Box::pin(apart.recursion_caused(&Written::from_iter(laid), &roots, true, None))
+            .await?
+        {
             Some((rule, reason)) => Err(EvaluationError::RefusedRule {
                 rule: rule.to_string(),
                 reason: reason.to_string(),
@@ -3656,28 +3658,33 @@ impl QueryEnv<'_> {
     /// `roots` are the relations typed twice with every rule of `written`
     /// taken. The rule is looked for only where the whole is refused, by
     /// halves: one that causes a typed recursion causes it whatever is
-    /// taken after it.
+    /// taken after it. `after` is the cycles with all of `written` taken,
+    /// where they were found already.
     async fn recursion_caused(
         &self,
         written: &Written,
         roots: &[ConceptDescriptor],
         laid: bool,
+        after: Option<Vec<TypedCycle>>,
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        let caused = async |taken: usize, before: &[TypedCycle]| {
+        let cycles = async |taken: usize| {
             let taking = self.clone().judging(written, taken, laid);
-            let after = Box::pin(taking.program_from(roots)).await?.typed_cycles();
-            Ok::<_, EvaluationError>(TypedCycle::caused(&after, before))
+            let program = Box::pin(taking.program_from(roots)).await?;
+            Ok::<_, EvaluationError>(program.typed_cycles())
         };
-        let beneath = self.clone().judging(written, 0, laid);
-        let before = Box::pin(beneath.program_from(roots)).await?.typed_cycles();
+        let before = cycles(0).await?;
         let mut most = written.0.len();
-        let Some(mut reason) = caused(most, &before).await? else {
+        let after = match after {
+            Some(after) => after,
+            None => cycles(most).await?,
+        };
+        let Some(mut reason) = TypedCycle::caused(&after, &before) else {
             return Ok(None);
         };
         let mut least = 0;
         while most - least > 1 {
             let taken = least + (most - least) / 2;
-            match caused(taken, &before).await? {
+            match TypedCycle::caused(&cycles(taken).await?, &before) {
                 Some(earlier) => (most, reason) = (taken, earlier),
                 None => least = taken,
             }
@@ -3712,11 +3719,13 @@ impl QueryEnv<'_> {
         // Beneath, only the relations typed twice are asked about, from
         // themselves: a cycle there need not be reachable from a rule the
         // commit writes.
-        let typed_twice = program.roots_of(&program.typed_cycles());
+        let cycles = program.typed_cycles();
+        let typed_twice = program.roots_of(&cycles);
         if typed_twice.is_empty() {
             return Ok(None);
         }
-        staged.recursion_caused(&written, &typed_twice, false).await
+        let caused = staged.recursion_caused(&written, &typed_twice, false, Some(cycles));
+        caused.await
     }
 
     /// Every rule-discovery read noted since `first`: what an entry
@@ -4081,8 +4090,8 @@ impl<'a> QueryEnv<'a> {
                     errors.push((entity, error))
                 }
                 Ok(Hydrated::Deductive(rule)) => {
-                    if let Some(relation) = self.unmet_boxed(rule.needs()).await? {
-                        errors.push((entity, RuleError::Needs { relation }));
+                    if let Some(reason) = self.out_of_force(&rule).await? {
+                        errors.push((entity, reason));
                     }
                 }
                 Ok(Hydrated::Inductive(rule)) => {
@@ -4500,9 +4509,10 @@ impl<'a> QueryEnv<'a> {
     /// committed rule at the standing of the commit indexing it, any
     /// other as pending, newer than every commit.
     ///
-    /// A rule needing a relation derived that no rule here derives (see
-    /// [`DeductiveRule::needing`]) is set aside, as a rule that does not
-    /// compile is: reported in `skipped`, and not evaluated.
+    /// A rule that is [out of force](Self::out_of_force) for what it needs
+    /// derived is set aside, as a rule that does not compile is: reported
+    /// in `skipped`, and not evaluated. A verdict on a commit takes the
+    /// same rules, so it judges the program reads evaluate.
     #[tracing::instrument(skip_all, name = "resolve_rules")]
     async fn resolve_rules(
         &self,
@@ -4518,43 +4528,63 @@ impl<'a> QueryEnv<'a> {
         }
         let mut resolved = Vec::with_capacity(gathered.len());
         for (rule, installed) in gathered {
-            if self.verdict_on().is_some() && !Box::pin(self.counts(&rule)).await? {
-                continue;
-            }
-            match self.unmet_boxed(rule.needs()).await? {
+            match self.out_of_force(&rule).await? {
                 None => resolved.push((rule, installed)),
-                Some(relation) => skipped.push(Entry::RuleSkipped {
+                Some(reason) => skipped.push(Entry::RuleSkipped {
                     rule: rule.this(),
                     concludes: key.clone(),
-                    reason: RuleError::Needs { relation },
+                    reason,
                 }),
             }
         }
         Ok(resolved)
     }
 
-    /// Whether `rule` takes part in a verdict on a commit: what it needs
-    /// derived, it reads, and the `reads` index lists it under. What
-    /// derives a relation brings in force the rules listed so, and finds
-    /// them there. One a peer wrote that is not would be judged where some
-    /// other read met it and not where none did, so by what was committed
-    /// before, and in which commit. It is judged nowhere. Where it types a cycle
-    /// twice, reads set a rule of the cycle aside, by identity: it may be
-    /// another than this one.
-    async fn counts(&self, rule: &DeductiveRule) -> Result<bool, EvaluationError> {
-        if need_unread(rule).is_some() {
-            return Ok(false);
+    /// Why `rule` is not in force for what it needs derived, if it is not:
+    /// it does not read a relation it needs, the `reads` index does not
+    /// list it as reading one, or no rule here derives one.
+    ///
+    /// The first two are of a rule a peer wrote. What derives a relation
+    /// brings into force the rules listed as reading it, and finds them
+    /// there: one that is not would be met where some other read led to it
+    /// and not where none did, so whether it were in force would go by what
+    /// was committed before.
+    ///
+    /// Asked of a rule needing nothing, as nearly every rule is, it answers
+    /// at once. The index is read beside the lookup of what derives the
+    /// need, so it adds no round trip.
+    async fn out_of_force(
+        &self,
+        rule: &DeductiveRule,
+    ) -> Result<Option<RuleError>, EvaluationError> {
+        if rule.needs().is_empty() {
+            return Ok(None);
         }
+        if let Some(relation) = need_unread(rule) {
+            return Ok(Some(RuleError::NeedsUnread { relation }));
+        }
+        let listed = Box::pin(self.need_unlisted(rule));
+        let (unlisted, unmet) = try_join(listed, self.unmet_boxed(rule.needs())).await?;
+        Ok(unlisted
+            .map(|relation| RuleError::NeedsUnlisted { relation })
+            .or(unmet.map(|relation| RuleError::Needs { relation })))
+    }
+
+    /// The first relation `rule` needs derived that no layer's `reads`
+    /// index lists it under.
+    async fn need_unlisted(&self, rule: &DeductiveRule) -> Result<Option<String>, EvaluationError> {
         let this = rule.this();
+        let manifest = &self.format().await?.manifest;
         for need in rule.needs() {
             let on = need.parse::<CorpusRelation>().ok();
             let Some(on) = on.and_then(|the| on_entity(&the)) else {
-                return Ok(false);
+                return Ok(Some(need.clone()));
             };
             let selector = Selector::new()
                 .the(reads_attr())
                 .of(this.clone())
                 .is(Value::Entity(on));
+            self.read_rules(&selector, manifest);
             let mut listed = self
                 .overlays()
                 .any(|overlay| !overlay.scan(&selector).is_empty())
@@ -4571,10 +4601,17 @@ impl<'a> QueryEnv<'a> {
                 listed = !facts.is_empty();
             }
             if !listed {
-                return Ok(false);
+                return Ok(Some(need.clone()));
             }
         }
-        Ok(true)
+        Ok(None)
+    }
+
+    /// Whether `rule` is one that deriving what it needs brings into force:
+    /// it [reads](need_unread) each relation it needs and is
+    /// [listed](Self::need_unlisted) as reading it.
+    async fn counts(&self, rule: &DeductiveRule) -> Result<bool, EvaluationError> {
+        Ok(need_unread(rule).is_none() && self.need_unlisted(rule).await?.is_none())
     }
 
     /// [`unmet`](Self::unmet), asked only of a rule needing something,
@@ -4668,6 +4705,14 @@ impl<'a> QueryEnv<'a> {
                 return Err(EvaluationError::RefusedRule {
                     rule: rule.to_string(),
                     reason: reason.to_string(),
+                });
+            }
+            if let Ok((rule, _)) = &laid
+                && let Some(relation) = need_unread(rule)
+            {
+                return Err(EvaluationError::RefusedRule {
+                    rule: rule.this().to_string(),
+                    reason: RuleError::NeedsUnread { relation }.to_string(),
                 });
             }
             if self.admits(&laid, true) {
@@ -5208,7 +5253,7 @@ impl<'a> QueryEnv<'a> {
     /// What the rules held here lead from and to, as far as the rules `own`
     /// can reach: one graph a line and one a layer holding rules, over
     /// exactly the layers [`rule_key`](Self::rule_key) names, for
-    /// [`may_recur`] to be asked about `own` by.
+    /// [`may_type_twice`] to be asked about `own` by.
     ///
     /// A layer is in memory, and its graph is of every rule it holds. A
     /// line's is asked about the names `own` leads from and to, each a
@@ -5254,6 +5299,7 @@ impl<'a> QueryEnv<'a> {
         let mut seen: hashbrown::HashSet<Arc<str>> =
             hashbrown::HashSet::with_capacity(3 * own.size());
         let mut waited = false;
+        let mut first_asked = true;
         loop {
             while !queue.is_empty() {
                 queue.retain(|name| seen.insert(name.clone()));
@@ -5283,7 +5329,17 @@ impl<'a> QueryEnv<'a> {
                     }
                     !none
                 });
-                let found = self.look_up(&missing, derives_attr).await?;
+                // Which rules read what `own` concludes is asked about once
+                // the walk is done. The index is read there now, in the
+                // round trips of the first names, where those take any.
+                let first = take(&mut first_asked);
+                let ahead = || async {
+                    if first {
+                        self.reach_reads(&lines, own).await;
+                    }
+                };
+                let looking = self.look_up(&missing, derives_attr);
+                let found = alongside(looking, ahead).await?;
                 for ((line, name), found) in missing.into_iter().zip(found) {
                     lines[line].more().look(&name, found);
                 }
@@ -5375,6 +5431,24 @@ impl<'a> QueryEnv<'a> {
         self.assert_held(&graphs).await;
         graphs.append(&mut layers);
         Ok(graphs)
+    }
+
+    /// Read where the `reads` index of each of `lines` lists what `own`
+    /// concludes, and no rule found there: what is not held is fetched.
+    async fn reach_reads(&self, lines: &[LineGraph], own: &RuleGraph) {
+        let asked = lines.iter().zip(&self.sources).flat_map(|(line, source)| {
+            let names = own.concluded().filter(|name| {
+                !collection_half(name) && !line.graph.probed(name) && !line.graph.none_reads(name)
+            });
+            names.map(move |name| (source, name))
+        });
+        join_all(asked.map(|(source, name)| async move {
+            if let Ok(on) = format!("on:{name}").parse::<Entity>() {
+                let selector = Selector::new().the(reads_attr()).is(Value::Entity(on));
+                let _ = self.select_tree(source, selector).await;
+            }
+        }))
+        .await;
     }
 
     /// The rules each of `asked`, a line and a name, is listed under there

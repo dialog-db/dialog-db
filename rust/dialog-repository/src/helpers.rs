@@ -315,6 +315,9 @@ pub struct Counting<P> {
     forks: Arc<Mutex<InFlight>>,
     /// The bytes `Hydrate` answered with.
     fetched: Arc<AtomicU64>,
+    /// The rounds `Hydrate` is answered in, where it is
+    /// ([`Counting::in_rounds`]).
+    rounds: Option<Arc<Mutex<Rounds>>>,
     loads: Loads<P>,
 }
 
@@ -449,6 +452,42 @@ struct InFlight {
     longest_alone: Vec<&'static str>,
 }
 
+/// Fetches answered in rounds: those begun before any of a round is
+/// answered are of it, and are answered once each of them can be.
+#[derive(Debug, Default)]
+struct Rounds {
+    /// The rounds begun.
+    begun: u64,
+    /// The fetches of the last one still to be answered.
+    open: usize,
+}
+
+/// How often a fetch yields before it is made, for work that does not wait
+/// for it to begin its own fetches in the same round.
+const GATHER: usize = 256;
+
+/// One fetch of a round, which waits for it no more when dropped.
+struct InRound(Arc<Mutex<Rounds>>);
+
+impl InRound {
+    fn begin(rounds: Arc<Mutex<Rounds>>) -> (Self, u64) {
+        let mut now = rounds.lock();
+        if now.open == 0 {
+            now.begun += 1;
+        }
+        now.open += 1;
+        let round = now.begun;
+        drop(now);
+        (Self(rounds), round)
+    }
+}
+
+impl Drop for InRound {
+    fn drop(&mut self) {
+        self.0.lock().open -= 1;
+    }
+}
+
 /// Yields to the executor exactly once, so work polled alongside the
 /// caller gets a chance to run before the caller resumes.
 async fn yield_once() {
@@ -474,6 +513,7 @@ impl<P: CountedLoads> Counting<P> {
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
             fetched: Arc::new(AtomicU64::new(0)),
+            rounds: None,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -527,6 +567,23 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
+    /// Answer `Hydrate` in rounds, as a remote does whose answers all take
+    /// as long: a fetch begun while others are out is answered with them,
+    /// and one that had to wait for an answer is of a later round.
+    /// [`round_trips`](Self::round_trips) counts them, whatever the store
+    /// or the machine takes.
+    pub fn in_rounds(mut self) -> Self {
+        self.rounds = Some(Arc::default());
+        self
+    }
+
+    /// The round trips fetches took so far, each waiting for an answer of
+    /// the one before, where they are answered
+    /// [in rounds](Self::in_rounds).
+    pub fn round_trips(&self) -> u64 {
+        self.rounds.as_ref().map_or(0, |rounds| rounds.lock().begun)
+    }
+
     /// Total executions of effects whose type name contains `needle`
     /// (e.g. `"archive::Get"`).
     pub fn count(&self, needle: &str) -> u64 {
@@ -549,6 +606,9 @@ impl<P> Counting<P> {
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
         self.fetched.store(0, Ordering::Relaxed);
+        if let Some(rounds) = &self.rounds {
+            rounds.lock().begun = 0;
+        }
     }
 
     /// The bytes of the blocks fetched from a remote so far: those each
@@ -660,7 +720,23 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
-        let output = self.inner.execute(input).await;
+        let rounds = self.rounds.clone();
+        let rounds = rounds.filter(|_| name.contains("hydrate::Hydrate"));
+        let output = match rounds {
+            None => self.inner.execute(input).await,
+            Some(rounds) => {
+                let (fetch, round) = InRound::begin(rounds.clone());
+                for _ in 0..GATHER {
+                    yield_once().await;
+                }
+                let output = self.inner.execute(input).await;
+                drop(fetch);
+                while matches!(&*rounds.lock(), now if now.begun == round && now.open > 0) {
+                    yield_once().await;
+                }
+                output
+            }
+        };
         gauge.lock().current -= 1;
         // What a `Hydrate` answers with is the block it fetched.
         if name.contains("hydrate::Hydrate")

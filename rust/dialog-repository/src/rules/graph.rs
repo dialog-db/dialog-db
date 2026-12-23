@@ -3,7 +3,8 @@
 //! analysed.
 //!
 //! A [`RuleGraph`] keeps, for each rule, the names it concludes and the
-//! names it reads ([`RuleNames`]), and no body, value or plan. It is kept
+//! names it reads, with the types it gives them ([`RuleNames`]), and no
+//! body, value or plan. It is kept
 //! under what names the rule facts it was read from ([`RulesAt`]), and
 //! carried from one commit to the next by what the commit writes and
 //! withdraws.
@@ -19,14 +20,16 @@
 //! no commit is refused for a cycle through it.
 //!
 //! What it guarantees, where the indexes of the rules held list each under
-//! all it concludes and reads, as every commit writes them: where a cycle of rules runs through what a written
-//! rule concludes, or through what a rule that waited for a relation a
-//! written rule derives concludes, [`may_recur`] says so. It draws every
-//! read by which the program analysis or an evaluation goes from a rule to
-//! another, and may draw more: it counts rules that wait, that are set
-//! aside, and that the commit asked about withdraws. So `false` clears a
-//! commit of making, joining or changing any cycle, and `true` says only
-//! that the program has to be looked at. Both hold of graphs that were
+//! all it concludes and reads, as every commit writes them: where a cycle
+//! of rules types a relation twice and runs through what a written rule
+//! concludes, or through what a rule that waited for a relation a written
+//! rule derives concludes, [`may_type_twice`] says so. It draws every read
+//! by which the program analysis or an evaluation goes from a rule to
+//! another, with every type a rule or a concept it reads gives, and may
+//! draw more: it counts rules that wait, that are set aside, and that the
+//! commit asked about withdraws. So `false` clears a commit of making,
+//! joining or changing any cycle typed twice, and `true` says only that
+//! the program has to be looked at. Both hold of graphs that were
 //! asked about the commit's rules first, as `rules_around` does.
 //!
 //! A peer may have written a rule and not all of its index facts. No rule
@@ -41,7 +44,7 @@ use std::sync::{Arc, LazyLock};
 use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Change, Changes, Value};
 use dialog_query::session::{ProgramAnalysis, RuleNames};
-use dialog_query::{DeductiveRule, Entity};
+use dialog_query::{DeductiveRule, Entity, Type};
 use hashbrown::{HashMap, HashSet};
 
 use super::error::{Hydrated, RuleError, stored};
@@ -614,6 +617,20 @@ impl<'g> Program<'g> {
         names.into_iter().any(|names| names.to.contains_key(name))
     }
 
+    /// Whether the rules concluding one of `names`, which hold every rule of
+    /// a cycle through them alone, give one of them two types.
+    fn types_twice(&self, names: &HashSet<&'g str>) -> bool {
+        let mut given: HashMap<&str, Type> = HashMap::with_capacity(names.len());
+        names.iter().any(|name| {
+            self.listed(|held| held.from.get(*name)).any(|rule| {
+                rule.types
+                    .iter()
+                    .filter(|(name, _)| names.contains(&**name))
+                    .any(|(name, kind)| *given.entry(name).or_insert(*kind) != *kind)
+            })
+        })
+    }
+
     /// Leave the names `name` leads to in `to`, alone.
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
@@ -662,12 +679,30 @@ impl<'g> Program<'g> {
 }
 
 /// Whether a commit writing the rules `own` holds beside those `held` may
-/// make a cycle of rules, or write a rule into one: see the module. `true`
-/// too where a body held does not read as a rule here, whose names are not
-/// known.
-pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
+/// make a cycle of rules that types a relation twice, or write a rule into
+/// one: see the module. `true` too where a body held does not read as a
+/// rule here, whose names are not known.
+pub(crate) fn may_type_twice(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
+    match recurring(held, own) {
+        Recurring::Unknown => true,
+        Recurring::On(program, names) => program.types_twice(&names),
+    }
+}
+
+/// The cycles of rules a commit may make or write a rule into.
+enum Recurring<'g> {
+    /// Not known: a body held does not read as a rule here.
+    Unknown,
+    /// Those through these names, none where there are none, and some that
+    /// hold them.
+    On(Program<'g>, HashSet<&'g str>),
+}
+
+/// The cycles a commit writing the rules `own` holds beside those `held`
+/// may make, or write a rule into.
+fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g> {
     if held.iter().any(|graph| !graph.unread.is_empty()) {
-        return true;
+        return Recurring::Unknown;
     }
     let program = Program(
         held.iter()
@@ -699,7 +734,7 @@ pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     // no other are on no cycle, and so on until each left is both.
     starts.retain(|name| program.leads_to(name));
     if starts.is_empty() {
-        return false;
+        return Recurring::On(program, starts);
     }
     let around = program.around(&starts);
     let mut to: HashMap<&str, Vec<&str>> = HashMap::with_capacity(around.len());
@@ -742,7 +777,10 @@ pub(crate) fn may_recur(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
             }
         }
     }
-    starts.iter().any(|name| left.contains(name))
+    if !starts.iter().any(|name| left.contains(name)) {
+        left.clear();
+    }
+    Recurring::On(program, left)
 }
 
 #[cfg(test)]
@@ -785,7 +823,10 @@ mod tests {
     }
 
     fn may_recur(held: &[Arc<RuleGraph>], rules: &[DeductiveRule]) -> bool {
-        super::may_recur(held, &RuleGraph::written(rules))
+        match recurring(held, &RuleGraph::written(rules)) {
+            Recurring::Unknown => true,
+            Recurring::On(_, names) => !names.is_empty(),
+        }
     }
 
     fn graph(rules: &[&DeductiveRule]) -> Arc<RuleGraph> {
