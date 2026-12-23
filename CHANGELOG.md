@@ -977,7 +977,11 @@ a name in `memory:draft` beside that edge is left out and reported. Both
 were answered in the name's layer. A row the recursion gives is placed by
 every hop it took. A concept picking a value of a relation that rules
 derive is placed by the row it picked; it was answered in the primary,
-whatever layers it was read from.
+whatever layers it was read from. Under a subscription, a recursion in
+which one row is deduced from different sets of layers is evaluated whole
+at each change: one added fact on a chain of 990 took 60.8 ms, from 11.2.
+A recursion whose rows are each of one set of layers is kept as before.
+#1298 is where that can be won back.
 
 A rule or a concept that reads such a definition `:in _` is placed by
 every layer the row it reads was read from, however many rules are
