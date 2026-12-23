@@ -18,20 +18,23 @@
 //!   union of multiple sources. It preserves the "as-if merged into a
 //!   single physical tree" order via [`sort_key`](dialog_corpus::sort_key)
 //!   and dedupes identical `(the, of, is)` facts within each
-//!   `(the, of)` run.
+//!   `(the, of)` run; [`merge_grouped_in`] dedupes them within each layer.
 //! - [`Hidden`] + [`filter_hidden`] apply the tombstones an overlay
 //!   holds, with a transaction's staged retracts, to a source stream as
 //!   a filter — the mechanism that lets a
 //!   [`Transaction::retract`](crate::repository::branch::Transaction::retract)
 //!   suppress facts in the underlying branch view.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::pin::Pin;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{DialogCorpusError, FactStream, FactView, Selector, SortKey, sort_key};
+use dialog_corpus::{
+    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey, sort_key,
+};
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
 
@@ -95,8 +98,20 @@ use futures_util::{Stream, StreamExt, stream};
 /// Every input runs in `order`. Under [`Order::Descending`] each input runs
 /// from its greatest sort key down, as a reverse scan reads, and the merge
 /// takes the greatest head first. It dedupes within each `(the, of)` run as
-/// the ascending merge does, and on a tie it takes the head of the first
-/// stream, so the precedence of the streams is the same in each order.
+/// the ascending merge does, and it takes the same copy of a claim.
+///
+/// # Copies
+///
+/// Of a claim several inputs hold, the copy that stands highest comes out,
+/// whatever the order of the inputs: an election over the rows weighs the
+/// claim at its newest version. Among copies that stand equal it is the one
+/// of the first input.
+///
+/// This holds where the inputs order a run alike, as inputs under one
+/// manifest do. Under [`MergeKeys::Fields`] an input may order the values of
+/// a run otherwise, and copies are compared only while each stands at the
+/// head of its input: a copy that comes to the head later is dropped,
+/// however high it stands.
 #[inline]
 pub(crate) fn merge_grouped<'a>(
     streams: Vec<FactStream<'a>>,
@@ -115,8 +130,24 @@ pub(crate) fn merge_grouped<'a>(
         return streams.into_iter().next().expect("len == 1");
     }
     match order {
-        Order::Ascending => Box::pin(merged(streams, manifest, keys, |view, _| view, before)),
-        Order::Descending => Box::pin(merged(streams, manifest, keys, |view, _| view, after)),
+        Order::Ascending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            |tail, _| tail,
+            newer,
+            before,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            |tail, _| tail,
+            newer,
+            after,
+        )),
     }
 }
 
@@ -130,82 +161,85 @@ pub(crate) enum Order {
     Descending,
 }
 
-/// Whether a head of key `key` goes before the head of key `best` in an
-/// ascending merge.
-fn before(key: &SortKey, best: &SortKey) -> bool {
-    key < best
+/// How a head of key `key` goes beside the head of key `best` in an
+/// ascending merge: `Less` before it.
+fn before(key: &SortKey, best: &SortKey) -> Ordering {
+    key.cmp(best)
 }
 
-/// Whether a head of key `key` goes before the head of key `best` in a
-/// descending merge.
-fn after(key: &SortKey, best: &SortKey) -> bool {
-    key > best
+/// How a head of key `key` goes beside the head of key `best` in a
+/// descending merge: `Less` before it.
+fn after(key: &SortKey, best: &SortKey) -> Ordering {
+    best.cmp(key)
 }
 
-/// [`merge_grouped`], with each row paired with the index of the input
-/// it came from: what a read that binds each row's layer merges by,
-/// each input being one layer's rows. A claim held by more than one
-/// input comes out once, from the first input holding it.
+/// Whether `copy` of a claim stands higher than `kept`, another copy of it,
+/// as an election compares them.
+fn newer(copy: &FactView, kept: &FactView) -> bool {
+    copy.standing() > kept.standing()
+}
+
+/// [`merge_grouped`], with each row paired with the layer it was read
+/// from, `layers` naming each input's: what a read that binds each row's
+/// layer merges by. A claim is one a layer: held in two layers it comes
+/// out once for each, and held by two inputs of one layer (a line and its
+/// session overlay) once, from the first of them.
 pub(crate) fn merge_grouped_in<'a>(
     streams: Vec<FactStream<'a>>,
+    layers: Vec<LayerIndex>,
     manifest: Manifest,
     keys: MergeKeys,
     order: Order,
-) -> IndexedStream<'a> {
+) -> LayeredStream<'a> {
     if streams.is_empty() {
         return Box::pin(stream::empty());
     }
     if streams.len() == 1 {
         let rows = streams.into_iter().next().expect("len == 1");
-        return Box::pin(rows.map(|row| row.map(|view| (view, 0))));
+        let layer = layers[0];
+        return Box::pin(rows.map(move |row| row.map(|view| (view, layer))));
     }
+    let named = layers.clone();
+    let emit = move |view: FactView, index: usize| (view, layers[index]);
+    let identify = move |tail: Vec<u8>, index: usize| (tail, named[index]);
+    // The copies of a claim in two layers are each a row, and the inputs of
+    // one layer run from the highest standing down.
+    let first = |_: &FactView, _: &FactView| false;
     match order {
         Order::Ascending => Box::pin(merged(
-            streams,
-            manifest,
-            keys,
-            |view, index| (view, index),
-            before,
+            streams, manifest, keys, emit, identify, first, before,
         )),
         Order::Descending => Box::pin(merged(
-            streams,
-            manifest,
-            keys,
-            |view, index| (view, index),
-            after,
+            streams, manifest, keys, emit, identify, first, after,
         )),
     }
 }
 
-/// A boxed stream of rows, each with the index of the input it came
-/// from: what [`merge_grouped_in`] yields.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type IndexedStream<'a> =
-    Pin<Box<dyn Stream<Item = Result<(FactView, usize), DialogCorpusError>> + Send + 'a>>;
-
-/// A boxed stream of rows, each with the index of the input it came
-/// from: what [`merge_grouped_in`] yields.
-#[cfg(target_arch = "wasm32")]
-pub(crate) type IndexedStream<'a> =
-    Pin<Box<dyn Stream<Item = Result<(FactView, usize), DialogCorpusError>> + 'a>>;
-
 /// The k-way merge behind [`merge_grouped`] and [`merge_grouped_in`],
 /// over two or more inputs; `emit` makes each yielded row from the
-/// winning head and the index of the input it was read from, and `goes`
-/// says whether one head goes before another: [`before`] for an ascending
-/// merge, [`after`] for a descending one. Generic over it, so each order
-/// compiles to its own merge and neither pays for the other.
-fn merged<'a, Row, Emit, Goes>(
+/// winning head and the index of the input it was read from; `identify`
+/// makes, from its value tail and that index, what tells its claim apart
+/// from the others of its `(the, of)` run; `newer` says whether a copy of a
+/// claim is yielded in place of the copy of an earlier input; and `goes`
+/// says how one head goes beside another: [`before`] for an ascending merge,
+/// [`after`] for a descending one. Generic over them, so each merge compiles to its
+/// own and none pays for another.
+fn merged<'a, Row, Emit, Claim, Identify, Newer, Goes>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
     emit: Emit,
+    identify: Identify,
+    newer: Newer,
     goes: Goes,
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
     Row: ConditionalSend + 'a,
     Emit: Fn(FactView, usize) -> Row + ConditionalSend + 'a,
-    Goes: Fn(&SortKey, &SortKey) -> bool + ConditionalSend + 'a,
+    Claim: Eq + Hash + ConditionalSend + 'a,
+    Identify: Fn(Vec<u8>, usize) -> Claim + ConditionalSend + 'a,
+    Newer: Fn(&FactView, &FactView) -> bool + ConditionalSend + 'a,
+    Goes: Fn(&SortKey, &SortKey) -> Ordering + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
         // One head slot per input: the stream's current front row paired
@@ -230,16 +264,20 @@ where
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
         let mut current_group: Option<(Vec<u8>, Vec<u8>)> = None;
-        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut seen: HashSet<Claim> = HashSet::new();
 
         loop {
             let mut min_idx: Option<usize> = None;
             for (i, slot) in heads.iter().enumerate() {
-                if let Some((key, _)) = slot {
+                if let Some((key, view)) = slot {
                     let beats = match min_idx {
                         Some(min) => {
-                            let (min_key, _) = heads[min].as_ref().expect("min slot filled");
-                            goes(key, min_key)
+                            let (min_key, kept) = heads[min].as_ref().expect("min slot filled");
+                            match goes(key, min_key) {
+                                Ordering::Less => true,
+                                Ordering::Equal => newer(view, kept),
+                                Ordering::Greater => false,
+                            }
                         }
                         None => true,
                     };
@@ -268,8 +306,9 @@ where
                 seen.clear();
             }
             // Within the (the, of) run the value tail identifies the claim,
-            // so the fingerprint needs only that.
-            if seen.insert(tail) {
+            // so the fingerprint needs only that, and the layer where a
+            // claim is one a layer.
+            if seen.insert(identify(tail, idx)) {
                 yield emit(view, idx);
             }
         }
@@ -390,6 +429,7 @@ mod tests {
     use super::*;
     use crate::Ephemeral;
     use dialog_corpus::ArchiveDelta;
+    use dialog_corpus::history::Edition;
     use dialog_corpus::tree::Corpus;
     use dialog_corpus::{
         Changes, DialogCorpusError, Entity, Fact, Instruction, Update as _, Value,
@@ -463,6 +503,49 @@ mod tests {
         );
         let items = collect(merged).await?;
         assert_eq!(items.len(), 1);
+        Ok(())
+    }
+
+    /// Of a claim two streams hold, the copy that stands highest comes out
+    /// whole: the layer it says it was read from is the one whose version
+    /// it carries, whichever stream is first and in either order.
+    #[dialog_common::test]
+    async fn it_keeps_the_copy_that_stands_highest() -> anyhow::Result<()> {
+        let copy = |edition: u64, layer: &str| {
+            FactView::pending(fact("id:a", "test/name", "Alice"), Edition::new(edition))
+                .in_layer(layer.parse().expect("a layer"))
+        };
+        for order in [Order::Ascending, Order::Descending] {
+            for [first, second] in [
+                [(1, "memory:a"), (3, "memory:z")],
+                [(3, "memory:z"), (1, "memory:a")],
+            ] {
+                let streams = [first, second]
+                    .map(|(edition, layer)| -> FactStream<'static> {
+                        Box::pin(stream::iter([Ok(copy(edition, layer))]))
+                    })
+                    .into();
+                let merged = merge_grouped(streams, Manifest::default(), MergeKeys::Stored, order);
+                let rows: Vec<FactView> = merged
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .collect::<Result<_, _>>()?;
+                let kept: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.standing().map(|(edition, _)| edition),
+                            row.layer().map(ToString::to_string),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    kept,
+                    [(Some(Edition::new(3)), Some("memory:z".to_string()))]
+                );
+            }
+        }
         Ok(())
     }
 

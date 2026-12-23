@@ -53,6 +53,8 @@ pub mod premises;
 mod strict_tests;
 
 pub(crate) mod reference;
+/// A rule's source map: its variables as its author wrote them.
+pub mod source;
 /// Rules as statements: `dialog.rule/*` vocabulary and install-by-assert.
 pub mod statement;
 /// Type inference over a rule's premises.
