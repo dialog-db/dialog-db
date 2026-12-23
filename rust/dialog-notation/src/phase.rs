@@ -341,7 +341,9 @@ pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
 }
 
 /// `written`, a value a fact holds, with what is written `(any ?x)` bare:
-/// `any` chooses a claim, and says nothing of the variable.
+/// `any` chooses a claim, and says nothing of the variable. A member that
+/// may be missing keeps its `any`: none is read yet, and the refusal says
+/// it as written.
 pub(crate) fn without_any(written: &Syntax) -> Syntax {
     if let Some(("any", inner)) = written_type(written) {
         return inner.clone();
@@ -353,7 +355,10 @@ pub(crate) fn without_any(written: &Syntax) -> Syntax {
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| (key.clone(), without_any(value)))
+                .map(|(key, value)| match option(value).and_then(written_type) {
+                    Some(("any", _)) => (key.clone(), value.clone()),
+                    _ => (key.clone(), without_any(value)),
+                })
                 .collect(),
         ),
         written => written.clone(),
