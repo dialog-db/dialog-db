@@ -1,5 +1,13 @@
 # 001 Rules about syntax
 
+> Direction changed on 2026-12-23, after this text. Irakli: "I also think syntax
+> rules should be regular rules not something made to look like them". A rule
+> about syntax is to be evaluated as any other rule, over facts about the forms
+> of the source text being compiled, kept in a layer that lasts as long as the
+> compilation. The invariants on comparing two rules and on the bound, and the
+> algorithm, describe rewriting and are to be revised. The record is in
+> `design/macros/design-clauses.md`, under "Direction, Irakli (2026-12-23)".
+
 - Status: draft
 - Builds on: [specification 000](000-foundation.md)
 - Implementations: none
