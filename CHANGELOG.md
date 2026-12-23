@@ -31,7 +31,9 @@ What this changes for you:
 - To have a rule count as new, retract it in one commit and write it in
   a later one.
 - A rule saved again while a peer retracts it, neither having seen the
-  other, stays installed as before, and counts from that save.
+  other, stays installed as before. The retraction takes back the
+  earlier write, so the rule then counts from the save, on every replica
+  alike.
 - `ConceptRules::install_at` keeps the first install of a rule installed
   twice, not the last.
 - New: `FactView::first_standing`, since when a fact has held.
