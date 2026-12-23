@@ -7,13 +7,13 @@
   "connections": null,
   "fanout_n": 8,
   "max_segment": 65536,
-  "entities": 320,
-  "facts": 640,
-  "commits": 16,
-  "vault_files": 437,
-  "vault_bytes": 17212709,
+  "entities": 640,
+  "facts": 960,
+  "commits": 24,
+  "vault_files": 520,
+  "vault_bytes": 20454062,
   "seed": 6840353898566254593,
-  "seeded_root": "737c211d8390c61ab9102a4b0eb1a529c2f24eaf40b287842d91684e9e6663dc",
+  "seeded_root": "0f8201624f1d1c940c392a477b15dc44d355a582aee0a86f2bebdada256233f8",
   "phases": [
     {
       "name": "open-1",
@@ -717,6 +717,98 @@
         ],
         "requests": 128,
         "bytes": 5161325
+      }
+    },
+    {
+      "name": "few-60",
+      "virtual_ms": 10,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 10,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            10,
+            881592
+          ]
+        ],
+        "requests": 10,
+        "bytes": 881592
+      }
+    },
+    {
+      "name": "few-60-ahead",
+      "virtual_ms": 8,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 14,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            14,
+            924280
+          ]
+        ],
+        "requests": 14,
+        "bytes": 924280
+      }
+    },
+    {
+      "name": "few-100",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 12,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            12,
+            1139368
+          ]
+        ],
+        "requests": 12,
+        "bytes": 1139368
+      }
+    },
+    {
+      "name": "few-100-ahead",
+      "virtual_ms": 8,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 20,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            20,
+            1210280
+          ]
+        ],
+        "requests": 20,
+        "bytes": 1210280
       }
     }
   ]
