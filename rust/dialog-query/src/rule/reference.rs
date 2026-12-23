@@ -57,9 +57,28 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::{Selected, Shaped};
 use crate::reduce::ReduceSpec;
-use crate::rule::write::{Write, Writes};
+use crate::rule::write::{Elect, Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
+
+/// The reference of an elector: which end it elects, and the member it
+/// ranks by.
+fn elect_reference(elect: &Elect) -> Reference {
+    let mut elected = vec![(text("apply"), text(elect.apply.name()))];
+    if let Some(member) = &elect.member {
+        elected.push((text("member"), text(member)));
+    }
+    Type::MAP.map(elected)
+}
+
+/// The reference of a head split from a rule, `head` as it is compiled,
+/// whose write names `elect`.
+pub(crate) fn electing_head(head: Reference, elect: &Elect) -> Reference {
+    Type::MAP.map([
+        (text("head"), head),
+        (text("elect"), elect_reference(elect)),
+    ])
+}
 
 /// The reference of a rule concluding `conclusion` under `head` (`deduce`,
 /// `assert!` or `retract!`) from `premises` and `reduce`, or `None` if a part
@@ -207,11 +226,7 @@ fn write_reference(write: &Write) -> Option<Reference> {
     }
     // So is an elector.
     if let Some(elect) = &write.elect {
-        let mut elected = vec![(text("apply"), text(elect.apply.name()))];
-        if let Some(member) = &elect.member {
-            elected.push((text("member"), text(member)));
-        }
-        terms.push((text("elect"), Type::MAP.map(elected)));
+        terms.push((text("elect"), elect_reference(elect)));
     }
     // Keyed as `field_reference` keys a field of the attribute, with no
     // conformance: a write names none.

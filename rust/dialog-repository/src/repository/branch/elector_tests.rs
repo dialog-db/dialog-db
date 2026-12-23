@@ -843,3 +843,310 @@ async fn it_elects_over_a_relation_that_reads_itself() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two rules that differ in the elector alone are two rules of the
+/// relation, whichever attribute their one body reads and whichever is
+/// installed first: a peer still holding the rule as it was before its
+/// author named an elector takes nothing from the one that names it.
+#[dialog_common::test]
+async fn it_keeps_rules_that_differ_in_the_elector_alone() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for index in 0..8 {
+        let from = format!("e/s{index}");
+        let plain = latest(&from, None)?;
+        for (apply, expected) in [("max", "5"), ("min", "1")] {
+            let electing = latest(&from, Some(apply))?;
+            for order in orders(&[plain.clone(), electing]) {
+                let repo = test_repo(&session, &peer).await;
+                let branch = repo.branch("main").open().perform(&session).await?;
+                install(&branch, &session, &order).await?;
+                for at in [5, 1, 3] {
+                    write(&branch, &session, &[(&from, at)]).await?;
+                }
+                assert_eq!(
+                    answers(&branch, &session, LATEST).await?,
+                    [expected],
+                    "{from} {apply}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `(?p :app.best/<key> ?t)` from `when`, electing as `elect` says; `key`
+/// is a text, or a variable the body binds.
+fn entry(key: Json, elect: Option<&str>, when: Vec<Json>) -> Result<DeductiveRule> {
+    let mut write = json!({
+        "attribute": { "the": best(), "cardinality": "one" },
+        "of": variable("p"),
+        "key": key,
+        "is": variable("t")
+    });
+    if let Some(apply) = elect {
+        write["elect"] = json!({ "apply": apply });
+    }
+    rule(write, when)
+}
+
+/// The keyed collection the entries are of.
+fn best() -> Json {
+    json!({ "domain": "app.best", "keyed": "dictionary" })
+}
+
+/// What `:app.best/<key>` answers, by subject.
+async fn entries<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    key: &str,
+) -> Result<Vec<(String, u128)>> {
+    let premise = json!({
+        "assert": { "the": best(), "cardinality": "one" },
+        "where": { "of": variable("p"), "is": variable("value"), "key": key }
+    });
+    let query = PremiseQuery::new(
+        vec![Premise::Assert(serde_json::from_value::<Proposition>(
+            premise,
+        )?)],
+        ["p", "value"],
+    )?
+    .this("p")?;
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut found = Vec::new();
+    for row in &rows {
+        match (row.get("p"), row.get("value")) {
+            (Some(Value::Entity(p)), Some(Value::UnsignedInt(at))) => {
+                found.push((p.to_string(), *at));
+            }
+            other => anyhow::bail!("{other:?}"),
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn first(at: u128) -> Vec<(String, u128)> {
+    vec![("p:1".to_string(), at)]
+}
+
+/// A rule of one entry of a keyed collection says how that entry elects,
+/// and nothing of the others: an entry with no elector keeps its newest
+/// candidate, and one with an elector keeps that one alone.
+#[dialog_common::test]
+async fn it_elects_an_entry_by_the_rules_of_its_key() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let text = |key: &str| json!({ "text:": key });
+    install(
+        &branch,
+        &session,
+        &[
+            entry(text("plain"), None, vec![each("p/d", "t")])?,
+            entry(text("most"), Some("max"), vec![each("p/lo", "t")])?,
+            entry(text("most"), None, vec![each("p/d", "t")])?,
+        ],
+    )
+    .await?;
+    for claims in [[("p/d", 7), ("p/lo", 8)], [("p/d", 3), ("p/lo", 5)]] {
+        write(&branch, &session, &claims).await?;
+    }
+    for elect in [None, Some("max"), Some("min")] {
+        if elect.is_some() {
+            let other = entry(text("other"), elect, vec![each("p/lo", "t")])?;
+            install(&branch, &session, &[other]).await?;
+        }
+        assert_eq!(entries(&branch, &session, "plain").await?, first(3));
+        assert_eq!(entries(&branch, &session, "most").await?, first(8));
+    }
+    Ok(())
+}
+
+/// A rule concluding entries at a key it binds says how every entry
+/// elects.
+#[dialog_common::test]
+async fn it_elects_every_entry_by_a_rule_that_binds_its_key() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let named = json!({
+        "assert": { "the": { "symbol:": "p/name" }, "cardinality": "many" },
+        "where": { "of": variable("p"), "is": variable("key") }
+    });
+    install(
+        &branch,
+        &session,
+        &[
+            entry(variable("key"), Some("max"), vec![each("e/at", "t"), named])?,
+            entry(json!({ "text:": "a" }), None, vec![each("p/d", "t")])?,
+        ],
+    )
+    .await?;
+    for claims in [[("p/d", 7), ("e/at", 1)], [("p/d", 3), ("e/at", 5)]] {
+        write(&branch, &session, &claims).await?;
+    }
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: Relation::from("p/name".parse::<CorpusRelation>()?),
+            of: "p:1".parse()?,
+            is: Value::String("b".into()),
+            cardinality: Some(Cardinality::Many),
+        })
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    assert_eq!(entries(&branch, &session, "a").await?, first(7));
+    assert_eq!(entries(&branch, &session, "b").await?, first(5));
+    Ok(())
+}
+
+/// An entry whose rule reads that entry of another subject is on a cycle,
+/// and so the whole collection is evaluated as one. An elector of another
+/// entry sets nothing aside there, and elects its own entry.
+#[dialog_common::test]
+async fn it_elects_an_entry_beside_one_that_reads_itself() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let text = |key: &str| json!({ "text:": key });
+    let next = json!({
+        "assert": { "the": { "symbol:": "p/next" }, "cardinality": "many" },
+        "where": { "of": variable("q"), "is": variable("p") }
+    });
+    let read = json!({
+        "assert": { "the": best(), "cardinality": "one" },
+        "where": { "of": variable("q"), "is": variable("t"), "key": text("a") }
+    });
+    let reads_itself = [
+        entry(text("a"), None, vec![each("p/d", "t")])?,
+        entry(text("a"), None, vec![next, read])?,
+    ];
+    let other = |elect| entry(text("b"), elect, vec![each("e/at", "t")]);
+    let chain = |at: u128| -> Vec<(String, u128)> {
+        ["p:1", "p:2", "p:3"]
+            .into_iter()
+            .map(|p| (p.to_string(), at))
+            .collect()
+    };
+    for (elect, expected) in [(None, 1), (Some("max"), 5), (Some("min"), 1)] {
+        for electing_last in [false, true] {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            if !electing_last {
+                install(&branch, &session, &[other(elect)?]).await?;
+            }
+            install(&branch, &session, &reads_itself).await?;
+            if electing_last {
+                install(&branch, &session, &[other(elect)?]).await?;
+            }
+            for (of, is) in [("p:1", "p:2"), ("p:2", "p:3")] {
+                branch
+                    .transaction()
+                    .assert(AttributeStatement {
+                        the: Relation::from("p/next".parse::<CorpusRelation>()?),
+                        of: of.parse()?,
+                        is: Value::Entity(is.parse()?),
+                        cardinality: Some(Cardinality::Many),
+                    })
+                    .commit()
+                    .publish()
+                    .perform(&session)
+                    .await?;
+            }
+            for claims in [[("p/d", 3), ("e/at", 5)], [("p/d", 3), ("e/at", 1)]] {
+                write(&branch, &session, &claims).await?;
+            }
+            assert_eq!(
+                entries(&branch, &session, "a").await?,
+                chain(3),
+                "{elect:?} {electing_last}"
+            );
+            assert_eq!(
+                entries(&branch, &session, "b").await?,
+                first(expected),
+                "{elect:?} {electing_last}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Of the facts stored in a cell the one that stands is a candidate, as a
+/// read with no rule answers it, and not those it stands over: two
+/// replicas that each stored one agree on the elected value, which is the
+/// least of the standing fact and what the rule derives, though a read
+/// of every value still shows the fact that lost.
+#[dialog_common::test]
+async fn it_ranks_the_stored_fact_that_stands() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let top = rule(
+        json!({
+            "attribute": { "the": "app/top", "cardinality": "one" },
+            "of": variable("p"),
+            "is": variable("t"),
+            "elect": { "apply": "min" }
+        }),
+        vec![each("e/at", "t")],
+    )?;
+    let number = |value: Option<&Value>| match value {
+        Some(Value::UnsignedInt(at)) => Ok(*at),
+        other => Err(anyhow::anyhow!("{other:?}")),
+    };
+    let mut standing = Vec::new();
+    for (here, there) in [(9, 4), (4, 9)] {
+        let repo = test_repo(&session, &peer).await;
+        let one = repo.branch("one").open().perform(&session).await?;
+        let other = repo.branch("other").open().perform(&session).await?;
+        for (branch, value) in [(&one, here), (&other, there)] {
+            branch
+                .transaction()
+                .assert(AttributeStatement {
+                    cardinality: Some(Cardinality::One),
+                    ..claim("app/top", value)?
+                })
+                .commit()
+                .publish()
+                .perform(&session)
+                .await?;
+        }
+        pull(&one, &other, &session).await?;
+        pull(&other, &one, &session).await?;
+        for branch in [&one, &other] {
+            let elected = |the: PremiseQuery| async {
+                let rows = branch
+                    .query()
+                    .select(the)
+                    .perform(&session)
+                    .try_vec()
+                    .await?;
+                rows.iter()
+                    .map(|row| number(row.get("value")))
+                    .collect::<Result<Vec<_>>>()
+            };
+            let stands = elected(read("app/top")?).await?;
+            let [stands] = stands[..] else {
+                anyhow::bail!("one value stands: {stands:?}");
+            };
+            standing.push(stands);
+            install(branch, &session, from_ref(&top)).await?;
+            write(branch, &session, &[("e/at", 5)]).await?;
+            assert_eq!(elected(read("app/top")?).await?, [stands.min(5)]);
+            let every = PremiseQuery::new(
+                vec![Premise::Assert(serde_json::from_value::<Proposition>(
+                    each("app/top", "value"),
+                )?)],
+                ["p", "value"],
+            )?;
+            let mut every = elected(every).await?;
+            every.sort();
+            assert_eq!(every, [4, 5, 9]);
+        }
+    }
+    assert!(standing.contains(&9), "a lesser fact lost: {standing:?}");
+    Ok(())
+}

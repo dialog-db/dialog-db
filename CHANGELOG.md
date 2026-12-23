@@ -23,8 +23,10 @@ A deduction's write takes `elect` beside its value: `{"apply": "max",
 `min` the least, and without a `member` the value itself is ranked. It is
 said of the relation. Every rule concluding the relation derives its
 candidates, and a read elects among all of them, those of a rule that names
-no elector included. The notation's `(max ?t)` in a head does not store it
-yet.
+no elector included. Of the facts stored in a cell the one that stands is a
+candidate too, and not those it stands over. In a keyed collection a rule
+says it of the entry whose key it writes, or of every entry where its key is
+a variable. The notation's `(max ?t)` in a head does not store it yet.
 
 What this changes for you:
 
@@ -32,7 +34,8 @@ What this changes for you:
   `Write` built field by field needs `elect: None`.
 - `TypeError` has a new variant, `WriteElect`. An elector is refused in an
   induction, in a retraction, beside a fold, for an aggregate other than
-  `max` and `min`, and on a relation that holds every value.
+  `max` and `min`, on a relation that holds every value, and by a member that
+  the value written never holds.
 - Values rank in their own order, whatever values a type lists. A record
   without the member ranks below every one that has it, and a tie goes to
   the newest.
@@ -43,8 +46,10 @@ What this changes for you:
   derives.
 - A rule that reads a relation it helps to elect, directly or through other
   rules, is set aside and reported under `dialog.rule/quarantined`, as one
-  that negates what it derives is. Of the rules on the cycle the one
-  installed last is set aside.
+  that negates what it derives is. A read of every value counts as well,
+  `app/latest*` for one: a rule that reads it and derives a candidate works
+  while no rule elects, and is set aside once one does. Of the rules that
+  read the relation on the cycle, the one installed last is set aside.
 
 Why: the greatest of a relation's candidates was picked by one rule among
 its own, so a second rule of the relation was not compared with it.

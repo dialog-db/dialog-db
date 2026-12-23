@@ -1105,20 +1105,7 @@ impl ConceptQuery {
                 // consumed, ranked past the values of its cell it
                 // displaced, so it competes as it would had its relation
                 // not been recursive.
-                let mut table: Vec<fixpoint::Answer> = table.to_vec();
-                if let Some((name, field)) = app.predicate.attribute_field() {
-                    if let Some(kind) = field.content_type().map(Kind::from) {
-                        table.retain_mut(|answer| match answer.row.get_mut(name) {
-                            Some(value) => read_as(&kind, value),
-                            None => true,
-                        });
-                    }
-                    let election = Election::of(field);
-                    if election.elects() {
-                        fixpoint::rank_successions(&mut table, name);
-                        table = election.elect_rows(table, name)?;
-                    }
-                }
+                let table = app.elect_component(&rules, table.to_vec(), narrowing.as_deref())?;
                 let rows = stream::iter([Ok(first)]).chain(selection);
                 for await each in rows {
                     let input = each?;
@@ -1285,6 +1272,48 @@ impl ConceptQuery {
                 }
             }
         }
+    }
+
+    /// The rows a recursive component yields for this read, as it reads
+    /// them: an attribute's through the type its field declares, and
+    /// elected per cell under cardinality one, first by the electors the
+    /// `rules` of each entry name ([`Electors`]).
+    fn elect_component(
+        &self,
+        rules: &ConceptRules,
+        mut table: Vec<fixpoint::Answer>,
+        narrowing: Option<&ConceptNarrowing>,
+    ) -> Result<Vec<fixpoint::Answer>, EvaluationError> {
+        let Some((name, field)) = self.predicate.attribute_field() else {
+            return Ok(table);
+        };
+        let election = Election::of(field);
+        let declared = field.content_type().map(Kind::from);
+        let alone = narrowing.is_some_and(ConceptNarrowing::reads_value_alone);
+        let electors = match election.elects() {
+            true => Electors::of(rules, [&declared, &lens(&self.terms).filter(|_| !alone)]),
+            false => Electors::default(),
+        };
+        let mut ranks = electors.ranks_of(&table, name);
+        if let Some(kind) = &declared {
+            let mut kept = Vec::new();
+            let mut each = mem::take(&mut ranks).into_iter();
+            table.retain_mut(|answer| {
+                let ranked = each.next();
+                let reads = match answer.row.get_mut(name) {
+                    Some(value) => read_as(kind, value),
+                    None => true,
+                };
+                kept.extend(ranked.filter(|_| reads));
+                reads
+            });
+            ranks = kept;
+        }
+        if election.elects() {
+            fixpoint::rank_successions(&mut table, name);
+            table = election.elect_rows(electors.elect_rows(table, ranks, name)?, name)?;
+        }
+        Ok(table)
     }
 
     /// The key ranges a comparison with a constant gives this read's scans
@@ -1791,7 +1820,7 @@ impl ConceptQuery {
                                     None => candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?,
                                 };
                                 lie_in(&mut standing, layer);
-                                let ranked = electors.rank(head, &value);
+                                electors.rank(head, key.as_ref(), &value);
                                 candidates.push(Candidate {
                                     entity: encode_value_owned(&this),
                                     this,
@@ -1800,7 +1829,6 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced: true,
-                                    ranked,
                                     source: Source::Shared(shared.clone(), index),
                                 });
                             }
@@ -1854,7 +1882,7 @@ impl ConceptQuery {
                                         (standing, layer, true)
                                     }
                                 };
-                                let ranked = electors.rank(head, &value);
+                                electors.rank(head, key.as_ref(), &value);
                                 candidates.push(Candidate {
                                     entity: encode_value_owned(&this),
                                     this,
@@ -1863,7 +1891,6 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced,
-                                    ranked,
                                     source: Source::Owned(row),
                                 });
                             }
@@ -1886,6 +1913,7 @@ impl ConceptQuery {
                         asks_layer,
                         &relation_name,
                     )?;
+                    electors.rank(None, row.get(key_operand), value);
                     candidates.push(Candidate {
                         entity: encode_value_owned(this),
                         this: this.clone(),
@@ -1898,26 +1926,19 @@ impl ConceptQuery {
                         standing: folded.standing.clone(),
                         layer,
                         deduced: true,
-                        ranked: electors.rank(None, value),
                         source: Source::Folded,
                     });
                 }
-                if let Some(kind) = &declared {
-                    candidates.retain_mut(|candidate| read_as(kind, &mut candidate.value));
-                }
-                if let Some(kind) = &lens {
-                    candidates.retain(|candidate| kind.reads(&candidate.value));
-                }
-                // A read narrowed to a layer, or to written or deduced
+                // Each candidate is read as the read's types read it, and a
+                // read narrowed to a layer, or to written or deduced
                 // facts, keeps the candidates it asks for before any is
                 // elected, as a scan of that layer reads that layer alone.
-                let asked = match asked {
-                    Some(asked) => {
-                        candidates.retain(|candidate| asked.admits(candidate));
-                        asked
-                    }
-                    None => Asked::NOTHING,
-                };
+                electors.retain(&mut candidates, |candidate| {
+                    declared.as_ref().is_none_or(|kind| read_as(kind, &mut candidate.value))
+                        && lens.as_ref().is_none_or(|kind| kind.reads(&candidate.value))
+                        && asked.as_ref().is_none_or(|asked| asked.admits(candidate))
+                });
+                let asked = asked.unwrap_or(Asked::NOTHING);
 
                 // A field's pick keeps one candidate per entity, chosen
                 // among all of them; a plain read keeps what the
@@ -2830,30 +2851,48 @@ struct Candidate {
     layer: Option<LayerId>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
-    /// Where its rank is kept, for a relation that elects by what its
-    /// candidates hold ([`Electors`]); beside `deduced`, so that a
-    /// candidate is no larger for it.
-    ranked: u32,
     source: Source,
 }
 
 /// How a relation elects by what its candidates hold, as the rules
 /// concluding it say ([`Elect`]).
 ///
-/// Where they name one elector it ranks every candidate, whichever rule
-/// or write gave it. Where they name several, which a sync brings and the
-/// check refuses, each ranks the candidates of its own rules, and the
-/// ordinary election picks among those it elects and the candidates of
-/// the rules that name none.
+/// In a keyed collection each entry is a relation of its own: a rule
+/// concluding the entry at a text key speaks for that entry alone, and one
+/// concluding entries at a key it binds for every entry.
+///
+/// Where they name one elector it ranks every candidate the read gathers,
+/// whichever rule gave it, the stored fact that stands included. Where
+/// they name several, which a sync brings and the check refuses, each
+/// ranks the candidates of its own rules, and the ordinary election picks
+/// among those it elects and the candidates of the rules that name none.
 #[derive(Default)]
 struct Electors {
-    /// Each elector named, once.
-    named: Vec<Elect>,
+    /// Each elector named, once, with the entries it is named for.
+    named: Vec<(Elect, Entries)>,
     /// The elector each rule a plan holds names, in the plan's order.
     rules: Vec<Option<usize>>,
-    /// Of each candidate, the elector ranking it and what it is ranked by,
-    /// taken before the reader's type rounds the value.
+    /// Of each candidate gathered, in their order, the elector ranking it
+    /// and what it is ranked by, taken before the reader's type rounds the
+    /// value. Empty where no rule names an elector. Kept beside the
+    /// candidates, which are no larger for it.
     ranks: Vec<(Option<usize>, Option<Value>)>,
+}
+
+/// The entries of a relation an elector is named for.
+#[derive(Default)]
+struct Entries {
+    /// Every entry: a rule of a relation that is no collection names it,
+    /// or one concluding entries at a key it binds.
+    every: bool,
+    /// The entries at these text keys.
+    at: BTreeSet<String>,
+}
+
+impl Entries {
+    fn hold(&self, key: Option<&Value>) -> bool {
+        self.every || matches!(key, Some(Value::String(key)) if self.at.contains(key))
+    }
 }
 
 impl Electors {
@@ -2882,30 +2921,84 @@ impl Electors {
                 })
             });
             let at = rule.write_elect().filter(|_| read).map(|elect| {
-                match electors.named.iter().position(|named| named == elect) {
+                let at = match electors.named.iter().position(|(named, _)| named == elect) {
                     Some(at) => at,
                     None => {
-                        electors.named.push(elect.clone());
+                        electors.named.push((elect.clone(), Entries::default()));
                         electors.named.len() - 1
                     }
+                };
+                let entries = &mut electors.named[at].1;
+                match rule.origin().and_then(|origin| origin.key.as_ref()) {
+                    Some(Term::Constant(Value::String(key))) => {
+                        entries.at.insert(key.clone());
+                    }
+                    _ => entries.every = true,
                 }
+                at
             });
             electors.rules.push(at);
         }
         electors
     }
 
-    /// Keep what the candidate holding `value` is ranked by, given by the
-    /// rule at `head` of the plan, or stored or folded for `None`.
-    fn rank(&mut self, head: Option<usize>, value: &Value) -> u32 {
-        let by = match self.named.len() {
-            0 => return 0,
-            1 => Some(0),
+    /// The electors named for the entry at `key`.
+    fn over(&self, key: Option<&Value>) -> impl Iterator<Item = usize> {
+        self.named
+            .iter()
+            .enumerate()
+            .filter(move |(_, (_, entries))| entries.hold(key))
+            .map(|(at, _)| at)
+    }
+
+    /// Keep what the next candidate gathered is ranked by: `value`, at
+    /// `key`, given by the rule at `head` of the plan, or stored or folded
+    /// for `None`.
+    fn rank(&mut self, head: Option<usize>, key: Option<&Value>, value: &Value) {
+        if self.named.is_empty() {
+            return;
+        }
+        let mut over = self.over(key);
+        let by = match (over.next(), over.next()) {
+            (only, None) => only,
             _ => head.and_then(|at| self.rules.get(at).copied().flatten()),
         };
-        self.ranks
-            .push((by, by.and_then(|at| self.named[at].rank(value))));
-        (self.ranks.len() - 1) as u32
+        drop(over);
+        let rank = by.and_then(|at| self.named[at].0.rank(value));
+        self.ranks.push((by, rank));
+    }
+
+    /// Keep of `candidates` those `keeps` says, and their ranks.
+    fn retain(
+        &mut self,
+        candidates: &mut Vec<Candidate>,
+        mut keeps: impl FnMut(&mut Candidate) -> bool,
+    ) {
+        if self.named.is_empty() {
+            candidates.retain_mut(keeps);
+            return;
+        }
+        let mut ranks = mem::take(&mut self.ranks).into_iter();
+        candidates.retain_mut(|candidate| {
+            let rank = ranks.next();
+            let kept = keeps(candidate);
+            self.ranks.extend(rank.filter(|_| kept));
+            kept
+        });
+    }
+
+    /// Whether what `a` holds is elected by `elect` over what `b` holds,
+    /// each its rank, its value and its standing.
+    fn elected(
+        elect: &Elect,
+        a: (Option<&Value>, &Value, Option<&Standing>),
+        b: (Option<&Value>, &Value, Option<&Standing>),
+    ) -> bool {
+        match elect.order(a.0, b.0) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => Cardinality::newer((a.1, a.2), (b.1, b.2)),
+        }
     }
 
     /// Of `candidates`, the ones each elector elects in its cell, and the
@@ -2915,9 +3008,10 @@ impl Electors {
             return Ok(candidates);
         }
         let mut kept: Vec<Candidate> = Vec::new();
-        let mut at: HashMap<(usize, Vec<u8>), usize> = HashMap::new();
-        for candidate in candidates {
-            let (Some(by), rank) = &self.ranks[candidate.ranked as usize] else {
+        // Of each elector and cell, where its winner is kept, and its rank.
+        let mut at: HashMap<(usize, Vec<u8>), (usize, Option<&Value>)> = HashMap::new();
+        for (candidate, (by, rank)) in candidates.into_iter().zip(&self.ranks) {
+            let Some(by) = by else {
                 kept.push(candidate);
                 continue;
             };
@@ -2927,27 +3021,116 @@ impl Electors {
             };
             match at.entry((*by, cell(&candidate.entity, &key))) {
                 hash_map::Entry::Vacant(entry) => {
-                    entry.insert(kept.len());
+                    entry.insert((kept.len(), rank.as_ref()));
                     kept.push(candidate);
                 }
-                hash_map::Entry::Occupied(entry) => {
-                    let incumbent = &mut kept[*entry.get()];
-                    let (_, held) = &self.ranks[incumbent.ranked as usize];
-                    let elected = match self.named[*by].order(rank.as_ref(), held.as_ref()) {
-                        Ordering::Greater => true,
-                        Ordering::Less => false,
-                        Ordering::Equal => Cardinality::newer(
-                            (&candidate.value, candidate.standing.as_ref()),
-                            (&incumbent.value, incumbent.standing.as_ref()),
-                        ),
-                    };
-                    if elected {
+                hash_map::Entry::Occupied(mut entry) => {
+                    let (index, held) = entry.get_mut();
+                    let incumbent = &mut kept[*index];
+                    if Self::elected(
+                        &self.named[*by].0,
+                        (rank.as_ref(), &candidate.value, candidate.standing.as_ref()),
+                        (*held, &incumbent.value, incumbent.standing.as_ref()),
+                    ) {
                         *incumbent = candidate;
+                        *held = rank.as_ref();
                     }
                 }
             }
         }
         Ok(kept)
+    }
+
+    /// What each of a recursive component's `rows` is ranked by under each
+    /// elector of its entry, its value under `field`. Empty where no rule
+    /// names an elector.
+    fn ranks_of(&self, rows: &[fixpoint::Answer], field: &str) -> Vec<Vec<(usize, Option<Value>)>> {
+        if self.named.is_empty() {
+            return Vec::new();
+        }
+        let key_operand = The::key_operand(field);
+        rows.iter()
+            .map(|answer| {
+                self.over(answer.row.get(&key_operand))
+                    .map(|by| {
+                        let rank = answer
+                            .row
+                            .get(field)
+                            .and_then(|value| self.named[by].0.rank(value));
+                        (by, rank)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Of a recursive component's `rows`, ranked as `ranks` says
+    /// ([`ranks_of`](Self::ranks_of)), the ones each elector of an entry
+    /// elects in its cell, and those of the entries that name none.
+    ///
+    /// A row there is what any of its derivations gives and names no rule,
+    /// so where an entry names several electors each ranks every row of
+    /// the cell, and not its own rules' alone.
+    fn elect_rows(
+        &self,
+        rows: Vec<fixpoint::Answer>,
+        ranks: Vec<Vec<(usize, Option<Value>)>>,
+        field: &str,
+    ) -> Result<Vec<fixpoint::Answer>, EvaluationError> {
+        if self.named.is_empty() {
+            return Ok(rows);
+        }
+        let key_operand = The::key_operand(field);
+        let mut keep: Vec<bool> = ranks.iter().map(Vec::is_empty).collect();
+        let mut winners: HashMap<(usize, Vec<u8>), usize> = HashMap::new();
+        let rank_at = |row: usize, by: usize| {
+            ranks[row]
+                .iter()
+                .find(|(named, _)| *named == by)
+                .and_then(|(_, rank)| rank.as_ref())
+        };
+        for (index, answer) in rows.iter().enumerate() {
+            let (Some(this), Some(value)) = (answer.row.get("this"), answer.row.get(field)) else {
+                continue;
+            };
+            let key = match answer.row.get(&key_operand) {
+                Some(key) => encode_value(key)?,
+                None => Vec::new(),
+            };
+            let cell = cell(&entity_key(this)?, &key);
+            for (by, rank) in &ranks[index] {
+                match winners.entry((*by, cell.clone())) {
+                    hash_map::Entry::Vacant(entry) => {
+                        entry.insert(index);
+                    }
+                    hash_map::Entry::Occupied(mut entry) => {
+                        let held = &rows[*entry.get()];
+                        let Some(incumbent) = held.row.get(field) else {
+                            continue;
+                        };
+                        if Self::elected(
+                            &self.named[*by].0,
+                            (rank.as_ref(), value, answer.standing.as_ref()),
+                            (
+                                rank_at(*entry.get(), *by),
+                                incumbent,
+                                held.standing.as_ref(),
+                            ),
+                        ) {
+                            entry.insert(index);
+                        }
+                    }
+                }
+            }
+        }
+        for index in winners.into_values() {
+            keep[index] = true;
+        }
+        let mut keep = keep.into_iter();
+        Ok(rows
+            .into_iter()
+            .filter(|_| keep.next().unwrap_or(true))
+            .collect())
     }
 }
 

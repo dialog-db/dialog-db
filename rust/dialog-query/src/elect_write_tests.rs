@@ -75,7 +75,7 @@ fn it_identifies_a_rule_by_its_elector() {
         None,
         Some(max()),
         Some(json!({ "apply": "min", "member": "at" })),
-        Some(json!({ "apply": "max", "member": "title" })),
+        Some(json!({ "apply": "min" })),
         Some(json!({ "apply": "max" })),
     ];
     let mut identities: Vec<_> = electors
@@ -118,6 +118,31 @@ fn it_refuses_an_elector_that_elects_nothing() {
             "{refused}: {error}"
         );
     }
+}
+
+/// An elector ranking by a member the value written never holds is
+/// refused: each candidate would be without a rank and the newest elected.
+/// A value that may hold it is accepted.
+#[dialog_common::test]
+fn it_refuses_an_elector_by_a_member_never_written() {
+    let member = |member: &str| Some(json!({ "apply": "max", "member": member }));
+    let mut number = write("p", "t", member("at"));
+    number["attribute"]["as"] = json!("integer:");
+    number["is"] = variable("t");
+    let mut constant = write("p", "t", member("at"));
+    constant["is"] = json!(7);
+    let mut list = write("p", "t", member("at"));
+    list["is"] = json!({ "match": { "list": [variable("t")] } });
+    for refused in [write("p", "t", member("title")), number, constant, list] {
+        let error = deduce(refused.clone()).expect_err("no rank");
+        assert!(
+            matches!(&error, TypeError::WriteElect { the, reason } if the == LATEST && reason.contains("ranks by")),
+            "{refused}: {error}"
+        );
+    }
+    let mut bound = write("p", "t", member("at"));
+    bound["is"] = variable("t");
+    deduce(bound).expect("a variable may hold a record");
 }
 
 /// An induction stores what it writes, so its write names no elector.

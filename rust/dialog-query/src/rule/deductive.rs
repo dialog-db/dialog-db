@@ -787,6 +787,13 @@ impl DeductiveRule {
                 ),
             }
             .expect(SPELLED);
+            // A head split from a rule is compiled from its conclusion and
+            // body, which do not say how the relation elects: two rules
+            // that differ in that alone have heads that do too.
+            let reference = match self.origin().and_then(|_| self.write_elect()) {
+                Some(elect) => reference::electing_head(reference, elect),
+                None => reference,
+            };
             Named {
                 deferred,
                 entity: identity::entity("rule:", reference),
@@ -843,6 +850,11 @@ impl DeductiveRule {
     /// This rule marked as a head split from `origin`.
     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
         self.origin = Some(Arc::new(origin));
+        // Its identity says how the write it concludes elects, which only
+        // its origin tells.
+        if self.write_elect().is_some() {
+            self.identity = Memo::default();
+        }
         self
     }
 
@@ -869,6 +881,9 @@ impl DeductiveRule {
     /// narrowings in a hash-map-dependent order, so a rule set
     /// deduplicates by this rather than by `==`.
     pub fn same(&self, other: &DeductiveRule) -> bool {
+        if self.write_elect() != other.write_elect() {
+            return false;
+        }
         if Arc::ptr_eq(&self.analysis, &other.analysis) {
             return true;
         }

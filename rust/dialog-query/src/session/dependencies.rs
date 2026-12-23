@@ -757,9 +757,38 @@ struct RuleEdges {
     /// The node of the concept whose rule set holds the rule: `concept`,
     /// or the keyed collection whose entry `concept` is.
     bundle: Entity,
-    edges: Vec<(Node, Polarity)>,
-    /// Whether the rule's write says how the relation elects.
-    elects: bool,
+    edges: Vec<Read>,
+    /// The entries the rule's write says the elector of, when it names
+    /// one.
+    elects: Option<Part>,
+}
+
+/// What a rule's body reads: a node, which of its entries, and how.
+#[derive(Clone)]
+struct Read {
+    node: Node,
+    part: Part,
+    polarity: Polarity,
+}
+
+/// Which entries of a node a read reads, or a rule says the elector of.
+/// The entries of a collection analysed whole share its node, and an
+/// elector is still each entry's own. Any other node is all of itself.
+#[derive(Clone)]
+enum Part {
+    /// All of it.
+    Whole,
+    /// The entry at a text key, by its relation's entity.
+    Entry(Entity),
+}
+
+/// The entries of a node some rule in force says the elector of.
+#[derive(Default)]
+struct Elected {
+    /// All of them: a rule says it of every entry.
+    whole: bool,
+    /// These.
+    entries: HashSet<Entity>,
 }
 
 /// How the analysis tells the entries of a keyed collection apart.
@@ -790,6 +819,30 @@ struct Entries<'a> {
     /// The entries some rule concludes at a text key, and whether some
     /// rule concludes entries at a key it binds, by the collection's node.
     concluded: HashMap<Entity, (BTreeSet<Entity>, bool)>,
+}
+
+impl Part {
+    /// The part of the node of `concept` that a read, or a head, of it at
+    /// `key` is: the entry, where `concept` is of a keyed collection and
+    /// `key` is a text constant.
+    fn of(concept: &ConceptDescriptor, key: Option<&Term<Any>>) -> Self {
+        match Entries::entry(concept, key) {
+            Some(entry) => Part::Entry(entry),
+            None => Part::Whole,
+        }
+    }
+
+    /// What `rule` says the elector of, when it names one, given the node
+    /// it concludes: the whole of an entry's own node, and the entry its
+    /// head names of a node every entry shares.
+    fn elected_by(rule: &DeductiveRule, node: &Node) -> Option<Self> {
+        rule.write_elect()?;
+        let key = rule.origin().and_then(|origin| origin.key.as_ref());
+        Some(match node {
+            Node::Concept(_) => Self::of(rule.conclusion(), key),
+            Node::Entry { .. } | Node::Any(_) => Part::Whole,
+        })
+    }
 }
 
 impl<'a> Entries<'a> {
@@ -857,18 +910,23 @@ impl<'a> Entries<'a> {
         whole: Entity,
         entry: Entity,
         polarity: Polarity,
-        out: &mut Vec<(Node, Polarity)>,
+        out: &mut Vec<Read>,
     ) {
         let has_any = self.concluded.get(&whole).is_some_and(|(_, any)| *any);
-        out.push((
-            Node::Entry {
+        out.push(Read {
+            node: Node::Entry {
                 collection: whole.clone(),
                 key: entry,
             },
+            part: Part::Whole,
             polarity,
-        ));
+        });
         if has_any {
-            out.push((Node::Any(whole), polarity));
+            out.push(Read {
+                node: Node::Any(whole),
+                part: Part::Whole,
+                polarity,
+            });
         }
     }
 
@@ -889,12 +947,17 @@ impl<'a> Entries<'a> {
         key: Option<&Term<Any>>,
         own_rules: &HashSet<Entity>,
         polarity: Polarity,
-        out: &mut Vec<(Node, Polarity)>,
+        out: &mut Vec<Read>,
     ) {
         let node = ProgramAnalysis::node(target);
+        let read = |node: Entity, part: Part| Read {
+            node: Node::Concept(node),
+            part,
+            polarity,
+        };
         if let Some(whole) = self.collection(target) {
             let Some(entry) = Self::entry(target, key) else {
-                out.push((Node::Concept(node), polarity));
+                out.push(read(node, Part::Whole));
                 return;
             };
             self.push_entry_reads(whole, entry, polarity, out);
@@ -911,20 +974,22 @@ impl<'a> Entries<'a> {
             let own = own_rules.contains(&node);
             if self.whole.contains(&whole) {
                 if own {
-                    out.push((Node::Concept(node), polarity));
+                    out.push(read(node.clone(), Part::Whole));
                 }
-                out.push((Node::Concept(whole), polarity));
+                out.push(read(whole, Part::Entry(node)));
                 return;
             }
             if self.concluded.contains_key(&whole) {
                 if own {
-                    out.push((Node::Concept(node.clone()), polarity));
+                    out.push(read(node.clone(), Part::Whole));
                 }
                 self.push_entry_reads(whole, node, polarity, out);
                 return;
             }
         }
-        out.push((Node::Concept(node), polarity));
+        // A collection analysed whole is read at a text key as that entry.
+        let part = Part::of(target, key);
+        out.push(read(node, part));
     }
 
     /// Each collection's whole read: from its node, to every entry some
@@ -940,18 +1005,18 @@ impl<'a> Entries<'a> {
                 bundle: whole.clone(),
                 edges: entries
                     .iter()
-                    .map(|key| {
-                        (
-                            Node::Entry {
-                                collection: whole.clone(),
-                                key: key.clone(),
-                            },
-                            Polarity::Positive,
-                        )
+                    .map(|key| Node::Entry {
+                        collection: whole.clone(),
+                        key: key.clone(),
                     })
-                    .chain(any.then(|| (Node::Any(whole.clone()), Polarity::Positive)))
+                    .chain(any.then(|| Node::Any(whole.clone())))
+                    .map(|node| Read {
+                        node,
+                        part: Part::Whole,
+                        polarity: Polarity::Positive,
+                    })
                     .collect(),
-                elects: false,
+                elects: None,
             })
             .collect();
         wholes.sort_by(|a, b| a.concept.cmp(&b.concept));
@@ -997,27 +1062,29 @@ struct Graph {
     adjacency: Vec<Vec<usize>>,
     component: Vec<usize>,
     /// What a rule in force says elects by what its candidates hold.
-    elected: HashSet<Node>,
+    elected: HashMap<Node, Elected>,
 }
 
 impl Graph {
-    /// How an edge of `polarity` reads `target`. A relation that elects by
-    /// what its candidates hold is read as a fold reads: which candidate
-    /// is elected is known once every one is derived, whichever rule
-    /// derives it. So no rule may read it on its own cycle, one that names
-    /// no elector itself included.
-    fn read(elected: &HashSet<Node>, target: &Node, polarity: Polarity) -> Polarity {
-        match polarity {
-            Polarity::Positive | Polarity::Electing { .. } if elected.contains(target) => {
-                Polarity::Aggregating
-            }
+    /// The polarity `read` has. A relation that elects by what its
+    /// candidates hold is read as a fold reads: which candidate is elected
+    /// is known once every one is derived, whichever rule derives it. So
+    /// no rule may read it on its own cycle, one that names no elector
+    /// itself included.
+    fn polarity(elected: &HashMap<Node, Elected>, read: &Read) -> Polarity {
+        let elects = elected.get(&read.node).is_some_and(|by| match &read.part {
+            Part::Whole => by.whole || !by.entries.is_empty(),
+            Part::Entry(entry) => by.whole || by.entries.contains(entry),
+        });
+        match read.polarity {
+            Polarity::Positive | Polarity::Electing { .. } if elects => Polarity::Aggregating,
             polarity => polarity,
         }
     }
 
     fn of(
         rules: &[RuleEdges],
-        selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
+        selecting: &HashMap<Node, Vec<Read>>,
         quarantined: &[Quarantine],
         concluded: &HashSet<Node>,
     ) -> Self {
@@ -1031,27 +1098,33 @@ impl Graph {
                 .as_ref()
                 .is_some_and(|id| quarantined.iter().any(|set_aside| set_aside.rule == *id))
         };
-        let elected: HashSet<Node> = rules
-            .iter()
-            .filter(|rule| rule.elects && in_force(rule))
-            .map(|rule| rule.concept.clone())
-            .collect();
+        let mut elected: HashMap<Node, Elected> = HashMap::new();
+        for rule in rules.iter().filter(|rule| in_force(rule)) {
+            let Some(part) = &rule.elects else { continue };
+            let by = elected.entry(rule.concept.clone()).or_default();
+            match part {
+                Part::Whole => by.whole = true,
+                Part::Entry(entry) => {
+                    by.entries.insert(entry.clone());
+                }
+            }
+        }
         for rule in rules {
             if !in_force(rule) {
                 continue;
             }
-            edges
-                .entry(rule.concept.clone())
-                .or_default()
-                .extend(rule.edges.iter().cloned());
+            edges.entry(rule.concept.clone()).or_default().extend(
+                rule.edges
+                    .iter()
+                    .map(|read| (read.node.clone(), Self::polarity(&elected, read))),
+            );
         }
         for (node, out) in selecting {
-            edges.insert(node.clone(), out.clone());
-        }
-        if !elected.is_empty() {
-            for (target, polarity) in edges.values_mut().flatten() {
-                *polarity = Self::read(&elected, target, *polarity);
-            }
+            let out = out
+                .iter()
+                .map(|read| (read.node.clone(), Self::polarity(&elected, read)))
+                .collect();
+            edges.insert(node.clone(), out);
         }
 
         // Index the node set (keys plus any edge target) for Tarjan.
@@ -1108,12 +1181,12 @@ impl Graph {
             {
                 continue;
             }
-            for (target, polarity) in &rule.edges {
-                let polarity = Self::read(&self.elected, target, *polarity);
-                if polarity.tests_absence() && members.contains(target) {
+            for read in &rule.edges {
+                let polarity = Self::polarity(&self.elected, read);
+                if polarity.tests_absence() && members.contains(&read.node) {
                     tests.push(AbsenceTest {
                         owner: rule.rule.clone(),
-                        target: target.clone(),
+                        target: read.node.clone(),
                         polarity,
                     });
                 }
@@ -1269,6 +1342,7 @@ impl ProgramAnalysis {
                         entries.push_reads(&target, key.as_ref(), &own_rules, polarity, &mut out);
                         pending.push_back(target);
                     }
+                    let elects = Part::elected_by(rule, &node);
                     let installed = position
                         .checked_sub(implicit)
                         .and_then(|index| bundle.installs().get(index).cloned())
@@ -1281,7 +1355,7 @@ impl ProgramAnalysis {
                         concept: node,
                         bundle: entity.clone(),
                         edges: out,
-                        elects: rule.write_elect().is_some(),
+                        elects,
                     });
                 }
             }
@@ -1300,9 +1374,14 @@ impl ProgramAnalysis {
                     for (target, _, polarity) in raw {
                         let target_node = Self::node(&target);
                         aliases.insert(target.this(), target_node.clone());
-                        out.push((Node::Concept(target_node), polarity));
+                        out.push(Read {
+                            node: Node::Concept(target_node),
+                            part: Part::Whole,
+                            polarity,
+                        });
                         pending.push_back(target);
                     }
+                    let elects = Part::elected_by(rule, &node);
                     let installed = position
                         .checked_sub(implicit)
                         .and_then(|index| bundle.installs().get(index).cloned())
@@ -1315,7 +1394,7 @@ impl ProgramAnalysis {
                         concept: node.clone(),
                         bundle: entity.clone(),
                         edges: out,
-                        elects: rule.write_elect().is_some(),
+                        elects,
                     });
                 }
             }
@@ -1323,7 +1402,7 @@ impl ProgramAnalysis {
 
         // Concepts referenced by premises but never registered still
         // constrain the graph through their embedded descriptors.
-        let mut selecting: HashMap<Node, Vec<(Node, Polarity)>> = HashMap::new();
+        let mut selecting: HashMap<Node, Vec<Read>> = HashMap::new();
         while let Some(descriptor) = pending.pop_front() {
             let entity = Self::node(&descriptor);
             let node = Node::Concept(entity);
@@ -1334,7 +1413,11 @@ impl ProgramAnalysis {
             for (target, polarity) in selecting_edges(&descriptor, derived) {
                 let target_node = Self::node(&target);
                 aliases.insert(target.this(), target_node.clone());
-                out.push((Node::Concept(target_node), polarity));
+                out.push(Read {
+                    node: Node::Concept(target_node),
+                    part: Part::Whole,
+                    polarity,
+                });
                 pending.push_back(target);
             }
             selecting.insert(node, out);
@@ -1361,11 +1444,7 @@ impl ProgramAnalysis {
             let feeding: Vec<(Entity, &RuleEdges)> = rules
                 .iter()
                 .filter(|rule| members.contains(&rule.concept))
-                .filter(|rule| {
-                    rule.edges
-                        .iter()
-                        .any(|(target, _)| members.contains(target))
-                })
+                .filter(|rule| rule.edges.iter().any(|read| members.contains(&read.node)))
                 .filter_map(|rule| Some((live(rule)?, rule)))
                 .collect();
             // The cycle's plainest absence test, from a rule or from a
@@ -2109,7 +2188,7 @@ mod tests {
         let whole_targets: BTreeSet<Node> = wholes[0]
             .edges
             .iter()
-            .map(|(target, _)| target.clone())
+            .map(|read| read.node.clone())
             .collect();
         assert_eq!(
             whole_targets,

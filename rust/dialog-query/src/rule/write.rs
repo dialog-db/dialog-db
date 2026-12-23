@@ -64,6 +64,7 @@ use crate::rule::canonical::Label;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::selective::Selective;
 use crate::term::Term;
+use crate::type_system::Primitive;
 use crate::types::{Any, Typed};
 
 /// What a write does with its fact when an inductive rule fires: assert
@@ -123,8 +124,11 @@ pub struct Write {
 ///
 /// Values rank by their own order, whatever values a type lists, a record
 /// without the member below every one that has it, and a tie falls to the
-/// newest, as the ordinary election does. In a keyed collection a cell is
-/// the entity and the key.
+/// newest, as the ordinary election does. Of the facts stored in a cell,
+/// the one that stands is a candidate, as a read with no rule answers it.
+/// In a keyed collection a cell is the entity and the key, and a rule
+/// says it of the entry its write names, or of every entry where its key
+/// is a variable.
 ///
 /// Stored beside the value, `{"is": {"at": ?t}, "elect": {"apply": "max",
 /// "member": "at"}}`, and absent from a write that names no elector, so
@@ -370,6 +374,33 @@ impl Write {
         matches!(&self.is, Pattern::Term(term) if term.is_blank())
     }
 
+    /// Whether no value this write writes holds `member`, as far as the
+    /// write alone says: its type is no record, or it writes a value that
+    /// is none, or a record that spells its keys and not this one.
+    fn lacks(&self, member: &str) -> bool {
+        if self.attribute.content_type().is_some_and(|kind| {
+            let map = Primitive::singleton(dialog_corpus::ValueDataType::Map);
+            Primitive::singleton(kind).intersect(map).is_none()
+        }) {
+            return true;
+        }
+        match &self.is {
+            Pattern::Term(Term::Constant(value)) => Composite::try_from(value.clone())
+                .map_or(true, |record| {
+                    record.get(&Value::String(member.into())).is_empty()
+                }),
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => {
+                map.rest().is_none()
+                    && !map
+                        .entries()
+                        .iter()
+                        .any(|(key, _)| *key == Value::String(member.into()))
+            }
+            Pattern::List(_) => true,
+        }
+    }
+
     /// The refusal of this write's elector, for `reason`.
     fn elects_nothing(&self, reason: &str) -> TypeError {
         TypeError::WriteElect {
@@ -433,6 +464,13 @@ impl Write {
                 return Err(self.elects_nothing(
                     "a relation holding every value cannot: there is none to elect",
                 ));
+            }
+            if let Some(member) = &elect.member
+                && self.lacks(member)
+            {
+                return Err(self.elects_nothing(&format!(
+                    "ranks by `{member}`, and the value written never holds it",
+                )));
             }
         }
         match &self.of {
