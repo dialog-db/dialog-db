@@ -187,8 +187,24 @@ pub trait AnswerTable {
 /// joined with, so what a row derived from it could be is never lost to
 /// the derivation the row itself stands by, and what a table holds does
 /// not depend on the order its rows were derived in: one maintained from
-/// changes is the one built from the facts as they are. The places are
-/// at most the layers read and two, however many derivations there are.
+/// changes holds the rows of the one built from the facts as they are. The
+/// places are at most the layers read and two, however many derivations
+/// there are.
+///
+/// Keeping the newest derivation of each place loses nothing. A derived row
+/// stands as the newest of the facts bound to its value, or of all it cites
+/// ([`standing_of`]), a maximum either way, so a newer premise never gives
+/// an older row; and its place follows from its premises' places alone,
+/// save that two unlike layers give no one layer, which stays so whatever
+/// joins it. This needs a variable several premises bind to stand as the
+/// newest of them whichever is joined last ([`Match::cite_joined`]).
+///
+/// A kept table can hold a place, or an older standing, that one built anew
+/// does not, in two cases no change names: a fact asserted again in a second
+/// layer is read as its newest copy only, and the standing of a session's
+/// fact moves with the commits after it. No answer shows it: a table is kept
+/// only for a read of the recursion itself, which answers rows and not where
+/// they lie, and a definition that reads the recursion builds its own.
 #[derive(Debug, Default)]
 pub struct InMemoryAnswerTable {
     /// Whether the last round derived a row no round before it had.

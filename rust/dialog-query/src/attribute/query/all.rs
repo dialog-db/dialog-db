@@ -481,13 +481,17 @@ impl AttributeQueryAll {
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
         let standing = Standing::new(version).within(layer);
+        let held = self
+            .is
+            .name()
+            .and_then(|name| candidate.bound_standing(name));
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
         // value bound when the scan names one, so a value derived from
         // it stands as it does; under the scan's own source otherwise.
         match self.is.shared_name() {
-            Some(name) => candidate.cite_variable_standing(name, standing),
+            Some(name) => candidate.cite_joined(name, held, standing),
             None => candidate.cite_standing(&self.source, standing),
         }
         Ok(())
@@ -740,6 +744,10 @@ impl AttributeQueryAll {
             .held_layer()
             .and_then(|term| term.shared_name().map(|name| (term, name)));
         candidate.reserve(4 + usize::from(binds.is_some()));
+        let held = self
+            .is
+            .name()
+            .and_then(|name| candidate.bound_standing(name));
         if let Some((term, name)) = binds {
             let layer = layer.cloned().unwrap_or_else(memory_layer);
             candidate.bind_variable(name, term.binding_kind(), Value::Entity(layer))?;
@@ -777,7 +785,7 @@ impl AttributeQueryAll {
         self.bind_written(candidate)?;
         candidate.cite_scanned(&self.source, &row);
         match self.is.shared_name() {
-            Some(name) => candidate.cite_variable_standing(name, standing),
+            Some(name) => candidate.cite_joined(name, held, standing),
             None => candidate.cite_standing(&self.source, standing),
         }
         Ok(())

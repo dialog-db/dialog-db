@@ -427,6 +427,34 @@ impl Match {
         }
     }
 
+    /// The standing `variable` cites as a bound variable of this row:
+    /// what a premise about to bind it again is ranked against. `None`
+    /// when the row does not bind it, though a nested scope's variable of
+    /// that name may have left a citation.
+    pub(crate) fn bound_standing(&self, variable: &str) -> Option<Standing> {
+        self.standing_entry(variable)
+            .filter(|_| self.find_slot(variable).is_some())
+            .cloned()
+    }
+
+    /// Record that a premise bound `variable` from a fact of `standing`,
+    /// where `held` is what the row cited for it before
+    /// ([`bound_standing`](Self::bound_standing)). A variable several
+    /// premises bind stands as the newest of their facts, so its standing
+    /// does not depend on the order they are joined in. Each layer was
+    /// read either way.
+    pub(crate) fn cite_joined(
+        &mut self,
+        variable: &Arc<str>,
+        held: Option<Standing>,
+        standing: Standing,
+    ) {
+        match held {
+            Some(held) if held >= standing => self.layers.add(standing.layer),
+            _ => self.cite_variable_standing(variable, standing),
+        }
+    }
+
     /// The standing of the fact that bound `variable`, when a scan did:
     /// what a value derived from it stands as. `None` when nothing
     /// cited a fact for it, as for a value a formula computed.
@@ -578,6 +606,19 @@ impl Match {
                 ..Frame::default()
             }));
         }
+        // A variable both rows bind stands as the newer of the two facts.
+        // Read before the bindings are merged, which is when a name says
+        // which of the rows binds it.
+        let newer: Vec<(Arc<str>, Standing)> = other
+            .standings()
+            .filter(|(name, standing)| {
+                self.standing_entry(name)
+                    .is_some_and(|held| held < standing)
+                    && self.find_slot(name).is_some()
+                    && other.bound_standing(name).as_ref() == Some(standing)
+            })
+            .cloned()
+            .collect();
         self.bindings.reserve(other.bindings.len());
         for (name, slot) in other.all_bindings() {
             let narrower = match self.find_slot(name) {
@@ -604,6 +645,9 @@ impl Match {
             }
         }
         self.adopt_standings(other);
+        for (name, standing) in newer {
+            self.cite_variable_standing(&name, standing);
+        }
         if self.caller.is_none() {
             self.caller = other.caller.clone();
         }
@@ -1003,7 +1047,8 @@ fn one_number(held: &Binding, incoming: &Binding) -> Option<Option<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::Value;
+    use crate::corpus::{Entity, Value};
+    use dialog_corpus::history::Edition;
 
     /// Two rows joined set-at-a-time (a merge join's) agree on a variable
     /// bound to one number in two types, as a row fed into the next
@@ -1055,6 +1100,39 @@ mod tests {
                 "{first:?} does not join {second:?}"
             );
         }
+    }
+
+    /// A variable two premises bind stands as the newer of their facts,
+    /// whichever is joined last, one row at a time or two rows at once, and
+    /// the row was read from the layers of both. A citation left under the
+    /// name by a nested scope is not one of them.
+    #[dialog_common::test]
+    fn a_variable_two_premises_bind_stands_as_the_newer() {
+        let name: Arc<str> = Arc::from("x");
+        let layer: Entity = "memory:b".parse().expect("an entity");
+        let old = Standing::new(Some((Edition::from(1), [1; 32]))).within(Some(&layer));
+        let new = Standing::new(Some((Edition::from(2), [0; 32])));
+        let bound = |standing: &Standing| {
+            let mut row = Match::new();
+            row.bind(&Term::<Any>::var("x"), Value::SignedInt(1))
+                .expect("binds");
+            row.cite_joined(&name, None, standing.clone());
+            row
+        };
+        for (first, second) in [(&old, &new), (&new, &old)] {
+            let mut row = bound(first);
+            let held = row.bound_standing(&name);
+            row.cite_joined(&name, held, second.clone());
+            let combined = bound(first).combine(&bound(second)).expect("joins");
+            for row in [row, combined] {
+                assert_eq!(row.standing_of(&name).as_ref(), Some(&new));
+                assert_eq!(row.layers_read().len(), 1);
+            }
+        }
+
+        let mut nested = Match::new();
+        nested.cite_variable_standing(&name, new);
+        assert_eq!(nested.bound_standing(&name), None);
     }
 
     /// A variable bound to one number in two types, in either order,

@@ -1467,6 +1467,53 @@ impl Kept {
     }
 }
 
+/// A value two members bind stands as the newer of the two facts, whichever
+/// member that is and however they are written, so of two deductions of it
+/// the newer places it. Here the primary's stands on `:n/w*` and `:n/v*`, one
+/// written before and one after what the other layer's stands on.
+#[dialog_common::test]
+async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
+    const CLAIMS: &str = "(claim (:n/w* integer) :app.n/w)
+(claim (:n/v* integer) :app.n/v)
+(claim (:n/z* integer) :app.n/z)
+(claim (:h/r* integer) :demo.h/r)
+(claim (:h/d* integer) :demo.h/d)
+(deduce (?t :h/r* ?x) (?t :n/z* ?x :in _))
+(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
+    for body in [
+        "(?t :n/w* ?x :in _) (?t :n/v* ?x :in _)",
+        "(?t :n/v* ?x :in _) (?t :n/w* ?x :in _)",
+    ] {
+        for (early, late) in [("w", "v"), ("v", "w")] {
+            let mut replica =
+                Replica::open(&format!("{CLAIMS}\n(deduce (?t :h/r* ?x) {body})")).await?;
+            replica
+                .write(&format!("(assert (n:1 :n/{early}* 1))"))
+                .await?;
+            // The layer's edition is past the first write and not the last.
+            for at in 0..4 {
+                replica
+                    .write(&format!("(assert (n:9 :n/z* {at} :in memory:b))"))
+                    .await?;
+            }
+            replica.write("(assert (n:1 :n/z* 1 :in memory:b))").await?;
+            for at in 0..12 {
+                replica.write(&format!("(assert (n:8 :n/w* {at}))")).await?;
+            }
+            replica
+                .write(&format!("(assert (n:1 :n/{late}* 1))"))
+                .await?;
+            assert_eq!(
+                replica.rows("(select (n:1 :c/d* {:x ?x :l ?l}))").await?,
+                ["(n:1 :c/d* {:l :memory :x 1})"],
+                "{body}, {late} written last"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A kept recursion is carried on from what changed, though one of its rows
 /// is deduced from two sets of layers: what a poll reads does not grow with
 /// the recursion. In a program that reads every layer, a row witnessed in

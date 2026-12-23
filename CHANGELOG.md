@@ -979,7 +979,11 @@ every hop it took. A concept picking a value of a relation that rules
 derive is placed by the row it picked; it was answered in the primary,
 whatever layers it was read from. Of several
 derivations of one row, it is placed by the newest, then by the one read
-from the fewest layers, then by the layers' names. Two writes of one
+from the fewest layers, then by the layers' names. A value that two members
+bind stands as the newer of their two facts; it stood as the one joined
+last. With `(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/v* ?x :in _))`
+and the `:n/v*` written last, the row stood as the older `:n/w*`, and could
+be placed by a deduction older than itself. Two writes of one
 edition in different layers are told apart by the hash of their versions,
 so which of them is the newer is not yours to foresee. Where such a row
 lies in no one layer, the report names every layer its derivations of that
