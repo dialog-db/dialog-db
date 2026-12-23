@@ -1292,6 +1292,155 @@ async fn it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_t
     back_online(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
+/// A stack of ten layers a peer declared, one between the others at a tree
+/// `a` cannot read, offline, and the others at trees `a` holds whole. With
+/// `rooted`, `a` holds the root of the tree and nothing under it, so the
+/// revision reads and the tree's declarations do not. Without, `a` never
+/// fetched a block of it.
+///
+/// The layers are read together as the stack opens, and what each read
+/// found is applied to its own layer: the stack opens, the one layer alone
+/// is reported, and a read of it fails naming its tree and the block that is
+/// missing. The layers before it and after it read what `b` wrote.
+async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) -> Result<()> {
+    use dialog_capability::Provider;
+    use dialog_common::Blake3Hash;
+    use dialog_corpus::tree::CorpusNode;
+
+    let (mut a, mut b) = pair(replicas);
+    let beside = (0..4)
+        .map(|index| format!("memory:before{index}"))
+        .chain((0..5).map(|index| format!("memory:over{index}")))
+        .map(|name| Ok(name.parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = b.stack.primary().transaction();
+    for layer in &beside {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(&b.operator).await?;
+    b.reopen().await?;
+    b.commit(many("b").0).await?;
+    for layer in &beside {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: QueryRelation::from("doc/note".parse::<Relation>()?),
+            of: "doc:beside".parse()?,
+            is: Value::String(format!("in {layer}")),
+            cardinality: Some(Cardinality::Many),
+        }
+        .at(layer.clone())
+        .assert(&mut changes);
+        b.commit(changes).await?;
+    }
+    b.sync(Download::QueriedRanges).await?;
+    a.pull_unfetched().await?;
+    a.offline().await?;
+
+    let theirs = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*theirs.tree.hash());
+    let subject = b.stack.primary().of();
+    let under = reachable_blocks(&b.operator, subject, once(root.clone())).await?;
+    assert!(under.len() > 1, "the tree has blocks under its root");
+    let mut given: Vec<_> = rooted.then(|| root.clone()).into_iter().collect();
+    for layer in &beside {
+        let pointed = b.stack.pointed(layer).expect("b points the layer");
+        let root = Blake3Hash::from(*pointed.tree.hash());
+        given.extend(reachable_blocks(&b.operator, subject, once(root)).await?);
+    }
+    let mut nodes = Vec::new();
+    for block in given {
+        let read = nodes::Read::new(b.stack.primary().subject(), block);
+        let node = Provider::<nodes::Read<CorpusNode>>::execute(&b.operator, read).await?;
+        nodes.push(node.expect("b holds its own trees"));
+    }
+    nodes::Write::new(a.stack.primary().subject(), nodes)
+        .perform(&a.operator)
+        .await?;
+
+    a.reopen().await?;
+    let durables = a.stack.durables();
+    let place = durables.layers().iter().position(|layer| *layer == notes());
+    assert_eq!(place, Some(4), "{:?}", durables.layers());
+    let aside: Vec<Entity> = a
+        .stack
+        .set_aside()
+        .into_iter()
+        .map(|aside| aside.layer)
+        .collect();
+    assert_eq!(aside, vec![notes()], "only the unread layer is reported");
+    let refused = read(&a.stack, &a.operator).await;
+    let missing = |block: &Blake3Hash| (*block != root) == rooted;
+    assert!(
+        under
+            .iter()
+            .filter(|block| missing(block))
+            .any(|block| unread_layer_at(&refused, &theirs.tree, block.as_bytes())),
+        "{refused:?}"
+    );
+    for layer in &beside {
+        assert_eq!(
+            a.stack.pointed(layer),
+            b.stack.pointed(layer),
+            "{layer} stands where b's claim names"
+        );
+        let query = AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>()?))
+                .of(Term::<Entity>::var("e"))
+                .is(Term::<String>::var("v")),
+        )
+        .with_layer(Term::Constant(Value::Entity(layer.clone())));
+        let found: Vec<dialog_query::Claim> = a
+            .stack
+            .query()
+            .select(query)
+            .perform(&a.operator)
+            .try_vec()
+            .await?;
+        let found: Vec<Value> = found.into_iter().map(|claim| claim.is).collect();
+        assert_eq!(found, vec![Value::String(format!("in {layer}"))]);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_that_does_not_read_through() -> Result<()> {
+    let seed = Seed::new(87_001);
+    let _entropy = seed.entropy();
+    one_of_ten_unread(apart(&seed, volatile_peers(&seed, 2).await).await?, true).await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_that_does_not_read_through_on_the_filesystem() -> Result<()>
+{
+    let seed = Seed::new(87_002);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_of_ten_unread(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+        true,
+    )
+    .await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_it_never_fetched() -> Result<()> {
+    let seed = Seed::new(87_003);
+    let _entropy = seed.entropy();
+    one_of_ten_unread(apart(&seed, volatile_peers(&seed, 2).await).await?, false).await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_it_never_fetched_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(87_004);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_of_ten_unread(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+        false,
+    )
+    .await
+}
+
 /// `doc/tag` of `doc:<id>` as `tag <id>`, in the primary.
 fn tagged(id: &str) -> Changes {
     let statement = AttributeStatement {

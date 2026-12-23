@@ -57,8 +57,20 @@ use serde_json::{Value as Json, json};
 use crate::report::PhaseReport;
 use crate::scenario::{Operator, Scenario, Site, Space, link, measured, unlink};
 
-/// The durable layers of the larger stack.
-const LAYERS: [&str; 3] = ["memory:one", "memory:two", "memory:three"];
+/// The durable layers a stack is made of, as many as it has. The scenario's
+/// stacks have up to three; a test opens one of ten.
+const LAYERS: [&str; 10] = [
+    "memory:one",
+    "memory:two",
+    "memory:three",
+    "memory:four",
+    "memory:five",
+    "memory:six",
+    "memory:seven",
+    "memory:eight",
+    "memory:nine",
+    "memory:ten",
+];
 
 /// How many layers the stacks have.
 pub const DEPTHS: [usize; 2] = [1, 3];
@@ -475,4 +487,47 @@ pub(crate) async fn phases(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -
         }
     }
     Ok(spaces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::{DEFAULT_SEED, Kind};
+
+    /// Opening a stack reads its layers together (#1349): the primary's root
+    /// and the leaf of its pointers, then every layer's root, then the block
+    /// under each. So it takes four round trips however many layers there
+    /// are, and fetches two blocks a layer beside the primary's two.
+    #[tokio::test(start_paused = true)]
+    async fn it_opens_a_stack_in_the_same_round_trips_whatever_its_layers() -> Result<()> {
+        let scenario = Scenario {
+            kind: Kind::Layers,
+            entities: 0,
+            commits: 0,
+            members: 0,
+            network: None,
+            network_label: "none".into(),
+            vault_dir: std::env::temp_dir().join("dialog-soak-open-layers"),
+            seed: DEFAULT_SEED,
+        };
+        for depth in [1, 3, 10] {
+            let seed = Seed::new(scenario.seed);
+            let _entropy = seed.entropy();
+            unlink();
+            let site = Site::create(&scenario, seed).await?;
+            fill(&site, depth, UNUSED_PRIMARY).await?;
+            link(&scenario);
+            for ahead in [false, true] {
+                let opened = cold(&site, Operation::Open, ahead).await?;
+                assert_eq!(
+                    (opened.round_trips, opened.traffic.requests),
+                    (Some(4), 2 + 2 * depth as u64),
+                    "{depth} layers, fetching ahead: {ahead}"
+                );
+            }
+            unlink();
+            site.remove();
+        }
+        Ok(())
+    }
 }
