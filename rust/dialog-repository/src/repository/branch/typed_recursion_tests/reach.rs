@@ -140,6 +140,11 @@ async fn costs<S: PeerSpace>(
     })
 }
 
+/// Rules enough that reading them all is far past the bound at any height:
+/// about thirty blocks more than a fact's commit, where the bound of a tree
+/// of three levels is twelve.
+const MANY: usize = 2_000;
+
 /// The keys the commit of a rule of two names looks up beside what the
 /// commit of a fact does.
 const LOOKUPS: u64 = 4;
@@ -158,13 +163,13 @@ fn bound(height: u64, rules: u64) -> u64 {
 
 /// The first commit of a rule on a fresh replica fetches the keys it looks
 /// up beside what a commit of a fact does, and the rules it reaches: as
-/// many over ten times the rules held, but for the levels the tree has,
+/// many over [`MANY`] rules held as over sixty, but for the levels the tree has,
 /// and with one that reads any relation among them. Where a tree is cut
 /// follows the identities it is written by, so its height is read rather
 /// than assumed, and every tree has to hold to the bound of its own.
 #[dialog_common::test]
 async fn it_fetches_only_what_a_written_rule_can_reach() -> Result<()> {
-    for held in [60, 600] {
+    for held in [60, MANY] {
         let mut replicas = Vec::new();
         for _ in 0..5 {
             replicas.push(test_session_with_peer().await);
