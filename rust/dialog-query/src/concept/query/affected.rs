@@ -33,6 +33,10 @@
 //! reads it again on its side with what the change bound and binds
 //! the rest of it: a target concept's fields.
 //!
+//! Where the body itself fixes its head to one entity, `this == page:1`,
+//! that entity is the only candidate there is, and nothing is joined to
+//! find it ([`fixed_head`]).
+//!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
 //! and re-derivation settles the truth per head. `None` means the
@@ -50,9 +54,11 @@ use futures_util::TryStreamExt as _;
 use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
+use crate::constraint::Constraint;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
+use crate::pattern::Pattern;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -514,6 +520,44 @@ where
     Ok(Some(affected))
 }
 
+/// The entity a body fixes its head to, when it does: its head variable
+/// is equal, directly or through other variables, to one constant entity.
+/// Every row of such a body is about that entity, on either side of a
+/// change.
+fn fixed_head(body: Body<'_>) -> Option<Entity> {
+    let equalities: Vec<(&Term<Any>, &Term<Any>)> = body
+        .premises()
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                match (&equality.this, &equality.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => Some((this, is)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut same = vec![body.head()];
+    let mut at = 0;
+    while let Some(name) = same.get(at).copied() {
+        at += 1;
+        for (this, is) in &equalities {
+            let other = match (this.name(), is.name()) {
+                (Some(this), _) if this == name => is,
+                (_, Some(is)) if is == name => this,
+                _ => continue,
+            };
+            match (other.as_constant(), other.name()) {
+                (Some(Value::Entity(entity)), _) => return Some(entity.clone()),
+                (None, Some(other)) if !same.contains(&other) => same.push(other),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 /// The heads an entity-local body's changes reach: a change to E's facts
 /// only affects E's rows, and only under an attribute the body reads: a
 /// change under one it never reads leaves its rows for E as they were.
@@ -645,6 +689,9 @@ where
 {
     let premises = body.premises();
     let mut heads = Heads::default();
+    // A body whose head is fixed has one candidate, which nothing need be
+    // joined to find: any change a premise can match may move its rows.
+    let fixed = fixed_head(body);
 
     for premise in premises {
         // Attribute premises (positive, optional, or negated) are
@@ -693,6 +740,10 @@ where
                     continue;
                 }
                 for side in bind.sides(change.exists) {
+                    if let Some(head) = &fixed {
+                        heads.on(side).insert(head.clone());
+                        continue;
+                    }
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
@@ -729,6 +780,10 @@ where
                         this.name(),
                         Value::Entity(entity.clone()),
                     ) {
+                        continue;
+                    }
+                    if let Some(head) = &fixed {
+                        heads.on(side).insert(head.clone());
                         continue;
                     }
                     let Some(env) = states.on(side) else {
@@ -774,6 +829,10 @@ where
                     continue;
                 }
                 for side in &sides {
+                    if let Some(head) = &fixed {
+                        heads.on(*side).insert(head.clone());
+                        continue;
+                    }
                     let Some(env) = states.on(*side) else {
                         return Ok(None);
                     };
@@ -928,7 +987,7 @@ mod tests {
     use super::*;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::descriptor::ConceptFieldDescriptor;
-    use crate::constraint::{Coalesce, Constraint, LessThan};
+    use crate::constraint::{Coalesce, Constraint, Equality, LessThan};
     use crate::parameters::Parameters;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -1367,6 +1426,114 @@ mod tests {
             affected_entities(&supervised, &[level], &[], &before_env, || Some(&after_env)).await?,
             Some(BTreeSet::from([bob])),
             "the level arriving is read as absent on the side before"
+        );
+        Ok(())
+    }
+
+    /// A rule whose head is one named entity, read through another
+    /// variable, joining the names of everyone.
+    fn roster(head: &Entity) -> anyhow::Result<(ConceptDescriptor, DeductiveRule)> {
+        let named = concept("name", "report/name", Type::String);
+        let roster = concept("name", "roster/name", Type::String);
+        let equal = |this: Term<Any>, is: Term<Any>| {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(
+                Equality::new(this, is),
+            )))
+        };
+        let rule = DeductiveRule::new(
+            roster.clone(),
+            vec![
+                premise(&named, &[("this", "someone"), ("name", "name")]),
+                equal(Term::var("this"), Term::var("page")),
+                equal(
+                    Term::Constant(Value::Entity(head.clone())),
+                    Term::var("page"),
+                ),
+            ],
+        )?;
+        Ok((roster, rule))
+    }
+
+    /// A body that fixes its head to one entity, here through another
+    /// variable, has that entity for its one candidate, and nothing is
+    /// joined to find it: the state before the change is never asked for.
+    #[dialog_common::test]
+    async fn it_joins_nothing_where_the_head_is_fixed() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let page = Entity::new()?;
+        let alice = Entity::new()?;
+        let (roster, rule) = roster(&page)?;
+        assert_eq!(fixed_head(Body::of(&rule)), Some(page.clone()));
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+
+        let renamed = fact("report/name", &alice, "Alice")?;
+        let unread = fact("report/title", &alice, "Dr")?;
+        let never = || -> Option<&TestEnv<'_>> { panic!("no state before is needed") };
+        assert_eq!(
+            affected_entities(&roster, &[], slice::from_ref(&renamed), &env, never).await?,
+            Some(BTreeSet::from([page])),
+            "whoever's name goes, the page is what it moves"
+        );
+        assert_eq!(
+            affected_entities(&roster, &[], &[unread], &env, never).await?,
+            Some(BTreeSet::new()),
+            "a title moves nothing"
+        );
+        Ok(())
+    }
+
+    fn alice() -> anyhow::Result<Entity> {
+        Ok("id:alice".parse()?)
+    }
+
+    /// The head that a join gives rather than an equality: the page that
+    /// the settings show. It is found by the join, the one page of the
+    /// facts as they are, and is not taken as fixed.
+    #[dialog_common::test]
+    async fn it_joins_for_a_head_that_a_read_gives() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let settings: Entity = "id:settings".parse()?;
+        let page: Entity = "id:page".parse()?;
+        branch
+            .transaction()
+            .assert(the!("settings/page").of(settings.clone()).is(page.clone()))
+            .assert(the!("report/name").of(alice()?).is("Alice".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let roster = concept("name", "roster/name", Type::String);
+        let mut shown = application(
+            &concept("page", "settings/page", Type::Entity),
+            &[("page", "this")],
+        );
+        shown
+            .terms
+            .insert("this".into(), Term::Constant(Value::Entity(settings)));
+        let rule = DeductiveRule::new(
+            roster.clone(),
+            vec![
+                Premise::Assert(Proposition::Concept(shown)),
+                premise(
+                    &concept("name", "report/name", Type::String),
+                    &[("this", "someone"), ("name", "name")],
+                ),
+            ],
+        )?;
+        assert_eq!(fixed_head(Body::of(&rule)), None);
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+        let name = fact("report/name", &alice()?, "Alice")?;
+        assert_eq!(
+            affected_entities(&roster, &[name], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::from([page]))
         );
         Ok(())
     }

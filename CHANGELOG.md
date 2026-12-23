@@ -14,6 +14,22 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that names the entity it is about joins nothing to find it
+
+[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+
+Where a rule fixes its head to one entity by an equality, a change to
+anything it reads derives that entity again. The rest of the rule used to be
+joined on each side of the change to find the same entity.
+
+What this changes for you:
+
+- What a subscription answers does not change, nor how it counts. A change
+  to what one named page reads costs that page's own evaluation.
+
+Why: each fact that changed cost as much as two reads of the whole rule,
+for an entity the rule already names.
+
 ### A fold of a query over its own rows evaluates the query once
 
 [#1360](https://github.com/dialog-db/dialog-db/issues/1360).
