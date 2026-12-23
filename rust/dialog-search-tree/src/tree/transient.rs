@@ -27,6 +27,7 @@ use dialog_capability::{Provider, Subject};
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_core::Stream;
 use futures_util::StreamExt;
+use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use rkyv::{
     Deserialize, Serialize,
@@ -2753,10 +2754,8 @@ where
                 .collect()
         };
 
-        for member in lo..=hi {
-            let parent = follow(root, &parent_path)?.as_index_mut()?;
-            lift(&mut parent.children[member], env, reading).await?;
-        }
+        let parent = follow(root, &parent_path)?.as_index_mut()?;
+        lift_all(&mut parent.children[lo..=hi], env, reading).await?;
 
         let parent = follow(root, &parent_path)?.as_index_mut()?;
         let pending = parent.novelty.take_all::<Key>()?;
@@ -3407,13 +3406,23 @@ where
     // answers from what it keeps, when it keeps nodes) and take the summary
     // each node holds, or summarize it and keep the summary with the node,
     // so a piece is streamed only on its first touch per content change
-    // for as long as the environment holds the node.
+    // for as long as the environment holds the node. The verdict needs every
+    // piece, so they are read together: a run costs one round trip and not
+    // one a piece.
+    let stored = join_all(pieces.iter().filter_map(|pending| match pending {
+        Pending::Ready(_) => None,
+        Pending::Fetch(link) => Some(reading.node(env, &link.node)),
+    }))
+    .await;
+    let mut stored = stored.into_iter();
     let mut summaries: Vec<Arc<PieceSummary>> = Vec::with_capacity(pieces.len());
     for pending in pieces {
         summaries.push(match pending {
             Pending::Ready(summary) => summary,
             Pending::Fetch(link) => {
-                let persistent = reading.node(env, &link.node).await?;
+                let persistent: PersistentNode<Key, Value> = stored.next().ok_or_else(|| {
+                    DialogSearchTreeError::Node("A piece of the run was not read".into())
+                })??;
                 if let Some(summary) = persistent.summary(manifest) {
                     summary
                 } else {
@@ -3648,10 +3657,8 @@ where
             });
         }
     }
-    for member in lo..=hi {
-        let parent = follow(root, &parent_path)?.as_index_mut()?;
-        lift(&mut parent.children[member], env, reading).await?;
-    }
+    let parent = follow(root, &parent_path)?.as_index_mut()?;
+    lift_all(&mut parent.children[lo..=hi], env, reading).await?;
 
     // Merge the pieces into one segment carrying the stretch's left
     // separator. The parent's buffered ops are grouped by link boundaries,
@@ -3831,6 +3838,31 @@ where
         *node = TransientNode::open(&persistent, separator)?.into();
     }
     Ok(())
+}
+
+/// [`lift`]s every one of `nodes`, reading the stored ones together: each is
+/// needed, so a run of them costs one round trip and not one a node. Where
+/// several fail, the error is that of the first node, not of the first to
+/// answer.
+async fn lift_all<Key, Value, Env>(
+    nodes: &mut [Node<Key, Value>],
+    env: &Env,
+    reading: &Reading,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    join_all(nodes.iter_mut().map(|node| lift(node, env, reading)))
+        .await
+        .into_iter()
+        .collect()
 }
 
 /// Lifts the left spine of the subtree immediately to the right of `path`, so a
@@ -5357,10 +5389,8 @@ where
         + Provider<Preload<PersistentNode<Key, Value>>>
         + ConditionalSync,
 {
-    for member in lo..=hi {
-        let parent = follow(root, parent_path)?.as_index_mut()?;
-        lift(&mut parent.children[member], env, reading).await?;
-    }
+    let parent = follow(root, parent_path)?.as_index_mut()?;
+    lift_all(&mut parent.children[lo..=hi], env, reading).await?;
     let parent = follow(root, parent_path)?.as_index_mut()?;
     let pending = parent.novelty.take_all::<Key>()?;
     let members: Vec<Node<Key, Value>> = parent
