@@ -20,12 +20,14 @@ use super::{Match, READ};
 /// those it stands for, and cites every layer of theirs: an election ranks
 /// by the newest and a report names the layers, so neither changes.
 ///
+/// A member whose blank meets several values multiplies alike, within one
+/// layer too: it answers one binding once for each value (#1390).
+///
 /// Rows are kept in the order they came.
 pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
     #[cfg(feature = "count-rows")]
     BUILT.with(|built| built.set(built.get() + rows.len()));
-    // Rows of the primary alone are one for each binding already.
-    if rows.len() < 2 || rows.iter().all(|row| row.layers().as_slice().is_empty()) {
+    if rows.len() < 2 {
         return rows;
     }
     let mut held: HashMap<u64, Vec<usize>> = HashMap::with_capacity(rows.len());

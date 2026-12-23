@@ -1,4 +1,5 @@
 use super::fit::Check;
+use crate::attribute::Cardinality;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
@@ -334,6 +335,26 @@ impl Plan {
                 .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
             _ => false,
         }
+    }
+
+    /// Whether this step can answer one binding with several rows: once for
+    /// each place it lies in ([`by_place`](Self::by_place)), or once for
+    /// each value a blank of its meets. Each such step multiplies the rows
+    /// of the others.
+    pub(crate) fn repeats(&self) -> bool {
+        let blank = |query: &DynamicAttributeQuery| {
+            query.cardinality() == Cardinality::Many && query.is().is_blank()
+        };
+        self.by_place()
+            || match self {
+                Plan::Scan(_, query) => blank(query),
+                Plan::OptionalScan(_, query) => blank(query.query()),
+                Plan::Concept(_, query) => query.predicate.with().iter().any(|(name, field)| {
+                    field.cardinality() == Cardinality::Many
+                        && query.terms.get(name).is_none_or(Term::is_blank)
+                }),
+                _ => false,
+            }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a
