@@ -1831,7 +1831,8 @@ fn resolved(
             }),
         _ => None,
     };
-    let value = &super::without_any(elected.map_or(value, |(inner, _)| inner));
+    let record = role == Role::Read && matches!(claim.value, Type::Record(_));
+    let value = &super::without_any(elected.map_or(value, |(inner, _)| inner), record);
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {
             let Syntax::Map(entries) = value else {
