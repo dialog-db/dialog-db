@@ -2376,6 +2376,32 @@ impl Continuation {
         self
     }
 
+    /// Works the changes into `table`, and answers the queried concept's
+    /// rows. `None` where only an evaluation anew tells them.
+    async fn maintain<'a, Env>(
+        &self,
+        root: &ConceptDescriptor,
+        analysis: &ProgramAnalysis,
+        env: &'a Env,
+        table: &mut InMemoryAnswerTable,
+        descent: &Descent<'a>,
+    ) -> Result<Option<Vec<Answer>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        if !self.deletions.is_empty()
+            && retract_within(root, analysis, env, table, &self.deletions, descent)
+                .await?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        if self.additions.is_empty() {
+            return Ok(Some(table.total(&ProgramAnalysis::node(root))));
+        }
+        extend_within(root, analysis, env, table, &self.additions, descent).await
+    }
+
     /// The queried concept's fixpoint rows, reusing the retained
     /// table when possible. The table is taken out of the handle
     /// for the duration (an error mid-evaluation leaves the handle
@@ -2399,36 +2425,13 @@ impl Continuation {
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {
-                let retracted = if self.deletions.is_empty() {
-                    Some(())
-                } else {
-                    retract_within(root, analysis, env, &mut table, &self.deletions, descent)
-                        .await?
-                };
-                match retracted {
-                    None => None,
-                    Some(()) => {
-                        if self.additions.is_empty() {
-                            let rows = table.total(&ProgramAnalysis::node(root));
-                            Some((table, rows))
-                        } else {
-                            // One that no longer ends is judged over all
-                            // the facts.
-                            match extend_within(
-                                root,
-                                analysis,
-                                env,
-                                &mut table,
-                                &self.additions,
-                                descent,
-                            )
-                            .await
-                            {
-                                Err(EvaluationError::FixpointDivergence { .. }) => None,
-                                extended => extended?.map(|rows| (table, rows)),
-                            }
-                        }
-                    }
+                match self
+                    .maintain(root, analysis, env, &mut table, descent)
+                    .await
+                {
+                    // One that no longer ends is judged over all the facts.
+                    Err(EvaluationError::FixpointDivergence { .. }) => None,
+                    maintained => maintained?.map(|rows| (table, rows)),
                 }
             }
             _ => None,
