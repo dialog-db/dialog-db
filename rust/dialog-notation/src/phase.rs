@@ -295,11 +295,34 @@ pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
     }
 }
 
+/// The cases and the term of a term typed by a listing, `([:done :todo]
+/// ?x)`: a value read so is one of the cases ([`dialog_query`]'s `among`),
+/// whatever the claim it is read by holds.
+pub(crate) fn listing(written: &Syntax) -> Option<(Vec<&str>, &Syntax)> {
+    let Syntax::Application(operator, operand) = written else {
+        return None;
+    };
+    let (Syntax::Tuple(cases), [inner], true) = (
+        &**operator,
+        operand.items.as_slice(),
+        operand.terms.is_empty(),
+    ) else {
+        return None;
+    };
+    let cases: Vec<&str> = cases.iter().map(Syntax::as_label).collect::<Option<_>>()?;
+    (!cases.is_empty() && matches!(inner, Syntax::Variable(_) | Syntax::Blank))
+        .then_some((cases, inner))
+}
+
 /// The type word and the term of a typed term as it is written,
 /// `(text ?x)`, `(keyword ?x)` or `(any ?x)`: any type a claim declares by
 /// a word, which chooses the claim of that type
-/// ([`claim::Relations::fitting`]).
+/// ([`claim::Relations::fitting`]). One typed by a listing is a keyword's
+/// here; [`listing`] is its cases.
 pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
+    if let Some((_, inner)) = listing(written) {
+        return Some(("keyword", inner));
+    }
     match written {
         Syntax::Application(operator, operand) if operand.terms.is_empty() => {
             match (&**operator, operand.items.as_slice()) {

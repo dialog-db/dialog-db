@@ -170,13 +170,15 @@ fn took(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 }
 
 /// Plan-time narrowing for a [`ConceptQuery`] step: undeclared fields whose
-/// caller-narrowed variable carries a narrower type, and declared fields whose
+/// caller-narrowed variable carries a narrower type, fields of any type whose
+/// caller variable is of a listing of entities, and declared fields whose
 /// caller variable carries a kind that can round or truncate a numeric value
 /// read through the field's declared lens. Computed once when the plan step is
 /// built so evaluation pays only a pointer check in the common (`None`) case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConceptNarrowing {
-    /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, keyed
+    /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, and
+    /// fields read as one of the entities listed, keyed
     /// by the canonical field name (`ConceptDescriptor::VALUE` for an
     /// attribute concept).
     pub(crate) fields: Vec<(String, Kind)>,
@@ -793,7 +795,15 @@ impl ConceptQuery {
         // generic over the stream handed the next level a type that held
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
-        self.evaluate_proved(selection, env, None, None, Descent::default())
+        //
+        // No relation declares a listing of entities, so a term of one
+        // narrows this read here, as a rule's plan narrows its premises.
+        let listed = self
+            .terms
+            .iter()
+            .any(|(_, term)| term.kind().is_some_and(|kind| kind.lists()));
+        let narrowing = if listed { self.narrowing() } else { None };
+        self.evaluate_proved(selection, env, None, narrowing, Descent::default())
     }
 
     /// [`evaluate_application`](Self::evaluate_application), as a step of a
@@ -2124,7 +2134,12 @@ impl ConceptQuery {
             else {
                 continue;
             };
-            if let Some(declared) = field.content_type() {
+            // A listing is of fewer values than any type a field declares,
+            // so it narrows a declared field as it does an undeclared one:
+            // what it does not list is passed over before the election.
+            if let Some(declared) = field.content_type()
+                && !kind.lists()
+            {
                 if !declared.is_number() {
                     continue;
                 }

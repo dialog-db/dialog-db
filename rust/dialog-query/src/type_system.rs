@@ -1455,6 +1455,13 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
+    /// Whether this type lists the entities its values are among
+    /// ([`Refinement::among`]).
+    pub(crate) fn lists(&self) -> bool {
+        self.refinement()
+            .is_some_and(|refined| refined.among.is_some())
+    }
+
     /// Constrain this type's values to the entities of `listed`.
     ///
     /// The membership narrows to Entity (the `Nothing` bit, if present,

@@ -86,7 +86,8 @@ use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{
-    Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed, written_type,
+    Refusal, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
+    written_type,
 };
 
 /// A use of a short name: the name written, what it referred to, its
@@ -1065,6 +1066,10 @@ fn narrowed(is: &Syntax, kind: &Type, concept: bool, demanded: &Demands) -> Resu
             ));
         }
     }
+    // One read as a listing is of less than any type written asks.
+    if listing(is).is_some() {
+        return Ok(is.clone());
+    }
     let read = match typed(is) {
         Some((_, inner)) if concept => inner,
         _ => is,
@@ -1119,6 +1124,23 @@ fn narrowed_premise(
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 
+/// Each variable `value`, a fact's as read, types by a listing, itself or
+/// as a member of its record, `([:done :todo] ?v)`, with the listing.
+fn listings(value: &Syntax) -> Vec<(String, Type)> {
+    let value = option(value).unwrap_or(value);
+    if let Some((cases, Syntax::Variable(name))) = listing(value) {
+        let cases = cases.into_iter().map(str::to_string).collect();
+        return vec![(name.clone(), Type::Enum(cases))];
+    }
+    match value {
+        Syntax::Map(entries) => entries
+            .iter()
+            .flat_map(|(_, member_value)| listings(member_value))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The first write of `asserted` whose value, or a member of its record,
 /// is a variable its claim types with a listing, `[:low :mid :high]`, and
 /// which the premises `when` do not bind to a listed case
@@ -1170,6 +1192,22 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
             bound.push((name.to_string(), by));
         }
     }
+    // A read typed by a listing answers its cases alone, whatever its
+    // claims list.
+    let typed_by: Vec<(String, Type)> = when
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Fact(fact) => Some(&fact.is),
+            _ => None,
+        })
+        .flat_map(listings)
+        .collect();
+    for (name, kind) in &typed_by {
+        add(&mut bound, name, Bound::Read(kind));
+        if let Type::Enum(cases) = kind {
+            add(&mut bound, name, Bound::Cases(cases.iter().collect()));
+        }
+    }
     for premise in when {
         match premise {
             Premise::Fact(fact) => {
@@ -1180,6 +1218,8 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                 for claim in relations.kept_under(attribute) {
                     let mut found = Vec::new();
                     kinds(&fact.is, claim.reads(), &mut found);
+                    let typed = listings(&fact.is);
+                    found.retain(|(name, _)| !typed.iter().any(|(listed, _)| listed == name));
                     for (name, kind) in found {
                         add(&mut bound, &name, Bound::Read(kind));
                         read.entry(name).or_default().push(kind);
@@ -2840,6 +2880,40 @@ pub(crate) fn read_as_disjoint_types(
             root.insert(this, is);
         }
     }
+    // The listings written on each value, which no case may be in all of,
+    // and the first read of it in the order the reads are written in, not
+    // the premises.
+    let mut listed: std::collections::BTreeMap<String, Vec<(String, String, Type, usize)>> =
+        Default::default();
+    for (at, premise) in premises.iter().enumerate() {
+        let members = super::read::split(premise, &Vec::new())
+            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        for member in &members {
+            let Some((_, _, value)) = fact_parts(&member.form) else {
+                continue;
+            };
+            for (name, kind) in listings(&value) {
+                let read = (member.form.to_string(), format!("?{name}"), kind, at);
+                listed.entry(find(&root, &name)).or_default().push(read);
+            }
+        }
+    }
+    for mut reads in listed.into_values() {
+        let kinds: Vec<Type> = reads.iter().map(|(_, _, kind, _)| kind.clone()).collect();
+        if !matches!(super::claim::common(&kinds), Some(Type::Enum(cases)) if cases.is_empty()) {
+            continue;
+        }
+        reads.sort_by(|one, other| (&one.0, &one.1).cmp(&(&other.0, &other.1)));
+        let mut said: Vec<String> = kinds
+            .iter()
+            .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
+            .map(|kind| kind.form().to_string())
+            .collect();
+        said.sort();
+        said.dedup();
+        let (read, name, _, at) = reads.into_iter().next()?;
+        return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
+    }
     // A value only facts whose value may be missing read, and no `=`
     // ties, may be missing in every read: missing matches missing, so
     // reads of it of no common type still answer where all are missing
@@ -3294,6 +3368,12 @@ fn claimed(
         if let Some(inner) = option(value) {
             return bind(inner, kind, true, known);
         }
+        // One read as a listing is one of its cases, whatever the claim
+        // it is read by holds.
+        if let Some((cases, inner)) = listing(value) {
+            let cases = Type::Enum(cases.into_iter().map(str::to_string).collect());
+            return bind(inner, &cases, optional, known);
+        }
         if let Some((_, inner)) = written_type(value) {
             return bind(inner, kind, optional, known);
         }
@@ -3413,7 +3493,10 @@ fn typed_members(
         if let Some(inner) = option(value) {
             return learn(inner, true, known);
         }
-        if let Some((word, Syntax::Variable(name))) = typed(value) {
+        if let Some((cases, Syntax::Variable(name))) = listing(value) {
+            let cases = cases.into_iter().map(str::to_string).collect();
+            known.push((name.clone(), Type::Enum(cases), optional));
+        } else if let Some((word, Syntax::Variable(name))) = typed(value) {
             known.push((name.clone(), Type::Word(word.to_string()), optional));
         }
         if let Syntax::Map(entries) = value {

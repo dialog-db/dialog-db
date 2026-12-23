@@ -1,0 +1,512 @@
+//! A read whose variable is typed by a listing, `([:done :todo] ?v)`
+//! (#1311): it is one of the cases, whatever the claim it is read by
+//! holds, and is chosen among them before a value is elected, as a value
+//! of a type is.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Result, anyhow};
+use dialog_notation::{Analyzer, Error, Step, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
+    (claim (:c/a* [:done :huge]) :xyz.c/b)
+    (claim (:c/any any) :xyz.c/any)
+    (claim (:c/entity* entity) :xyz.c/entity)
+    (claim (:c/keyword* keyword) :xyz.c/keyword)
+    (claim (:c/text* text) :xyz.c/text)
+    (claim (:c/one any) :xyz.c/one)
+    (claim (:c/r* {:m any :n (option any)}) :xyz.c/r)
+    (claim (:out/v* any) :xyz.out/v)
+    (claim (:out/done* [:done :todo]) :xyz.out/done)";
+
+/// What `text` is refused with beside [`CLAIMS`], or the rules it is.
+fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
+    let mut analyzer = Analyzer::new()?;
+    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+        return Err(anyhow!("{}", refused.message));
+    }
+    let checked = check(&mut analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        return Ok(Err(refused.refusal.clone()));
+    }
+    Ok(Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect()))
+}
+
+async fn open(lines: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for line in lines {
+        notebook
+            .submit(line)
+            .await
+            .map_err(|error| error.context(line.to_string()))?;
+    }
+    Ok(notebook)
+}
+
+/// Of two claims of one name that both list cases, the one listing those
+/// written is read, in whatever order they are written.
+#[dialog_common::test]
+fn it_reads_the_claim_that_lists_the_cases_written() -> Result<()> {
+    let bare = rules("(deduce (?t :out/v* ?v) (?t :c/a* ?v))")?;
+    assert!(matches!(bare, Err(Some(Error::Several(..)))), "{bare:?}");
+    let one = rules("(deduce (?t :out/v* ?v) (?t :c/a* ([:done :todo] ?v)))")?;
+    let turned = rules("(deduce (?t :out/v* ?v) (?t :c/a* ([:todo :done] ?v)))")?;
+    let other = rules("(deduce (?t :out/v* ?v) (?t :c/a* ([:done :huge] ?v)))")?;
+    assert!(one.is_ok(), "{one:?}");
+    assert!(other.is_ok(), "{other:?}");
+    assert_eq!(one, turned, "the order of the cases is not the rule's");
+    assert_ne!(one, other);
+    let both = rules("(deduce (?t :out/v* ?v) (?t :c/a* ([:done] ?v)))")?;
+    assert!(matches!(both, Err(Some(Error::Several(..)))), "{both:?}");
+    Ok(())
+}
+
+/// Read by a claim of `any`, `entity` or `keyword`, or a record's member,
+/// the listed cases are answered and nothing else, in a select, a rule, a
+/// concept and an effect; and what is read so may be written where the
+/// claim lists the cases.
+#[dialog_common::test]
+async fn it_answers_the_listed_cases_only() -> Result<()> {
+    for (read, stored) in [
+        ("(?t :c/entity* ([:done :todo] ?v))", ":c/entity* VALUE"),
+        ("(?t :c/keyword* ([:todo :done] ?v))", ":c/keyword* VALUE"),
+        ("(?t :c/r* {:m ([:done :todo] ?v)})", ":c/r* {:m VALUE}"),
+        ("(?t :c/any ([:done :todo] ?v))", ":c/any VALUE"),
+    ] {
+        let mut notebook = open(&[
+            &format!("(deduce (?t :out/v* ?v) {read})"),
+            &format!("(deduce (?t :out/done* ?v) {read})"),
+            &format!("(concept (?t :k/v* {{:v ?v}}) {read})"),
+            &format!("(effect {read} :name :app/e (assert (?t :c/one ?v)))"),
+        ])
+        .await?;
+        for (at, case) in [(1, ":done"), (2, ":todo"), (3, ":huge"), (4, "e:1")] {
+            notebook
+                .submit(&format!(
+                    "(assert (t:{at} {}))",
+                    stored.replace("VALUE", case)
+                ))
+                .await?;
+        }
+        for (asked, said) in [
+            (read.to_string(), None),
+            ("(?t :out/v* ?v)".into(), Some(":out/v* VALUE")),
+            ("(?t :out/done* ?v)".into(), Some(":out/done* VALUE")),
+            ("(?t :k/v* ?v)".into(), Some(":k/v* {:v VALUE}")),
+            ("(?t :c/one ?v)".into(), Some(":c/one VALUE")),
+        ] {
+            let said = said.unwrap_or(stored);
+            let expected: Vec<String> = [(1, ":done"), (2, ":todo")]
+                .iter()
+                .map(|(at, case)| format!("(t:{at} {})", said.replace("VALUE", case)))
+                .collect();
+            let mut answers = notebook.submit(&format!("(select {asked})")).await?.0;
+            answers.sort();
+            assert_eq!(answers, expected, "{read}: {asked}");
+        }
+    }
+    Ok(())
+}
+
+/// A listing filters, whatever the claims of the attribute: another claim
+/// that lists more stores a case the first does not, which a bare read
+/// answers and the listing does not.
+#[dialog_common::test]
+async fn it_answers_no_case_another_claim_stored() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    for line in [
+        "(claim (:x/a* [:done :todo]) :xyz.x/a)",
+        "(claim (:out/v* any) :xyz.out/v)",
+        "(claim (:out/w* any) :xyz.out/w)",
+        "(deduce (?t :out/v* ?v) (?t :x/a* ?v))",
+        "(deduce (?t :out/w* ?v) (?t :x/a* ([:done :todo] ?v)))",
+        "(claim (:x/b* [:done :huge]) :xyz.x/a)",
+        "(assert (t:1 :x/b* :huge))",
+        "(assert (t:1 :x/b* :done))",
+    ] {
+        notebook.submit(line).await?;
+    }
+    let mut bare = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+    bare.sort();
+    assert_eq!(bare, ["(t:1 :out/v* :done)", "(t:1 :out/v* :huge)"]);
+    for asked in [
+        "(select (?t :out/w* ?v))",
+        "(select (?t :x/a* ([:done :todo] ?v)))",
+    ] {
+        let answers = notebook.submit(asked).await?.0;
+        assert_eq!(answers.len(), 1, "{asked}: {answers:?}");
+        assert!(answers[0].ends_with(":done)"), "{asked}: {answers:?}");
+    }
+    Ok(())
+}
+
+/// A listing chooses among the candidates, before one is elected, and a
+/// value written is compared with the elected one. Two replicas each wrote
+/// a state of one card, and one is elected: whichever it is, the listing
+/// of the other answers the other, and the other written answers nothing.
+#[dialog_common::test]
+async fn it_filters_before_the_election() -> Result<()> {
+    let claims = "(claim (:x/state keyword) :xyz.x/state) (claim (:out/v* any) :xyz.out/v)";
+    let (mut main, mut other) = Notebook::open_two().await?;
+    other.submit(claims).await?;
+    other.submit("(assert (t:1 :x/state :draft))").await?;
+    main.submit(claims).await?;
+    main.submit("(assert (t:1 :x/state :published))").await?;
+    for case in ["draft", "published"] {
+        let rule = format!("(deduce (?t :out/v* [:{case} ?v]) (?t :x/state ([:{case}] ?v)))");
+        main.submit(&rule).await?;
+    }
+    main.branch
+        .set_upstream(&other.branch)
+        .perform(&main.operator)
+        .await?;
+    main.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&main.operator)
+        .await?;
+
+    let elected = main.submit("(select (?t :x/state ?v))").await?.0;
+    assert_eq!(elected.len(), 1, "one is elected: {elected:?}");
+    let mut passed = 0;
+    for case in ["draft", "published"] {
+        let listed = main
+            .submit(&format!("(select (?t :x/state ([:{case}] ?v)))"))
+            .await?
+            .0;
+        assert_eq!(listed, [format!("(t:1 :x/state :{case})")]);
+        let written = main
+            .submit(&format!("(select (?t :x/state :{case}))"))
+            .await?
+            .0;
+        passed += written.len();
+    }
+    assert_eq!(passed, 1, "a value written finds the elected one alone");
+    let derived = main.submit("(select (?t :out/v* ?v))").await?.0;
+    assert_eq!(derived.len(), 2, "{derived:?}");
+    Ok(())
+}
+
+/// A type written on a variable is the variable's, wherever it is read
+/// (specification 002, "Types of a rule"): a bare read of it over another
+/// relation is elected among the values of that type too, whatever order
+/// the premises are in, and so is a variable `=` ties to it, which is the
+/// same value. An author who means the current value reads it through a
+/// relation of its own, whose rule types it by nothing.
+#[dialog_common::test]
+async fn it_types_a_variable_in_every_premise() -> Result<()> {
+    let current = "(deduce (?t :out/current* ?v) (?t :c/one ?v))";
+    for (body, expected) in [
+        ("(?t :c/any (text ?v)) (?t :c/one ?v)", 1),
+        ("(?t :c/one ?v) (?t :c/any (text ?v))", 1),
+        ("(?t :c/any (text ?w)) (?t :c/one ?v) (?v = ?w)", 1),
+        ("(?t :c/any (text ?v)) (?t :out/current* ?v)", 0),
+        ("(?t :out/current* ?v) (?t :c/any (text ?v))", 0),
+        ("(?t :c/any (text ?v)) (?t :out/current* ?w) (?v = ?w)", 0),
+    ] {
+        for rule_first in [true, false] {
+            let mut notebook =
+                open(&["(claim (:out/current* any) :xyz.out/current)", current]).await?;
+            let rule = format!("(deduce (?t :out/v* ?v) {body})");
+            if rule_first {
+                notebook.submit(&rule).await?;
+            }
+            for fact in [":c/any \"x\"", ":c/one \"x\"", ":c/one 5"] {
+                notebook.submit(&format!("(assert (t:1 {fact}))")).await?;
+            }
+            if !rule_first {
+                notebook.submit(&rule).await?;
+            }
+            let found = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+            assert_eq!(found.len(), expected, "{body}: {found:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A member that may be missing is one of the cases or missing: a record
+/// holding a case not listed is not read, as one holding a value of
+/// another type is not.
+#[dialog_common::test]
+async fn it_reads_a_member_that_may_be_missing() -> Result<()> {
+    for typed in ["(option ([:done] ?n))", "(option (text ?n))"] {
+        let held = if typed.contains("text") {
+            "\"x\""
+        } else {
+            ":done"
+        };
+        let mut notebook = open(&[
+            &format!(
+                "(deduce (?t :out/v* ?v)
+                   (?t :c/r* {{:m ?m :n {typed}}})
+                   ({{:source ?n :fallback :none}} coalesce ?v))"
+            ),
+            &format!("(assert (t:1 :c/r* {{:m 1 :n {held}}}))"),
+            "(assert (t:2 :c/r* {:m 1}))",
+            "(assert (t:3 :c/r* {:m 1 :n :huge}))",
+        ])
+        .await?;
+        let mut answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+        answers.sort();
+        let expected = [
+            format!("(t:1 :out/v* {held})"),
+            "(t:2 :out/v* :none)".into(),
+        ];
+        assert_eq!(answers, expected, "{typed}");
+    }
+    Ok(())
+}
+
+/// Under `unless` a listing is what must not hold.
+#[dialog_common::test]
+async fn it_reads_a_listing_under_unless() -> Result<()> {
+    let mut notebook = open(&[
+        "(deduce (?t :out/v* ?m) (?t :c/one ?m) (unless (?t :c/entity* ([:done :todo] _))))",
+        "(assert (t:1 :c/one 1))",
+        "(assert (t:2 :c/one 2))",
+        "(assert (t:1 :c/entity* :done))",
+        "(assert (t:2 :c/entity* :huge))",
+    ])
+    .await?;
+    let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+    assert_eq!(answers, ["(t:2 :out/v* 2)"]);
+    Ok(())
+}
+
+/// A listing that no value of the claim fits, or that shares no case with
+/// another of the same variable, is refused at the check, as is one that
+/// lists a case the claim does not: it would answer nothing for it.
+#[dialog_common::test]
+fn it_refuses_a_listing_that_cannot_hold() -> Result<()> {
+    for text in [
+        "(deduce (?t :out/v* ?v) (?t :c/text* ([:done] ?v)))",
+        "(deduce (?t :out/v* ?v) (?t :out/done* ([:done :huge] ?v)))",
+    ] {
+        let refused = rules(text)?;
+        assert!(
+            matches!(&refused, Err(Some(Error::Refused(said))) if said.contains("lists `:")),
+            "{text}: {refused:?}"
+        );
+    }
+    let mut said = Vec::new();
+    for text in [
+        "(deduce (?t :out/v* ?v) (?t :c/any ([:done] ?v)) (?t :c/one ([:todo] ?v)))",
+        "(deduce (?t :out/v* ?v) (?t :c/one ([:todo] ?v)) (?t :c/any ([:done] ?v)))",
+        "(deduce (?t :out/v* ?v) (?t :c/any ([:done] ?v)) (?t :c/one ([:todo] ?w)) (?v = ?w))",
+        "(select (?t :c/any ([:done] ?v)) (?t :c/one ([:todo] ?v)))",
+    ] {
+        let refused = rules(text)?;
+        assert!(
+            matches!(&refused, Err(Some(Error::Disjoint(_, _, listings)))
+                if *listings == ["[:done]", "[:todo]"]),
+            "{text}: {refused:?}"
+        );
+        said.push(refused);
+    }
+    assert_eq!(said[0], said[1], "the order of the premises is not said");
+    Ok(())
+}
+
+/// What is read as a listing may be written into a claim only where the
+/// claim lists every case of it.
+#[dialog_common::test]
+fn it_checks_a_write_by_the_listing_read() -> Result<()> {
+    let taken = rules("(deduce (?t :out/done* ?v) (?t :c/any ([:done] ?v)))")?;
+    assert!(taken.is_ok(), "{taken:?}");
+    let refused = rules("(deduce (?t :out/done* ?v) (?t :c/any ([:done :huge] ?v)))")?;
+    assert!(
+        matches!(
+            &refused,
+            Err(Some(Error::Unlisted(..) | Error::Mistyped(..)))
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// Anywhere but in the value of a read, an application of a list of
+/// values is the ranked sentinel that is not built, and refused as before.
+#[dialog_common::test]
+fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
+    for text in [
+        "(concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
+        "(concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
+        "(deduce (?t :out/v* ([:done :todo] ?v)) (?t :c/any ?v))",
+        "(effect (?t :c/any ?v) :name :app/e (assert (?t :out/v* ([:done :todo] ?v))))",
+        "(effect (?t :c/any ?v) :name :app/e (retract (?t :out/v* ([:done :todo] ?v))))",
+        "(assert (t:1 :c/any ([:done :todo] ?v)))",
+        "(select (?t :c/any ([1 2] ?v)))",
+        "(select (?t :c/any ([] ?v)))",
+        "(select (?t :c/any ([:done :todo] :done)))",
+        "(select (?t :c/any ?v :in ([:memory :session] ?l)))",
+        "(deduce (?t :out/v* ?v) (?t :c/any ?v) ([:done :todo] ?v))",
+    ] {
+        let refused = rules(text)?;
+        assert!(
+            matches!(refused, Err(Some(Error::Unbuilt(..)))),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The rule `text` is beside [`CLAIMS`].
+fn compiled(text: &str) -> Result<dialog_query::DeductiveRule> {
+    let mut analyzer = Analyzer::new()?;
+    check(&mut analyzer, CLAIMS);
+    let checked = check(&mut analyzer, text);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("no rule"))
+}
+
+/// Lands `rule` on `notebook`'s branch as a pull lands a peer's, its body
+/// what `change` makes of the one stored.
+async fn arrived(
+    notebook: &Notebook,
+    rule: &dialog_query::DeductiveRule,
+    change: impl Fn(&mut serde_json::Value),
+) -> Result<()> {
+    use dialog_corpus::Statement as _;
+    let source = |is: Vec<u8>| -> Result<_> {
+        Ok(dialog_query::AttributeStatement {
+            the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+                "dialog.rule/source".to_string(),
+            )?),
+            of: rule.this(),
+            is: dialog_corpus::Value::Bytes(is),
+            cardinality: Some(dialog_query::Cardinality::Many),
+        })
+    };
+    let stored = rule.encode();
+    let mut body: serde_json::Value = serde_ipld_dagcbor::from_slice(&stored)?;
+    change(&mut body);
+    let changed = serde_ipld_dagcbor::to_vec(&body)?;
+    let mut changes = dialog_corpus::Changes::new();
+    rule.clone().assert(&mut changes);
+    if changed != stored {
+        source(stored)?.retract(&mut changes);
+        source(changed)?.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    Ok(())
+}
+
+/// Calls `change` with the listing each `among` of `body` is.
+fn relisted(body: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value)) {
+    match body {
+        serde_json::Value::Object(entries) => {
+            for (key, value) in entries.iter_mut() {
+                if key == "among" {
+                    change(value);
+                } else {
+                    relisted(value, change);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|item| relisted(item, change));
+        }
+        _ => {}
+    }
+}
+
+/// The rules of `notebook`'s branch set aside as no rule, with why.
+async fn invalid(notebook: &mut Notebook) -> Result<Vec<String>> {
+    let read = "(claim (:rule/invalid* text) :dialog.rule/invalid)
+                (select (?r :rule/invalid* ?why))";
+    Ok(notebook.submit(read).await?.0)
+}
+
+/// As a peer: a rule reading by a listing answers the cases it lists on a
+/// replica that has no claim for the relation it reads, as what it lists
+/// is said by its own body.
+#[dialog_common::test]
+async fn it_answers_a_peers_rule_with_no_claim_for_its_relation() -> Result<()> {
+    let rule = compiled("(deduce (?t :out/v* ?v) (?t :c/any ([:done :todo] ?v)))")?;
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit("(claim (:out/v* any) :xyz.out/v) (claim (:x/any any) :xyz.c/any)")
+        .await?;
+    for fact in ["t:1 :x/any :done", "t:2 :x/any :huge", "t:3 :x/any 5"] {
+        notebook.submit(&format!("(assert ({fact}))")).await?;
+    }
+    arrived(&notebook, &rule, |_| ()).await?;
+    let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+    assert_eq!(answers, ["(t:1 :out/v* :done)"]);
+    assert_eq!(invalid(&mut notebook).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// As a peer: a body whose listing lists nothing, lists what is no entity
+/// or is no listing is set aside and says why, and the branch opens,
+/// reads, writes and answers every other rule as before.
+#[dialog_common::test]
+async fn it_sets_aside_a_peers_listing_that_is_none() -> Result<()> {
+    use serde_json::json;
+    let rule = compiled("(deduce (?t :out/v* ?v) (?t :c/any ([:done :todo] ?v)))")?;
+    for listing in [
+        json!({}),
+        json!({ "no entity": {} }),
+        json!({ "": {} }),
+        json!({ "done:": 1 }),
+        json!(["done:"]),
+        json!(null),
+        json!(7),
+    ] {
+        let mut notebook = open(&[
+            "(deduce (?t :out/v* ?v) (?t :c/one ?v))",
+            "(assert (t:1 :c/one 1))",
+            "(assert (t:2 :c/any :done))",
+        ])
+        .await?;
+        arrived(&notebook, &rule, |body| {
+            relisted(body, &|among| *among = listing.clone());
+        })
+        .await?;
+        let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+        assert_eq!(answers, ["(t:1 :out/v* 1)"], "{listing}");
+        notebook.submit("(assert (t:3 :c/one 3))").await?;
+        let answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+        assert_eq!(answers.len(), 2, "{listing}: {answers:?}");
+        let why = invalid(&mut notebook).await?;
+        assert!(
+            matches!(why.as_slice(), [why] if why.contains(&rule.this().to_string())),
+            "{listing}: {why:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule reading by a listing answers the same installed before the facts
+/// it reads and after them, in either order.
+#[dialog_common::test]
+async fn it_answers_alike_whatever_is_installed_first() -> Result<()> {
+    let rule = "(deduce (?t :out/v* ?v) (?t :c/one ([:done :todo] ?v)))";
+    let facts = ["(assert (t:1 :c/one :done))", "(assert (t:2 :c/one 5))"];
+    let mut after = open(&[facts[0], facts[1], rule]).await?;
+    let mut before = open(&[rule, facts[1], facts[0]]).await?;
+    let read = "(select (?t :out/v* ?v))";
+    let answers = after.submit(read).await?.0;
+    assert_eq!(answers, ["(t:1 :out/v* :done)"]);
+    assert_eq!(before.submit(read).await?.0, answers);
+    Ok(())
+}

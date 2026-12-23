@@ -640,6 +640,14 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
 /// The engine's term for a primitive term: a variable, typed where it
 /// is written so, `(boolean ?x)`, `_`, or a constant.
 fn value(written: &Syntax) -> Result<Json, Error> {
+    if let Some((cases, inner)) = super::listing(written) {
+        let kind = crate::compile::among(crate::compile::entity_kind(), &cases)?;
+        let term = match inner {
+            Syntax::Variable(name) => Term::<Any>::typed_var(name.clone(), kind),
+            _ => Term::<Any>::blank().with_kind(kind),
+        };
+        return serde_json::to_value(&term).map_err(|error| refused("the variable", error));
+    }
     if let Some((word, inner)) = typed(written) {
         return match inner {
             Syntax::Variable(name) => variable(name, Some(word), false),
@@ -755,6 +763,26 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
         return Ok(bare);
     };
     let optional = kind.is_optional();
+    // A listing is shown with its cases, in the order the engine holds
+    // them; an entity that is no keyword, as a peer may list, as it is.
+    let cases = kind.refinement().and_then(|refined| refined.among.as_ref());
+    if let Some(cases) = cases {
+        let cases = cases
+            .iter()
+            .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))
+            .collect();
+        let typed = Syntax::Application(
+            Box::new(Syntax::Tuple(cases)),
+            crate::syntax::Parameters {
+                items: vec![bare],
+                terms: BTreeMap::new(),
+            },
+        );
+        return Ok(match optional {
+            true => super::apply("option", vec![typed]),
+            false => typed,
+        });
+    }
     let typed = match kind.required().as_value_type() {
         Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
         None => bare,
