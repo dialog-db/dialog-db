@@ -2500,7 +2500,7 @@ async fn it_reports_what_the_slice_costs() -> Result<()> {
             let (memory, entities) = rules.stored(facts)?;
             stored.push(started.elapsed());
             let started = Instant::now();
-            let answered = rules.asked(&memory, &operator).await?;
+            let answered = rules.asked(&memory, &entities, &operator).await?;
             asked.push(started.elapsed());
             answers = answered.len();
             let started = Instant::now();
@@ -2634,7 +2634,7 @@ async fn it_reports_what_the_port_costs() -> Result<()> {
             let (memory, kept) = rules.stored(facts)?;
             stored.push(started.elapsed());
             let started = Instant::now();
-            let answered = rules.asked(&memory, &operator).await?;
+            let answered = rules.asked(&memory, &kept, &operator).await?;
             asked.push(started.elapsed());
             let started = Instant::now();
             rules.concluded(&asking, &kept, answered);
@@ -2684,6 +2684,16 @@ fn rule_counts() -> Vec<usize> {
     }
 }
 
+/// How many forms are compiled one at a time once the first two are:
+/// 20, or `SLICE_LATER`.
+fn later_compiles() -> usize {
+    std::env::var("SLICE_LATER")
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(20)
+        .max(1)
+}
+
 /// The rule of the `at`th word of a text of many: one pattern and one
 /// expansion, to an `app/do`. `relation` is the relation of a rewrite,
 /// which the driver and today's expander spell apart.
@@ -2731,14 +2741,23 @@ async fn it_reports_what_reading_many_rules_costs() -> Result<()> {
             .expand(std::slice::from_ref(&second), &operator)
             .await?;
         let second_compile = started.elapsed();
+        // Each later form a text of its own, every one of another word.
+        let mut later = Vec::new();
+        for at in 0..later_compiles() {
+            let form = tree(&nth_use((at * 7 + 1) % count))?;
+            let started = Instant::now();
+            rules.expand(std::slice::from_ref(&form), &operator).await?;
+            later.push(started.elapsed());
+        }
         println!(
             "SLICE rules={} read lowered={lowered} read_ms={} per_rule_us={:.1} \
-             first_compile_ms={} second_compile_ms={}",
+             first_compile_ms={} second_compile_ms={} later_compile {}",
             count + DO_RULES.len(),
             ms(reading),
             reading.as_secs_f64() * 1e6 / (count + DO_RULES.len()) as f64,
             ms(first_compile),
             ms(second_compile),
+            spread(&mut later),
         );
 
         let written: Vec<Syntax> = (0..count)
@@ -2774,6 +2793,105 @@ async fn it_reports_what_reading_many_rules_costs() -> Result<()> {
             let made: Vec<String> = expanded?.forms.iter().map(normal).collect::<Result<_>>()?;
             assert_eq!(made, today);
         }
+    }
+    Ok(())
+}
+
+/// Two words, each with a rule that takes the facts its form asserts
+/// and a rule that gathers them into an `induce`, all four by the one
+/// relation, so the two gathering rules read one fold; and a rule that
+/// reads no pattern, which warns of every form that asserts.
+fn two_words(reversed: bool) -> String {
+    let word = |word: &str| {
+        let named = word.replace('/', ".");
+        format!(
+            r#"(deduce (?f :pair/assert* ?fact) :name :{named}/assert
+  (?f :syntax/form `({word} {{:effect #{{(assert ?fact) ... ?others}} ... ?keys}})))
+(deduce (?f :syntax/induction* `(induce {{:when #{{... ?premises}} :assert ?asserts}}))
+  :name :{named}/induce
+  (?f :syntax/form `({word} {{:when #{{... ?premises}} ... ?keys}}))
+  (?f :pair/assert* (distinct ?asserts)))"#
+        )
+    };
+    let mut words = [word("pair/left"), word("pair/right")];
+    if reversed {
+        words.reverse();
+    }
+    format!(
+        r#"(claim (:pair/assert* any) :pair.form/assert)
+(claim (:pair/asserts boolean) :pair.form/asserts)
+{}
+(deduce (?f :pair/asserts true) :name :pair/asserts
+  (?f :pair/assert* ?fact))
+(deduce (?f :syntax/warning* "it asserts") :name :pair/warns
+  (?f :pair/asserts true))
+(deduce (?f :syntax/expansion `(pair/left {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+  :name :pair/short
+  (?f :syntax/form `(pair/short ?fact ... ?premise))
+  (unless (?f :syntax/form `(pair/short ?only))))"#,
+        words.join("\n")
+    )
+}
+
+/// A round is asked by the rules whose words its forms apply, and what
+/// they conclude is what every rule of the text concludes: each form
+/// asked about alone comes to what it comes to asked about beside forms
+/// of every other word. The rules here are the ones a word's rules
+/// share with another's: a fold two gathering rules read, a relation
+/// rules of two words conclude and a rule with no pattern reads, and a
+/// word whose expansion is a form of another.
+#[dialog_common::test]
+async fn a_form_is_asked_by_the_rules_of_its_word_as_by_all() -> Result<()> {
+    let forms = [
+        "(pair/left {:effect #{(assert (?i :item/tag* ?b))} :when #{(_ :item/retag! {:item ?i :from ?a :to ?b})}})",
+        "(pair/right {:effect #{(assert (?i :item/name ?n))} :when #{(_ :item/add! {:name ?n})}})",
+        "(pair/short (?i :item/tag* ?b) (_ :item/retag! {:item ?i :from ?a :to ?b}))",
+        "(pair/short (?i :item/tag* ?b))",
+    ];
+    for reversed in [false, true] {
+        let text = two_words(reversed);
+        let together = expanded(&text, &forms).await?;
+        for (form, together) in forms.iter().zip(&together) {
+            // Rules read anew, so that nothing is kept of a round of
+            // another word.
+            let alone = expanded(&text, &[form]).await?.remove(0);
+            assert_eq!(&alone, together, "reversed={reversed} {form}");
+        }
+        let left = together[0].clone()?;
+        assert_eq!(left.warnings.len(), 1, "{left:?}");
+        assert_eq!(
+            normal(&left.forms[0])?,
+            normal(&tree(
+                "(induce {:when #{(_ :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)}})"
+            )?)?
+        );
+        let right = together[1].clone()?;
+        assert_eq!(
+            normal(&right.forms[0])?,
+            normal(&tree(
+                "(induce {:when #{(_ :item/add! {:name ?n})} :assert #{(?i :item/name ?n)}})"
+            )?)?
+        );
+        // The short form comes to the left one's result through its
+        // expansion, asked about in a round of the left word alone.
+        let short = together[2].clone()?;
+        assert_eq!(short.through, ["pair/short"]);
+        assert_eq!(normal(&short.forms[0])?, normal(&left.forms[0])?);
+        // The shape the short word's rule leaves to another: no rule
+        // says its meaning.
+        assert!(together[3].is_err(), "{:?}", together[3]);
+
+        // One set of rules asked about a form of each word in turn, and
+        // then about all of them: what was kept of a round of one word
+        // serves no round of another.
+        let (operator, _profile) = test_session_with_peer().await;
+        let rules = Rules::read(&text)?;
+        let trees: Vec<Syntax> = forms.iter().map(|form| tree(form)).collect::<Result<_>>()?;
+        for (at, tree) in trees.iter().enumerate() {
+            let alone = rules.expand(std::slice::from_ref(tree), &operator).await?;
+            assert_eq!(alone[0], together[at], "reversed={reversed} {tree}");
+        }
+        assert_eq!(rules.expand(&trees, &operator).await?, together);
     }
     Ok(())
 }
