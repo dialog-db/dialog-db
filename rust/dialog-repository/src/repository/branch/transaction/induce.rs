@@ -102,6 +102,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
 };
+use futures_util::future::try_join_all;
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
@@ -119,8 +120,9 @@ use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
-use lag::Lag;
+use lag::{Arrivals, arrivals};
 use std::fmt::Display;
+use std::iter::once;
 use std::mem::take;
 use std::slice::from_ref;
 use std::sync::LazyLock;
@@ -179,10 +181,7 @@ pub(crate) struct Reads<'a> {
 /// round (see [`invoked`]), and is no emitted transient.
 pub(crate) async fn induce<Env>(
     view: &View<'_>,
-    Reads {
-        composite,
-        durables,
-    }: Reads<'_>,
+    reads: Reads<'_>,
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
@@ -209,6 +208,7 @@ where
         + ConditionalSync
         + 'static,
 {
+    let composite = reads.composite;
     // A write into the loopback is a dispatch: it is this tick's
     // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
@@ -245,31 +245,18 @@ where
     // Where the arrivals stand in it: the state before the first round is
     // the branch with them undone (see `arrivals_undone`).
     let arrived = stimulus.rows.len();
-    let mut lag = Lag::of(view, env).await?;
-    stimulus.land(lag.take_rows());
-    // What a layer received is read only where a rule may react to it: a
-    // commit where none is stored waits for no read of it. A layer with
-    // rival claims may be receiving one.
-    let mut dispatched_over = None;
-    let mut beside = Vec::new();
-    if lag.moves(durables) {
-        let rules = Dispatch::over(view.clone(), composite, env).await?;
-        if rules.watches()
-            || !OverlayTriggers::scan(changes).on.is_empty()
-            || durables.iter().any(|durable| !durable.contested.is_empty())
-        {
-            let arrivals = lag.layers(view, durables, env).await?;
-            for (layer, rows) in arrivals.rows {
-                stimulus.land_in(layer, rows);
-            }
-            beside = arrivals.beside;
-        }
-        dispatched_over = beside.is_empty().then_some(rules);
+    let Arrivals {
+        rows,
+        beside,
+        rules,
+    } = arrivals(view, reads, changes, env).await?;
+    for (layer, rows) in rows {
+        stimulus.land_in(layer, rows);
     }
     let arrived = arrived..stimulus.rows.len();
-    // A layer two replicas moved is read here with every claim of it that
-    // arrived, so what each brings fires once, before a merge makes one
-    // tree of them.
+    // A layer two replicas moved is read here at every claim of it, so what
+    // each brings fires once, with what the other holds, before a merge
+    // makes one tree of them.
     let beside = (!beside.is_empty()).then(|| {
         let mut read = composite.clone();
         read.names.resize(read.sources.len(), None);
@@ -312,7 +299,7 @@ where
     // layers, and from no channel: each durable layer's committed tree
     // is dispatched as the primary's is, and what the session layers
     // hold is scanned once here.
-    let dispatch = match dispatched_over {
+    let dispatch = match rules {
         Some(dispatch) => dispatch,
         None => Dispatch::over(view.clone(), composite, env).await?,
     };
@@ -550,12 +537,11 @@ where
         // Trigger-indexed discovery: footprint gate, then one
         // `dialog.rule/on` lookup (head-cached) per surviving attribute.
         // Nothing ever enumerates all rules.
-        let mut candidates: BTreeSet<Entity> = BTreeSet::new();
-        for reach in &touched {
-            for on in reach.probes() {
-                candidates.extend(dispatch.triggers(&on, &overlay, env).await?);
-            }
-        }
+        // The lookups are made together, so none waits for another.
+        let keys: Vec<Entity> = touched.iter().flat_map(Reach::probes).collect();
+        let found = keys.iter().map(|on| dispatch.triggers(on, &overlay, env));
+        let mut candidates: BTreeSet<Entity> =
+            try_join_all(found).await?.into_iter().flatten().collect();
         candidates.extend(installed.iter().cloned());
 
         // Attributes that changed derivedly: a candidate premised on
@@ -1174,6 +1160,12 @@ impl<'a> Dispatch<'a> {
         Ok(dispatch)
     }
 
+    /// The lines rules run from, the primary's first, each by its holder.
+    fn lines(&self) -> impl Iterator<Item = (Holder, &Dispatch<'a>)> {
+        let layers = self.layers.iter();
+        once((None, self)).chain(layers.map(|(layer, line)| (Some(layer.clone()), line)))
+    }
+
     /// Whether an inductive rule is stored in any layer rules run from.
     fn watches(&self) -> bool {
         !self.footprint.on.is_empty()
@@ -1234,20 +1226,14 @@ impl<'a> Dispatch<'a> {
         overlay: &OverlayTriggers,
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
-        let mut entities: Vec<Entity> = self
-            .committed_triggers(on, env)
-            .await?
-            .into_iter()
-            .filter(|entity| !overlay.removes(&None, entity))
-            .collect();
-        for (layer, line) in &self.layers {
-            let holder = Some(layer.clone());
-            entities.extend(
-                line.committed_triggers(on, env)
-                    .await?
-                    .into_iter()
-                    .filter(|entity| !overlay.removes(&holder, entity)),
-            );
+        let committed = try_join_all(
+            self.lines()
+                .map(|(_, line)| line.committed_triggers(on, env)),
+        );
+        let mut entities: Vec<Entity> = Vec::new();
+        for ((holder, _), found) in self.lines().zip(committed.await?) {
+            let stands = |entity: &Entity| !overlay.removes(&holder, entity);
+            entities.extend(found.into_iter().filter(stands));
         }
         entities.extend(OverlayTriggers::under(&self.held.on, on, overlay));
         entities.extend(OverlayTriggers::under(&overlay.on, on, overlay));
@@ -1331,20 +1317,13 @@ impl<'a> Dispatch<'a> {
         while let Some(reach) = frontier.pop() {
             let mut readers: Vec<Entity> = Vec::new();
             for on in reach.probes() {
-                readers.extend(
-                    self.committed_readers(&on, env)
-                        .await?
-                        .into_iter()
-                        .filter(|entity| !overlay.removes(&None, entity)),
+                let committed = try_join_all(
+                    self.lines()
+                        .map(|(_, line)| line.committed_readers(&on, env)),
                 );
-                for (layer, line) in &self.layers {
-                    let holder = Some(layer.clone());
-                    readers.extend(
-                        line.committed_readers(&on, env)
-                            .await?
-                            .into_iter()
-                            .filter(|entity| !overlay.removes(&holder, entity)),
-                    );
+                for ((holder, _), found) in self.lines().zip(committed.await?) {
+                    let stands = |entity: &Entity| !overlay.removes(&holder, entity);
+                    readers.extend(found.into_iter().filter(stands));
                 }
                 readers.extend(OverlayTriggers::under(&self.held.reads, &on, overlay));
                 readers.extend(OverlayTriggers::under(&overlay.reads, &on, overlay));
@@ -1458,15 +1437,14 @@ impl<'a> Dispatch<'a> {
         if overlay.unmarked.contains(concept) {
             return Ok(false);
         }
-        if self.held.transient.contains(concept) || self.marked(concept, env).await? {
+        if self.held.transient.contains(concept) {
             return Ok(true);
         }
-        for (_, line) in &self.layers {
-            if line.marked(concept, env).await? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        // Every line is asked at once: most concepts are marked in none,
+        // which every line has to say.
+        let marked = self.lines().map(|(_, line)| line.marked(concept, env));
+        let marked = try_join_all(marked).await?;
+        Ok(marked.contains(&true))
     }
 
     /// Whether this line's committed tree marks `concept` transient,

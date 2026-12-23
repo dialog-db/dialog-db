@@ -143,7 +143,9 @@ async fn minted<S: PeerSpace>(
     Ok(donor.revision().expect("the donor's revision"))
 }
 
-/// The pointer of `memory:notes` at `minted`, as a peer's data brings it.
+/// The pointer of `memory:notes` at `minted`, as a peer's data brings it,
+/// beside a fact nothing here reads: a raw commit of `dialog.` records
+/// alone takes the induction watermark with it, which a pull never does.
 async fn point<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
@@ -155,6 +157,8 @@ async fn point<S: PeerSpace>(
     let named = revision_entity(minted);
     pointer.associate(branch_revision_attr(), notes.clone(), named, one);
     pointer.associate(branch_tree_attr(), notes, tree_value(&minted.tree), one);
+    let beside = Value::String("p".into());
+    pointer.associate("doc/other".parse()?, "doc:0".parse()?, beside, one);
     arrive(branch, operator, pointer).await?;
     branch.refresh(operator).await?;
     Ok(())

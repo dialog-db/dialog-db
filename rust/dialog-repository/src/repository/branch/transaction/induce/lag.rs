@@ -3,197 +3,253 @@
 //! A pull or a raw commit moves the head past the induction watermark, and
 //! the next inducing instant catches its rules up over the difference. A
 //! durable layer has no head and so no watermark of its own: the primary
-//! points at its tree. So the primary's difference says which layers moved
-//! and from which trees, and each of those is compared with the tree the
-//! layer is at now. A layer the primary points where it did is not read.
+//! points at its tree. So the primary at the watermark says which trees each
+//! layer was at, and those are compared with the ones it is at now. A layer
+//! the primary points where it did is not read.
 
 use std::collections::BTreeSet;
-use std::mem::take;
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
-    Cardinality, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key, KeyViewConstruct,
-    State, Value,
+    Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
+    KeyViewConstruct, State,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::Change as TreeChange;
 use futures_util::TryStreamExt as _;
-use futures_util::future::try_join_all;
+use futures_util::future::{try_join, try_join_all};
 
-use super::{DurableLayer, RuleEnv, induction_ignores};
-use crate::placement::{branch_tree_attr, tree_value};
+use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, induction_ignores};
+use crate::placement::{branch_tree_attr, memory_layer};
 use crate::repository::archive::erased;
 use crate::repository::source::{Source, View};
-use crate::stack::durable::{Local, Pointed, judge, read_claim, read_failure, tree_named};
+use crate::stack::durable::{
+    Local, Pointed, Unread, cell, judge, read_claim, read_failure, tree_named,
+};
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
-/// What entered the durable layers since the last inducing instant.
+/// What entered the branch since the last inducing instant.
 #[derive(Default)]
-pub(super) struct Arrivals {
-    /// The facts that entered (`Assert`) or left (`Retract`) each layer.
+pub(super) struct Arrivals<'a> {
+    /// The facts that entered (`Assert`) or left (`Retract`) each layer,
+    /// the primary first.
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
-    /// The trees that arrived for a layer beside the one it is read at:
-    /// two replicas moved it, and no merge has made one tree of theirs.
+    /// The other trees a layer that moved is pointed at, beside the one it
+    /// is read at: two replicas moved it, and no merge has made one tree of
+    /// theirs.
     pub(super) beside: Vec<(Entity, Source)>,
+    /// The rules of every layer, where this resolved them.
+    pub(super) rules: Option<Dispatch<'a>>,
 }
 
-/// The watermark lag: what differs between the primary at the induction
-/// watermark and at the head: facts, and the trees it pointed each layer
-/// at.
-#[derive(Default)]
-pub(super) struct Lag {
-    rows: Vec<Instruction>,
-    pointed: Vec<Fact>,
-    unpointed: Vec<Fact>,
+/// What entered or left one durable layer, and the lines at the other trees
+/// it is pointed at.
+type Received = (Vec<Instruction>, Vec<Source>);
+
+/// A durable layer the primary points at another tree than it did.
+struct Moved<'d> {
+    durable: &'d DurableLayer,
+    /// The trees it was pointed at.
+    before: Vec<TreeReference>,
 }
 
-impl Lag {
-    /// The lag of the primary: every fact that entered or left it between
-    /// the induction watermark and the current head. Empty when the
-    /// watermark is at the head (the steady state: the previous inducing
-    /// instant advanced it), and always empty for a snapshot: a snapshot's
-    /// head moves only through its own transactions, every one of which
-    /// induces, so nothing can slip past.
-    ///
-    /// A `None` watermark (this replica has never induced) adopts the
-    /// current head *without* catch-up: induction is fire-forward: a
-    /// newly installed rule does not fire retroactively over existing
-    /// state, and neither does a newly adopted engine over an existing
-    /// branch. Reserved-namespace facts (`dialog.*` version-control
-    /// records, which every commit writes) are excluded from the lag, so
-    /// catching up over N commits stimulates rules with the *data* those
-    /// commits changed, not their bookkeeping.
-    pub(super) async fn of<Env: RuleEnv>(view: &View<'_>, env: &Env) -> Result<Lag, CommitError> {
-        let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
-            return Ok(Lag::default());
-        };
-        let cell = branch.induction_cell();
-        cell.resolve().perform(env).await?;
-        match cell.content() {
-            Some(watermark) if watermark.tree != head.tree => {
-                let archive = ArchiveScope::new(branch.subject());
-                difference(&archive, Some(&watermark.tree), &head.tree, erased(env))
-                    .await
-                    .map_err(|error| {
-                        CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
-                    })
-            }
-            // Never induced: adopt the head, fire-forward only.
-            _ => Ok(Lag::default()),
-        }
+/// The watermark lag: every fact that entered or left the primary, and
+/// each durable layer of `reads`, between the induction watermark and the
+/// current head. Empty when the watermark is at the head (the steady
+/// state: the previous inducing instant advanced it), and always empty for
+/// a snapshot: a snapshot's head moves only through its own transactions,
+/// every one of which induces, so nothing can slip past.
+///
+/// A `None` watermark (this replica has never induced) adopts the
+/// current head *without* catch-up: induction is fire-forward: a
+/// newly installed rule does not fire retroactively over existing
+/// state, and neither does a newly adopted engine over an existing
+/// branch. Reserved-namespace facts (`dialog.*` version-control
+/// records, which every commit writes) are excluded from the lag, so
+/// catching up over N commits stimulates rules with the *data* those
+/// commits changed, not their bookkeeping.
+///
+/// The primary and the layers are read together, so a layer that moved
+/// puts none of its reads behind the primary's.
+pub(super) async fn arrivals<'a, Env: RuleEnv>(
+    view: &View<'a>,
+    reads: Reads<'a>,
+    changes: &Changes,
+    env: &Env,
+) -> Result<Arrivals<'a>, CommitError> {
+    let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
+        return Ok(Arrivals::default());
+    };
+    let cell = branch.induction_cell();
+    cell.resolve().perform(env).await?;
+    let Some(watermark) = cell.content() else {
+        // Never induced: adopt the head, fire-forward only.
+        return Ok(Arrivals::default());
+    };
+    if watermark.tree == head.tree {
+        return Ok(Arrivals::default());
     }
-
-    /// The primary's facts that entered (`Assert`) or left (`Retract`) it.
-    pub(super) fn take_rows(&mut self) -> Vec<Instruction> {
-        take(&mut self.rows)
-    }
-
-    /// Whether the primary points one of `durables` at another tree.
-    pub(super) fn moves(&self, durables: &[DurableLayer]) -> bool {
-        self.pointed
-            .iter()
-            .any(|fact| durables.iter().any(|durable| durable.layer == fact.of))
-    }
-
-    /// What entered or left each of `durables` as the primary moved.
-    ///
-    /// A layer's trees may be a peer's, and hold blocks this replica
-    /// cannot fetch, for good or while it is offline. A layer whose trees
-    /// do not read is passed over and logged, and the commit goes on: what
-    /// it received fires nothing. A read this replica's own storage failed
-    /// fails the commit ([`judge`]).
-    pub(super) async fn layers<Env: RuleEnv>(
-        &self,
-        view: &View<'_>,
-        durables: &[DurableLayer],
-        env: &Env,
-    ) -> Result<Arrivals, CommitError> {
-        let archive = ArchiveScope::new(view.subject());
-        let store = erased(env);
-        let layers = durables.iter().map(async |durable| {
-            let error = match layer_arrivals(durable, self, &archive, store).await {
-                Ok(arrived) => return Ok(arrived),
-                Err(error) => error,
-            };
-            let local = Local(store);
-            let locally = layer_arrivals(durable, self, &archive, &local);
-            judge(error, locally).await.map(|read| {
-                read.unwrap_or_else(|why| {
-                    tracing::warn!(
-                        layer = %durable.layer,
-                        reason = %why.reason,
-                        "what a durable layer received does not read, and fires no rule"
-                    );
-                    Default::default()
-                })
+    let archive = ArchiveScope::new(branch.subject());
+    let store = erased(env);
+    let primary = async {
+        difference(&archive, Some(&watermark.tree), &head.tree, store)
+            .await
+            .map_err(|error| {
+                CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
             })
-        });
-        let layers = try_join_all(layers).await?;
-        let mut arrivals = Arrivals::default();
-        for (durable, (rows, beside)) in durables.iter().zip(layers) {
-            arrivals.rows.push((durable.layer.clone(), rows));
-            let named = beside
-                .into_iter()
-                .map(|source| (durable.layer.clone(), source));
+    };
+    let layers = layers(view, reads, changes, &watermark.tree, &archive, env);
+    let (rows, mut arrivals) = try_join(primary, layers).await?;
+    arrivals.rows.insert(0, (memory_layer(), rows));
+    Ok(arrivals)
+}
+
+/// What entered or left each durable layer of `reads` since the primary
+/// was at `watermark`.
+///
+/// A layer the primary points where it did is not read, and none is where
+/// no rule is stored to react: a layer with rival claims may be receiving
+/// one, and counts as holding one.
+///
+/// A layer's trees may be a peer's, and hold blocks this replica cannot
+/// fetch, for good or while it is offline. A layer whose trees do not read
+/// is passed over and logged, and the commit goes on: what it received
+/// fires nothing. A read this replica's own storage failed fails the
+/// commit ([`judge`]).
+async fn layers<'a, Env: RuleEnv>(
+    view: &View<'a>,
+    Reads {
+        composite,
+        durables,
+    }: Reads<'a>,
+    changes: &Changes,
+    watermark: &TreeReference,
+    archive: &ArchiveScope,
+    env: &Env,
+) -> Result<Arrivals<'a>, CommitError> {
+    let mut arrivals = Arrivals::default();
+    if durables.is_empty() {
+        return Ok(arrivals);
+    }
+    let store = erased(env);
+    let local = Local(store);
+    let moved = try_join_all(durables.iter().map(async |durable| {
+        let read = match moved(durable, watermark, archive, store).await {
+            Ok(moved) => Ok(moved),
+            Err(error) => judge(error, moved(durable, watermark, archive, &local)).await?,
+        };
+        Ok::<_, CommitError>(read.unwrap_or_else(|why| {
+            pass_over(durable, &why);
+            None
+        }))
+    }));
+    let (moved, rules) = try_join(moved, Dispatch::over(view.clone(), composite, env)).await?;
+    let moved: Vec<Moved<'_>> = moved.into_iter().flatten().collect();
+    let react = rules.watches()
+        || !OverlayTriggers::scan(changes).on.is_empty()
+        || moved
+            .iter()
+            .any(|moved| !moved.durable.contested.is_empty());
+    if react {
+        let received = try_join_all(moved.iter().map(async |moved| {
+            let read = match received(moved, archive, store).await {
+                Ok(received) => Ok(received),
+                Err(error) => judge(error, received(moved, archive, &local)).await?,
+            };
+            Ok::<_, CommitError>(read.unwrap_or_else(|why| {
+                pass_over(moved.durable, &why);
+                Default::default()
+            }))
+        }))
+        .await?;
+        for (moved, (rows, beside)) in moved.iter().zip(received) {
+            let layer = &moved.durable.layer;
+            arrivals.rows.push((layer.clone(), rows));
+            let named = beside.into_iter().map(|source| (layer.clone(), source));
             arrivals.beside.extend(named);
         }
-        Ok(arrivals)
+    }
+    arrivals.rules = arrivals.beside.is_empty().then_some(rules);
+    Ok(arrivals)
+}
+
+fn pass_over(durable: &DurableLayer, why: &Unread) {
+    tracing::warn!(
+        layer = %durable.layer,
+        reason = %why.reason,
+        "what a durable layer received does not read, and fires no rule"
+    );
+}
+
+/// The claims of the pointer of `durable` this replica reads.
+fn claims(durable: &DurableLayer) -> Vec<Pointed> {
+    // A layer standing at a claim this replica cannot read fails what
+    // reads it.
+    let Some(stands) = &durable.revision else {
+        return Vec::new();
+    };
+    match durable.contested.is_empty() {
+        true => Pointed::naming(&durable.layer, stands)
+            .into_iter()
+            .collect(),
+        false => durable.contested.clone(),
     }
 }
 
-/// What entered or left `durable` as the primary moved by `moved`, and the
-/// lines at the trees that arrived beside the one it is read at.
+/// `durable` with the trees `watermark` pointed it at, where a claim of
+/// its pointer names another.
+async fn moved<'d>(
+    durable: &'d DurableLayer,
+    watermark: &TreeReference,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Option<Moved<'d>>, CommitError> {
+    let claims = claims(durable);
+    if claims.is_empty() {
+        return Ok(None);
+    }
+    let pointer = branch_tree_attr();
+    let before = cell(archive, watermark, &pointer, &durable.layer, store).await?;
+    let before: Vec<TreeReference> = before
+        .iter()
+        .filter_map(|(value, _)| tree_named(value))
+        .collect();
+    let moved = claims.iter().any(|claim| !before.contains(&claim.tree));
+    Ok(moved.then_some(Moved { durable, before }))
+}
+
+/// What entered or left the layer `moved`, and the lines at the other trees
+/// it is pointed at, whether they arrived or this replica wrote them.
 ///
 /// A fact has entered when a tree that arrived holds it and no tree the
 /// layer was pointed at before does: the merge of two trees brings only
 /// what neither held. It has left when a tree the layer was pointed at
 /// held it and none it is pointed at now does.
-async fn layer_arrivals(
-    durable: &DurableLayer,
-    moved: &Lag,
+async fn received(
+    Moved { durable, before }: &Moved<'_>,
     archive: &ArchiveScope,
     store: &dyn TreeEnv,
-) -> Result<(Vec<Instruction>, Vec<Source>), CommitError> {
+) -> Result<Received, CommitError> {
+    let stands = durable.revision.as_ref().map(|revision| &revision.tree);
     let mut beside = Vec::new();
-    let of = |facts: &[Fact]| -> Vec<Value> {
-        let facts = facts.iter().filter(|fact| fact.of == durable.layer);
-        facts.map(|fact| fact.is.clone()).collect()
-    };
-    let arrived = of(&moved.pointed);
-    // A layer standing at a claim this replica cannot read fails what
-    // reads it.
-    let Some(stands) = &durable.revision else {
-        return Ok((Vec::new(), beside));
-    };
-    if arrived.is_empty() {
-        return Ok((Vec::new(), beside));
-    }
-    let mut before: Vec<TreeReference> =
-        of(&moved.unpointed).iter().filter_map(tree_named).collect();
     let mut after = Vec::new();
     let mut kept = false;
-    let standing = Pointed::naming(&durable.layer, stands);
-    let claims = match durable.contested.is_empty() {
-        true => standing.iter().collect::<Vec<_>>(),
-        false => durable.contested.iter().collect(),
-    };
-    for claim in claims {
-        if !arrived.contains(&tree_value(&claim.tree)) {
-            before.push(claim.tree.clone());
-            kept = true;
-            continue;
-        }
-        if claim.tree != stands.tree {
+    for claim in claims(durable) {
+        let known = before.contains(&claim.tree);
+        kept |= known;
+        if Some(&claim.tree) != stands {
             // A claim that does not read is left as it is, as a merge
             // leaves it.
-            let Ok(revision) = read_claim(archive, claim, store).await? else {
+            let Ok(revision) = read_claim(archive, &claim, store).await? else {
                 continue;
             };
             beside.push(durable.view_at(Some(&revision)).to_source());
         }
-        after.push(claim.tree.clone());
+        if !known {
+            after.push(claim.tree);
+        }
     }
 
     let mut entered = Vec::new();
@@ -209,9 +265,9 @@ async fn layer_arrivals(
             .map(|then| difference(archive, then, now, store));
         let mut every: Option<Vec<Fact>> = None;
         let mut any: Vec<Fact> = Vec::new();
-        for difference in try_join_all(differences).await? {
+        for rows in try_join_all(differences).await? {
             let mut added = Vec::new();
-            for row in difference.rows {
+            for row in rows {
                 match row {
                     Instruction::Assert(fact, _) => added.push(fact),
                     Instruction::Retract(fact) => any.push(fact),
@@ -271,7 +327,7 @@ async fn difference(
     then: Option<&TreeReference>,
     now: &TreeReference,
     store: &dyn TreeEnv,
-) -> Result<Lag, CommitError> {
+) -> Result<Vec<Instruction>, CommitError> {
     // Walk the tree diff over the EAV region only: each changed fact
     // surfaces once. Reads load through the env exactly as a select's do:
     // a pulled head's changed paths may reference remote-only blocks.
@@ -280,7 +336,6 @@ async fn difference(
     let previous = then.map_or([0; 32], |tree| *tree.hash());
     let previous = Index::at(subject.clone(), NodeHash::from(previous));
     let next = Index::at(subject, NodeHash::from(*now.hash()));
-    let pointer = branch_tree_attr();
 
     let scope = vec![
         <EntityKey<Key> as KeyViewConstruct>::min().into_key()
@@ -289,7 +344,7 @@ async fn difference(
     let diff = previous.differentiate_within(&next, &scope, &store, &store);
     let mut diff = Box::pin(diff);
 
-    let mut moved = Lag::default();
+    let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     while let Some(change) = diff.try_next().await? {
         let (entry, arriving) = match &change {
@@ -322,24 +377,17 @@ async fn difference(
                 return Err(CommitError::Fact(error));
             }
         };
-        if fact.the == pointer {
-            match arriving {
-                true => moved.pointed.push(fact),
-                false => moved.unpointed.push(fact),
-            }
-            continue;
-        }
         if induction_ignores(&fact.the.to_string()) {
             continue;
         }
         if !seen.insert((arriving, identity(&fact))) {
             continue;
         }
-        moved.rows.push(if arriving {
+        rows.push(if arriving {
             Instruction::Assert(fact, Cardinality::Many)
         } else {
             Instruction::Retract(fact)
         });
     }
-    Ok(moved)
+    Ok(rows)
 }

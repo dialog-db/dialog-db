@@ -543,6 +543,9 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
+    /// The rules of the lines read as if they were not stored, each with
+    /// the layer it is stored in.
+    pub(crate) without: Vec<(Entity, Entity)>,
 }
 
 /// How many heads a rule cache holds the trigger footprint of
@@ -1594,6 +1597,7 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
+            without: Vec::new(),
         }
     }
 

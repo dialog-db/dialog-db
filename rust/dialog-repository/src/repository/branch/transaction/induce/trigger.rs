@@ -41,7 +41,7 @@ use dialog_query::{
 use futures_util::TryStreamExt as _;
 use futures_util::future::join;
 
-use super::{Emits, emit_matches, evaluation, planning};
+use super::{Emits, SOURCE, emit_matches, evaluation, planning};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
 use crate::{CommitError, Staged};
@@ -170,7 +170,8 @@ pub(super) fn before<'a>(view: &QueryEnv<'a>, landing: usize) -> QueryEnv<'a> {
 /// of the commit's writes, and `arrived`, what entered each since the last
 /// induction, undone in it. It is undone in memory over the trees `view`
 /// reads, so a replica holding part of the branch is asked for nothing of
-/// the trees the arrivals replaced.
+/// the trees the arrivals replaced. A retraction staged over a tree leaves
+/// the tree's rule answering, so a rule that arrived is left out by name.
 pub(super) fn arrivals_undone<'a, 's>(
     view: &QueryEnv<'a>,
     composite: &Composite,
@@ -210,7 +211,16 @@ pub(super) fn arrivals_undone<'a, 's>(
             false => Staged::from(changes).in_layer(layer.clone()),
         })
         .collect();
-    view.recomposed(composite.clone(), layers)
+    let mut composite = composite.clone();
+    composite.without = arrived
+        .filter_map(|(layer, row)| match row {
+            Instruction::Assert(fact, _) if fact.the == *SOURCE => {
+                Some((layer.clone(), fact.of.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    view.recomposed(composite, layers)
 }
 
 /// An effect's trigger, and where its body reads it.

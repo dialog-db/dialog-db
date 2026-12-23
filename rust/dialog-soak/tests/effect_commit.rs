@@ -15,6 +15,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(deprecated)]
 
+use std::ops::Range;
+
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
@@ -77,17 +79,19 @@ async fn connect(
         .await?)
 }
 
-/// `the` of each of `documents`, in the first durable layer.
-fn layered(the: &str, documents: impl Iterator<Item = usize>, is: &str) -> Result<Changes> {
+/// `the` of each of `documents`, in each of `layers` durable layers.
+fn layered(layers: usize, the: &str, documents: Range<usize>, is: &str) -> Result<Changes> {
     let mut changes = Changes::new();
-    for at in documents {
-        changes.associate_in(
-            "memory:layer-0".parse()?,
-            the.parse()?,
-            format!("doc:{at}").parse()?,
-            Value::String(format!("{is} {at:0>200}")),
-            Cardinality::One,
-        );
+    for layer in 0..layers {
+        for at in documents.clone() {
+            changes.associate_in(
+                format!("memory:layer-{layer}").parse()?,
+                the.parse()?,
+                format!("doc:{at}").parse()?,
+                Value::String(format!("{is} {at:0>200}")),
+                Cardinality::One,
+            );
+        }
     }
     Ok(changes)
 }
@@ -117,15 +121,20 @@ fn label_rule(at: usize) -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
-/// The effect `at`: on `trigger`, it copies the document's kind.
-fn effect(at: usize, trigger: &str) -> Result<InductiveRule> {
+/// The effect `at`: on `trigger`, read in the layer `head` or in any, it
+/// copies the document's kind.
+fn effect(at: usize, trigger: &str, head: Option<&str>) -> Result<InductiveRule> {
+    let on = match head {
+        Some(layer) => json!({ "the": trigger, "as": "text:", "in": layer }),
+        None => json!({ "the": trigger, "as": "text:" }),
+    };
     let rule: InductiveRule = serde_json::from_value(json!({
         "assert!": {
             "with": { "seen": { "the": format!("log/seen-{at}"), "as": "text:" } }
         },
         "when": [
             {
-                "assert": { "with": { "on": { "the": trigger, "as": "text:" } } },
+                "assert": { "with": { "on": on } },
                 "where": { "this": { "?": { "name": "this" } }, "on": { "?": { "name": "on" } } }
             },
             {
@@ -146,6 +155,8 @@ struct Stored {
     /// How many effects, all on `trigger`.
     effects: usize,
     trigger: &'static str,
+    /// The layer they read it in; `None` is any.
+    head: Option<&'static str>,
     /// How many durable layers it declares.
     layers: usize,
     /// How many documents have a title and a kind.
@@ -167,10 +178,10 @@ enum Commit {
     /// One kind, once the replica has committed and then pulled a title
     /// of upstream's, which this commit is the first to react to.
     KindAfterPull,
-    /// The same, where what it pulled is one fact of upstream's in the
-    /// first durable layer, which holds a body of every document: a title,
-    /// or a body, which nothing reads.
-    KindAfterLayerPull(&'static str),
+    /// The same, where what it pulled is one fact of upstream's in every
+    /// durable layer, each of which holds a body of every document: a
+    /// title, or a body, which nothing reads. Then a second kind.
+    KindsAfterLayerPull(&'static str),
 }
 
 struct Site {
@@ -232,7 +243,7 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
     transaction.commit().publish().perform(&operator).await?;
     let mut transaction = upstream.transaction();
     for at in 0..stored.effects {
-        transaction = transaction.assert(effect(at, stored.trigger)?);
+        transaction = transaction.assert(effect(at, stored.trigger, stored.head)?);
     }
     transaction
         .integrate([fact("doc/body", "doc:0", "rules")?].into_iter().collect())
@@ -240,10 +251,10 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
         .publish()
         .perform(&operator)
         .await?;
-    if matches!(commit, Commit::KindAfterLayerPull(_)) {
+    if matches!(commit, Commit::KindsAfterLayerPull(_)) {
         upstream.refresh(&operator).await?;
         let stack = upstream.stack().perform(&operator).await?;
-        let bodies = layered("doc/body", 0..DOCUMENTS, "body")?;
+        let bodies = layered(stored.layers, "doc/body", 0..DOCUMENTS, "body")?;
         stack.assert(bodies).perform(&operator).await?;
         stack
             .sync(Download::MinimalRanges)
@@ -261,9 +272,9 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
     })
 }
 
-/// The round trips and the blocks `commit` costs a replica that adopted
-/// the head and read nothing, reading ahead or not.
-async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<(u64, u64)> {
+/// The round trips and the blocks each commit of `commit` costs a replica
+/// that adopted the head and read nothing, reading ahead or not.
+async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<Vec<(u64, u64)>> {
     let seed = Seed::new(1339 + at as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let site = site(&seed, stored, commit).await?;
@@ -327,7 +338,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
             .context("push")?;
         pull().await?.context("the replica follows")?;
     }
-    if let Commit::KindAfterLayerPull(the) = commit {
+    if let Commit::KindsAfterLayerPull(the) = commit {
         let own = [fact("doc/body", "doc:9", "own")?]
             .into_iter()
             .collect::<Changes>();
@@ -335,7 +346,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         stack.assert(own).perform(&session).await?;
         site.upstream.refresh(&site.operator).await?;
         let stack = site.upstream.stack().perform(&site.operator).await?;
-        let write = layered(the, 8..9, "pulled")?;
+        let write = layered(stored.layers, the, 8..9, "pulled")?;
         stack.assert(write).perform(&site.operator).await?;
         stack
             .sync(Download::MinimalRanges)
@@ -344,44 +355,49 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
         pull().await?.context("the replica follows")?;
     }
 
-    simulation::lockstep(true);
-    let trips = simulation::longest_chain();
-    let gets = simulation::get_ledger();
-    let write = match commit {
-        Commit::Title => fact("doc/title", "doc:7", "new")?,
-        Commit::Kind | Commit::KindAfterPull | Commit::KindAfterLayerPull(_) => {
-            fact("doc/kind", "doc:7", "new")?
-        }
-        Commit::Effect => fact("doc/body", "doc:7", "new")?,
+    let writes = match commit {
+        Commit::Title => vec![fact("doc/title", "doc:7", "new")?],
+        Commit::Kind | Commit::KindAfterPull => vec![fact("doc/kind", "doc:7", "new")?],
+        Commit::KindsAfterLayerPull(_) => vec![
+            fact("doc/kind", "doc:7", "new")?,
+            fact("doc/kind", "doc:6", "new")?,
+        ],
+        Commit::Effect => vec![fact("doc/body", "doc:7", "new")?],
     };
-    let write: Changes = [write].into_iter().collect();
-    if stored.layers == 0 {
-        let mut transaction = branch.transaction().integrate(write);
-        if commit == Commit::Effect {
-            transaction = transaction.assert(effect(99, stored.trigger)?);
+    let mut costs = Vec::new();
+    for write in writes {
+        simulation::lockstep(true);
+        let trips = simulation::longest_chain();
+        let gets = simulation::get_ledger();
+        let write: Changes = [write].into_iter().collect();
+        if stored.layers == 0 {
+            let mut transaction = branch.transaction().integrate(write);
+            if commit == Commit::Effect {
+                transaction = transaction.assert(effect(99, stored.trigger, stored.head)?);
+            }
+            transaction.commit().publish().perform(&session).await?;
+        } else {
+            let stack = branch.stack().perform(&session).await?;
+            stack
+                .transaction()
+                .assert(write)
+                .commit()
+                .publish()
+                .perform(&session)
+                .await?;
         }
-        transaction.commit().publish().perform(&session).await?;
-    } else {
-        let stack = branch.stack().perform(&session).await?;
-        stack
-            .transaction()
-            .assert(write)
-            .commit()
-            .publish()
-            .perform(&session)
-            .await?;
+        let trips = simulation::longest_chain() - trips;
+        let blocks = simulation::get_ledger().since(&gets).unique_blocks();
+        simulation::lockstep(false);
+        costs.push((trips, blocks));
+        branch.refresh(&session).await?;
     }
-    let trips = simulation::longest_chain() - trips;
-    let blocks = simulation::get_ledger().since(&gets).unique_blocks();
-    simulation::lockstep(false);
-    Ok((trips, blocks))
+    Ok(costs)
 }
 
 /// Each commit takes at most the round trips beside it, reading ahead and
-/// not. None but two is more than it took when an effect fired on every
-/// premise (`d2ef55b`). The two are the first commit after a pull brought
-/// a title in a durable layer, which took 5, and 6 with a derived trigger:
-/// it lost what arrived in a layer, and reads the difference now. A commit touching a derived trigger took 29 of them over
+/// not. None is more than it took when an effect fired on every premise
+/// (`d2ef55b`): a commit touching a derived trigger took 29 of them over
 /// every document and 14 over twenty, 61 with eight effects, and 88 with
 /// ten rules behind the trigger.
 #[tokio::test(start_paused = true)]
@@ -389,6 +405,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     let on = |effects, trigger, layers, titled| Stored {
         effects,
         trigger,
+        head: None,
         layers,
         titled,
         rules: 1,
@@ -540,39 +557,90 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             Commit::KindAfterPull,
             [3, 3],
         ),
-        (
-            "a fact pulled in a layer, no effect",
-            on(0, stored, 1, all),
-            Commit::KindAfterLayerPull("doc/body"),
-            [2, 2],
-        ),
-        (
-            "a fact pulled in a layer nothing reads there",
-            on(1, stored, 1, all),
-            Commit::KindAfterLayerPull("doc/body"),
-            [3, 3],
-        ),
-        (
-            "a title pulled in a layer nothing reads",
-            on(1, stored, 1, all),
-            Commit::KindAfterLayerPull("doc/title"),
-            [6, 6],
-        ),
-        (
-            "a derived trigger, a title pulled in a layer nothing reads",
-            on(1, derived, 1, all),
-            Commit::KindAfterLayerPull("doc/title"),
-            [8, 8],
-        ),
     ];
     let mut over = Vec::new();
     for (at, (name, stored, commit, most)) in cases.into_iter().enumerate() {
         for (ahead, most) in [true, false].into_iter().zip(most) {
-            let (trips, blocks) = cost(at, stored, commit, ahead).await.context(name)?;
+            let (trips, blocks) = cost(at, stored, commit, ahead).await.context(name)?[0];
             let case = format!("{name}, read-ahead {}", if ahead { "on" } else { "off" });
             println!("{case}: {trips} round trips (at most {most}), {blocks} blocks");
             if trips > most {
                 over.push(format!("{case}: {trips} round trips, at most {most}"));
+            }
+        }
+    }
+
+    // A fact a pull brings in durable layers: the first commit after it,
+    // and the first two. On `d2ef55b` an effect reacted to it at the
+    // second at the earliest, so the two together are what is compared:
+    // 7, 15 and 43 round trips there for a head of any layer, by one,
+    // three and ten layers, and 8, 16 and 44 for a derived one. The first
+    // alone took 6 for a derived head and one layer, and takes 7.
+    let pulled = Commit::KindsAfterLayerPull;
+    let mut moved = Vec::new();
+    for (at, layers) in [1, 3, 10].into_iter().enumerate() {
+        let most = |bounds: [[u64; 2]; 3]| bounds[at];
+        let any = |trigger| on(1, trigger, layers, all);
+        let within = |head| Stored {
+            head: Some(head),
+            ..on(1, stored, layers, all)
+        };
+        moved.extend([
+            (
+                "no effect",
+                on(0, stored, layers, all),
+                pulled("doc/title"),
+                most([[2, 3], [4, 5], [11, 12]]),
+            ),
+            (
+                "nothing reads it",
+                any(stored),
+                pulled("doc/body"),
+                most([[3, 4], [5, 6], [12, 13]]),
+            ),
+            (
+                "a head of the primary",
+                within("memory:"),
+                pulled("doc/title"),
+                most([[4, 5], [6, 7], [13, 14]]),
+            ),
+            (
+                "a head of the layer",
+                within("memory:layer-0"),
+                pulled("doc/title"),
+                most([[4, 5], [6, 7], [13, 14]]),
+            ),
+            (
+                "a head of any layer",
+                any(stored),
+                pulled("doc/title"),
+                most([[5, 6], [7, 8], [14, 15]]),
+            ),
+            (
+                "a derived head",
+                any(derived),
+                pulled("doc/title"),
+                most([[7, 8], [9, 10], [16, 17]]),
+            ),
+        ]);
+    }
+    for (at, (name, stored, commit, most)) in moved.into_iter().enumerate() {
+        for ahead in [true, false] {
+            let costs = cost(100 + at, stored, commit, ahead).await.context(name)?;
+            let [once, both] = most;
+            let [(first, one), (second, two)] = costs[..] else {
+                anyhow::bail!("two commits are counted: {costs:?}");
+            };
+            let case = format!(
+                "{} layers, {name}, read-ahead {}",
+                stored.layers,
+                if ahead { "on" } else { "off" }
+            );
+            println!("{case}: {first} then {second} round trips, {one} then {two} blocks");
+            if first > once || first + second > both {
+                over.push(format!(
+                    "{case}: {first} then {second}, at most {once} and {both}"
+                ));
             }
         }
     }

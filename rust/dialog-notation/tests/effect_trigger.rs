@@ -720,10 +720,30 @@ where
     Ok(())
 }
 
+/// The deductive rules of `out` retracted and those of `into` installed,
+/// each checked after `claims`.
+fn swap(claims: &str, out: &str, into: &str) -> Result<dialog_corpus::Changes> {
+    use dialog_corpus::Statement as _;
+    let mut changes = dialog_corpus::Changes::new();
+    for (rules, retracted) in [(out, true), (into, false)] {
+        let mut analyzer = Analyzer::new()?;
+        check(&mut analyzer, CLAIMS);
+        check(&mut analyzer, claims);
+        for step in check(&mut analyzer, rules).steps() {
+            if let Step::Deduce(rule) = step {
+                match retracted {
+                    true => (**rule).clone().retract(&mut changes),
+                    false => (**rule).clone().assert(&mut changes),
+                }
+            }
+        }
+    }
+    Ok(changes)
+}
+
 /// A derived head that comes to hold as a pull takes a deductive rule out
 /// fires at the first commit after it. One retracted by the commit itself
-/// does not yet: within that commit the rule still answers
-/// (dialog-db/dialog-db#1356).
+/// does not yet ([`answers_with_a_rule_the_commit_retracts`]).
 async fn fires_as_a_pull_retracts_a_rule<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     repository: Repository,
@@ -731,26 +751,6 @@ async fn fires_as_a_pull_retracts_a_rule<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    // What arrives: `out` retracted and `into` installed.
-    let swap = |claims: &str, out: &str, into: &str| -> Result<dialog_corpus::Changes> {
-        use dialog_corpus::Statement as _;
-        let mut changes = dialog_corpus::Changes::new();
-        for (rules, retracted) in [(out, true), (into, false)] {
-            let mut analyzer = Analyzer::new()?;
-            check(&mut analyzer, CLAIMS);
-            check(&mut analyzer, claims);
-            for step in check(&mut analyzer, rules).steps() {
-                if let Step::Deduce(rule) = step {
-                    match retracted {
-                        true => (**rule).clone().retract(&mut changes),
-                        false => (**rule).clone().assert(&mut changes),
-                    }
-                }
-            }
-        }
-        Ok(changes)
-    };
-
     let claims = "(claim (:o/blocked text) :app.o/blocked)";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
@@ -793,6 +793,155 @@ where
     Ok(())
 }
 
+/// A derived head that comes to hold as a pull brings the deductive rule
+/// that concludes it, over facts this replica held before.
+async fn fires_as_a_pull_installs_a_rule<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let claims = "(claim (:o/blocked text) :app.o/blocked)";
+    let effect = "(effect (?x :o/blocked ?k) :name :app/blocked (assert (?x :o/out* ?k)))";
+    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
+    let both = "(deduce (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
+    // The second rule concludes what the first one did: nothing is new.
+    for (held, arrives, fired) in [("", noted, true), ("", both, true), (noted, both, false)] {
+        let rules = format!("{claims}\n{held}\n{effect}");
+        let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
+        n.submit(r#"(assert (x:1 :c/note "n")) (assert (x:1 :o/v* "n"))"#)
+            .await?;
+        let before = out(&mut n).await?;
+        assert_eq!(before.is_empty(), held.is_empty(), "{before:?}");
+        n.submit(r#"(retract (x:1 :o/out* "n"))"#).await?;
+        let changes = swap(claims, "", arrives)?;
+        dialog_repository::helpers::arrive(&n.branch, &operator, changes).await?;
+        n.branch.refresh(&operator).await?;
+        n.submit("(assert (x:9 :o/hold true))").await?;
+        let expected: &[&str] = if fired {
+            &[r#"(x:1 :o/out* "n")"#]
+        } else {
+            &[]
+        };
+        assert_eq!(out(&mut n).await?, expected, "{held} then {arrives}");
+    }
+    Ok(())
+}
+
+/// A body that needs a fact of each side of a layer two replicas wrote
+/// finds both at the first commit after the pull, whichever claim of the
+/// layer is the newer.
+async fn fires_across_a_layer_both_wrote<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    use dialog_repository::{Download, LayerDeclaration, LayerType};
+    for (ours, theirs) in [(1, 4), (4, 1)] {
+        let rule = "(effect (?x :c/done ?k :in _) :name :app/copy (?x :o/v* ?v :in _)
+            (assert (?x :o/out* ?v)))";
+        let main = holding(&operator, &repository, rule, Installed::Live).await?;
+        let stack = main.branch.stack().perform(&operator).await?;
+        let layer = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+        stack.assert(layer).perform(&operator).await?;
+        let mut two = holding(&operator, &repository, "", Installed::Live).await?;
+        let upstream = two.branch.set_upstream(&main.branch);
+        upstream.perform(&operator).await?;
+        let pull = || two.branch.pull(Download::MinimalRanges).perform(&operator);
+        pull().await?;
+        for (branch, writes, the, of, is) in [
+            (&two.branch, ours, "app.o/v", "x:1", "held"),
+            (&main.branch, theirs, "app.c/done", "x:1", "m"),
+        ] {
+            branch.refresh(&operator).await?;
+            let stack = branch.stack().perform(&operator).await?;
+            stack
+                .assert(text(Some("memory:a"), the, of, is)?)
+                .perform(&operator)
+                .await?;
+            for at in 1..writes {
+                stack
+                    .assert(text(
+                        Some("memory:a"),
+                        "app.c/note",
+                        "x:9",
+                        &at.to_string(),
+                    )?)
+                    .perform(&operator)
+                    .await?;
+            }
+        }
+        pull().await?;
+        two.branch.refresh(&operator).await?;
+        let stack = two.branch.stack().perform(&operator).await?;
+        stack
+            .assert(text(None, "app.c/note", "x:9", "j")?)
+            .perform(&operator)
+            .await?;
+        two.branch.refresh(&operator).await?;
+        let case = format!("{ours} commits here, {theirs} there");
+        assert_eq!(out(&mut two).await?, [r#"(x:1 :o/out* "held")"#], "{case}");
+    }
+    Ok(())
+}
+
+/// What a commit does with a rule it retracts itself, until
+/// dialog-db/dialog-db#1356 is closed: the rule still answers within that
+/// commit. A derived row that holds without it fires nothing, then or
+/// later, and one only it derives fires. Both are wrong, and this holds
+/// them to be changed with #1356.
+async fn answers_with_a_rule_the_commit_retracts<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let claims = "(claim (:o/blocked text) :app.o/blocked)";
+    let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
+    let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
+    let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+        (effect (?x :o/free* ?k) :name :app/free (assert (?x :o/out* ?k)))"#;
+    let blocked = "(effect (?x :o/blocked ?k) :name :app/blocked (assert (?x :o/out* ?k)))";
+    let commits = async |n: &mut Notebook<Peer<S, Session>>, changes| -> Result<()> {
+        let transaction = n.branch.transaction().assert(changes);
+        transaction.commit().publish().perform(&operator).await?;
+        n.branch.refresh(&operator).await?;
+        Ok(())
+    };
+
+    // Retracted alone, and with another installed in its place.
+    for into in ["", done] {
+        let rules = format!("{claims}\n{noted}\n{free}");
+        let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
+        n.submit(r#"(assert (x:1 :c/note "blk")) (assert (x:1 :o/v* "1"))"#)
+            .await?;
+        commits(&mut n, swap(claims, noted, into)?).await?;
+        assert_eq!(
+            rows(&mut n, "(select (?x :o/free* ?v))").await?,
+            [r#"(x:1 :o/free* "1")"#]
+        );
+        n.submit("(assert (x:9 :o/hold true))").await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{into}");
+    }
+
+    // Retracted beside a fact it reads.
+    let rules = format!("{claims}\n{noted}\n{blocked}");
+    let mut n = holding(&operator, &repository, &rules, Installed::Live).await?;
+    let mut changes = swap(claims, noted, "")?;
+    changes.merge(text(None, "app.c/note", "x:1", "c")?);
+    commits(&mut n, changes).await?;
+    assert_eq!(
+        rows(&mut n, "(select (?x :o/blocked ?v))").await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(out(&mut n).await?, [r#"(x:1 :o/out* "c")"#]);
+    Ok(())
+}
+
 /// A session and a fresh repository, on the volatile provider.
 async fn volatile() -> Result<(
     Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
@@ -832,6 +981,15 @@ on_both_providers! {
     fires_as_a_pull_retracts_a_rule:
         it_fires_as_a_pull_retracts_a_rule_on_a_volatile_branch,
         it_fires_as_a_pull_retracts_a_rule_on_a_filesystem_branch;
+    fires_as_a_pull_installs_a_rule:
+        it_fires_as_a_pull_installs_a_rule_on_a_volatile_branch,
+        it_fires_as_a_pull_installs_a_rule_on_a_filesystem_branch;
+    fires_across_a_layer_both_wrote:
+        it_fires_across_a_layer_both_wrote_on_a_volatile_branch,
+        it_fires_across_a_layer_both_wrote_on_a_filesystem_branch;
+    answers_with_a_rule_the_commit_retracts:
+        it_answers_with_a_rule_the_commit_retracts_on_a_volatile_branch,
+        it_answers_with_a_rule_the_commit_retracts_on_a_filesystem_branch;
     fires_when_the_second_of_two_comes:
         it_fires_when_the_second_of_two_comes_on_a_volatile_branch,
         it_fires_when_the_second_of_two_comes_on_a_filesystem_branch;
