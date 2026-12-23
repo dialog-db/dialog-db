@@ -509,12 +509,12 @@ pub struct Refinement {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[cfg_attr(test, derive(Serialize), serde(into = "BTreeSet<ConceptRef>"))]
 #[serde(from = "BTreeSet<ConceptRef>")]
-pub struct Conformance(Option<Box<BTreeSet<ConceptRef>>>);
+pub struct Conformance(Option<Arc<BTreeSet<ConceptRef>>>);
 
 impl Conformance {
     /// Adds `concept` to the concepts conformed to.
     fn insert(&mut self, concept: ConceptRef) {
-        self.0.get_or_insert_default().insert(concept);
+        Arc::make_mut(self.0.get_or_insert_default()).insert(concept);
     }
 
     #[cfg(test)]
@@ -534,13 +534,13 @@ impl Deref for Conformance {
 
 impl From<BTreeSet<ConceptRef>> for Conformance {
     fn from(concepts: BTreeSet<ConceptRef>) -> Self {
-        Self((!concepts.is_empty()).then(|| Box::new(concepts)))
+        Self((!concepts.is_empty()).then(|| Arc::new(concepts)))
     }
 }
 
 impl From<Conformance> for BTreeSet<ConceptRef> {
     fn from(conformance: Conformance) -> Self {
-        conformance.0.map(|concepts| *concepts).unwrap_or_default()
+        conformance.0.map(Arc::unwrap_or_clone).unwrap_or_default()
     }
 }
 
