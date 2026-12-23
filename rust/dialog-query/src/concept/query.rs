@@ -448,7 +448,7 @@ fn blank() -> Pattern {
 }
 
 fn is_blank(pattern: &Pattern) -> bool {
-    matches!(pattern, Pattern::Term(term) if term.is_blank())
+    matches!(pattern, Pattern::Term(term) if term.says_nothing())
 }
 
 #[derive(Serialize)]
@@ -739,7 +739,34 @@ impl ConceptQuery {
                 this.requirement = Requirement::Required(None);
             }
         }
+        // No field declares a listing of entities, so the variable of a
+        // premise written with one is typed by its term: left out, the
+        // rule's inference would type it by the field and lose the cases.
+        for (name, kind) in self.listed() {
+            if let Some(field) = schema.get_mut(name) {
+                field.content_type = Some(match field.content_type.take() {
+                    Some(declared) if declared.is_optional() => {
+                        let kind = kind.clone().optional();
+                        declared.intersect(&kind).unwrap_or(kind)
+                    }
+                    Some(declared) => declared.intersect(kind).unwrap_or_else(|| kind.clone()),
+                    None => kind.clone(),
+                });
+            }
+        }
         schema
+    }
+
+    /// Each parameter whose variable is typed by a listing of entities
+    /// ([`Kind::lists`]), with its type.
+    fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
+        self.terms.iter().filter_map(|(name, term)| match term {
+            Term::Variable {
+                descriptor: Any(Some(kind)),
+                ..
+            } if kind.lists() => Some((name.as_str(), kind)),
+            _ => None,
+        })
     }
 
     /// What this read polls its rows under ([`Identity`]): its concept,
@@ -798,16 +825,10 @@ impl ConceptQuery {
         //
         // No relation declares a listing of entities, so a term of one
         // narrows this read here, as a rule's plan narrows its premises.
-        let listed = self.terms.iter().any(|(_, term)| {
-            matches!(
-                term,
-                Term::Variable {
-                    descriptor: Any(Some(kind)),
-                    ..
-                } if kind.lists()
-            )
-        });
-        let narrowing = if listed { self.narrowing() } else { None };
+        let narrowing = match self.listed().next() {
+            Some(_) => self.narrowing(),
+            None => None,
+        };
         self.evaluate_proved(selection, env, None, narrowing, Descent::default())
     }
 
@@ -2115,16 +2136,16 @@ impl ConceptQuery {
     /// only a pointer check.
     pub(crate) fn narrowing(&self) -> Option<Arc<ConceptNarrowing>> {
         // Only a variable the surrounding rule typed narrows a field or
-        // asks for an exact one: with none, nothing below is looked up.
-        if !self.terms.iter().any(|(_, term)| {
-            matches!(
-                term,
-                Term::Variable {
-                    name: Some(_),
-                    descriptor: Any(Some(_)),
-                }
-            )
-        }) {
+        // asks for an exact one, and one of a listing, which its own term
+        // types, named or not: with none, nothing below is looked up.
+        let typed = |term: &Term<Any>| match term {
+            Term::Variable {
+                name,
+                descriptor: Any(Some(kind)),
+            } => name.is_some() || kind.lists(),
+            _ => false,
+        };
+        if !self.terms.iter().any(|(_, term)| typed(term)) {
             return None;
         }
         let is_attribute = || self.predicate.attribute_field().is_some();
@@ -2133,12 +2154,15 @@ impl ConceptQuery {
         let mut unseeded = Vec::new();
         for (name, field) in self.predicate.with().iter() {
             let Some(Term::Variable {
-                name: Some(_),
+                name: named,
                 descriptor: Any(Some(kind)),
             }) = self.terms.get(name)
             else {
                 continue;
             };
+            if named.is_none() && !kind.lists() {
+                continue;
+            }
             // A listing is of fewer values than any type a field declares,
             // so it narrows a declared field as it does an undeclared one:
             // what it does not list is passed over before the election.

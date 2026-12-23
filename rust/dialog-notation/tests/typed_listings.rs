@@ -21,6 +21,7 @@ const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
     (claim (:c/text* text) :xyz.c/text)
     (claim (:c/one any) :xyz.c/one)
     (claim (:c/r* {:m any :n (option any)}) :xyz.c/r)
+    (claim (:c/keyed* {text any}) :xyz.c.keyed)
     (claim (:out/v* any) :xyz.out/v)
     (claim (:out/done* [:done :todo]) :xyz.out/done)";
 
@@ -508,5 +509,118 @@ async fn it_answers_alike_whatever_is_installed_first() -> Result<()> {
     let answers = after.submit(read).await?.0;
     assert_eq!(answers, ["(t:1 :out/v* :done)"]);
     assert_eq!(before.submit(read).await?.0, answers);
+    Ok(())
+}
+
+/// A select of several premises answers what a rule of the same premises
+/// concludes. The two read their facts differently, a rule as facts and a
+/// select as concepts, and a listing narrows both before the election: of
+/// two replicas' cases, one of which is elected, each is answered.
+#[dialog_common::test]
+async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
+    let (mut main, mut other) = Notebook::open_two().await?;
+    let facts = |case: &str| {
+        format!(
+            "(assert (t:1 :c/any {case})) (assert (t:1 :c/r* {{:m 1 :n {case}}}))
+             (assert (t:1 :c/entity* {case})) (assert (t:1 :c/keyed* {{\"k\" {case}}}))"
+        )
+    };
+    other.submit(CLAIMS).await?;
+    other.submit(&facts(":done")).await?;
+    main.submit(CLAIMS).await?;
+    main.submit(&facts(":todo")).await?;
+    main.submit("(assert (t:1 :c/text* \"x\"))").await?;
+    main.submit("(assert (t:2 :c/text* \"x\"))").await?;
+
+    // Each body, and how many of `t:1` and `t:2` it holds of.
+    let mut asked = Vec::new();
+    for case in ["done", "todo"] {
+        let listed = format!("(?t :c/any ([:{case}] ?v))");
+        asked.extend([
+            (format!("(?t :c/text* _) {listed}"), 1),
+            (format!("(?t :c/text* _) {listed} (?v = :{case})"), 1),
+            (format!("(?t :c/text* _) (?t :c/entity* ?v) {listed}"), 1),
+            (format!("(?t :c/text* _) {listed} (?t :c/entity* ?v)"), 1),
+            (
+                format!("(?t :c/text* _) (?t :c/any ([:{case} :huge] ?v))"),
+                1,
+            ),
+            (format!("(?t :c/text* _) (?t :c/any ([:huge] ?v))"), 0),
+            (
+                format!("(?t :c/text* _) (unless (?t :c/any ([:{case}] _)))"),
+                1,
+            ),
+            (
+                format!("(?t :c/text* _) (?t :c/r* {{:n ([:{case} :huge] ?v)}})"),
+                1,
+            ),
+            (
+                format!("(?t :c/text* _) (?t :c/keyed* {{\"k\" ([:{case}] ?v)}})"),
+                1,
+            ),
+            (
+                "(?t :c/text* _) (?t :c/keyed* {\"k\" ([:huge] _)})".into(),
+                0,
+            ),
+            (
+                format!("(?t :c/text* _) (?t :c/r* {{:m ?m :n (option ([:{case}] ?v))}})"),
+                1,
+            ),
+        ]);
+    }
+    for (at, (body, _)) in asked.iter().enumerate() {
+        main.submit(&format!("(deduce (?t :out/v* [{at}]) {body})"))
+            .await?;
+    }
+    main.branch
+        .set_upstream(&other.branch)
+        .perform(&main.operator)
+        .await?;
+    main.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&main.operator)
+        .await?;
+
+    for (at, (body, held)) in asked.iter().enumerate() {
+        let selected = main.submit(&format!("(select {body})")).await?.0;
+        let ruled = main
+            .submit(&format!("(select (?t :out/v* [{at}]))"))
+            .await?
+            .0;
+        assert_eq!(selected.len(), *held, "{body}: {selected:?}");
+        assert_eq!(ruled.len(), *held, "{body}: {ruled:?}");
+    }
+    Ok(())
+}
+
+/// Two selects, and two rules, that list different cases are two, also
+/// where nothing else reads the variable, which is then written as a blank.
+#[dialog_common::test]
+fn it_tells_listings_of_a_blank_apart() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+        return Err(anyhow!("{}", refused.message));
+    }
+    for form in [
+        "(select (?t :c/text* _) (?t :c/any (LISTING ?v)))",
+        "(select (?t :c/text* _) (?t :c/any (LISTING _)))",
+        "(select (?t :c/text* _) (?t :c/any _))",
+        "(deduce (?t :out/v* 1) (?t :c/any (LISTING ?v)))",
+        "(deduce (?t :out/v* 1) (?t :c/any (LISTING _)))",
+    ] {
+        let mut identities = Vec::new();
+        for listing in ["[:done]", "[:huge]"] {
+            let checked = check(&mut analyzer, &form.replace("LISTING", listing));
+            assert!(checked.refusals().next().is_none(), "{form}");
+            identities.extend(checked.steps().iter().filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                Step::Query(query) => query.rule.as_ref().map(|rule| rule.this().to_string()),
+                _ => None,
+            }));
+        }
+        assert_eq!(identities.len(), 2, "{form}");
+        let listed = form.contains("LISTING");
+        assert_eq!(identities[0] != identities[1], listed, "{form}");
+    }
     Ok(())
 }
