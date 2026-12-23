@@ -1255,11 +1255,6 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
-/// A clause of a concept, as a later read of it is checked through: its
-/// head as written, `(?p :x/pair {:a ?a :b ?b})`, and the equalities of
-/// its body, `(?a = [:w ?b])`.
-pub(crate) type Clause = (Syntax, Vec<Syntax>);
-
 /// The relations declared so far: what a short name may refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Relations {
@@ -1283,16 +1278,6 @@ pub struct Relations {
     /// What [`derived`](Self::derived) held before the document being
     /// read: each pass of its declaration starts from it.
     derived_before: Uncompared<Option<DerivedMap>>,
-    /// The head and the equalities of each clause of a concept an
-    /// earlier document defined, by the relation it concludes: what a
-    /// later read of it is checked through for a list that would hold
-    /// itself (`super::document`).
-    bindings: BTreeMap<String, Vec<Clause>>,
-    /// The clauses the document last read kept into
-    /// [`bindings`](Self::bindings), each by the tree of the document that
-    /// defined it: what [`crate::Analyzer`] ties to the rule each tree is
-    /// installed as, so that retracting the rule forgets the clause.
-    fresh: Vec<(usize, String, Clause)>,
     /// The claims of a select's head fold the document last read
     /// declared, by name, with the fold's domain they are answered by:
     /// forgotten when the next document begins, so a session declares
@@ -1620,23 +1605,10 @@ impl Relations {
         self.folded.insert(fold, (domain, name));
     }
 
-    /// Keep `clause`, the head and the equalities of a clause of a
-    /// concept of `relation` a document defined, for the documents after
-    /// it ([`bindings`](Self::bindings)); one kept already is kept once.
-    /// `at` is the tree of the document that defined it
-    /// ([`fresh`](Self::fresh)).
-    pub(crate) fn keep_bindings(&mut self, at: usize, relation: String, clause: Clause) {
-        self.fresh.push((at, relation.clone(), clause.clone()));
-        let kept = self.bindings.entry(relation).or_default();
-        if !kept.contains(&clause) {
-            kept.push(clause);
-        }
-    }
-
-    /// Begin reading a document: no clause it keeps is known yet
-    /// ([`fresh`](Self::fresh)).
+    /// Begin reading a document: the claims the last one's folds declared
+    /// are forgotten ([`transient`](Self::transient)), and no definition it
+    /// keeps is known yet ([`fresh_definitions`](Self::fresh_definitions)).
     pub(crate) fn begin_document(&mut self) {
-        self.fresh.clear();
         self.fresh_definitions.0.clear();
         self.forget_transient();
         self.begin_declaration();
@@ -1656,30 +1628,6 @@ impl Relations {
         if let Some(before) = &self.derived_before.0 {
             self.derived = Uncompared(before.clone());
         }
-    }
-
-    /// The clauses the document last read kept, each with the tree of
-    /// the document that defined it and its relation.
-    pub(crate) fn fresh(&self) -> &[(usize, String, Clause)] {
-        &self.fresh
-    }
-
-    /// Forget `clause` of a concept of `relation`, whose every rule is
-    /// retracted: a later read of the concept is no longer checked
-    /// through it.
-    pub(crate) fn forget_bindings(&mut self, relation: &str, clause: &Clause) {
-        if let Some(kept) = self.bindings.get_mut(relation) {
-            kept.retain(|known| known != clause);
-            if kept.is_empty() {
-                self.bindings.remove(relation);
-            }
-        }
-    }
-
-    /// The clauses of concepts earlier documents defined, by relation
-    /// ([`keep_bindings`](Self::keep_bindings)).
-    pub(crate) fn bindings(&self) -> &BTreeMap<String, Vec<Clause>> {
-        &self.bindings
     }
 
     /// What each fold is answered as ([`answer_fold`](Self::answer_fold)).

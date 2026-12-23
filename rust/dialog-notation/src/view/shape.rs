@@ -1438,12 +1438,10 @@ fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)>
 /// confirm: a placed shape read `:in` a layer is its body read within
 /// it, as a concept read so is evaluated within it). A gathered read,
 /// `(distinct ?t)`, names no layer as the engine reads it, and is left
-/// as it is; so is any premise that is no read. A blank layer leaves
-/// `premise` as it is.
+/// as it is; so is any premise that is no read. A blank layer is every
+/// layer, and is said, `(:in … at: _)`: a read left saying none would be
+/// read in the layer its reader is.
 pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
-    if *layer == Syntax::Blank {
-        return premise.clone();
-    }
     let Syntax::Application(operator, operand) = premise else {
         return premise.clone();
     };
