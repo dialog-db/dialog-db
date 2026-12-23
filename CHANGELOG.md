@@ -621,6 +621,20 @@ What this changes for you:
   (`TypedCycle::caused`); and `Quarantine::held`, the identities a rule
   set aside is stored under, beside `Quarantine::rule`, the head of it
   that is left out.
+- A commit writing a rule costs what it did, but the first after a branch
+  is opened or pulled. Each rule commit is first looked up in a graph of
+  the names the held rules conclude and read, kept in memory from commit
+  to commit, and only one that may close a cycle, or concludes into one,
+  has the program analysed. With 1,000 rules held, a commit of an
+  unrelated rule takes 2.9 ms (2.9 before), one on top of a chain of
+  1,000 rules 3.2 ms (3.0), and the first rule commit with cold caches,
+  which reads every rule held to build the graph, 11 ms (6.7). The graph
+  holds about 0.9 MB for 1,000 rules and is dropped with the branch's
+  other rule caches. While a branch holds a rule body this release cannot
+  decode, every rule commit analyses the program, which with 1,000 rules
+  held takes 6 to 50 ms.
+- New: `ProgramAnalysis::names(rule, share)` and `RuleNames`, the names a
+  rule concludes, reads and waits for.
 - `RuleRegistry` (the in-memory registry) finds rules the same way and
   sets aside the same rules; it refuses nothing at `register`.
 

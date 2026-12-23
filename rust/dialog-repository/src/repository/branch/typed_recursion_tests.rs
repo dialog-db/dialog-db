@@ -23,7 +23,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Statement as _, Value};
+use dialog_corpus::{Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
@@ -39,6 +39,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Download, RuleError};
 
 mod caused;
+mod graph;
 #[cfg(not(target_arch = "wasm32"))]
 mod offline;
 mod verdicts;

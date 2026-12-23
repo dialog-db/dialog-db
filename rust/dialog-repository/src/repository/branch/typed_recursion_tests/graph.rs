@@ -1,0 +1,298 @@
+//! That the rule graph clears a commit of rules on no cycle without the
+//! program being looked at, clears none that needs looking at, and is the
+//! graph of the rules held whatever came between two commits.
+//!
+//! Every use of a kept graph in this crate's tests compares it with one
+//! built of the bodies held then, and every commit it clears is checked by
+//! the program too (`QueryEnv::rule_graphs`, `QueryEnv::assert_cleared`),
+//! in the other cases of this suite as well as here.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::sync::atomic::Ordering;
+
+use super::caused::{refused_for, replace};
+use super::*;
+use crate::Stack;
+use crate::{LayerDeclaration, LayerType, PublishError, session_layer};
+
+/// Commit `rules`, and whether the graph cleared the commit.
+async fn cleared<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rules: &[&DeductiveRule],
+) -> Result<bool> {
+    let cache = branch.rule_cache();
+    let before = cache.cleared.load(Ordering::Relaxed);
+    install(branch, operator, rules).await?;
+    Ok(cache.cleared.load(Ordering::Relaxed) > before)
+}
+
+/// `to` from `from`, integers.
+fn link(to: &str, from: &str) -> Result<DeductiveRule> {
+    let integer = Some("integer:");
+    copy(Order::Written, to, integer, from, integer)
+}
+
+/// Assert `t` is refused on `branch` for the cycle it holds, and that
+/// nothing is written.
+async fn refused<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    t: &DeductiveRule,
+    name: &str,
+) {
+    let before = branch.revision();
+    let committed = install(branch, operator, &[t]).await;
+    assert_eq!(refused_for(name, &committed), t.this(), "{name}");
+    assert_eq!(branch.revision(), before, "{name}: nothing is written");
+}
+
+/// A rule apart from those held, one on top of them, one beneath them and
+/// one beside a cycle are cleared; one closing a cycle, or concluding into
+/// one, is not.
+async fn clearing_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = seeded(&repo, operator, "main").await?;
+    let chain: Vec<DeductiveRule> = (0..5)
+        .map(|at| link(&format!("c/r{}", at + 1), &format!("c/r{at}")))
+        .collect::<Result<_>>()?;
+    let chain: Vec<&DeductiveRule> = chain.iter().collect();
+    assert!(cleared(&branch, operator, &chain).await?, "a chain");
+    for (name, to, from, clears) in [
+        ("apart", "z/a", "x/n", true),
+        ("on top", "z/b", "c/r2", true),
+        ("extending", "c/r6", "c/r5", true),
+        ("beneath", "c/r0", "x/n", true),
+        ("into the chain", "c/r3", "z/a", true),
+        ("closing", "c/r0", "c/r6", false),
+        ("apart from the cycle", "z/c", "z/a", true),
+        ("reading the cycle", "z/d", "c/r2", true),
+        ("into the cycle", "c/r1", "z/a", false),
+    ] {
+        let rule = link(to, from)?;
+        assert_eq!(
+            cleared(&branch, operator, &[&rule]).await?,
+            clears,
+            "{name}"
+        );
+    }
+    let (alice, _) = entities()?;
+    assert_eq!(
+        read(&branch, operator, "z/d", None).await?,
+        vec![row(&alice, "integer:1")],
+        "the rules answer"
+    );
+    Ok(())
+}
+
+/// The graph follows a branch: over more commits than it keeps apart, a
+/// rule withdrawn and written again, a commit refused, a transaction of
+/// several, a pull and a peer's rules. Two branches of one session holding
+/// different rules are judged by their own.
+async fn following_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    let bare = seeded(&repo, operator, "bare").await?;
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    for at in 0..40 {
+        let rule = link(&format!("d/r{}", at + 1), &format!("d/r{at}"))?;
+        assert!(cleared(&branch, operator, &[&rule]).await?, "{at}");
+        if at % 10 == 0 {
+            refused(&branch, operator, &t, "main").await;
+        }
+    }
+    // The rules of one branch say nothing of another's.
+    assert!(cleared(&bare, operator, &[&t]).await?);
+    refused(&branch, operator, &t, "main").await;
+
+    // With the cycle broken the rule lands, and one closing it again
+    // beside the rule is refused.
+    replace(&branch, operator, &[&r], &[]).await?;
+    assert!(cleared(&branch, operator, &[&t]).await?);
+    let before = branch.revision();
+    let committed = install(&branch, operator, &[&r]).await;
+    assert_eq!(refused_for("again", &committed), r.this());
+    assert_eq!(branch.revision(), before, "nothing is written");
+
+    // A peer's rules, and those a pull brings.
+    let planted = seeded(&repo, operator, "planted").await?;
+    assert!(cleared(&planted, operator, &[&link("z/a", "x/n")?]).await?);
+    plant(&planted, operator, &[&i1, &i2, &r]).await?;
+    refused(&planted, operator, &t, "planted").await;
+    let pulled = seeded(&repo, operator, "pulled").await?;
+    assert!(cleared(&pulled, operator, &[&link("z/a", "x/n")?]).await?);
+    pull(&pulled, &planted, operator).await?;
+    refused(&pulled, operator, &t, "pulled").await;
+    Ok(())
+}
+
+/// A commit that loses the race for the head leaves the graph as it was:
+/// the rule it would have closed a cycle with does not count. A head reset
+/// onto a line holding a cycle is judged by that line's rules.
+async fn moving_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
+    let winner = seeded(&repo, operator, "main").await?;
+    install(&winner, operator, &[&i1, &i2]).await?;
+    let loser = repo.branch("main").load().perform(operator).await?;
+    install(&winner, operator, &[&link("z/a", "x/n")?]).await?;
+    let lost = install(&loser, operator, &[&r]).await;
+    assert!(
+        matches!(
+            lost,
+            Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
+        ),
+        "{lost:?}"
+    );
+    assert!(cleared(&winner, operator, &[&t]).await?, "r did not land");
+
+    let ahead = seeded(&repo, operator, "ahead").await?;
+    let behind = repo.branch("behind").open().perform(operator).await?;
+    pull(&behind, &ahead, operator).await?;
+    install(&ahead, operator, &[&i1, &i2, &r]).await?;
+    let head = ahead.revision().expect("a head");
+    behind.reset(head).perform(operator).await?;
+    refused(&behind, operator, &t, "reset").await;
+    Ok(())
+}
+
+/// The rules of a layer count while a stack has it: those of a session
+/// layer until they are retracted there, and those of a durable layer
+/// until its declaration is.
+async fn layers_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
+    let cycle = [&i1, &i2, &r];
+    for (name, layer) in [
+        ("session", session_layer()),
+        ("durable", "memory:notes".parse::<Entity>()?),
+    ] {
+        let durable = name == "durable";
+        let declaration = || LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let branch = seeded(&repo, operator, name).await?;
+        if durable {
+            let transaction = branch.transaction().assert(declaration());
+            transaction.commit().publish().perform(operator).await?;
+        }
+        let stack = branch.stack().perform(operator).await?;
+        let mut transaction = stack.transaction();
+        for rule in cycle {
+            transaction = transaction.assert(rule.clone().at(layer.clone()));
+        }
+        transaction.commit().publish().perform(operator).await?;
+        let write = async |stack: &Stack, rule: &DeductiveRule| {
+            let transaction = stack.transaction().assert(rule.clone());
+            let committed = transaction.commit().publish().perform(operator).await;
+            committed.map(drop)
+        };
+        write(&stack, &link("z/a", "x/n")?).await?;
+        assert_eq!(refused_for(name, &write(&stack, &t).await), t.this());
+
+        let mut transaction = stack.transaction();
+        if durable {
+            transaction = transaction.retract(declaration());
+        } else {
+            for rule in cycle {
+                transaction = transaction.retract(rule.clone().at(layer.clone()));
+            }
+        }
+        transaction.commit().publish().perform(operator).await?;
+        let stack = match durable {
+            true => stack.primary().stack().perform(operator).await?,
+            false => stack,
+        };
+        let cache = stack.primary().rule_cache();
+        let before = cache.cleared.load(Ordering::Relaxed);
+        write(&stack, &t).await?;
+        assert!(cache.cleared.load(Ordering::Relaxed) > before, "{name}");
+    }
+    Ok(())
+}
+
+/// A peer's body that reads as no rule here: what it leads to is not
+/// known, so the program is looked at. It refuses nothing, and a typed
+/// recursion is refused beside it.
+async fn unread_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let Program { i1, i2, r, t, .. } = Program::new(Order::Written)?;
+    let branch = seeded(&repo, operator, "main").await?;
+    assert!(cleared(&branch, operator, &[&link("z/a", "x/n")?]).await?);
+    let mut changes = Changes::new();
+    changes.record(
+        "dialog.rule/source".parse()?,
+        "rule:unread".parse::<Entity>()?,
+        Value::Bytes(b"no rule".to_vec()),
+        dialog_corpus::Cardinality::Many,
+    );
+    arrive(&branch, operator, changes).await?;
+    assert!(!cleared(&branch, operator, &[&link("z/b", "x/n")?]).await?);
+    install(&branch, operator, &[&i1, &i2, &r]).await?;
+    refused(&branch, operator, &t, "main").await;
+    Ok(())
+}
+
+/// Every case, on one provider.
+macro_rules! cases {
+    ($provider:ident, $root:ident = $make:expr, $session:expr) => {
+        mod $provider {
+            use super::*;
+
+            #[dialog_common::test]
+            async fn it_clears_a_commit_on_no_cycle_by_the_graph_alone() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                clearing_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_keeps_the_graph_of_the_rules_a_branch_holds() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                following_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_judges_by_the_head_after_a_lost_race_and_a_reset() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                moving_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_counts_the_rules_of_a_layer_while_a_stack_has_it() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                layers_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_looks_at_the_program_beside_a_body_it_cannot_read() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                unread_scenario(&session, &peer).await
+            }
+        }
+    };
+}
+
+// The volatile provider needs no root.
+cases!(volatile, _root = (), test_session_with_peer().await);
+
+// Native only: the filesystem provider is the native one. In the browser a
+// branch is kept in IndexedDB and OPFS, and the web run of the `volatile`
+// cases pins the same scenarios there.
+#[cfg(not(target_arch = "wasm32"))]
+cases!(
+    filesystem,
+    root = tempfile::tempdir()?,
+    filesystem_session_with_peer(root.path()).await?
+);

@@ -57,6 +57,7 @@
 //!   bug structurally impossible.
 
 pub(crate) mod error;
+pub(crate) mod graph;
 pub(crate) mod layer_names;
 
 use crate::report::Entry;
@@ -90,6 +91,7 @@ use parking_lot::RwLock;
 
 use crate::{Revision, schema};
 use dialog_common::Blake3Hash;
+use graph::{RuleEdit, RuleGraph, RulesAt};
 
 // The `dialog.rule/*` vocabulary and the Statement lowerings that
 // install/uninstall a rule by plain assertion/retraction live with the
@@ -504,6 +506,10 @@ pub struct RuleCache {
     /// How many sets of derived relations were gathered and recorded.
     #[cfg(test)]
     gathered: AtomicUsize,
+    /// How many commits of rules the rule graph cleared, so a test can
+    /// tell one from a commit whose program was looked at.
+    #[cfg(test)]
+    pub(crate) cleared: AtomicUsize,
     /// How many times a head's revocations were scanned from its tree,
     /// so a test can tell a scan from a set carried or served.
     #[cfg(test)]
@@ -550,6 +556,12 @@ pub(crate) struct RuleKey {
 /// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
 /// a stack, each at the head a commit builds on and the one it mints.
 const FOOTPRINTS: usize = 8;
+
+/// How many rule graphs a cache holds ([`RuleCacheInner::graphs`]): one a
+/// line of a stack and one a layer holding rules, each at the head a commit
+/// builds on and the one it mints. A graph of 1,000 small rules takes about
+/// 0.9 MB, nearly all of it shared with the ones carried from it.
+const GRAPHS: usize = 8;
 
 #[derive(Debug, Default)]
 struct RuleCacheInner {
@@ -638,6 +650,10 @@ struct RuleCacheInner {
     /// ([`DeductiveRule::needing`]), per rule key, kept as `derivations`
     /// are.
     waiting: Vec<(RuleKey, Arc<[DeductiveRule]>)>,
+    /// The rules of a line or a layer by the names they lead from and to,
+    /// each graph under the rule facts it is a function of, the latest
+    /// last: at most [`GRAPHS`].
+    graphs: VecDeque<(RulesAt, Arc<RuleGraph>)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
     /// commit that changes none, as the head it minted; any other head
@@ -1110,6 +1126,41 @@ impl RuleCache {
             .iter()
             .find(|(at, _)| at == key)
             .map(|(_, waiting)| waiting.clone())
+    }
+
+    /// The graph of the rules `at` names, where it is kept.
+    pub(crate) fn graph(&self, at: &RulesAt) -> Option<Arc<RuleGraph>> {
+        let inner = self.inner.read();
+        let kept = inner.graphs.iter().find(|(known, _)| known == at);
+        kept.map(|(_, graph)| graph.clone())
+    }
+
+    /// Keep `graph` as the one of the rules `at` names.
+    pub(crate) fn record_graph(&self, at: RulesAt, graph: Arc<RuleGraph>) {
+        let mut inner = self.inner.write();
+        inner.graphs.retain(|(known, _)| *known != at);
+        if inner.graphs.len() == GRAPHS {
+            inner.graphs.pop_front();
+        }
+        inner.graphs.push_back((at, graph));
+    }
+
+    /// Note that the commit from the tree at `previous` to the tree at
+    /// `root` did `edits` to the rules it holds, asked to write those of
+    /// `own`: the graph kept
+    /// for `previous`, if any, is carried to `root` with them done. A
+    /// tree is named by what it holds, so a commit that is not published
+    /// in the end leaves nothing a read of another tree finds.
+    pub(crate) fn carry_graph(
+        &self,
+        previous: Root,
+        root: Root,
+        edits: Vec<(Entity, RuleEdit)>,
+        own: &RuleGraph,
+    ) {
+        if let Some(graph) = self.graph(&RulesAt::Line(self.rules_root(previous))) {
+            self.record_graph(RulesAt::Line(root), Arc::new(graph.after(edits, own)));
+        }
     }
 
     /// Remember the rules [`waiting`](Self::waiting) answers.

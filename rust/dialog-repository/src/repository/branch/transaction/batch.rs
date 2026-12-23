@@ -41,6 +41,7 @@ use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
+use crate::rules::graph::{RuleEdit, RuleGraph, may_recur};
 use crate::stack::durable::{
     Durables, Left, Local, Pinned, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -1525,6 +1526,8 @@ where
         Some(stack) => stack.composite.clone(),
         None => Composite::of(view.to_source()),
     };
+    // The rules the link writes, by the names they lead from and to.
+    let mut own_rules = RuleGraph::default();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -1546,7 +1549,7 @@ where
             })
         };
         if let Some(typed) = typed {
-            typed.await?;
+            own_rules = typed.await?;
         }
     }
     // The layers a write named for them (`in:`) can land in: the
@@ -1831,6 +1834,11 @@ where
         WriteScope::Application
     };
     let rule_cache = view.rule_cache();
+    let rule_edits = if touches_rule_facts {
+        RuleEdit::of(&changes, &rule_cache, &own_rules)
+    } else {
+        None
+    };
     let outcome = Mint {
         view,
         changes: changes.into_stream(),
@@ -1866,6 +1874,13 @@ where
                 previous.as_ref().map(|revision| *revision.tree.hash()),
                 Some(*minted.revision.tree.hash()),
             );
+        } else if let Some(edits) = rule_edits {
+            rule_cache.carry_graph(
+                previous.as_ref().map(|revision| *revision.tree.hash()),
+                Some(*minted.revision.tree.hash()),
+                edits,
+                &own_rules,
+            );
         }
     }
     Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
@@ -1889,9 +1904,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// is written. A relation typed twice already, by a peer's rules or an
 /// older release's, refuses nothing: a rule of it is set aside
 /// ([`QuarantineReason::TypedRecursion`]).
-/// Only a commit writing a rule that reads a relation some rule derives,
-/// or concludes one some rule already derives, is analysed: a rule doing
-/// neither is on no cycle, nor on a cycle's relation.
+/// Only a commit writing a rule that may be on a cycle of rules, or on a
+/// cycle's relation, or may put a rule in force that is, is analysed
+/// ([`may_recur`]).
 ///
 /// The rules are read where they are. A replica holding part of them
 /// fetches the rest, and where it cannot fetch one now the commit is not
@@ -1900,6 +1915,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// the written ones may recur through is. A recursion let through so is
 /// set aside by every read, as a peer's is.
 ///
+/// Returns the graph of `rules`, for the one the line holds after the
+/// commit.
+///
 /// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
 async fn refuse_typed_recursion(
     composite: &Composite,
@@ -1907,21 +1925,34 @@ async fn refuse_typed_recursion(
     changes: &Staged,
     rules: Vec<DeductiveRule>,
     env: &Erased,
-) -> Result<(), CommitError> {
-    let mut layers = vec![changes.clone()];
-    for (layer, share) in changes.shares() {
-        if !is_channel(layer) {
-            layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
-        }
-    }
+) -> Result<RuleGraph, CommitError> {
+    let layers = || {
+        let shares = changes
+            .shares()
+            .iter()
+            .filter(|(layer, _)| !is_channel(layer))
+            .map(|(layer, share)| Staged::from(share.clone()).in_layer(layer.clone()));
+        once(changes.clone()).chain(shares).collect::<Vec<_>>()
+    };
     let beneath = QueryEnv::over(composite.clone(), metadata, env);
+    // The graph of the rules held clears most commits, by name alone. It
+    // never refuses one: any it does not clear, and any beside a rule this
+    // replica cannot read, is judged by the program itself.
+    let (view, unheld) = beneath.noting_unheld();
+    let held = unheld.pass(view.rule_graphs().await)?;
+    let own = RuleGraph::written(&rules);
+    if held.is_some_and(|held| !may_recur(&held, &own)) {
+        #[cfg(test)]
+        beneath.assert_cleared(layers(), rules).await;
+        return Ok(own);
+    }
     let (view, unheld) = beneath.noting_unheld();
     let waiting = unheld.pass(view.waiting().await)?.unwrap_or_default();
     let (view, unheld) = beneath.noting_unheld();
-    let caused = unheld.pass(view.commits_recursion(layers, rules, &waiting).await)?;
+    let caused = unheld.pass(view.commits_recursion(layers(), rules, &waiting).await)?;
     match caused.flatten() {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok(()),
+        None => Ok(own),
     }
 }
 

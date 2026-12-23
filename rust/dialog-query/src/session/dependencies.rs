@@ -65,7 +65,7 @@
 use crate::Cardinality;
 use crate::Entity;
 use crate::attribute::{Relation, The};
-use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::rules::held_as;
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;
@@ -81,6 +81,8 @@ use crate::types::{Any, Type};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
+use std::mem::take;
+use std::sync::Arc;
 
 /// Polarity of a dependency edge: whether the rule body references
 /// the concept positively (an ordinary premise), under `unless`,
@@ -627,6 +629,115 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
         .iter()
         .filter_map(|(_, field)| field.conforms().map(|t| (t.clone(), Polarity::Positive)))
         .collect()
+}
+
+/// The relations a rule leads from and to, by name: a relation under its
+/// own (`domain/name`), a keyed collection under its domain (`domain/`).
+/// What [`ProgramAnalysis::names`] says of a rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleNames {
+    /// What the rule concludes.
+    pub concludes: Vec<Arc<str>>,
+    /// What its body reads, through the concepts it reads as well.
+    pub reads: Vec<Arc<str>>,
+    /// Relations declared, in the rule's head or by a concept it reads, to
+    /// conform to a concept, each with a relation that concept reads: a
+    /// read of the one is a read of the other.
+    pub links: Vec<(Arc<str>, Arc<str>)>,
+    /// The relations the rule waits for ([`DeductiveRule::needs`]), and the
+    /// domains they are in.
+    pub needs: Vec<Arc<str>>,
+    /// Whether the body reads a relation it does not name.
+    pub anything: bool,
+}
+
+impl RuleNames {
+    /// Every name the rule leads from, some more than once.
+    pub fn from(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.concludes
+            .iter()
+            .chain(self.links.iter().map(|(from, _)| from))
+    }
+
+    /// Every name it says it leads to, some more than once.
+    pub fn to(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.reads.iter().chain(self.links.iter().map(|(_, to)| to))
+    }
+}
+
+/// Collects the [`RuleNames`] of a rule, each name as `share` gives it.
+struct Naming<'a> {
+    names: RuleNames,
+    share: &'a mut dyn FnMut(&str) -> Arc<str>,
+}
+
+impl Naming<'_> {
+    /// The name of `the`.
+    fn name(&mut self, the: &The) -> Arc<str> {
+        match the {
+            The::Relation(name) => (self.share)(name.as_str()),
+            The::Collection { domain, .. } => (self.share)(&format!("{domain}/")),
+        }
+    }
+
+    /// Read the relation `name`: also the entry under its name of a keyed
+    /// collection over its domain.
+    fn relation(&mut self, name: &str) {
+        self.names.reads.push((self.share)(name));
+        if let Some(domain) = name.find('/') {
+            self.names.reads.push((self.share)(&name[..=domain]));
+        }
+    }
+
+    /// Read what `the` names.
+    fn attribute(&mut self, the: &The) {
+        match the {
+            The::Relation(name) => self.relation(name.as_str()),
+            The::Collection { .. } => {
+                let name = self.name(the);
+                self.names.reads.push(name);
+            }
+        }
+    }
+
+    /// Read what the attribute premise `read` does.
+    fn premise(&mut self, read: &crate::AttributeQuery) {
+        if !read.written_only() {
+            self.term(read.the(), read.collection().map(|(the, _)| the));
+        }
+    }
+
+    /// Read the relation `the` names, or, where it is a variable, the
+    /// entries of `collection`, or anything.
+    fn term(&mut self, the: &Term<Relation>, collection: Option<The>) {
+        match (the, collection) {
+            (Term::Constant(crate::Value::Symbol(name)), _) => self.relation(name.as_str()),
+            (_, Some(the)) => self.attribute(&the),
+            _ => self.names.anything = true,
+        }
+    }
+
+    /// Read every field of `concept`, and of the concepts its fields
+    /// conform to, however deep.
+    fn concept(&mut self, concept: &ConceptDescriptor) {
+        for (_, field) in concept.with().iter() {
+            self.attribute(field.the());
+            self.conforming(field);
+        }
+    }
+
+    /// Read the concept `field` conforms to, if any, what it reads linked
+    /// from the field.
+    fn conforming(&mut self, field: &ConceptFieldDescriptor) {
+        let Some(target) = field.conforms() else {
+            return;
+        };
+        let read = self.names.reads.len();
+        self.concept(target);
+        let from = self.name(field.the());
+        let RuleNames { reads, links, .. } = &mut self.names;
+        links.extend(reads[read..].iter().map(|to| (from.clone(), to.clone())));
+    }
 }
 
 /// A snapshot of the program's dependency structure: edges,
@@ -2119,6 +2230,58 @@ impl ProgramAnalysis {
                 .unwrap_or_else(|| concept.this()),
             _ => concept.this(),
         }
+    }
+
+    /// The relations `rule` leads from and to, by name: at least every one
+    /// by which the edges of the analysis ([`reads`](Self::reads)) go from
+    /// a rule to another, whatever rules derive. An attribute premise that
+    /// binds its relation to a variable reads any at all, unless the
+    /// variable holds the entries of one collection.
+    ///
+    /// `share` gives each name as it is kept, so a caller naming many rules
+    /// keeps one of each.
+    pub fn names(rule: &DeductiveRule, share: &mut dyn FnMut(&str) -> Arc<str>) -> RuleNames {
+        let mut naming = Naming {
+            names: RuleNames::default(),
+            share,
+        };
+        for (_, field) in rule.conclusion().with().iter() {
+            let name = naming.name(field.the());
+            naming.names.concludes.push(name);
+            // What a field it concludes conforms to is read by readers of
+            // the field, and not by the rule.
+            naming.conforming(field);
+            naming.names.reads.clear();
+        }
+        for need in rule.needs() {
+            naming.relation(need);
+        }
+        naming.names.needs = take(&mut naming.names.reads);
+        for premise in rule.analysis().premises() {
+            let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
+            match read {
+                Proposition::Concept(query) => naming.concept(&query.predicate),
+                Proposition::Attribute(read) => naming.premise(read),
+                Proposition::OptionalAttribute(read) => naming.premise(read.query()),
+                Proposition::Shaped(shaped) => match &**shaped {
+                    Shaped::Read(read) => match &read.the {
+                        Selected::Relation(the) => naming.term(the, None),
+                        Selected::Collection(the) => naming.attribute(the),
+                    },
+                    Shaped::Formula(_) => {}
+                },
+                Proposition::Formula(_) | Proposition::Constraint(_) | Proposition::Resolver(_) => {
+                }
+            }
+        }
+        let mut names = naming.names;
+        for listed in [&mut names.concludes, &mut names.reads, &mut names.needs] {
+            listed.sort();
+            listed.dedup();
+        }
+        names.links.sort();
+        names.links.dedup();
+        names
     }
 
     /// The concepts `rule`'s body reads, each once per premise reading

@@ -58,6 +58,7 @@ use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
 use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
+use crate::rules::graph::{RuleGraph, RulesAt};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
@@ -4704,6 +4705,114 @@ impl<'a> QueryEnv<'a> {
             root(rule);
         }
         Ok(roots)
+    }
+
+    /// The rules the layers here hold, by the names they lead from and to:
+    /// one graph a line and one a layer holding rules, over exactly the
+    /// layers [`rule_key`](Self::rule_key) names. Each is kept by what
+    /// names its rule facts there, in the rule cache of the line, a
+    /// layer's in the first line's, and built from every body it holds
+    /// where none is.
+    pub(crate) async fn rule_graphs(&self) -> Result<Vec<Arc<RuleGraph>>, EvaluationError> {
+        let selector = Selector::new().the(source_attr());
+        let mut graphs = Vec::with_capacity(self.sources.len());
+        for source in &self.sources {
+            let view = source.as_view();
+            let cache = view.rule_cache();
+            let at = RulesAt::Line(cache.rules_root(view.root()));
+            if let Some(graph) = cache.graph(&at) {
+                #[cfg(test)]
+                if let Ok(bodies) = self.select_tree(source, selector.clone()).await {
+                    assert_eq!(
+                        graph.held(),
+                        self.graph_of(bodies, true).held(),
+                        "a kept rule graph must be the one its line holds"
+                    );
+                }
+                graphs.push(graph);
+                continue;
+            }
+            let bodies = self
+                .select_tree(source, selector.clone())
+                .await
+                .map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?;
+            let graph = Arc::new(self.graph_of(bodies, true));
+            cache.record_graph(at, graph.clone());
+            graphs.push(graph);
+        }
+        let cache = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache());
+        let mut layer =
+            |at: &dyn Fn() -> Option<RulesAt>, bodies: &dyn Fn() -> Vec<Fact>, held: bool| {
+                let Some(named) = at() else { return };
+                let kept = cache.as_ref().and_then(|cache| cache.graph(&named));
+                #[cfg(test)]
+                if let Some(graph) = &kept {
+                    let built = self.graph_of(bodies(), held);
+                    if at().as_ref() == Some(&named) {
+                        assert_eq!(
+                            graph.held(),
+                            built.held(),
+                            "a kept rule graph must be the one its layer holds"
+                        );
+                    }
+                }
+                graphs.push(kept.unwrap_or_else(|| {
+                    let graph = Arc::new(self.graph_of(bodies(), held));
+                    // An overlay is live: what was scanned may be later than
+                    // what was named, and is kept only where it is not.
+                    if let Some(cache) = &cache
+                        && at().as_ref() == Some(&named)
+                    {
+                        cache.record_graph(named, graph.clone());
+                    }
+                    graph
+                }));
+            };
+        for overlay in self.overlays() {
+            let at = || overlay.rules().map(RulesAt::Memory);
+            layer(&at, &|| overlay.scan(&selector), false);
+        }
+        for staged in self.rule_layers() {
+            let at = || staged.rules().map(RulesAt::Staged);
+            layer(&at, &|| staged.scan(&selector), true);
+        }
+        Ok(graphs)
+    }
+
+    /// The graph of the rules `bodies` are, `held` as
+    /// [`stored_judged`](Self::stored_judged) takes it.
+    fn graph_of(&self, bodies: Vec<Fact>, held: bool) -> RuleGraph {
+        RuleGraph::of(bodies.into_iter().filter_map(|fact| {
+            let Value::Bytes(bytes) = &fact.is else {
+                return None;
+            };
+            let judged = self.stored_judged(&fact.of, bytes, held);
+            Some((fact.of, judged))
+        }))
+    }
+
+    /// Assert that the program itself refuses nothing of a commit writing
+    /// `rules` that the rule graph cleared, and count the commit.
+    #[cfg(test)]
+    pub(crate) async fn assert_cleared(&self, layers: Vec<Staged>, rules: Vec<DeductiveRule>) {
+        if let Some(source) = self.sources.first() {
+            let cache = source.as_view().rule_cache();
+            cache.cleared.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        let (view, _) = self.noting_unheld();
+        let Ok(waiting) = view.waiting().await else {
+            return;
+        };
+        let (view, _) = self.noting_unheld();
+        if let Ok(caused) = view.commits_recursion(layers, rules, &waiting).await {
+            assert!(
+                caused.is_none(),
+                "the rule graph cleared a commit the check refuses: {caused:?}"
+            );
+        }
     }
 
     /// Every deductive rule the layers hold that needs a relation derived
