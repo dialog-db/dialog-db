@@ -151,12 +151,12 @@ pub enum RuleError {
     /// ([`TypedCycle::caused`](dialog_query::session::TypedCycle::caused)).
     /// The rule refused is the first of the commit's, by identity, that
     /// causes it beside those before it. One there already, from a peer
-    /// or an older release, refuses no commit: a rule of it is set aside
-    /// ([`QuarantineReason::TypedRecursion`]), the rule of least
-    /// canonical identity among those typing the relation first. The
-    /// relation named is the least such relation by name; none of what is
-    /// named depends on the order rules arrived in or their premises and
-    /// variables are spelled.
+    /// or an older release, refuses no commit: each rule of it whose install gave the
+    /// cycle a second type is set aside
+    /// ([`QuarantineReason::TypedRecursion`]). The relation named is the
+    /// least such relation by name; none of what is named depends on the
+    /// order the rules arrived in or on how their premises and variables
+    /// are spelled.
     ///
     /// The limit counts every rule concluding into the cycle's relation,
     /// one reading nothing on the cycle included: the fixpoint's join

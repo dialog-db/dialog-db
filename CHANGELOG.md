@@ -798,17 +798,26 @@ What this changes for you:
   of a branch fetches the rules it lacks; where it cannot fetch one now,
   its remote out of reach, the commit is not refused for that. A
   recursion it causes through a rule not held is then let through, and
-  set aside by reads as a peer's is.
+  set aside by reads as a peer's is. A commit handed a `Report`
+  (`Transaction::reporting`, and `StackTransaction::reporting`) says so
+  there: `Entry::RecursionUnchecked` names the rules that were not
+  checked whole. Handed none, it keeps nothing.
+- A commit writing a rule waits for the rules it has to read, so on a
+  replica that fetches on demand it may take more round trips than before,
+  about one for each rule of the chain it reads from. What it fetched is
+  kept, so the first read of what the rule concludes takes fewer by as
+  many. A commit writing no rule takes no more.
 - A rule whose concept does not resolve reads nothing for this check, so
   it stops no commit that has nothing to do with it.
 - A commit is never refused for a cycle typed twice already, by a peer's
   rules or an older release's: one reading the relation, adding another
   rule of a type the cycle has, retracting, upgrading or migrating is
-  accepted, and a rule stays set aside. Which rule that is may change,
-  since a rule accepted over such a cycle joins the rules one is chosen
-  from. So over a cycle a peer already typed twice, an accepted commit
-  can switch off rules that answered before it, and switch on one that
-  was set aside. `dialog.rule/quarantined` names the rules left out.
+  accepted, and a rule stays set aside. The rules added count as
+  installed last, so such a commit switches off none that answered before
+  it. It may itself write a rule that reads set aside at once, one of the
+  type that was set aside already. A retraction can bring back a rule that
+  was set aside, and with it leave out one installed after that.
+  `dialog.rule/quarantined` names the rules left out.
 - A rule laid over a query (`QueryLayer::with`) that causes that shape
   fails the query, `EvaluationError::RefusedRule` with the
   `typed-recursion: …` reason, by the same check a commit of it is
@@ -818,13 +827,17 @@ What this changes for you:
   subscription laying a rule keeps answering when a peer's rule types its
   cycle twice.
 - A peer's rule in that shape, which arrives already written, is set
-  aside and listed under `dialog.rule/quarantined`: of the rules giving
-  the relation a type on the cycle, the one of least canonical identity
-  is set aside, and again until the cycle types the relation once or is
-  broken. Every replica holding the rules sets aside the same ones,
-  whatever order they arrived in and however their premises and
-  variables are spelled; when a rule was installed does not count. Every
-  other rule and fact answers as before.
+  aside and listed under `dialog.rule/quarantined`: the rule set aside is
+  the one whose install gave the cycle its second type. The rules are
+  taken in the order they were installed, those of one revision in the
+  order of their identities, and each that would type a cycle twice beside
+  the ones kept before it is left out. So a rule that worked stays when a
+  later one conflicts with it, and a rule installed after the conflict
+  that agrees with those kept is kept. Every replica holding the rules sets
+  aside the same ones, whatever order they arrived in. A rule asserted
+  again counts from then, a rule waiting for a relation from when a rule
+  deriving it is installed, and one not committed yet as last. Every other
+  rule and fact answers as before.
 - The relation a refusal or a quarantine names is the least such
   relation by name. The two types a quarantine names (`expected`,
   `found`) are the two least the cycle gives it, by the fixed order of
@@ -884,12 +897,14 @@ What this changes for you:
   read it by name in its body is refused, `CommitError::InvalidRule`, and
   writes nothing: a rule is brought into force by what derives its need,
   and is found then by what it reads. The rules the notation stores read
-  One a peer wrote stops nothing: it is evaluated as
-  before, and no commit is judged for it, whatever was committed before or
-  beside it. So too one a peer wrote without the index fact saying it reads
-  what it needs. Where such a rule types a cycle twice once its need is
-  derived, reads set aside a rule of the cycle by identity, which may be
-  another than the peer's, and report it.
+  what they need already.
+- A rule a peer wrote that needs a relation it does not read is left out
+  of every read for that, before any cycle is judged, and reported under
+  `dialog.rule/error` as `needs-unread: …`. So is one written without the
+  index fact saying it reads what it needs, as `needs-unlisted: …` (new:
+  `RuleError::NeedsUnlisted { relation }`). No commit is judged for either,
+  and neither switches another rule off. Whether a peer or this replica
+  wrote it makes no difference.
 - No rule is found under a relation it concludes and is not indexed under,
   by a read or by this check: a cycle through one is not refused, and is
   not reported.
@@ -921,9 +936,8 @@ apart (C5-2b), a cycle takes one.
 - A replica that already stores rules putting a relation on a cycle
   under two types (an older release accepted them at the commit, or a
   peer synced them) opens under this release as before. The analysis
-  sets aside the rule of least canonical identity among those typing the
-  relation on the cycle, again until the cycle types it once, and
-  reports each under `dialog.rule/quarantined` and `dialog.rule/error`
+  sets aside each rule whose install gave the cycle a second type beside
+  the rules installed before it, and reports each under `dialog.rule/quarantined` and `dialog.rule/error`
   as `typed-recursion: …`; every other rule and fact answers as before.
   The rules stay stored: nothing is retracted or rewritten, and a rule
   set aside answers again once the rules beside it no longer put the
@@ -932,11 +946,17 @@ apart (C5-2b), a cycle takes one.
   on any other, and move every rule. Run one of them where an older
   release stored the rules under another identity, as after any such
   change: until then those rules are inert, and count toward no cycle.
-  After it they are in force, and the one of least identity is set aside
-  and reported. The upgrade is never refused for the shape, which was
-  there before it.
-- A rule stored already that needs a relation it does not read stays as
-  it is. An upgrade writes it again; only a new commit of one is refused.
+  After it they are in force, and one is set aside and reported. The
+  upgrade is never refused for the shape, which was there before it. It
+  writes every rule it moves in one revision, so the order they were
+  installed in is lost, and which rule of a cycle typed twice is set aside
+  goes by identity: it may be one that answered under the older release.
+  Retract the rules of the type not wanted to have the other answer. A
+  program with no cycle typed twice is not affected.
+- A rule stored already that needs a relation it does not read stays
+  stored, and reads leave it out. An upgrade writes it again; only a new
+  commit of one is refused. No tagged release writes a rule's needs, so
+  only a replica of a build between releases holds one.
 - An older release reading what this one writes finds rules by
   relation alone, as it always did: it mixes two typed rules of one
   relation in one read, a typed read dropping the values its type does
@@ -945,7 +965,8 @@ apart (C5-2b), a cycle takes one.
   Match no longer on
   `QuarantineReason::Unlike` or `RuleError::Unlike`; match
   `TypedRecursion` where a quarantine reason or a rule error is matched
-  exhaustively, and `RuleError::NeedsUnread` where a rule error is.
+  exhaustively, and `RuleError::NeedsUnread` and
+  `RuleError::NeedsUnlisted` where a rule error is.
 
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 

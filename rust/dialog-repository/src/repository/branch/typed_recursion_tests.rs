@@ -683,7 +683,7 @@ async fn refused_beside_scenario<S: PeerSpace>(
 /// The limit #1200 lifts, from peers: one writes the integer cycle I1,
 /// I2 and R, another, at a later edition, T beside it. Both replicas,
 /// which received them in opposite orders, set aside the same rules, by
-/// canonical identity, report each naming `x/v`, answer what is left as
+/// when each was installed, report each naming `x/v`, answer what is left as
 /// it would alone, and answer an unrelated read as before. Returns what
 /// is set aside.
 async fn peer_beside_scenario<S: PeerSpace>(
@@ -1061,7 +1061,7 @@ async fn answers_as_left<S: PeerSpace>(
 /// Program (a) from peers: the first writes the integer rules I1, I2 and
 /// R, the second, at a later edition, T and R2. Both replicas, which
 /// received them in opposite orders, set aside the same rules of the
-/// program, by canonical identity, and report each naming `x/v`; what
+/// program, by when each was installed, and report each naming `x/v`; what
 /// is left answers as it would alone, and an unrelated read answers as
 /// before. Returns what is set aside.
 async fn peer_program_scenario<S: PeerSpace>(

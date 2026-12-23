@@ -89,7 +89,9 @@
 //! commit causing it refuses ([`RuleError::TypedRecursion`]), were there
 //! before the upgrade, so it is not refused for them: every rule moves,
 //! and once in force one of them is set aside and reported, as a peer's
-//! are.
+//! is. The upgrade installs every rule it moves in one revision, so the
+//! order they were installed in is lost, and the rule set aside goes by
+//! identity: it may be one that answered under the earlier release.
 //!
 //! [`RuleError::TypedRecursion`]: crate::RuleError::TypedRecursion
 //!
