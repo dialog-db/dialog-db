@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A rule may have any number of premises
 
-For [#1277](https://github.com/dialog-db/dialog-db/issues/1277).
+[#1412](https://github.com/dialog-db/dialog-db/pull/1412), for
+[#1277](https://github.com/dialog-db/dialog-db/issues/1277).
 
 Each premise of a rule was read inside the next, and the stack a read took
 grew with the premises. Reading a rule with a few hundred overflowed it, which
