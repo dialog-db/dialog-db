@@ -219,6 +219,8 @@ mod select;
 pub mod store;
 pub mod supplied;
 mod syntax;
+#[doc(hidden)]
+pub mod syntax_rules;
 pub mod view;
 mod written;
 
