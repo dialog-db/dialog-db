@@ -60,10 +60,10 @@ use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
-    Derivations, Learned, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived,
-    builtin_derives, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
-    derives_keys, derives_selector, dormant_attr, error_attr, head_onto, invalid_attr,
-    quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
+    Derivations, Learned, RuleKey, RuleRead, Selecting, SharedRuleCache, assemble, builtin,
+    builtin_derived, builtin_derives, builtin_deriving, conclusion_attr, derived_relation,
+    derives_attr, derives_keys, derives_selector, dormant_attr, error_attr, head_onto,
+    invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -808,6 +808,12 @@ pub(crate) struct QueryEnv<'a> {
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
+    /// What a read with no line keeps of the rules it reads, for as long
+    /// as the query runs: a branch keeps its rule sets in its own cache,
+    /// and a read of memory layers alone has no branch, so without this
+    /// it would assemble a concept's rule set again for every row that
+    /// reads the concept. `None` where there is a line.
+    own: Option<SharedRuleCache>,
     env: &'a Erased,
 }
 
@@ -926,6 +932,7 @@ impl<'a> QueryEnv<'a> {
         shared: Report,
         reporting: bool,
     ) -> Self {
+        let own = sources.is_empty().then(SharedRuleCache::default);
         Self {
             sources,
             layered,
@@ -938,6 +945,7 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             fetches: Arc::default(),
             memo: Memo::default(),
+            own,
             env,
         }
     }
@@ -1409,6 +1417,7 @@ impl Clone for QueryEnv<'_> {
             fixpoint: self.fixpoint.clone(),
             fetches: self.fetches.clone(),
             memo: Memo::default(),
+            own: self.own.clone(),
             env: self.env,
         }
     }
@@ -2518,13 +2527,24 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// What the body `bytes` stored under `entity` is on this release,
-    /// through the first line's rule cache, which remembers either
-    /// outcome: a body that did not compile is judged once, as one that
-    /// did.
+    /// through the rule cache this read keeps rules in, which remembers
+    /// either outcome: a body that did not compile is judged once, as
+    /// one that did.
     fn judged(&self, entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
-        match self.sources.first() {
-            Some(source) => source.as_view().rule_cache().judged(entity, bytes),
+        match self.kept_rules() {
+            Some(cache) => cache.judged(entity, bytes),
             None => judge(entity, bytes),
+        }
+    }
+
+    /// The cache this read keeps judged rules, assembled rule sets and
+    /// derived relations in: the first line's, which lasts as long as
+    /// its branch is open, or for a read with no line its own, which
+    /// lasts as long as the query.
+    fn kept_rules(&self) -> Option<SharedRuleCache> {
+        match self.sources.first() {
+            Some(source) => Some(source.as_view().rule_cache()),
+            None => self.own.clone(),
         }
     }
 
@@ -2656,10 +2676,7 @@ impl Provider<SelectRules> for QueryEnv<'_> {
         // what it reads reuses the set as well, and records the rule
         // reads that assembled it as its own.
         let key = self.rule_key();
-        let cache = self
-            .sources
-            .first()
-            .map(|source| source.as_view().rule_cache());
+        let cache = self.kept_rules();
         // The epoch the run this read belongs to began at, or where
         // none noted one, the epoch now, noted before the cache is asked
         // and before a rule set is assembled. Every rule set of the run
@@ -2710,6 +2727,10 @@ impl Provider<SelectRules> for QueryEnv<'_> {
         }
         let first_read = self.shared.reads().len();
         let (bundle, skipped) = self.assemble_bundle(&input, &key, under).await?;
+        #[cfg(test)]
+        if self.sources.is_empty() {
+            assembled_alone::note();
+        }
         self.report_skipped(&skipped);
         if let Some(cache) = cache {
             cache.record_bundle(
@@ -2722,6 +2743,28 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             );
         }
         Ok(self.continuing(&concept, bundle))
+    }
+}
+
+/// How many rule sets a read with no line assembled on this thread, so a
+/// test can tell that a second read of one concept in a query assembled
+/// none.
+#[cfg(test)]
+mod assembled_alone {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note one rule set assembled.
+    pub(super) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The rule sets noted since the last take.
+    pub(super) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
     }
 }
 
@@ -2978,10 +3021,7 @@ impl QueryEnv<'_> {
     /// that the layers no longer hold.
     async fn derivations(&self) -> Result<Derivations, EvaluationError> {
         let key = self.rule_key();
-        let cache = self
-            .sources
-            .first()
-            .map(|source| source.as_view().rule_cache());
+        let cache = self.kept_rules();
         if let Some(derivations) = cache.as_ref().and_then(|cache| cache.derivations(&key)) {
             #[cfg(test)]
             assert_eq!(
@@ -5257,6 +5297,87 @@ mod rule_tests {
         assert!(
             branch.rule_cache().reused() > reused,
             "the second query must be served the rule set the first assembled"
+        );
+        Ok(())
+    }
+
+    /// `org/employee-peer`: the name of every employee, of each
+    /// employee, read from the derived `org/employee-name` once for each
+    /// of the two.
+    fn peers_of_employees() -> DeductiveRule {
+        let employee = |this: &str, name: &str| {
+            serde_json::json!({
+                "assert": { "with": { "name": { "the": "org/employee-name", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": this } },
+                    "name": { "?": { "name": name } }
+                }
+            })
+        };
+        let json = serde_json::json!({
+            "deduce": { "with": { "peer": {
+                "the": "org/employee-peer", "as": "text:", "cardinality": "many"
+            } } },
+            "when": [employee("this", "name"), employee("other", "peer")]
+        });
+        let d: DeductiveRuleDescriptor = serde_json::from_value(json).expect("descriptor parses");
+        d.compile().expect("rule compiles")
+    }
+
+    /// A read of memory alone has no branch to keep rule sets in, and
+    /// keeps the ones it assembles for as long as the query runs: a
+    /// concept read twice in one query is assembled once.
+    #[dialog_common::test]
+    async fn it_assembles_a_rule_set_once_for_a_read_with_no_line() -> anyhow::Result<()> {
+        let (operator, _profile) = test_session_with_peer().await;
+        let memory = Ephemeral::new();
+        for (who, name) in [("id:alice", "Alice"), ("id:bob", "Bob")] {
+            memory.assert(
+                the!("org/person-name")
+                    .of(who.parse::<Entity>()?)
+                    .is(name.to_string()),
+            )?;
+        }
+
+        // The employees alone: the one concept's rule set.
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("name".into(), Term::var("name"));
+        assembled_alone::take();
+        let employees: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .select(ConceptQuery {
+                predicate: employee_descriptor(),
+                terms,
+            })
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(employees.len(), 2);
+        let alone = assembled_alone::take();
+        assert!(alone >= 1, "the read assembles the concept's rule set");
+
+        // The peers read the employees twice: their own rule set more,
+        // and the employees' still once.
+        let peers = peers_of_employees();
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("peer".into(), Term::var("peer"));
+        let rows: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .with(peers.clone())
+            .select(ConceptQuery {
+                predicate: peers.conclusion().clone(),
+                terms,
+            })
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert!(!rows.is_empty(), "the employees have peers");
+        assert_eq!(
+            assembled_alone::take(),
+            alone + 1,
+            "the second read of the employees assembles nothing"
         );
         Ok(())
     }
