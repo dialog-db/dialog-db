@@ -7,13 +7,13 @@
   "connections": null,
   "fanout_n": 8,
   "max_segment": 65536,
-  "entities": 122400,
-  "facts": 122400,
-  "commits": 48,
-  "vault_files": 5097,
-  "vault_bytes": 122850928,
+  "entities": 146400,
+  "facts": 146400,
+  "commits": 64,
+  "vault_files": 6127,
+  "vault_bytes": 147246561,
   "seed": 6840353898566254593,
-  "seeded_root": "ea11e18930304ebd2efc6d868a82c0e3f4c68c85e4318fed22f915b4adfcdf67",
+  "seeded_root": "b256f96052002066f920077db92c7a4a99b8106120720db1bb45c6ef1eb2a836",
   "phases": [
     {
       "name": "merge-300",
@@ -801,6 +801,400 @@
         ],
         "requests": 74,
         "bytes": 2456787
+      }
+    },
+    {
+      "name": "merge-new-1000",
+      "virtual_ms": 40,
+      "rounds": 0.0,
+      "round_trips": 40,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 40,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            40,
+            1210580
+          ],
+          [
+            "memory.resolve",
+            8,
+            2393
+          ]
+        ],
+        "requests": 48,
+        "bytes": 1212973
+      }
+    },
+    {
+      "name": "merge-new-1000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-new-1000#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-new-1000",
+      "virtual_ms": 32,
+      "rounds": 0.0,
+      "round_trips": 32,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            48,
+            1967668
+          ],
+          [
+            "memory.resolve",
+            8,
+            2393
+          ],
+          [
+            "memory.publish",
+            8,
+            2396
+          ]
+        ],
+        "requests": 64,
+        "bytes": 1972457
+      }
+    },
+    {
+      "name": "merge-deleted-2000",
+      "virtual_ms": 63,
+      "rounds": 0.0,
+      "round_trips": 63,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 72,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            72,
+            1535572
+          ],
+          [
+            "memory.resolve",
+            8,
+            2391
+          ]
+        ],
+        "requests": 80,
+        "bytes": 1537963
+      }
+    },
+    {
+      "name": "merge-deleted-2000#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#2",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#3",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#4",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#5",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#6",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "merge-deleted-2000#7",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "push-deleted-2000",
+      "virtual_ms": 33,
+      "rounds": 0.0,
+      "round_trips": 33,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.put",
+            50,
+            1440848
+          ],
+          [
+            "memory.resolve",
+            8,
+            2391
+          ],
+          [
+            "memory.publish",
+            8,
+            2390
+          ]
+        ],
+        "requests": 66,
+        "bytes": 1445629
       }
     },
     {
