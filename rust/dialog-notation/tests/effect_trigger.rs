@@ -720,6 +720,75 @@ where
     Ok(())
 }
 
+/// A relation holds a text beside a number, and an effect fires on the
+/// text. It answers alike wherever the two are written: in the primary, in
+/// a durable layer and in a session layer, where a write takes the place
+/// of a value of its own type alone and the later commit is the one read
+/// (#1381). A number fires nothing and leaves the text, and a text the
+/// cell had before the one it holds fires when it is written once more.
+async fn fires_on_the_written_type_in_every_layer<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    use dialog_corpus::{Cardinality, Update as _, Value};
+    use dialog_repository::{LayerDeclaration, LayerType};
+    let claims = "(claim (:m/text text) :app.m/v)
+        (claim (:o/any text) :app.o/any)
+        (deduce (?t :o/any ?v) (?t :m/text ?v :in _))";
+    let written = |is: &str| Value::String(is.into());
+    for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
+        for layer in [None, Some("memory:a"), Some("session:"), Some("session:s")] {
+            let rule = format!(
+                "{claims}\n(effect {head} :name :app/copy (?x :o/v* _ :in _)
+                    (assert (?x :o/out* ?k)))"
+            );
+            let mut n = holding(&operator, &repository, &rule, Installed::Live).await?;
+            let stack = n.branch.stack().perform(&operator).await?;
+            let declared = LayerDeclaration::new("memory:a".parse()?, LayerType::Branch);
+            stack.assert(declared).perform(&operator).await?;
+            stack
+                .assert(text(None, "app.o/v", "x:1", "held")?)
+                .perform(&operator)
+                .await?;
+            let steps = [
+                ("a text", written("a"), Some("a")),
+                ("a number beside it", Value::SignedInt(1), None),
+                ("another text", written("b"), Some("b")),
+                ("another number", Value::SignedInt(2), None),
+                ("the first text again", written("a"), Some("a")),
+            ];
+            for (step, is, fired) in steps {
+                let case = format!("{head}, written in {layer:?}: {step}");
+                let mut changes = dialog_corpus::Changes::new();
+                let (the, of) = ("app.m/v".parse()?, "x:1".parse()?);
+                match layer {
+                    Some(at) => changes.associate_in(at.parse()?, the, of, is, Cardinality::One),
+                    None => changes.associate(the, of, is, Cardinality::One),
+                }
+                stack.assert(changes).perform(&operator).await?;
+                n.branch.refresh(&operator).await?;
+                let expected: Vec<String> = fired
+                    .iter()
+                    .map(|k| format!(r#"(x:1 :o/out* "{k}")"#))
+                    .collect();
+                assert_eq!(out(&mut n).await?, expected, "{case}");
+                // Taken away, so the next step shows what it wrote itself.
+                if let Some(k) = fired {
+                    let mut taken = dialog_corpus::Changes::new();
+                    taken.dissociate("app.o/out".parse()?, "x:1".parse()?, written(k));
+                    stack.assert(taken).perform(&operator).await?;
+                    n.branch.refresh(&operator).await?;
+                    assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{case}, taken");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The deductive rules of `out` retracted and those of `into` installed,
 /// each checked after `claims`.
 fn swap(claims: &str, out: &str, into: &str) -> Result<dialog_corpus::Changes> {
@@ -983,6 +1052,9 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
+    fires_on_the_written_type_in_every_layer:
+        it_fires_on_the_written_type_in_every_layer_on_a_volatile_branch,
+        it_fires_on_the_written_type_in_every_layer_on_a_filesystem_branch;
     fires_on_what_a_layer_receives:
         it_fires_on_what_a_layer_receives_on_a_volatile_branch,
         it_fires_on_what_a_layer_receives_on_a_filesystem_branch;
