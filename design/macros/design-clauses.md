@@ -559,6 +559,24 @@ Measured that night, the shape changed (branch `perf/syntax-rules-one-reading`, 
 - A debt it made: its matcher over the tree, `syntax_rules/fit.rs`, is a third saying of what a pattern matches, beside the expander's and the engine's, and covers only what the lowering covered. A session was started from it that night to put the expander's own matcher there, in the form that gives every match (`pattern/every.rs` of the comparison above), which should bring the whole pattern language with no formula in any rule (`feat/syntax-rules-one-matcher`).
 - Its calls, to confirm: a form is named by its place in the round and not by the hash of its value (two forms written differently and equal as values are two entities; a new variable's name still comes from the written form); the members of a set's rest keep the order written; a relation of a match is named by 48 bits of a hash of its pattern.
 
+Built that night, one matcher (branch `feat/syntax-rules-one-matcher`, `5895d757`, by a session in its own environment; the agent that wrote this ran its tests and both measurements, once, and the expander's `core_form`, `inner_forms`, `match_bound` and the lib, all passing).
+- The driver matches by the expander's own matcher, in the form that gives every way a pattern fits (`pattern/every.rs`), and fills a template of the notation's own relations by the expander's own filling. Of `fit.rs` what is left is the walk that says whether a tree is kept as a value. The shared matcher's file gained five lines and the expander's tests did not change.
+- The whole pattern language comes with it. The fifteen rules of the fixture as an author would write them, keyword pairs and all, give what the expander gives for 14 forms in both orders of the rules, 28 of 28; the test ignored before passes. Thirteen rules the lowering refused now lower and run; thirteen refusals that are about meaning are kept by name. One authored rule lowers to one rule. 50 tests pass, none ignored.
+- A form a pattern fits in more than 1,024 ways, or past the form's budget of work, is refused alone and the other forms of the text stand.
+- It costs what the expander costs, no longer less:
+
+  | forms | three rules of `app/do` | the fifteen rules of the fixture |
+  |---|---|---|
+  | 1 | 3.4 times | 15 times (7.4 ms against 0.49) |
+  | 10 | 1.4 | 3.5 |
+  | 100 | 1.1 | 1.3 |
+  | 1000 | 1.1 | 1.1 |
+
+  The session's own runs gave 1.0 to 1.1 and 1.2 to 1.4. What was lost against the 0.7 of the matcher written for the driver: the expander's matcher and filler copy what they bind, where that one borrowed, about 25 ms a thousand forms. Recovering it means bindings that borrow or share in the matcher the expander uses, which the session left for a decision.
+- New with fifteen rules: one form alone costs 7.4 ms, the fixed cost of a query once a relation asked, now over more relations. The session on a query's fixed cost bears on it.
+- Still the engine's and not the expander's: a template of an author's own relation is built by the engine, with the refusals it had.
+- Calls of it most in need of his eye, of sixteen: a pattern that fits a form in several ways and feeds a template concludes once for each way, so several different expansions are a conflict, where the expander takes the first way (not tested); matching is by structure as the expander's is, so `#{1 2}` and `#{2 1}` under one variable named twice no longer match (not tested); a template that can never be filled refuses the rule when it is lowered, not each form.
+
 Call 25, the agent's, to confirm: a pattern is matched by the notation's one matcher, before the engine, and its result is given as facts; no rule holds a formula of the notation's. Against it: matching by engine patterns (2.9 times, four of the fixture's fifteen rules refused), or by the matcher as a formula in the rule (the whole fixture, no faster, and a rule whose meaning lives outside the engine).
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
