@@ -9,8 +9,12 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::collections::HashSet;
+
 use anyhow::Result;
+use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
+use dialog_credentials::Credential;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
@@ -20,9 +24,9 @@ use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{arrive, test_repo};
+use crate::helpers::{Failing, Fault, arrive, reachable_blocks, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
-use crate::{Branch, LayerDeclaration, LayerType, Stack};
+use crate::{Branch, LayerDeclaration, LayerType, Repository, Revision, Stack};
 
 /// The layers an effect is stored in, triggered in and writes into.
 const PRIMARY: &str = "memory:";
@@ -110,6 +114,12 @@ fn row(of: &str, is: &str) -> String {
 async fn declared<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<Branch> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
+    declare(&branch, operator).await?;
+    Ok(branch)
+}
+
+/// Declare `memory:notes` in `branch`.
+async fn declare<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<()> {
     branch
         .transaction()
         .assert(LayerDeclaration::new(NOTES.parse()?, LayerType::Branch))
@@ -118,7 +128,36 @@ async fn declared<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> 
         .perform(operator)
         .await?;
     branch.refresh(operator).await?;
-    Ok(branch)
+    Ok(())
+}
+
+/// A tree of `rows` another writer minted.
+async fn minted<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    rows: Changes,
+) -> Result<Revision> {
+    let donor = repo.branch("donor").open().perform(operator).await?;
+    arrive(&donor, operator, rows).await?;
+    donor.refresh(operator).await?;
+    Ok(donor.revision().expect("the donor's revision"))
+}
+
+/// The pointer of `memory:notes` at `minted`, as a peer's data brings it.
+async fn point<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    minted: &Revision,
+) -> Result<()> {
+    let notes: Entity = NOTES.parse()?;
+    let one = Cardinality::One;
+    let mut pointer = Changes::new();
+    let named = revision_entity(minted);
+    pointer.associate(branch_revision_attr(), notes.clone(), named, one);
+    pointer.associate(branch_tree_attr(), notes, tree_value(&minted.tree), one);
+    arrive(branch, operator, pointer).await?;
+    branch.refresh(operator).await?;
+    Ok(())
 }
 
 /// What `stack` does with documents `first` and `second`: the trigger
@@ -218,37 +257,12 @@ async fn from_a_layer_a_peer_minted<S: PeerSpace>(
     peer: Peer<S>,
 ) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
-    let donor = repo.branch("donor").open().perform(&operator).await?;
     let mut planted = Changes::new();
     effect(None, None)?.assert(&mut planted);
-    arrive(&donor, &operator, planted).await?;
-    donor.refresh(&operator).await?;
-    let minted = donor.revision().expect("the donor's revision");
-
+    let minted = minted(&repo, &operator, planted).await?;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let notes: Entity = NOTES.parse()?;
-    branch
-        .transaction()
-        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
-    let mut pointer = Changes::new();
-    pointer.associate(
-        branch_revision_attr(),
-        notes.clone(),
-        revision_entity(&minted),
-        Cardinality::One,
-    );
-    pointer.associate(
-        branch_tree_attr(),
-        notes,
-        tree_value(&minted.tree),
-        Cardinality::One,
-    );
-    arrive(&branch, &operator, pointer).await?;
-    branch.refresh(&operator).await?;
+    declare(&branch, &operator).await?;
+    point(&branch, &operator, &minted).await?;
     let stack = branch.stack().perform(&operator).await?;
     fires_on_the_trigger(
         &stack,
@@ -259,6 +273,94 @@ async fn from_a_layer_a_peer_minted<S: PeerSpace>(
         "a peer's effect",
     )
     .await
+}
+
+/// A layer a peer moved to a tree this replica holds only part of fails no
+/// commit that reads nothing of it, where an effect is stored: what the
+/// layer received fires nothing. A storage that does not answer, or holds
+/// bytes that are not the block, fails the commit instead, which writes
+/// nothing, and run again reacts to what the layer received.
+async fn past_a_layer_it_cannot_read<S: PeerSpace>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let mut rows = Changes::new();
+    for at in 0..600 {
+        let done = Value::String("a".into());
+        let of = format!("doc:{at}").parse()?;
+        rows.associate("cmd/done".parse()?, of, done, Cardinality::Many);
+    }
+    let minted = minted(&repo, &operator, rows).await?;
+    let mut held = None;
+    for (name, fault) in [
+        ("plain", None),
+        ("absent", Some(Fault::Absent)),
+        ("away", Some(Fault::Away)),
+        ("fails", Some(Fault::Fails)),
+        ("corrupt", Some(Fault::Corrupt)),
+    ] {
+        let branch = repo.branch(name).open().perform(&operator).await?;
+        declare(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack
+            .assert(write(PRIMARY, "doc/title", "doc:1", "a")?)
+            .perform(&operator)
+            .await?;
+        if fault.is_some() {
+            stack
+                .assert(effect(Some(NOTES), None)?)
+                .perform(&operator)
+                .await?;
+        }
+        point(&branch, &operator, &minted).await?;
+        let failing = Failing::new(operator.clone());
+        let blocks = [Blake3Hash::from(*minted.tree.hash())];
+        let blocks = reachable_blocks(&operator, branch.of(), blocks).await?;
+        for block in blocks {
+            // What a commit reads of a layer where no rule is stored is
+            // held.
+            let read = |held: &HashSet<Blake3Hash>| held.contains(&block);
+            if let Some(fault) = fault
+                && !held.as_ref().is_some_and(read)
+            {
+                failing.fault(block, fault);
+            }
+        }
+        let branch = repo.branch(name).open().perform(&failing).await?;
+        let head = branch.revision();
+        let stack = branch.stack().perform(&failing).await?;
+        let commit = async || {
+            let body = write(PRIMARY, "doc/body", "doc:1", "b")?;
+            Ok::<_, anyhow::Error>(stack.assert(body).perform(&failing).await)
+        };
+        let committed = commit().await?;
+        let reads = failing.failed();
+        match fault {
+            None => {
+                held = Some(failing.asked());
+                committed?;
+                continue;
+            }
+            Some(Fault::Fails | Fault::Corrupt) => {
+                assert!(committed.is_err(), "{name}: {committed:?}");
+                branch.refresh(&failing).await?;
+                assert_eq!(branch.revision(), head, "{name}: nothing is written");
+                failing.heal();
+                commit().await??;
+                let seen = seen(&stack, &operator, None).await?;
+                assert_eq!(seen, [row("doc:1", "a")], "{name}");
+            }
+            Some(_) => {
+                committed?;
+                failing.heal();
+                let seen = seen(&stack, &operator, None).await?;
+                assert_eq!(seen, Vec::<String>::new(), "{name}");
+            }
+        }
+        assert!(reads > 0, "{name}: the commit read the layer");
+    }
+    Ok(())
 }
 
 /// Each scenario on the volatile provider and on the filesystem one. The
@@ -292,4 +394,7 @@ on_both_providers! {
     from_a_layer_a_peer_minted:
         it_fires_from_a_layer_a_peer_minted_on_a_volatile_replica,
         it_fires_from_a_layer_a_peer_minted_on_a_filesystem_replica;
+    past_a_layer_it_cannot_read:
+        it_commits_past_a_layer_it_cannot_read_on_a_volatile_replica,
+        it_commits_past_a_layer_it_cannot_read_on_a_filesystem_replica;
 }

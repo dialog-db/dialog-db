@@ -109,7 +109,6 @@ use crate::Ephemeral;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
-use crate::repository::archive::erased;
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
@@ -120,6 +119,7 @@ use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
+use lag::Lag;
 use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
@@ -147,6 +147,16 @@ pub(crate) type Induced = (
 /// writer who can act on it).
 pub(crate) const MAX_ROUNDS: u32 = 16;
 
+/// What an induction reads beside the writes it reacts to.
+#[derive(Clone, Copy)]
+pub(crate) struct Reads<'a> {
+    /// The layers, as the commit found them.
+    pub(crate) composite: &'a Composite,
+    /// The durable ones among them, each with the claims of its pointer:
+    /// none on a branch alone.
+    pub(crate) durables: &'a [DurableLayer],
+}
+
 /// Run commit-time induction over `changes` + `transients`, folding
 /// durable novelty into `changes`. Transients never enter `changes`;
 /// they are visible to rule bodies for exactly one round, as rows of
@@ -169,7 +179,10 @@ pub(crate) const MAX_ROUNDS: u32 = 16;
 /// round (see [`invoked`]), and is no emitted transient.
 pub(crate) async fn induce<Env>(
     view: &View<'_>,
-    composite: &Composite,
+    Reads {
+        composite,
+        durables,
+    }: Reads<'_>,
     changes: &mut Changes,
     mut transients: Changes,
     layers: Option<Held<'_>>,
@@ -232,8 +245,41 @@ where
     // Where the arrivals stand in it: the state before the first round is
     // the branch with them undone (see `arrivals_undone`).
     let arrived = stimulus.rows.len();
-    stimulus.land(lag_delta(view, env).await?);
+    let mut lag = Lag::of(view, env).await?;
+    stimulus.land(lag.take_rows());
+    // What a layer received is read only where a rule may react to it: a
+    // commit where none is stored waits for no read of it. A layer with
+    // rival claims may be receiving one.
+    let mut dispatched_over = None;
+    let mut beside = Vec::new();
+    if lag.moves(durables) {
+        let rules = Dispatch::over(view.clone(), composite, env).await?;
+        if rules.watches()
+            || !OverlayTriggers::scan(changes).on.is_empty()
+            || durables.iter().any(|durable| !durable.contested.is_empty())
+        {
+            let arrivals = lag.layers(view, durables, env).await?;
+            for (layer, rows) in arrivals.rows {
+                stimulus.land_in(layer, rows);
+            }
+            beside = arrivals.beside;
+        }
+        dispatched_over = beside.is_empty().then_some(rules);
+    }
     let arrived = arrived..stimulus.rows.len();
+    // A layer two replicas moved is read here with every claim of it that
+    // arrived, so what each brings fires once, before a merge makes one
+    // tree of them.
+    let beside = (!beside.is_empty()).then(|| {
+        let mut read = composite.clone();
+        read.names.resize(read.sources.len(), None);
+        for (layer, source) in beside {
+            read.sources.push(source);
+            read.names.push(Some(layer));
+        }
+        read
+    });
+    let composite = beside.as_ref().unwrap_or(composite);
     stimulus.dispatch(&transients);
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
@@ -266,7 +312,10 @@ where
     // layers, and from no channel: each durable layer's committed tree
     // is dispatched as the primary's is, and what the session layers
     // hold is scanned once here.
-    let dispatch = Dispatch::over(view.clone(), composite, env).await?;
+    let dispatch = match dispatched_over {
+        Some(dispatch) => dispatch,
+        None => Dispatch::over(view.clone(), composite, env).await?,
+    };
     // Which effects sleep, their triggers revoked: read once a trigger,
     // and only for a rule that has one.
     let mut dormancy = Dormancy::new(declarations);
@@ -401,18 +450,28 @@ where
         // becomes a full-evaluation candidate; an installed deductive
         // rule (its `dialog.rule/reads` rows) makes its conclusions
         // derived-touched, so rules premised on the newly derivable
-        // concepts re-evaluate.
+        // concepts re-evaluate. So does a retracted one: what another
+        // rule derives where it answered nothing (`unless`), or what it
+        // stood over in a cell of one value, comes to hold without it.
         let on = on_attr();
         let reads = reads_attr();
         let mut installed: BTreeSet<Entity> = BTreeSet::new();
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
+        let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
         for instruction in &stimulus.rows[..stimulus.installable] {
-            if let Instruction::Assert(a, _) = instruction {
-                if a.the == on {
+            match instruction {
+                Instruction::Assert(a, _) if a.the == on => {
                     installed.insert(a.of.clone());
-                } else if a.the == reads {
+                }
+                Instruction::Assert(a, _) if a.the == reads => {
                     installed_deductive.insert(a.of.clone());
                 }
+                Instruction::Retract(Fact {
+                    the,
+                    of,
+                    is: Value::Bytes(bytes),
+                }) if *the == *SOURCE => withdrawn.push((of, bytes)),
+                _ => {}
             }
         }
         // What changed derivedly this round: every attribute a
@@ -421,10 +480,18 @@ where
         // not a row of the round also writes it (see
         // [`expand_through_deduction`](Dispatch::expand_through_deduction)).
         let mut derived: BTreeSet<Reach> = BTreeSet::new();
+        let mut bodies = Vec::new();
         for entity in &installed_deductive {
-            let Some(body) = dispatch.deductive(entity, &overlay, env).await? else {
-                continue;
-            };
+            bodies.extend(dispatch.deductive(entity, &overlay, env).await?);
+        }
+        // The body a retraction names is in the retraction.
+        for (entity, bytes) in withdrawn {
+            if let Ok(Hydrated::Deductive(body)) = dispatch.view.rule_cache().stored(entity, bytes)
+            {
+                bodies.push(body);
+            }
+        }
+        for body in bodies {
             for (_, field) in body.conclusion().with().iter() {
                 let reach = Reach::of(field.descriptor().the());
                 derived.insert(reach.clone());
@@ -626,7 +693,7 @@ where
                 (true, Some(trigger)) => {
                     let before = trigger.derived(&expanded).then(|| match &previous {
                         Some((view, landing)) => before(view, *landing),
-                        None => arrivals_undone(&view, composite, &stimulus.rows[arrived.clone()]),
+                        None => arrivals_undone(&view, composite, stimulus.placed(&arrived)),
                     });
                     fire_triggered(
                         &rule,
@@ -1107,6 +1174,13 @@ impl<'a> Dispatch<'a> {
         Ok(dispatch)
     }
 
+    /// Whether an inductive rule is stored in any layer rules run from.
+    fn watches(&self) -> bool {
+        !self.footprint.on.is_empty()
+            || !self.held.on.is_empty()
+            || self.layers.iter().any(|(_, line)| line.watches())
+    }
+
     /// Resolve the committed dispatch state of one line: its head and
     /// the trigger footprint at it (cached per head; one range scan over
     /// each of `dialog.rule/on` and `dialog.rule/reads` on a miss).
@@ -1538,141 +1612,6 @@ impl<'a> Dispatch<'a> {
                 _ => None,
             }))
     }
-}
-
-/// The watermark lag: instructions for every fact that entered or
-/// left the branch between the induction watermark and the current
-/// head — arrivals as `Assert`, departures as `Retract`. Empty when
-/// the watermark is at the head (the steady state: the previous
-/// inducing instant advanced it), and always empty for a snapshot: a
-/// snapshot's head moves only through its own transactions, every one
-/// of which induces, so nothing can slip past.
-///
-/// A `None` watermark (this replica has never induced) adopts the
-/// current head *without* catch-up: induction is fire-forward — a
-/// newly installed rule does not fire retroactively over existing
-/// state, and neither does a newly adopted engine over an existing
-/// branch. Reserved-namespace facts (`dialog.*` version-control
-/// records, which every commit writes) are excluded from the lag, so
-/// catching up over N commits stimulates rules with the *data* those
-/// commits changed, not their bookkeeping.
-async fn lag_delta<Env>(view: &View<'_>, env: &Env) -> Result<Vec<Instruction>, CommitError>
-where
-    Env: Provider<BlobRead>
-        + Provider<Get>
-        + Provider<Put>
-        + Provider<Resolve>
-        + Provider<ArchiveLoad>
-        + Provider<nodes::Write<CorpusNode>>
-        + ConditionalSync
-        + Provider<nodes::Read<CorpusNode>>
-        + Provider<nodes::Preload<CorpusNode>>
-        + ConditionalSync
-        + Provider<BlobLoad>
-        + Provider<dialog_corpus::Preload>
-        + Provider<dialog_corpus::Speculation>
-        + Provider<Fork<RemoteSite, Resolve>>
-        + dialog_common::Holds
-        + ConditionalSync
-        + 'static,
-{
-    use dialog_common::Blake3Hash as NodeHash;
-    use dialog_corpus::tree::fetch_spilled;
-    use dialog_corpus::{EntityKey, Key, KeyViewConstruct, State};
-    use dialog_search_tree::Change as TreeChange;
-
-    let Some(branch) = view.branch() else {
-        return Ok(Vec::new());
-    };
-    let Some(head) = view.revision() else {
-        return Ok(Vec::new());
-    };
-    let cell = branch.induction_cell();
-    cell.resolve().perform(env).await?;
-    let Some(watermark) = cell.content() else {
-        // Never induced: adopt the head, fire-forward only.
-        return Ok(Vec::new());
-    };
-    if watermark.tree == head.tree {
-        return Ok(Vec::new());
-    }
-
-    // Walk the tree diff over the EAV region only — each changed fact
-    // surfaces once. Reads load through the env exactly as a select's do:
-    // a pulled head's changed paths may reference remote-only blocks.
-    let archive = branch.archive();
-    let store = erased(env);
-    let raw_store = store;
-    let storage = store;
-    let previous = crate::Index::at(branch.subject(), NodeHash::from(*watermark.tree.hash()));
-    let next = crate::Index::at(branch.subject(), NodeHash::from(*head.tree.hash()));
-
-    let scope = vec![
-        <EntityKey<Key> as KeyViewConstruct>::min().into_key()
-            ..=<EntityKey<Key> as KeyViewConstruct>::max().into_key(),
-    ];
-    let diff = previous.differentiate_within(&next, &scope, &storage, &storage);
-    let mut diff = Box::pin(diff);
-
-    let mut lag = Vec::new();
-    let mut seen = BTreeSet::new();
-    while let Some(change) = diff
-        .try_next()
-        .await
-        .map_err(|error| CommitError::Induction(format!("watermark diff: {error}")))?
-    {
-        let (entry, arriving) = match &change {
-            TreeChange::Add(entry) => (entry, true),
-            TreeChange::Remove(entry) => (entry, false),
-        };
-        let State::Added(datum) = &entry.value else {
-            continue;
-        };
-        let spilled = match fetch_spilled(&raw_store, &archive, &entry.key).await {
-            Ok(spilled) => spilled,
-            // A claim whose key does not parse, such as one of a value type
-            // this release does not know, induces nothing.
-            Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
-                dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
-                continue;
-            }
-            Err(error) => {
-                return Err(CommitError::Induction(format!(
-                    "watermark spilled: {error:?}"
-                )));
-            }
-        };
-        let fact = match Fact::from_key_datum_with_value(&entry.key, datum, spilled) {
-            Ok(fact) => fact,
-            // A claim this replica cannot read yet induces nothing.
-            Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
-                dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
-                continue;
-            }
-            Err(error) => {
-                return Err(CommitError::Induction(format!(
-                    "watermark datum: {error:?}"
-                )));
-            }
-        };
-        if induction_ignores(&fact.the.to_string()) {
-            continue;
-        }
-        if !seen.insert((
-            arriving,
-            fact.of.to_string(),
-            fact.the.to_string(),
-            fact.is.to_bytes(),
-        )) {
-            continue;
-        }
-        lag.push(if arriving {
-            Instruction::Assert(fact, dialog_corpus::Cardinality::Many)
-        } else {
-            Instruction::Retract(fact)
-        });
-    }
-    Ok(lag)
 }
 
 /// Whether induction drops facts under `the`: version-control records
@@ -2975,6 +2914,7 @@ mod oracle {
 }
 
 mod dormancy;
+mod lag;
 mod trigger;
 
 #[cfg(test)]
@@ -5413,7 +5353,10 @@ mod tests {
         let view = Live::from(&branch).pin();
         super::induce(
             &view,
-            &Composite::of(view.to_source()),
+            super::Reads {
+                composite: &Composite::of(view.to_source()),
+                durables: &[],
+            },
             &mut changes,
             transients,
             None,

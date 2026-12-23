@@ -22,12 +22,15 @@
 //!   both states and the rows compared. A concept is one record, so a
 //!   field of it changing is a new row, named by the effect or not.
 //!
-//! A retraction fires nothing: what it leaves holding is no news.
+//! A retracted row fires nothing. A retraction can fire an effect whose
+//! trigger is derived, where a row comes to hold for it: of a fact a rule
+//! reads under `unless`, of the largest value under `max`, or of a rule.
 //!
 //! The trigger is kept as a relation and not as a premise, so an effect
 //! reading its head's relation twice fires on either.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use dialog_corpus::{Change, Changes, Entity, Fact, Instruction, Relation, Update as _, Value};
@@ -64,8 +67,39 @@ impl Stimulus {
 
     /// `rows`, which land in the primary.
     pub(super) fn land(&mut self, rows: Vec<Instruction>) {
-        self.run(memory_layer(), rows);
+        self.land_in(memory_layer(), rows);
+    }
+
+    /// `rows`, which stand in `layer`.
+    pub(super) fn land_in(&mut self, layer: Entity, rows: Vec<Instruction>) {
+        self.run(layer, rows);
         self.installable = self.rows.len();
+    }
+
+    /// The rows at `range`, each with the layer it is of.
+    pub(super) fn placed(
+        &self,
+        range: &Range<usize>,
+    ) -> impl Iterator<Item = (&Entity, &Instruction)> + Clone {
+        let range = range.clone();
+        self.runs().flat_map(move |(layer, start, rows)| {
+            let range = range.clone();
+            rows.iter()
+                .enumerate()
+                .filter(move |(at, _)| range.contains(&(start + at)))
+                .map(move |(_, row)| (layer, row))
+        })
+    }
+
+    /// Each run of rows, with its layer and where it begins.
+    fn runs(&self) -> impl Iterator<Item = (&Entity, usize, &[Instruction])> + Clone {
+        self.runs.iter().enumerate().map(|(at, (start, layer))| {
+            let end = self
+                .runs
+                .get(at + 1)
+                .map_or(self.rows.len(), |(next, _)| *next);
+            (layer, *start, &self.rows[*start..end])
+        })
     }
 
     /// The writes into layers among `changes`, which land there.
@@ -109,16 +143,8 @@ impl Stimulus {
     /// The facts of `the` asserted, each with the layer it was written
     /// into.
     fn asserted<'s>(&'s self, the: &'s Relation) -> impl Iterator<Item = (&'s Entity, &'s Fact)> {
-        self.runs
-            .iter()
-            .enumerate()
-            .flat_map(move |(at, (start, layer))| {
-                let end = self
-                    .runs
-                    .get(at + 1)
-                    .map_or(self.rows.len(), |(next, _)| *next);
-                self.rows[*start..end].iter().map(move |row| (layer, row))
-            })
+        self.runs()
+            .flat_map(|(layer, _, rows)| rows.iter().map(move |row| (layer, row)))
             .filter_map(move |(layer, row)| match row {
                 Instruction::Assert(fact, _) if fact.the == *the => Some((layer, fact)),
                 _ => None,
@@ -141,34 +167,50 @@ pub(super) fn before<'a>(view: &QueryEnv<'a>, landing: usize) -> QueryEnv<'a> {
 }
 
 /// The state before the first round: the layers `composite` holds, none
-/// of the commit's writes, and `arrived`, what entered the branch since
-/// the last induction, undone. It is undone in memory over the tree
-/// `view` reads, so a replica holding part of the branch is asked for
-/// nothing of the tree the arrivals replaced.
-pub(super) fn arrivals_undone<'a>(
+/// of the commit's writes, and `arrived`, what entered each since the last
+/// induction, undone in it. It is undone in memory over the trees `view`
+/// reads, so a replica holding part of the branch is asked for nothing of
+/// the trees the arrivals replaced.
+pub(super) fn arrivals_undone<'a, 's>(
     view: &QueryEnv<'a>,
     composite: &Composite,
-    arrived: &[Instruction],
+    arrived: impl Iterator<Item = (&'s Entity, &'s Instruction)> + Clone,
 ) -> QueryEnv<'a> {
-    let mut undone = Changes::new();
+    let mut undone: Vec<(&Entity, Changes)> = Vec::new();
     // What arrived is retracted first, so a fact retracted and asserted
     // in it stands as it did.
-    for row in arrived {
-        if let Instruction::Assert(fact, _) = row {
-            undone.dissociate(fact.the.clone(), fact.of.clone(), fact.is.clone());
+    for retracting in [true, false] {
+        for (layer, row) in arrived.clone() {
+            let at = match undone.iter().position(|(held, _)| *held == layer) {
+                Some(at) => at,
+                None => {
+                    undone.push((layer, Changes::new()));
+                    undone.len() - 1
+                }
+            };
+            let changes = &mut undone[at].1;
+            match row {
+                Instruction::Assert(fact, _) if retracting => {
+                    changes.dissociate(fact.the.clone(), fact.of.clone(), fact.is.clone());
+                }
+                Instruction::Retract(fact) if !retracting => changes.associate(
+                    fact.the.clone(),
+                    fact.of.clone(),
+                    fact.is.clone(),
+                    dialog_corpus::Cardinality::Many,
+                ),
+                _ => {}
+            }
         }
     }
-    for row in arrived {
-        if let Instruction::Retract(fact) = row {
-            undone.associate(
-                fact.the.clone(),
-                fact.of.clone(),
-                fact.is.clone(),
-                dialog_corpus::Cardinality::Many,
-            );
-        }
-    }
-    view.recomposed(composite.clone(), vec![Staged::from(undone)])
+    let layers = undone
+        .into_iter()
+        .map(|(layer, changes)| match *layer == memory_layer() {
+            true => Staged::from(changes),
+            false => Staged::from(changes).in_layer(layer.clone()),
+        })
+        .collect();
+    view.recomposed(composite.clone(), layers)
 }
 
 /// An effect's trigger, and where its body reads it.

@@ -35,6 +35,13 @@ What this changes for you:
   entity and when any field of it changes. It may come to hold by a
   retraction, where an `unless` of it clears. A retraction of the head's own
   fact fires nothing.
+- A head whose value is optional, `(?x :t/one (option ?k))`, fires when a
+  value is asserted. It also fired for an entity with no value, when
+  another premise came.
+- A fact a pull brings in a durable layer fires the effects on it, at the
+  first commit through the stack after the pull, as one in the primary does.
+  It fired nothing itself, and was read when another premise came. An
+  `induce` fires on it too. That commit reads what changed in the layer.
 - **Rewrite** an effect that needs two stored facts which may come in either
   order. This one also shipped when the address came last, and no longer
   does:

@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Value,
+    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Update as _, Value,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -75,6 +75,21 @@ async fn connect(
         .open()
         .perform(operator)
         .await?)
+}
+
+/// `the` of each of `documents`, in the first durable layer.
+fn layered(the: &str, documents: impl Iterator<Item = usize>, is: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for at in documents {
+        changes.associate_in(
+            "memory:layer-0".parse()?,
+            the.parse()?,
+            format!("doc:{at}").parse()?,
+            Value::String(format!("{is} {at:0>200}")),
+            Cardinality::One,
+        );
+    }
+    Ok(changes)
 }
 
 /// The relation the rule `at` derives `doc/label` from.
@@ -152,6 +167,10 @@ enum Commit {
     /// One kind, once the replica has committed and then pulled a title
     /// of upstream's, which this commit is the first to react to.
     KindAfterPull,
+    /// The same, where what it pulled is one fact of upstream's in the
+    /// first durable layer, which holds a body of every document: a title,
+    /// or a body, which nothing reads.
+    KindAfterLayerPull(&'static str),
 }
 
 struct Site {
@@ -163,7 +182,7 @@ struct Site {
 }
 
 /// A served repository holding the documents and what `stored` says.
-async fn site(seed: &Seed, stored: Stored) -> Result<Site> {
+async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
     let (operator, profile) = seed.session_with_peer().await;
     let repository = profile
         .space(seed.name("effect-commit"))
@@ -221,7 +240,18 @@ async fn site(seed: &Seed, stored: Stored) -> Result<Site> {
         .publish()
         .perform(&operator)
         .await?;
-    upstream.push().perform(&operator).await?.context("push")?;
+    if matches!(commit, Commit::KindAfterLayerPull(_)) {
+        upstream.refresh(&operator).await?;
+        let stack = upstream.stack().perform(&operator).await?;
+        let bodies = layered("doc/body", 0..DOCUMENTS, "body")?;
+        stack.assert(bodies).perform(&operator).await?;
+        stack
+            .sync(Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+    } else {
+        upstream.push().perform(&operator).await?.context("push")?;
+    }
     Ok(Site {
         address,
         vault,
@@ -236,7 +266,7 @@ async fn site(seed: &Seed, stored: Stored) -> Result<Site> {
 async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<(u64, u64)> {
     let seed = Seed::new(1339 + at as u64);
     let _entropy: entropy::Seeded = seed.entropy();
-    let site = site(&seed, stored).await?;
+    let site = site(&seed, stored, commit).await?;
     let joiner = Seed::new(9_000 + at as u64);
     let (session, peer) = joiner.session_with_peer().await;
     if !ahead {
@@ -297,13 +327,31 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
             .context("push")?;
         pull().await?.context("the replica follows")?;
     }
+    if let Commit::KindAfterLayerPull(the) = commit {
+        let own = [fact("doc/body", "doc:9", "own")?]
+            .into_iter()
+            .collect::<Changes>();
+        let stack = branch.stack().perform(&session).await?;
+        stack.assert(own).perform(&session).await?;
+        site.upstream.refresh(&site.operator).await?;
+        let stack = site.upstream.stack().perform(&site.operator).await?;
+        let write = layered(the, 8..9, "pulled")?;
+        stack.assert(write).perform(&site.operator).await?;
+        stack
+            .sync(Download::MinimalRanges)
+            .perform(&site.operator)
+            .await?;
+        pull().await?.context("the replica follows")?;
+    }
 
     simulation::lockstep(true);
     let trips = simulation::longest_chain();
     let gets = simulation::get_ledger();
     let write = match commit {
         Commit::Title => fact("doc/title", "doc:7", "new")?,
-        Commit::Kind | Commit::KindAfterPull => fact("doc/kind", "doc:7", "new")?,
+        Commit::Kind | Commit::KindAfterPull | Commit::KindAfterLayerPull(_) => {
+            fact("doc/kind", "doc:7", "new")?
+        }
         Commit::Effect => fact("doc/body", "doc:7", "new")?,
     };
     let write: Changes = [write].into_iter().collect();
@@ -330,8 +378,10 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
 }
 
 /// Each commit takes at most the round trips beside it, reading ahead and
-/// not. None is more than it took when an effect fired on every premise
-/// (`d2ef55b`): a commit touching a derived trigger took 29 of them over
+/// not. None but two is more than it took when an effect fired on every
+/// premise (`d2ef55b`). The two are the first commit after a pull brought
+/// a title in a durable layer, which took 5, and 6 with a derived trigger:
+/// it lost what arrived in a layer, and reads the difference now. A commit touching a derived trigger took 29 of them over
 /// every document and 14 over twenty, 61 with eight effects, and 88 with
 /// ten rules behind the trigger.
 #[tokio::test(start_paused = true)]
@@ -489,6 +539,30 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             on(1, derived, 0, 20),
             Commit::KindAfterPull,
             [3, 3],
+        ),
+        (
+            "a fact pulled in a layer, no effect",
+            on(0, stored, 1, all),
+            Commit::KindAfterLayerPull("doc/body"),
+            [2, 2],
+        ),
+        (
+            "a fact pulled in a layer nothing reads there",
+            on(1, stored, 1, all),
+            Commit::KindAfterLayerPull("doc/body"),
+            [3, 3],
+        ),
+        (
+            "a title pulled in a layer nothing reads",
+            on(1, stored, 1, all),
+            Commit::KindAfterLayerPull("doc/title"),
+            [6, 6],
+        ),
+        (
+            "a derived trigger, a title pulled in a layer nothing reads",
+            on(1, derived, 1, all),
+            Commit::KindAfterLayerPull("doc/title"),
+            [8, 8],
         ),
     ];
     let mut over = Vec::new();

@@ -330,6 +330,14 @@ fn tree_reference(text: &str) -> Option<TreeReference> {
     Some(TreeReference::from(bytes))
 }
 
+/// The tree `value`, of a `dialog.branch/tree` fact, names.
+pub(crate) fn tree_named(value: &Value) -> Option<TreeReference> {
+    match value {
+        Value::String(text) => tree_reference(text),
+        _ => None,
+    }
+}
+
 /// The claim among `claims` that `last` elects: the one a read of the
 /// layer's pointer returns.
 pub(crate) fn elected(claims: &[Pointed]) -> Option<&Pointed> {
