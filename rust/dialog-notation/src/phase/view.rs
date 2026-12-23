@@ -1180,6 +1180,7 @@ pub(crate) fn arithmetic_misfit(
             declared: misfit.declared,
             bound: misfit.bound,
             folds: false,
+            retracts: false,
         }));
         (written, error)
     })
@@ -2716,6 +2717,7 @@ fn posted(
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,
                                 folds: false,
+                                retracts: false,
                             }))));
                         }
                         continue;

@@ -1973,11 +1973,14 @@ What this changes for you:
   are refused, `Error::Mistyped`. A write into a claim of `text` answered
   nothing. A retraction from a claim that does not list every case of
   `?v`, `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]`,
-  did work for `:done`: read `?v` through the claim as well,
-  `(concept (?x :k/w* ?v) … (?x :out/v* ?v))`.
+  did work for `:done`. Add the fact it retracts as a premise of the
+  effect, which then retracts `:done` and leaves `:todo` alone:
+  `(effect (?x :k/w* ?v) :name :app/e (?x :out/v* ?v) (retract (?x
+  :out/v* ?v)))`.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
-  names the cases the claim does not list.
+  names the cases the claim does not list, and of a retraction the premise
+  to add. `Mistyped` has a new field, `retracts`.
 - Every other rule accepted before is accepted still, with the same
   identity.
 

@@ -419,6 +419,8 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
+    /// Whether the write is a retraction, which may read what it retracts.
+    pub retracts: bool,
 }
 
 impl Mistyped {
@@ -435,6 +437,18 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        // A retraction of a value of which the claim takes some reads it
+        // through the claim to retract those. A rule cannot say so of a fact
+        // it concludes, which it would then read of itself.
+        if self.retracts
+            && let Some(why) = self.shares()
+        {
+            return format!(
+                "{} retracts {}, which its premises read as {}, where its claim takes {}: {why}; \
+                 read it there first: add the premise `{}`",
+                self.write, self.variable, self.bound, self.declared, self.write
+            );
+        }
         match self.folds {
             false => format!(
                 "{} writes {}, which its premises read as {}, where its claim takes {}: {}; bind \

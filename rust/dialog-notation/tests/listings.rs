@@ -720,32 +720,63 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         let message = refused.to_string();
         assert!(message.contains(said), "{from} {into}: {message}");
         assert_eq!(message.contains(nothing), said == nothing, "{message}");
+        assert_eq!(
+            message.contains("add the premise `(?t :out/v* ?v)`"),
+            said != nothing,
+            "{message}"
+        );
+        if said != nothing {
+            let refused = refusal(
+                &claims(from, into),
+                "(effect (?t :c/v ?v) :name :app/e (?t :out/v* ?v) (retract (?t :out/v* ?v)))",
+            )?;
+            assert!(refused.is_none(), "{from} {into}: {refused:?}");
+        }
     }
     Ok(())
 }
 
 /// A retraction from a claim that does not list every case of the value is
-/// written by reading the value through that claim as well, and then
-/// retracts the case the claim lists.
+/// refused naming the premise to add, the fact it retracts. With it, over a
+/// concept or over the relation, it retracts the case the claim lists and
+/// leaves the claim alone for another.
 #[dialog_common::test]
 async fn it_retracts_a_case_read_through_the_claim() -> Result<()> {
-    for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)", "(?x :o/v* ?v)"]) {
+    let claims = "(claim (:c/a [:done :todo]) :xyz.c/a) (claim (:c/b keyword) :xyz.c/b)
+         (claim (:o/v* [:done]) :xyz.o/v)";
+    let fact = "(?x :o/v* ?v)";
+    let mut concepts: Vec<(String, &str)> = vec![(String::new(), "(?x :c/a ?v)")];
+    for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
+        let concept = format!("(concept (?x :k/w* ?v) {})", order.join(" "));
+        concepts.push((concept, "(?x :k/w* ?v)"));
+    }
+    for (concept, on) in &concepts {
+        let effect = |premise: &str| {
+            format!("{concept} (effect {on} :name :app/e {premise} (retract {fact}))")
+        };
+        let Some(refused @ Error::Mistyped(_)) = refusal(claims, &effect(""))? else {
+            panic!("{on} is refused");
+        };
+        let message = refused.to_string();
+        assert!(
+            message.ends_with(&format!("read it there first: add the premise `{fact}`")),
+            "{message}"
+        );
         for (case, left) in [(":done", &[][..]), (":todo", &["(x:1 :o/v* :done)"])] {
             let mut notebook = Notebook::open().await?;
             for document in [
-                "(claim (:c/a [:done :todo]) :xyz.c/a) (claim (:c/b keyword) :xyz.c/b)
-                 (claim (:o/v* [:done]) :xyz.o/v)",
+                claims,
                 "(assert (x:1 :o/v* :done))",
-                &format!("(concept (?x :k/w* ?v) {})", order.join(" ")),
-                "(effect (?x :k/w* ?v) :name :app/e (retract (?x :o/v* ?v)))",
+                &effect(fact),
                 &format!("(assert (x:1 :c/a {case})) (assert (x:1 :c/b {case}))"),
             ] {
-                notebook.submit(document).await?;
+                let (_, refused) = notebook.submit(document).await?;
+                assert!(refused.is_empty(), "{document}: {refused:?}");
             }
             assert_eq!(
                 notebook.submit("(select (?x :o/v* ?v))").await?.0,
                 left,
-                "{case} {order:?}"
+                "{case} {concept} {on}"
             );
         }
     }
