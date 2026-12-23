@@ -10,6 +10,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::slice::from_ref;
+
 use anyhow::Result;
 use dialog_corpus::{
     Changes, Entity, Relation as CorpusRelation, Statement as _, Update as _, Value,
@@ -529,7 +531,7 @@ async fn it_sets_aside_a_rule_reading_what_it_helps_to_elect() -> Result<()> {
     install(&one, &session, &[least()?]).await?;
     write(&other, &session, &FACTS).await?;
     write(&other, &session, &[("p/unrelated", 1)]).await?;
-    install(&other, &session, std::slice::from_ref(&below)).await?;
+    install(&other, &session, from_ref(&below)).await?;
     pull(&one, &other, &session).await?;
     pull(&other, &one, &session).await?;
     let mut reported = Vec::new();
