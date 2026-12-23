@@ -537,6 +537,30 @@ Started from there that night, each a session in its own environment: the shape 
 
 The whole notation suite was run on the extended slice (`feat/syntax-rules-on-engine`, `cfb2d99f`) by the agent that wrote this: 123 test targets, the lib and the doc tests, 1,516 passed, none failed, 8 ignored.
 
+Measured that night, the shape changed (branch `perf/syntax-rules-one-reading`, `0a02d447`, by a session in its own environment; the agent that wrote this ran its 43 tests, all passing, and the measurement, once):
+
+| forms | through the engine, a form | today's expander, a form | ratio |
+|---|---|---|---|
+| 1 | 0.83 ms | 0.24 ms | 3.4 |
+| 10 | 0.22 ms | 0.18 ms | 1.2 |
+| 100 | 0.14 ms | 0.17 ms | 0.8 |
+| 1000 | 0.15 ms | 0.20 ms | 0.7 |
+
+- Rules about syntax on the engine now cost less than the expander for a text of a hundred forms or more, with the author's rules as written and the 43 tests unchanged. Across the session's runs the ratio at 1000 was 0.8 to 1.0; the expander's own time moved by a third between runs, so its count of instructions is the comparison to hold: a form at 100 costs 0.90 million through the engine against 1.40 million through the expander.
+- What changed. The form is no longer handed to the engine as one value. The driver reads each form once, as the tree it holds, against every pattern of the form's word, and keeps as facts only what the rest of a rule reads: that the form fits, and what each variable took where a premise or a conclusion of the author's own reads it. ``(?f :syntax/form `pattern)`` lowers to reads of those facts. A conclusion by one of the notation's own relations concludes what fills its template, and the driver fills it as a tree; a part only such a template names is never a value. The first rule of `app/do` is now
+
+  ```clj
+  (deduce (?f :app.do/assert* ?fact) (?f :syntax-match.p8828465f51fe/v0* ?fact))
+  ```
+
+- What this is, said plainly, since it moves the line he drew: the engine no longer matches a pattern. The compiler does, and gives the engine the result as facts; the engine does what is between rules, which is the joining, the gathering, the `unless`, the order that falls out of premises, and telling two rules that disagree. `:syntax/form` is then the one relation whose facts are supplied, and every rule over it is ordinary. This is his "hybrid … invisible to the author" of that evening; it is not "a form is a value the engine takes apart", which is what cost 2.9 times.
+- The lowered rule reads facts only the compiler makes, so it means nothing stored. What is stored and synced has to be the rule as written (call 24).
+- What it left: one form alone is 3.4 times, 0.6 ms more than the expander. Of 0.83 ms, 0.73 is one query's fixed cost before it reads a fact (the rule layer built again for each query, its key hashed, the plan made), all in `dialog-repository` and `dialog-query`, with the remedy named and not made: a read that takes a rule layer already built, and plans kept for a rule set.
+- A debt it made: its matcher over the tree, `syntax_rules/fit.rs`, is a third saying of what a pattern matches, beside the expander's and the engine's, and covers only what the lowering covered. A session was started from it that night to put the expander's own matcher there, in the form that gives every match (`pattern/every.rs` of the comparison above), which should bring the whole pattern language with no formula in any rule (`feat/syntax-rules-one-matcher`).
+- Its calls, to confirm: a form is named by its place in the round and not by the hash of its value (two forms written differently and equal as values are two entities; a new variable's name still comes from the written form); the members of a set's rest keep the order written; a relation of a match is named by 48 bits of a hash of its pattern.
+
+Call 25, the agent's, to confirm: a pattern is matched by the notation's one matcher, before the engine, and its result is given as facts; no rule holds a formula of the notation's. Against it: matching by engine patterns (2.9 times, four of the fixture's fifteen rules refused), or by the matcher as a formula in the rule (the whole fixture, no faster, and a rule whose meaning lives outside the engine).
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
