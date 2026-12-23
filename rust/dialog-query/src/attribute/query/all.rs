@@ -2009,6 +2009,7 @@ mod tests {
                 conforms: BTreeSet::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {
@@ -2057,6 +2058,7 @@ mod tests {
                 conforms: BTreeSet::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {
