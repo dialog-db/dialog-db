@@ -2840,23 +2840,37 @@ fn number(kind: &Type) -> Option<&str> {
     }
 }
 
-/// Whether a field of type `field` holds a value of type `bound`, the
-/// type a view's premises read the variable it is filled with as: one is
-/// any, a number is one of a kind and size the field holds
-/// ([`super::claim::number_holds`]), or one says no less than the other.
 /// The one of `kinds`, the types a variable read by several claims holds
 /// a value of each of ([`super::resolve::held`]), that holds every other:
 /// what one type, a concept's member, says of it, so a write of it is
 /// checked as a write of the variable is ([`Bound::All`]). `None` where no
-/// one holds the rest.
+/// one holds the rest. Two listings are compared as written
+/// ([`says_of`]): of two that list the same cases neither is the one, so
+/// what a concept's member lists follows no order
+/// ([`super::claim::listed`]).
 pub(crate) fn holding(kinds: &[Type]) -> Option<Type> {
     kinds
         .iter()
-        .find(|wide| kinds.iter().all(|kind| holds(wide, kind)))
+        .find(|wide| kinds.iter().all(|kind| says_of(wide, kind)))
         .cloned()
 }
 
+/// Whether a field of type `field` holds a value of type `bound`, the
+/// type a view's premises read the variable it is filled with as: a
+/// listing where the field lists each of its cases, whatever order either
+/// lists them in, and any other where one says of it what the other does
+/// ([`says_of`]).
 fn holds(field: &Type, bound: &Type) -> bool {
+    match (field, bound) {
+        (Type::Enum(listed), Type::Enum(cases)) => cases.iter().all(|case| listed.contains(case)),
+        (field, bound) => says_of(field, bound),
+    }
+}
+
+/// Whether one of `field` and `bound` is any, a number is one of a kind
+/// and size the field holds ([`super::claim::number_holds`]), or one says
+/// no less than the other ([`super::claim::refines`]).
+fn says_of(field: &Type, bound: &Type) -> bool {
     if let (Some(field), Some(bound)) = (number(field), number(bound)) {
         return super::claim::number_holds(field, bound);
     }
