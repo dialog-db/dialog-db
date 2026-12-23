@@ -1974,11 +1974,9 @@ What this changes for you:
   number; and a retraction, an assertion under a key and a view's send
   into a listing without one of the cases. The retraction did work for a
   case the claim lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]`
-  from a `[:done]` for `:done`. To keep that, claim the narrower
-  listing over the attribute that is read, `(claim (:c/done [:done])
-  :xyz.c/a)`, and add `(?x :c/done ?v)` to the concept or to the effect. Do not add the fact that is
-  retracted: an effect fires on each of its premises, so it would also
-  take away a `:done` asserted later.
+  from a `[:done]` for `:done`. To keep that, claim the narrower listing
+  over the attribute that is read, `(claim (:c/done [:done]) :xyz.c/a)`,
+  and add `(?x :c/done ?v)` to the concept or to the effect.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
   names the cases the claim does not list, and says how to read the others.

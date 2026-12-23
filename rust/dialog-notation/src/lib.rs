@@ -437,9 +437,8 @@ impl Mistyped {
     fn said(&self) -> String {
         // Where the claim takes some of the values read, they are read by a
         // claim of its type over the attribute they are read from. The
-        // fact written is never named as a premise: an effect fires on
-        // each premise, so one that retracts what it reads there takes
-        // away what is asserted later.
+        // fact written is not named as a premise: an effect that reads what
+        // it retracts takes away what is asserted there later (#1339).
         if !self.folds
             && let Some(why) = self.shares()
         {
