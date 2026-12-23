@@ -53,6 +53,13 @@ use crate::{
 /// loading sweep (see `compute_scoped`).
 const LOAD_CONCURRENCY: usize = 16;
 
+/// How many unread nodes of one side the loading sweep reads although a
+/// single unread node of the other side covers them all (see
+/// [`SparseTree::held_back`]). A node that split leaves a few such nodes,
+/// and reading them beside it saves a round trip; the children of the node
+/// itself are as many as its fan-out.
+const COVERED_READS: usize = 4;
+
 /// One read of the loading sweep: fetches and parses a node, reporting it
 /// back tagged with the frontier slot it was collected for. Absence and
 /// failure both come back as `None`; the comparison read that actually
@@ -213,14 +220,17 @@ pub struct MissingPolicy {
 ///   first plans its reads by a dry run of the walk and fetches them
 ///   concurrently, so the blocks it reads cost a round trip per batch the
 ///   plan finds rather than one per block.
-/// - [`Eager`](Prefetch::Eager) concurrently loads, once per pass, every
-///   frontier block that survived scope and hash pruning, whether or not
-///   the walk needs it. The sweep may read blocks the lazy walk would have
-///   skipped, so it is for consumers that go on to consume the whole
-///   difference anyway (streaming its changes for a merge or replication)
-///   over a high-latency backend, where the level parallelism dwarfs the
-///   waste. Novelty computation over partial replicas should stay lazy: its
-///   report names unique subtrees by hash without ever reading them.
+/// - [`Eager`](Prefetch::Eager) concurrently loads, once per level, the
+///   frontier blocks that survived scope and hash pruning, whether or not
+///   the walk needs them. Before each sweep it opens what is loaded on both
+///   sides, so subtrees both sides hold prune unread, and it leaves the
+///   children of a node the other side has not read yet until that node is
+///   open. What it still reads beyond the lazy walk is a few blocks beside
+///   each differing path and the subtrees one side holds alone, so it is for
+///   consumers that go on to consume the whole difference (streaming its
+///   changes for a merge or replication) over a high-latency backend.
+///   Novelty computation over partial replicas should stay lazy: its report
+///   names unique subtrees by hash without ever reading them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Prefetch {
     /// Read only the blocks the walk needs, planned and fetched a batch at a
@@ -375,6 +385,14 @@ where
             SparseTreeNode::Ref(link) => Some(&link.node),
             SparseTreeNode::Pending { link, .. } => Some(&link.node),
             SparseTreeNode::Settled { .. } => None,
+        }
+    }
+
+    /// The link of a node still held by reference.
+    fn unread(&self) -> Option<&Link> {
+        match self {
+            SparseTreeNode::Ref(link) | SparseTreeNode::Pending { link, .. } => Some(link),
+            SparseTreeNode::Loaded { .. } | SparseTreeNode::Settled { .. } => None,
         }
     }
 
@@ -609,6 +627,132 @@ where
             }
             _ => {}
         }
+    }
+
+    /// Whether the slot at `at` is an index in hand that the comparison may
+    /// replace by its children at no read.
+    fn opens(&self, at: usize) -> bool {
+        self.nodes
+            .get(at)
+            .is_some_and(SparseTreeNode::is_loaded_index)
+    }
+
+    /// Replaces every loaded index that meets the other side's frontier by
+    /// its children, on both sides, and answers whether there was one. Reads
+    /// nothing.
+    ///
+    /// Two roots in hand share most of their children after a small change,
+    /// and only [`prune`](Self::prune) can tell, once both are open. Opening
+    /// one of them per pass, as the walk does, left the loading sweep between
+    /// the two with a frontier of children whose twins had not surfaced, and
+    /// it read all of them.
+    ///
+    /// Left to the walk: a pair that settles by its buffers alone (see
+    /// [`settle_buffered`](Self::settle_buffered)), which needs both nodes
+    /// whole, and an index one of whose children is the other side's node,
+    /// which is opened alone so that the pair prunes.
+    async fn open_loaded(&mut self, other: &mut Self) -> Result<bool, DialogSearchTreeError> {
+        let mut ours_open: Vec<Vec<u8>> = Vec::new();
+        let mut theirs_open: Vec<Vec<u8>> = Vec::new();
+        let (mut ours, mut theirs) = (0, 0);
+        // Every pair of slots whose spans meet, in key order.
+        while ours < self.nodes.len() && theirs < other.nodes.len() {
+            let aligned = self.nodes[ours].lower_bound() == other.nodes[theirs].lower_bound();
+            let (mut open_ours, mut open_theirs) = (self.opens(ours), other.opens(theirs));
+            if aligned && open_ours && open_theirs {
+                if self.settlement(ours, other, theirs)?.is_some() {
+                    (open_ours, open_theirs) = (false, false);
+                } else if other.nodes[theirs]
+                    .hash()
+                    .is_some_and(|hash| self.nodes[ours].links_contain(hash))
+                {
+                    open_theirs = false;
+                } else if self.nodes[ours]
+                    .hash()
+                    .is_some_and(|hash| other.nodes[theirs].links_contain(hash))
+                {
+                    open_ours = false;
+                }
+            }
+            for (open, bounds, bound) in [
+                (open_ours, &mut ours_open, self.nodes[ours].lower_bound()),
+                (
+                    open_theirs,
+                    &mut theirs_open,
+                    other.nodes[theirs].lower_bound(),
+                ),
+            ] {
+                if open && bounds.last().is_none_or(|last| last.as_slice() != bound) {
+                    bounds.push(bound.to_vec());
+                }
+            }
+            match (self.span_end(ours), other.span_end(theirs)) {
+                (Some(end), Some(other_end)) => match end.cmp(other_end) {
+                    Ordering::Less => ours += 1,
+                    Ordering::Greater => theirs += 1,
+                    Ordering::Equal => {
+                        ours += 1;
+                        theirs += 1;
+                    }
+                },
+                (Some(_), None) => ours += 1,
+                (None, Some(_)) => theirs += 1,
+                (None, None) => break,
+            }
+        }
+        let mut opened = false;
+        for bound in &ours_open {
+            opened |= self.expand_at(bound).await?;
+        }
+        for bound in &theirs_open {
+            opened |= other.expand_at(bound).await?;
+        }
+        Ok(opened)
+    }
+
+    /// The slots of this side the loading sweep leaves for a later pass: runs
+    /// of more than [`COVERED_READS`] unread nodes that begin inside the span
+    /// of one unread node of the other side and hold about as much as it
+    /// does. They are likely its children, seen first because the trees
+    /// differ in height, and those both sides hold prune once it is open.
+    ///
+    /// A guess, made from the sizes links carry ([`Scale`](crate::Scale)),
+    /// and wrong it costs only time or blocks: a run held back is read a pass
+    /// later, and one not held back is read a pass early. Something is always
+    /// left to read: a node is held back only by one that spans more, so the
+    /// widest are not. A covering node whose read failed
+    /// (`attempted`) holds nothing back.
+    fn held_back(&self, other: &Self, attempted: &HashSet<Blake3Hash>) -> HashSet<usize> {
+        let mut held = HashSet::new();
+        let mut from = 0;
+        for (at, cover) in other.nodes.iter().enumerate() {
+            let start = from
+                + self.nodes[from..]
+                    .partition_point(|node| node.lower_bound() < cover.lower_bound());
+            let end = match other.span_end(at) {
+                Some(end) => {
+                    start + self.nodes[start..].partition_point(|node| node.lower_bound() < end)
+                }
+                None => self.nodes.len(),
+            };
+            from = end;
+            let Some(link) = cover.unread() else {
+                continue;
+            };
+            if attempted.contains(&link.node) {
+                continue;
+            }
+            let run: Vec<(usize, &Link)> = (start..end)
+                .filter_map(|at| self.nodes[at].unread().map(|link| (at, link)))
+                .collect();
+            let size = run.iter().fold(0u64, |size, (_, link)| {
+                size.saturating_add(link.scale.estimate())
+            });
+            if run.len() > COVERED_READS && link.scale.estimate().saturating_mul(2) >= size {
+                held.extend(run.into_iter().map(|(at, _)| at));
+            }
+        }
+        held
     }
 
     /// Reads a node from storage by hash.
@@ -2458,6 +2602,111 @@ where
                 }
             }
 
+            // The eager pass: open what is in hand, then load a level. Under
+            // [`Prefetch::Lazy`] the walk below opens one node and restarts,
+            // reading what it needs as it goes. Under [`Prefetch::Eager`]
+            // everything loaded on both sides is opened first, at no read,
+            // until nothing loaded faces the other side; only then has
+            // `prune` seen both sides of what they share, and what is left
+            // is loaded concurrently, one round trip per tree level. Loaded
+            // nodes go into their frontier slots, so no block is read twice,
+            // and the next pass opens them in turn. The walk runs once
+            // nothing is left to open or to load.
+            //
+            // The sweep can still read blocks the lazy walk would skip (a
+            // subtree one side holds alone, which a novelty report would
+            // only name by hash, and a few nodes beside a differing path),
+            // which is why it is opt-in; see [`Prefetch`]. Absence and
+            // failure are swallowed here (the slot stays a reference), so
+            // `expand_at`'s own read keeps owning the error and the
+            // `MissingBlocks` policy; the `attempted` set keeps a block
+            // that stayed a reference from being refetched every pass.
+            if reads == Reads::Eager {
+                // A same-hash pair with differing ops is loaded by the sweep
+                // like any other, both of its sides by one read, and opened
+                // here once it is: read by `expand_at`, a pass whose buffers
+                // reach many children waited on them one at a time.
+                let mut opened = false;
+                for (source_bound, target_bound) in &diverging {
+                    let in_hand = |side: &SparseTree<'a, Key, Value, Env>, bound: &[u8]| {
+                        side.covering(bound).is_some_and(|at| side.opens(at))
+                    };
+                    if in_hand(&source, source_bound) && in_hand(&target, target_bound) {
+                        opened |= source.expand_at(source_bound).await?;
+                        opened |= target.expand_at(target_bound).await?;
+                    }
+                }
+                if opened || source.open_loaded(&mut target).await? {
+                    continue;
+                }
+
+                let held_source = source.held_back(&target, &attempted);
+                let held_target = target.held_back(&source, &attempted);
+                // The slots waiting on each block: usually one, and one a
+                // side for a pair whose routed ops differ. A block means the
+                // same bytes on both sides, but absence may not, so a read
+                // serves both sides only where absence is an error on both.
+                let shared =
+                    missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
+                let mut slots: HashMap<Blake3Hash, Vec<(bool, usize)>> = HashMap::new();
+                let mut pending: Vec<PendingRead<'_, '_, Env>> = Vec::new();
+                for (is_target, offset, env, reading, hash) in source
+                    .unloaded()
+                    .filter(|(offset, _)| !held_source.contains(offset))
+                    .map(|(offset, hash)| (false, offset, source_storage, source_reading, hash))
+                    .chain(
+                        target
+                            .unloaded()
+                            .filter(|(offset, _)| !held_target.contains(offset))
+                            .map(|(offset, hash)| {
+                                (true, offset, target_storage, target_reading, hash)
+                            }),
+                    )
+                {
+                    if attempted.insert(hash.clone()) {
+                        slots.insert(hash.clone(), vec![(is_target, offset)]);
+                        pending.push((is_target, offset, env, reading, hash.clone()));
+                    } else if shared && let Some(waiting) = slots.get_mut(hash) {
+                        waiting.push((is_target, offset));
+                    }
+                }
+                let mut loaded = false;
+                let mut pending = pending.into_iter();
+                let mut sweep = futures_util::stream::FuturesUnordered::new();
+                loop {
+                    while sweep.len() < LOAD_CONCURRENCY {
+                        let Some((is_target, offset, env, reading, hash)) = pending.next() else {
+                            break;
+                        };
+                        let missing = if is_target {
+                            missing.target
+                        } else {
+                            missing.source
+                        };
+                        sweep.push(preload_block(
+                            env, reading, missing, is_target, offset, hash,
+                        ));
+                    }
+                    let Some((_, _, node)) = sweep.next().await else {
+                        break;
+                    };
+                    let Some(node) = node else {
+                        continue;
+                    };
+                    for (is_target, offset) in slots.remove(node.hash()).unwrap_or_default() {
+                        loaded = true;
+                        if is_target {
+                            target.install(offset, node.clone());
+                        } else {
+                            source.install(offset, node.clone());
+                        }
+                    }
+                }
+                if loaded {
+                    continue;
+                }
+            }
+
             // Every same-hash pair `prune` kept because its routed ops differ
             // is expanded now, all in this pass: their stored content is
             // shared, so the difference is wherever those ops land, and
@@ -2477,69 +2726,6 @@ where
             }
             if expanded_diverging {
                 continue;
-            }
-
-            // The eager loading sweep. Under [`Prefetch::Lazy`] every read
-            // happens inside the comparison, one backend round trip per
-            // node (against a hydrating backend, a network round trip per
-            // node), because each pass expands one node and restarts.
-            // Under [`Prefetch::Eager`] each pass first loads every
-            // frontier block that survived scope and hash pruning
-            // concurrently, one round trip per tree level instead, and
-            // installs each fetched node into its frontier slot so no
-            // block is read twice. The sweep can read blocks the lazy
-            // walk would have skipped (a shared node whose twin has not
-            // surfaced on the other frontier yet, a unique-range segment
-            // a novelty report would only name by hash), which is why it
-            // is opt-in; see [`Prefetch`]. Absence and failure are
-            // swallowed here (the slot stays a reference), so
-            // `expand_at`'s own read keeps owning the error and the
-            // `MissingBlocks` policy; the `attempted` set keeps a block
-            // that stayed a reference from being refetched every pass.
-            let mut pending: Vec<PendingRead<'_, '_, Env>> = Vec::new();
-            if reads == Reads::Eager {
-                for (is_target, offset, env, reading, hash) in
-                    source
-                        .unloaded()
-                        .map(|(offset, hash)| (false, offset, source_storage, source_reading, hash))
-                        .chain(target.unloaded().map(|(offset, hash)| {
-                            (true, offset, target_storage, target_reading, hash)
-                        }))
-                {
-                    if attempted.insert(hash.clone()) {
-                        pending.push((is_target, offset, env, reading, hash.clone()));
-                    }
-                }
-            }
-            if !pending.is_empty() {
-                let mut pending = pending.into_iter();
-                let mut reads = futures_util::stream::FuturesUnordered::new();
-                loop {
-                    while reads.len() < LOAD_CONCURRENCY {
-                        let Some((is_target, offset, env, reading, hash)) = pending.next() else {
-                            break;
-                        };
-                        let missing = if is_target {
-                            missing.target
-                        } else {
-                            missing.source
-                        };
-                        reads.push(preload_block(
-                            env, reading, missing, is_target, offset, hash,
-                        ));
-                    }
-                    match reads.next().await {
-                        Some((is_target, offset, Some(node))) => {
-                            if is_target {
-                                target.install(offset, node);
-                            } else {
-                                source.install(offset, node);
-                            }
-                        }
-                        Some((_, _, None)) => {}
-                        None => break,
-                    }
-                }
             }
 
             let mut expanded = false;
@@ -3757,6 +3943,129 @@ mod tests {
              {eager_reads} eager reads against {lazy_reads} lazy"
         );
 
+        Ok(())
+    }
+
+    /// The changes of a difference in order, and the blocks it read from an
+    /// environment that keeps no node.
+    async fn streamed(
+        source: &TestTree,
+        target: &TestTree,
+        storage: &CountingBackend,
+        prefetch: crate::Prefetch,
+    ) -> Result<(Vec<(bool, [u8; 4], Vec<u8>)>, usize)> {
+        let scope = [[0u8; 4]..=[0xFF; 4]];
+        storage.reset();
+        let stream = source.differentiate_within_with(target, &scope, storage, storage, prefetch);
+        futures_util::pin_mut!(stream);
+        let mut changes = Vec::new();
+        while let Some(change) = stream.next().await {
+            changes.push(match change? {
+                Change::Add(entry) => (true, entry.key, entry.value),
+                Change::Remove(entry) => (false, entry.key, entry.value),
+            });
+        }
+        Ok((changes, storage.reads()))
+    }
+
+    /// The eager sweep reads no subtree both sides hold: a small change
+    /// costs it a few blocks beside the path to the change, whatever the
+    /// size of the tree, whether the change is buffered in the root or
+    /// written through to a leaf.
+    ///
+    /// It read every child of the root in one of these trees and not in
+    /// another, by whether the root had just split, so the sizes run over
+    /// several shapes and the test asserts that some root is wide (#1313).
+    #[dialog_common::test]
+    async fn it_sweeps_no_subtree_both_sides_hold() -> Result<()> {
+        let mut widest = 0;
+        for size in [200u32, 500, 1_000, 1_500, 2_000, 3_000] {
+            let mut storage = CountingBackend::new();
+            let manifest = Manifest {
+                max_segment: 512,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            };
+            let base = build_with_manifest(
+                (0..size).map(|at| (at, vec![(at % 251) as u8])),
+                manifest,
+                &mut storage,
+            )
+            .await?;
+            let root = crate::PersistentNode::<[u8; 4], Vec<u8>>::try_from(
+                storage.get(base.root()).expect("the root is stored"),
+            )?;
+            if let crate::NodeBody::Index(index) = root.body() {
+                widest = widest.max(index.len());
+            }
+            let levels = height(&base, &storage)?;
+            let change = [(true, size / 2, vec![0xAB, 0xCD])];
+            for (how, buffer) in [("buffered", 1_000_000), ("written through", 1)] {
+                let changed = match buffer {
+                    1 => canonicalized(&base, &change, buffer, &mut storage).await?,
+                    _ => buffered(&base, &change, buffer, &mut storage).await?,
+                };
+                for (from, to, way) in [(&base, &changed, "forward"), (&changed, &base, "reverse")]
+                {
+                    let (lazy, lazy_reads) =
+                        streamed(from, to, &storage, crate::Prefetch::Lazy).await?;
+                    let (eager, eager_reads) =
+                        streamed(from, to, &storage, crate::Prefetch::Eager).await?;
+                    assert_eq!(eager, lazy, "{size}, {how}, {way}");
+                    assert_eq!(eager.len(), 2, "one value is replaced");
+                    let allowed = lazy_reads + super::COVERED_READS * levels;
+                    assert!(
+                        eager_reads <= allowed,
+                        "{size} entries, {levels} levels, {how}, {way}: {eager_reads} blocks \
+                         read, {lazy_reads} by the lazy walk"
+                    );
+                }
+            }
+        }
+        assert!(
+            widest >= 16,
+            "the fixture has a wide root, the widest is {widest}"
+        );
+        Ok(())
+    }
+
+    /// The eager changes are the lazy walk's between trees of unlike shapes:
+    /// equal, empty, disjoint, one inside the other and of other heights.
+    #[dialog_common::test]
+    async fn it_streams_the_same_changes_eagerly_between_unlike_trees() -> Result<()> {
+        let mut storage = CountingBackend::new();
+        let manifest = Manifest {
+            max_segment: 256,
+            frame_ceiling_factor: 0,
+            ..Manifest::default()
+        };
+        let mut trees = Vec::new();
+        for (name, keys) in [
+            ("empty", 0..0u32),
+            ("one", 0..1),
+            ("low", 0..700),
+            ("high", 1_000..1_700),
+            ("inside low", 0..40),
+            ("around low", 0..3_000),
+        ] {
+            let entries = keys.map(|at| (at.swap_bytes(), vec![(at % 251) as u8]));
+            let tree = build_with_manifest(entries, manifest.clone(), &mut storage).await?;
+            let writes = [
+                (true, 5u32.swap_bytes(), vec![9, 9]),
+                (false, 20u32.swap_bytes(), vec![]),
+                (true, 5_000u32.swap_bytes(), vec![7]),
+            ];
+            let written = buffered(&tree, &writes, 1_000_000, &mut storage).await?;
+            trees.push((name.to_string(), tree));
+            trees.push((format!("{name}, with writes in its root"), written));
+        }
+        for (from_name, from) in &trees {
+            for (to_name, to) in &trees {
+                let (lazy, _) = streamed(from, to, &storage, crate::Prefetch::Lazy).await?;
+                let (eager, _) = streamed(from, to, &storage, crate::Prefetch::Eager).await?;
+                assert_eq!(eager, lazy, "from {from_name} to {to_name}");
+            }
+        }
         Ok(())
     }
 
@@ -7779,6 +8088,24 @@ mod tests {
                     .await;
                     if let Some(divergence) = outcome_divergence(&serial, &planned) {
                         failures.push(format!("seed {seed}, {label}, {way}: {divergence}"));
+                    }
+                    // The eager sweep opens and reads in another order, so
+                    // only the changes are held to the serial walk's, in
+                    // order: they are what a merge integrates.
+                    let eager = walk_outcome(
+                        from,
+                        to,
+                        from_storage,
+                        to_storage,
+                        scope,
+                        missing,
+                        Reads::Eager,
+                    )
+                    .await;
+                    if missing.source == MissingBlocks::Deny && serial.3 != eager.3 {
+                        failures.push(format!(
+                            "seed {seed}, {label}, {way}: the eager changes differ"
+                        ));
                     }
                 }
             }
