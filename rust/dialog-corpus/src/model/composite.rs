@@ -174,6 +174,19 @@ fn counted() {
     DECODED.with(|count| count.set(count.get() + 1));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many parts this thread has read to compare two composites, so
+    /// a test can say that a comparison read none.
+    static COMPARED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many parts this thread has read to compare composites so far.
+#[cfg(test)]
+pub(crate) fn compared() -> usize {
+    COMPARED.with(Cell::get)
+}
+
 impl Composite {
     /// The map holding `entries`: each a key and a value, in any order, a
     /// key repeated for each value it holds. An entry given twice is held
@@ -999,6 +1012,8 @@ impl Composite {
     /// The part of a sequence at `at`: a map entry's key bytes, and where
     /// its slot starts and ends.
     fn part(&self, seq: &Seq, at: usize) -> Option<(Option<&[u8]>, usize, usize)> {
+        #[cfg(test)]
+        COMPARED.with(|count| count.set(count.get() + 1));
         let (key, slot) = if seq.kind == MAP {
             let (key, slot) = read_varint(&self.buffer, at)?;
             (Some(self.key_bytes(key)?), slot)
@@ -1011,6 +1026,12 @@ impl Composite {
     /// Whether two composites hold the same content, whatever buffers hold
     /// them: compared part by part, never written again.
     fn same(&self, other: &Self) -> bool {
+        // One view of one buffer is itself: a value bound to a variable
+        // and compared with what it was bound from is this, and reading
+        // it part by part would cost its whole size to say so.
+        if self.body == other.body && Arc::ptr_eq(&self.buffer, &other.buffer) {
+            return true;
+        }
         if self.is_root() && other.is_root() {
             return self.buffer == other.buffer;
         }

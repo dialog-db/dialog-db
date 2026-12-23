@@ -1799,3 +1799,45 @@ fn it_writes_what_the_plain_encoder_writes() {
         }
     }
 }
+
+/// A view compared with itself is the same without a part of it read:
+/// a variable bound to a nested value and matched against the value it
+/// was bound from costs nothing by the value's size. Two views that are
+/// not one are still compared by what they hold.
+#[test]
+fn it_compares_a_view_with_itself_without_reading_it() {
+    let inner = Composite::list((0..40).map(natural)).expect("a list");
+    let outer = |name: &str| {
+        Composite::map([
+            (text("name"), text(name)),
+            (text("items"), Value::Composite(inner.clone())),
+        ])
+        .expect("a map")
+    };
+    let nested = |outer: &Composite| match outer.first(&text("items")) {
+        Some(Value::Composite(nested)) => nested,
+        other => panic!("a nested list, not {other:?}"),
+    };
+    let held = outer("a");
+    let (one, again) = (nested(&held), nested(&held));
+    assert!(!one.is_root(), "a view inside another's buffer");
+
+    let before = compared();
+    assert_eq!(one, again);
+    assert_eq!(one, one.clone());
+    assert_eq!(compared(), before, "one view is itself with nothing read");
+
+    // The same content in another buffer, at whatever place, is read.
+    let elsewhere = nested(&outer("another"));
+    assert_eq!(one, elsewhere);
+    assert!(compared() > before, "two views are compared by content");
+    assert_eq!(one, inner, "and a view is the composite on its own");
+
+    // Views of one buffer that differ are told apart.
+    let pair = Composite::list([
+        Value::Composite(Composite::list([natural(1)]).expect("a list")),
+        Value::Composite(Composite::list([natural(2)]).expect("a list")),
+    ])
+    .expect("a list");
+    assert_ne!(pair.item(0), pair.item(1));
+}
