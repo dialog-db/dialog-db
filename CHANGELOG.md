@@ -1518,8 +1518,9 @@ later change builds.
 ### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
 
 [#1301](https://github.com/dialog-db/dialog-db/pull/1301), which fixes
-[#1264](https://github.com/dialog-db/dialog-db/issues/1264) and
-[#1265](https://github.com/dialog-db/dialog-db/issues/1265).
+[#1264](https://github.com/dialog-db/dialog-db/issues/1264),
+[#1265](https://github.com/dialog-db/dialog-db/issues/1265) and
+[#1303](https://github.com/dialog-db/dialog-db/issues/1303).
 
 A premise is read by an entity, by the entity a layer is, by a symbol, by
 whether a fact was deduced and by a claim's cause. A variable in such a
@@ -1549,6 +1550,9 @@ What this changes for you:
 - An optional read whose `cause` or `deduced` a row already binds is a
   mismatch where it finds no fact, as one whose value is bound is. It
   failed the read.
+- A read giving an optional field over a derived relation a constant of a
+  type none of its facts holds, where the field declares another type,
+  answers no row, as it does over a stored one. It failed.
 - `Conjunction` and `Header` in `dialog_query` have a new field, `checks`,
   the variables a plan has to check. It is `None` for a join through
   fields of a declared type.

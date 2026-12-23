@@ -1,5 +1,6 @@
 //! A value that reaches a slot which does not take it, through a
-//! variable, matches nothing for that row (#1264, #1265).
+//! variable, matches nothing for that row (#1264, #1265), and so does a
+//! constant an optional field cannot hold (#1303).
 //!
 //! A premise is read by an entity, by the entity a layer is, by a symbol,
 //! by whether a fact was deduced and by a claim's cause, and a head writes
@@ -274,6 +275,35 @@ fn cases() -> Vec<(String, Vec<Json>, Concludes)> {
             about(link(), read(json!(the), "optional", "k", var("o"))),
             &["thing:good"],
         );
+    }
+
+    // A value written or bound for an optional field that no fact holds is
+    // a mismatch, and not a field left absent, whether a rule derives the
+    // relation or it is stored (#1303).
+    for the in ["p/b", "dv/c"] {
+        let holding = |is: Json| {
+            json!({
+                "assert": { "with": {
+                    "y": { "the": "p/c" },
+                    "z": { "the": the, "optional": true }
+                } },
+                "where": { "this": var("x"), "y": any(), "z": is }
+            })
+        };
+        let entity = |name: &str| json!({ "entity:": name });
+        for (name, given, is, concludes) in [
+            ("5 written", vec![], json!({ "natural:": 5 }), NONE),
+            ("a text written", vec![], json!({ "text:": "no" }), NONE),
+            ("another entity written", vec![], entity("thing:9"), NONE),
+            ("its entity written", vec![], entity("thing:2"), EACH),
+            ("5 bound", derived(), var("k"), NONE),
+        ] {
+            case(
+                &format!("{name} for an optional field of {the}"),
+                about(given, holding(is)),
+                concludes,
+            );
+        }
     }
 
     // Every claim's cause is 32 zero bytes, and no other bytes match it.
@@ -737,4 +767,92 @@ async fn it_matches_nothing_by_a_value_a_slot_does_not_take_on_a_filesystem_bran
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     unfit_scenario(&session, &peer).await
+}
+
+/// A read of a concept whose optional field is given a constant answers for
+/// a relation a peer's rule derives as for the stored one it copies: a
+/// constant no fact holds, of a type the relation has no value of or the
+/// field does not declare, gives no row (#1303).
+async fn constant_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (rules, mut arrived) = shared()?;
+    for rule in rules {
+        let rule: DeductiveRule = serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?;
+        rule.assert(&mut arrived);
+    }
+    arrive(&branch, session, arrived).await?;
+    branch.refresh(session).await?;
+
+    let entity = |name: &str| -> Result<Value> { Ok(Value::Entity(name.parse()?)) };
+    let constants = [
+        Value::UnsignedInt(5),
+        Value::String("no".into()),
+        entity("thing:2")?,
+        entity("thing:9")?,
+    ];
+    let mut wrong = Vec::new();
+    for (stored, derived, held) in [
+        ("p/c", "dv/c", ("entity:", &constants[2])),
+        ("p/n", "dv/n", ("natural:", &constants[0])),
+    ] {
+        for declared in [None, Some("entity:"), Some("natural:"), Some("text:")] {
+            for constant in &constants {
+                // Everything that holds the constant, where the field
+                // reads values of its type.
+                let read = declared.is_none_or(|declared| declared == held.0);
+                let expected: BTreeSet<String> = match read && constant == held.1 {
+                    true => EACH.iter().map(|thing| thing.to_string()).collect(),
+                    false => BTreeSet::new(),
+                };
+                for the in [stored, derived] {
+                    let mut field = json!({ "the": the, "optional": true });
+                    if let Some(declared) = declared {
+                        field["as"] = json!(declared);
+                    }
+                    let mut terms = Parameters::new();
+                    terms.insert("this".into(), Term::var("this"));
+                    terms.insert("y".into(), Term::var("y"));
+                    terms.insert("p".into(), Term::Constant(constant.clone()));
+                    let query = ConceptQuery {
+                        predicate: serde_json::from_value(
+                            json!({ "with": { "y": { "the": "p/c" }, "p": field } }),
+                        )?,
+                        terms,
+                    };
+                    let rows = branch
+                        .query()
+                        .select(query)
+                        .perform(session)
+                        .try_vec()
+                        .await;
+                    let found = match rows {
+                        Ok(rows) if things(&rows) == expected => continue,
+                        Ok(rows) => format!("{:?}", things(&rows)),
+                        Err(error) => format!("failed: {error}"),
+                    };
+                    wrong.push(format!("{the} as {declared:?} is {constant:?}: {found}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_constant_no_fact_holds_as_a_mismatch_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    constant_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_reads_a_constant_no_fact_holds_as_a_mismatch_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_constant_no_fact_holds_as_a_mismatch_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    constant_scenario(&session, &peer).await
 }
