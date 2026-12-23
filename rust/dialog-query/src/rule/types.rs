@@ -159,7 +159,7 @@ impl TypeEnv {
         premises: &[Premise],
         head: &[(String, Kind)],
     ) -> Result<Self, InferenceError> {
-        Self::infer_requiring(premises, head, &HashSet::new())
+        Self::infer_requiring(premises, head, &|_| false)
     }
 
     /// [`Self::infer_for`] for a head that concludes nothing without the
@@ -169,7 +169,7 @@ impl TypeEnv {
     pub(crate) fn infer_requiring(
         premises: &[Premise],
         head: &[(String, Kind)],
-        required: &HashSet<&str>,
+        required: &dyn Fn(&str) -> bool,
     ) -> Result<Self, InferenceError> {
         Self::infer_by(premises, head, required, Slots::AsHeld)
             // Two slots of one premise may each conflict, and the refusal
@@ -182,7 +182,7 @@ impl TypeEnv {
     fn infer_by(
         premises: &[Premise],
         head: &[(String, Kind)],
-        required: &HashSet<&str>,
+        required: &dyn Fn(&str) -> bool,
         slots: Slots,
     ) -> Result<Self, InferenceError> {
         let mut ctx = Context::new();
@@ -581,7 +581,7 @@ impl TypeEnv {
     /// concept's optional field, or an optional member of a record a
     /// pattern reads ([`Pattern::optional_members`]). A variable the head
     /// has `required` is not optional for being such a member.
-    fn declared_optional(premises: &[Premise], required: &HashSet<&str>) -> HashSet<String> {
+    fn declared_optional(premises: &[Premise], required: &dyn Fn(&str) -> bool) -> HashSet<String> {
         let mut optional = HashSet::new();
         let mut members = HashSet::new();
         for premise in premises {
@@ -607,7 +607,7 @@ impl TypeEnv {
                 }
             }
         }
-        members.retain(|name| !required.contains(name.as_str()));
+        members.retain(|name| !required(name));
         optional.extend(members);
         optional
     }
@@ -1341,7 +1341,7 @@ mod tests {
         for premises in [[read.clone(), built.clone()], [built, read]] {
             let env = TypeEnv::infer(&premises)?;
             assert!(env.get("y").expect("y inferred").is_optional());
-            let env = TypeEnv::infer_requiring(&premises, &[], &HashSet::from(["y"]))?;
+            let env = TypeEnv::infer_requiring(&premises, &[], &|name| name == "y")?;
             assert!(!env.get("y").expect("y inferred").is_optional());
         }
         Ok(())

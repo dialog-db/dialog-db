@@ -50,7 +50,7 @@ use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::{Entity, Environment, Premise};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Variable-usage information for a single premise.
@@ -644,11 +644,11 @@ pub(crate) fn analyze_head(
             Some((operand.variable.clone(), declared))
         })
         .collect();
-    let required: HashSet<&str> = operands
-        .iter()
-        .filter(|operand| !operand.optional)
-        .map(|operand| operand.variable.as_str())
-        .collect();
+    let required = |name: &str| {
+        operands
+            .iter()
+            .any(|operand| !operand.optional && operand.variable == name)
+    };
     let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
         AnalysisError::Inference {
             reason: err.to_string(),
