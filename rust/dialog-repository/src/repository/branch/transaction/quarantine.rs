@@ -152,6 +152,31 @@ async fn it_sets_aside_the_negating_rule_installed_last() -> Result<()> {
     Ok(())
 }
 
+/// Saving the older rule of the cycle again, unchanged, leaves the later
+/// one set aside, on a replica that pulls it too.
+#[dialog_common::test]
+async fn it_sets_aside_the_later_rule_once_the_older_is_saved_again() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    for (name, older, later) in [
+        ("negating", negating()?, closing()?),
+        ("closing", closing()?, negating()?),
+    ] {
+        let branch = repo.branch(name).open().perform(&operator).await?;
+        install(&branch, &operator, older.clone()).await?;
+        install(&branch, &operator, later.clone()).await?;
+        assert_eq!(quarantined(&branch, &operator).await?, vec![later.this()]);
+        install(&branch, &operator, older).await?;
+        assert_eq!(quarantined(&branch, &operator).await?, vec![later.this()]);
+        let replica = repo.branch(format!("replica-{name}").as_str());
+        let replica = replica.open().perform(&operator).await?;
+        let pull = replica.pull(crate::Download::MinimalRanges).from(&branch);
+        pull.perform(&operator).await?;
+        assert_eq!(quarantined(&replica, &operator).await?, vec![later.this()]);
+    }
+    Ok(())
+}
+
 /// Two replicas each install one rule of the cycle without seeing the
 /// other. After they merge, both set aside the same rule, so they read
 /// the same values.
