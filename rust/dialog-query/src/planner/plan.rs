@@ -349,10 +349,13 @@ impl Plan {
             || match self {
                 Plan::Scan(_, query) => blank(query),
                 Plan::OptionalScan(_, query) => blank(query.query()),
-                Plan::Concept(_, query) => query.predicate.with().iter().any(|(name, field)| {
-                    field.cardinality() == Cardinality::Many
-                        && query.terms.get(name).is_none_or(Term::is_blank)
-                }),
+                // A rule can conclude several rows of one entity, whatever
+                // the concept's fields say of themselves.
+                Plan::Concept(_, query) => query
+                    .predicate
+                    .with()
+                    .iter()
+                    .any(|(name, _)| query.terms.get(name).is_none_or(Term::is_blank)),
                 _ => false,
             }
     }

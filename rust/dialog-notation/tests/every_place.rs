@@ -1011,6 +1011,57 @@ async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
     Ok(())
 }
 
+/// Members of other kinds whose blank can meet several rows, over records
+/// apart: optional ones, ones a rule derives, and concepts. A concept read
+/// by a pattern, `{:v _}`, is not one: it binds the whole of what it meets
+/// to a variable of the body, and still builds a row a choice of values.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
+    let members = 24;
+    for (declared, member) in [
+        ("", "(?t :n/b{at}* (option _))"),
+        (
+            "(claim (:d/r{at}* natural) :app.d/r{at}) (deduce (?t :d/r{at}* ?v) (?t :n/b{at}* ?v))",
+            "(?t :d/r{at}* _)",
+        ),
+        (
+            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(?t :c/k{at}* _)",
+        ),
+    ] {
+        let mut text = String::from(
+            "(claim (:n/x natural) :app.n/x)\n(claim (:k/full* natural) :app.k/full)\n",
+        );
+        let mut body = String::new();
+        for at in 0..members {
+            let at = at.to_string();
+            text += &format!("(claim (:n/b{at}* natural) :app.n/b{at})\n");
+            text += &declared.replace("{at}", &at);
+            body += &member.replace("{at}", &at);
+        }
+        let mut replica = Replica::open(&format!(
+            "{text}(deduce (?t :k/full* ?x) (?t :n/x ?x) {body})"
+        ))
+        .await?;
+        for record in ["n:1", "n:2", "n:3"] {
+            replica.write(&filled(members, record, ":memory")).await?;
+        }
+        let before = rows_built();
+        let rows = replica.rows("(select (?t :k/full* ?x))").await?;
+        let built = rows_built() - before;
+        assert_eq!(
+            rows,
+            ["(n:1 :k/full* 7)", "(n:2 :k/full* 7)", "(n:3 :k/full* 7)"],
+            "{member}"
+        );
+        assert!(
+            (members..=3 * 16 * members).contains(&built),
+            "{built} built: {member}"
+        );
+    }
+    Ok(())
+}
+
 /// The same in a commit whose effect reads the definition.
 #[dialog_common::test]
 async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Result<()> {

@@ -18,6 +18,7 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
+use std::mem::take;
 use std::sync::Arc;
 
 /// Largest ratio of the widest to narrowest scan range estimate that still
@@ -307,10 +308,12 @@ impl Conjunction {
                     None => selection,
                 };
                 let settles = first.is_some_and(|first| index > first) && plan.repeats();
+                let placed = plan.by_place();
                 let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-                match settles {
-                    true => settled(rows),
-                    false => rows,
+                match (settles, placed) {
+                    (true, true) => settled(rows),
+                    (true, false) => settled_runs(rows),
+                    (false, _) => rows,
                 }
             })
     }
@@ -783,6 +786,30 @@ fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a
     Box::pin(crate::try_stream! {
         let rows: Vec<Match> = rows.try_collect().await?;
         for row in one_a_place(rows) {
+            yield row;
+        }
+    })
+}
+
+/// `rows`, each run of them that binds the same made one for each place
+/// ([`one_a_place`]), as it ends.
+///
+/// A step that binds nothing new answers the rows of one binding one after
+/// another, so this is all of them, and no read waits for the rows past the
+/// ones it asks for, as it would for [`settled`].
+fn settled_runs<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
+    Box::pin(crate::try_stream! {
+        let mut run: Vec<Match> = Vec::new();
+        for await row in rows {
+            let row = row?;
+            if run.first().is_some_and(|first| !first.binds_as(&row)) {
+                for row in one_a_place(take(&mut run)) {
+                    yield row;
+                }
+            }
+            run.push(row);
+        }
+        for row in one_a_place(run) {
             yield row;
         }
     })
