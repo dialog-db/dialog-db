@@ -506,10 +506,10 @@ async fn waited_scenario<S: PeerSpace>(
     keeps_the_integers(&branch, operator, &waiting, "waited").await
 }
 
-/// A rule asserted again counts from then: a commit writes the facts of a
-/// rule it asserts whether or not they are held, and they stand at that
-/// commit. So a cycle asserted whole after a peer's rule typed it twice is
-/// the later one: a rule closing it is set aside, and the peer's is not.
+/// Saving rules held already moves none of them: neither the working
+/// document after a peer's conflicting rule arrived, alone or with a rule
+/// added, nor the peer's own. One retracted and written again counts from
+/// then.
 async fn again_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -522,13 +522,24 @@ async fn again_scenario<S: PeerSpace>(
     plant(&branch, operator, &[&t]).await?;
     keeps_the_integers(&branch, operator, &t, "before").await?;
     install(&branch, operator, &[&i1, &i2, &r]).await?;
-    let (quarantined, errors) = set_aside(&branch, operator).await?;
-    // Of the two that close the cycle, the hash says which is the later.
-    let last = i2.this().max(r.this());
-    assert_eq!(quarantined, vec![last], "asserted again: {errors:?}");
-    // The peer's asserted again is the later once more.
+    keeps_the_integers(&branch, operator, &t, "saved again").await?;
+    let added = copy(order, "x/v", Some("integer:"), "x/i", Some("integer:"))?;
+    install(&branch, operator, &[&i1, &i2, &r, &added]).await?;
+    keeps_the_integers(&branch, operator, &t, "saved with a rule added").await?;
     install(&branch, operator, &[&t]).await?;
-    keeps_the_integers(&branch, operator, &t, "after").await
+    keeps_the_integers(&branch, operator, &t, "the later saved again").await?;
+    let replica = repo.branch("replica").open().perform(operator).await?;
+    pull(&replica, &branch, operator).await?;
+    keeps_the_integers(&replica, operator, &t, "pulled").await?;
+    // Written anew it is the last, and closes a cycle the text rule and the
+    // integers feed.
+    replace(&branch, operator, &[&r], &[]).await?;
+    plant(&branch, operator, &[&r]).await?;
+    let (quarantined, errors) = set_aside(&branch, operator).await?;
+    assert_eq!(quarantined, vec![r.this()], "written anew: {errors:?}");
+    pull(&replica, &branch, operator).await?;
+    assert_eq!(set_aside(&replica, operator).await?.0, vec![r.this()]);
+    Ok(())
 }
 
 /// Every case, on one provider.
@@ -582,6 +593,6 @@ providers!({
     it_refuses_one_rule_where_reads_would_leave_it_out => alike_scenario,
     it_brings_the_later_rule_back_once_the_older_is_retracted => retracted_scenario,
     it_counts_a_rule_not_committed_as_installed_last => laid_scenario,
-    it_counts_a_rule_asserted_again_from_then => again_scenario,
+    it_keeps_the_place_of_a_rule_saved_again => again_scenario,
     it_counts_a_rule_that_waited_from_when_its_need_is_derived => waited_scenario,
 });

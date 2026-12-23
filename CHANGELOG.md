@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule saved again keeps its place in the order of installs
+
+[#1372](https://github.com/dialog-db/dialog-db/issues/1372). Of the rules
+of a cycle that cannot be evaluated whole, the one installed last is set
+aside. A rule written again while it was installed counted as installed by
+that write, so saving a whole document moved every rule in it. A rule now
+counts from the commit it has been installed since.
+
+What this changes for you:
+
+- Saving a working document again, unchanged or with a rule added, no
+  longer sets one of its rules aside in favour of a peer's conflicting
+  rule that arrived in between. This holds for a cycle typed twice and
+  for one through an absence test.
+- To have a rule count as new, retract it in one commit and write it in
+  a later one.
+- A rule saved again while a peer retracts it, neither having seen the
+  other, stays installed as before, and counts from that save.
+- `ConceptRules::install_at` keeps the first install of a rule installed
+  twice, not the last.
+- New: `FactView::first_standing`, since when a fact has held.
+
+Why: a rule nobody changed was not installed last, and turning it off
+switched off what worked before the peer's rule came.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten: a fact
+  keeps the version of each write of it already. On upgrade a rule written
+  more than once counts from the first of those writes, so another rule of
+  such a cycle may be the one set aside.
+- An older release reading the same branch still counts from the last
+  write, so until every replica is upgraded two may set aside different
+  rules of one cycle. Nothing stored differs by it.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
