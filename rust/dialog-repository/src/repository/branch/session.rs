@@ -74,7 +74,7 @@ use crate::schema::{
 };
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
-use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
+use crate::{Branch, Ephemeral, Moment, RemoteSite, Row, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use dialog_query::rule::source::{
     SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
@@ -234,12 +234,14 @@ impl Composite {
     /// one of a fact it does not hold hides the fact beneath it. `false`
     /// when the composite holds no such layer, and the share is to be
     /// read as a staged layer.
-    pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes) -> bool {
+    ///
+    /// The rows of `share` are written at `written`.
+    pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes, written: Moment) -> bool {
         if let Some((_, memory)) = self.memories.iter_mut().find(|(held, _)| held == layer) {
             if !self.unshared.iter().any(|(held, _)| held == layer) {
                 self.unshared.push((layer.clone(), memory.clone()));
             }
-            *memory = memory.extending(share.clone());
+            *memory = memory.extending_at(share.clone(), written);
             return true;
         }
         // A stack, whose composite holds its own layer, `session:`,
@@ -255,15 +257,15 @@ impl Composite {
             let created = Ephemeral::new();
             self.unshared.push((layer.clone(), created.clone()));
             self.memories
-                .push((layer.clone(), created.extending(share.clone())));
+                .push((layer.clone(), created.extending_at(share.clone(), written)));
             return true;
         }
         if *layer != session_layer() {
             return false;
         }
         let extended = match (&self.session, self.sources.first()) {
-            (Some(session), _) => session.extending(share.clone()),
-            (None, Some(source)) => source.overlay().extending(share.clone()),
+            (Some(session), _) => session.extending_at(share.clone(), written),
+            (None, Some(source)) => source.overlay().extending_at(share.clone(), written),
             (None, None) => return false,
         };
         self.session = Some(extended);
@@ -1080,18 +1082,6 @@ impl<'a> QueryEnv<'a> {
             .any(|(layer, _)| *layer == session_layer())
     }
 
-    /// The primary's session store when it is read as
-    /// [`session:`](crate::SESSION), live: the first line's overlay.
-    /// `None` for a read over no line, and for one through a stack, whose
-    /// own layer is `session:`, a memory layer read with the ticks
-    /// applied.
-    pub(crate) fn session_store(&self) -> Option<&Ephemeral> {
-        if self.holds_own_layer() {
-            return None;
-        }
-        self.sources.first().map(|_| self.line_overlay(0))
-    }
-
     /// The session overlay of the line at `index`: the first line's as
     /// the writes read with it leave it, when they share it (see
     /// [`Composite::session`]), else the line's own, live.
@@ -1906,14 +1896,6 @@ impl<'a> QueryEnv<'a> {
     ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
         let order = W::ORDER;
         async move {
-            // The rows an in-memory store gives, in key order, run in
-            // `order`.
-            let ordered = |mut rows: Vec<Fact>| {
-                if order == Order::Descending {
-                    rows.reverse();
-                }
-                rows
-            };
             if input.attribute() == Some(&*QUARANTINED) {
                 let rows = Box::pin(self.select_quarantined(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
@@ -2079,10 +2061,11 @@ impl<'a> QueryEnv<'a> {
                 // Each row says which layer it lies in, unless it is the
                 // primary's, as a read binding `in` would name it.
                 let stamp = Some(self.overlay_layer(index)).filter(|at| *at != memory_layer());
-                let rows: FactStream<'a> =
-                    Box::pin(stream::iter(ordered(rows).into_iter().map(move |fact| {
-                        Ok(pending_in(fact, Edition::LATEST, stamp.as_ref()))
-                    })));
+                let rows: FactStream<'a> = Box::pin(stream::iter(
+                    ordered(rows, order)
+                        .into_iter()
+                        .map(move |row| Ok(session_row(row, stamp.as_ref()))),
+                ));
                 sessions.push(filter_hidden(
                     rows,
                     line.staged.clone(),
@@ -2103,10 +2086,11 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 }
                 let stamp = Some(name.clone()).filter(|at| *at != memory_layer());
-                let rows: FactStream<'a> =
-                    Box::pin(stream::iter(ordered(rows).into_iter().map(move |fact| {
-                        Ok(pending_in(fact, Edition::LATEST, stamp.as_ref()))
-                    })));
+                let rows: FactStream<'a> = Box::pin(stream::iter(
+                    ordered(rows, order)
+                        .into_iter()
+                        .map(move |row| Ok(session_row(row, stamp.as_ref()))),
+                ));
                 // Filtered with what is staged for this layer alone: a
                 // retraction staged for the primary, or for another layer,
                 // leaves this layer's row, as its commit does.
@@ -2132,9 +2116,9 @@ impl<'a> QueryEnv<'a> {
                 if !overlay.is_empty() {
                     let at = session_layer();
                     changes.push(Box::pin(stream::iter(
-                        ordered(overlay)
+                        ordered(overlay, order)
                             .into_iter()
-                            .map(move |fact| Ok(FactView::from(fact).in_layer(at.clone()))),
+                            .map(move |row| Ok(FactView::from(row.fact).in_layer(at.clone()))),
                     )));
                     layers.extend(layer.map(|layer| (Group::Changes, layer)));
                 }
@@ -2165,7 +2149,7 @@ impl<'a> QueryEnv<'a> {
                 let pending = pending();
                 let stamp = store.layer().cloned().filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
+                    ordered(rows, order)
                         .into_iter()
                         .map(move |fact| Ok(pending_in(fact, pending, stamp.as_ref()))),
                 ));
@@ -2276,6 +2260,25 @@ fn laid_row(row: &FactView) -> bool {
 /// not the primary (see [`FactView::in_layer`]).
 fn pending_in(fact: Fact, edition: Edition, layer: Option<&Entity>) -> FactView {
     let view = FactView::pending(fact, edition);
+    match layer {
+        Some(layer) => view.in_layer(layer.clone()),
+        None => view,
+    }
+}
+
+/// The rows an in-memory store gives, in key order, run in `order`.
+fn ordered<T>(mut rows: Vec<T>, order: Order) -> Vec<T> {
+    if order == Order::Descending {
+        rows.reverse();
+    }
+    rows
+}
+
+/// A row of a session layer: [`pending_in`] past every edition a commit
+/// mints, at its place among the rows of the session layers (see
+/// [`Moment`]).
+fn session_row(row: Row, layer: Option<&Entity>) -> FactView {
+    let view = FactView::pending_in_order(row.fact, Edition::LATEST, row.written.count());
     match layer {
         Some(layer) => view.in_layer(layer.clone()),
         None => view,

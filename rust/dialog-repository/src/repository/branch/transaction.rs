@@ -28,6 +28,7 @@ pub(crate) use succession::{settle, stored_claims};
 pub use transact::Transact;
 
 use crate::Channel;
+use crate::Moment;
 use crate::origin_of;
 use crate::placement::{Observed, channel_layer, is_layer, layer_type_attr, session_layer};
 use crate::repository::branch::commit::{Minted, Outcome};
@@ -321,7 +322,7 @@ impl<L: Line> Transaction<L> {
             if !is_layer(layer) {
                 continue;
             }
-            if !composite.absorb(layer, share) {
+            if !composite.absorb(layer, share, Moment::PENDING) {
                 layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
@@ -562,8 +563,10 @@ impl TransactionCommit<&Snapshot> {
         // writes no asset and no layer declaration (both were refused or
         // set aside before the mint), cannot fail today; were it to, the
         // failure is logged and the revision returned.
-        let landed = retract_from_overlay(&overlay, retractions)
-            .and_then(|()| apply_shares(&[(session_layer(), overlay)], None, ticks));
+        let landed = retract_from_overlay(&overlay, retractions).and_then(|()| {
+            let commit = [ticks.len()];
+            apply_shares(&[(session_layer(), overlay)], None, ticks, &commit)
+        });
         if let Err(error) = landed {
             tracing::warn!(%error, "a snapshot commit's session writes were not applied");
         }
