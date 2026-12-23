@@ -1323,17 +1323,20 @@ impl ConceptQuery {
             false => BTreeSet::new(),
         };
         let key_operand = The::key_operand(name);
-        table.retain_mut(|answer| {
-            let apart = matches!(
-                answer.row.get(&key_operand),
-                Some(Value::String(key)) if electing.contains(key)
-            );
-            !apart
-                && match (&declared, answer.row.get_mut(name)) {
-                    (Some(kind), Some(value)) => read_as(kind, value),
-                    _ => true,
-                }
-        });
+        if !electing.is_empty() {
+            table.retain(|answer| {
+                !matches!(
+                    answer.row.get(&key_operand),
+                    Some(Value::String(key)) if electing.contains(key)
+                )
+            });
+        }
+        if let Some(kind) = &declared {
+            table.retain_mut(|answer| match answer.row.get_mut(name) {
+                Some(value) => read_as(kind, value),
+                None => true,
+            });
+        }
         if election.elects() {
             fixpoint::rank_successions(&mut table, name);
             table = election.elect_rows(table, name)?;

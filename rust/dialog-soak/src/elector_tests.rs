@@ -297,6 +297,12 @@ const LAYOUTS: usize = 4;
 /// request, a read of a relation with no elector too, and says nothing of
 /// electors.
 ///
+/// This is no retry. A layout is counted the same however often it is run,
+/// since the link is simulated and the entropy seeded. The next layout is
+/// another tree, of the same facts under other relation names, and is
+/// counted only while some read cost more in every layout before it. A read
+/// that costs more in all of them fails.
+///
 /// One test, since the simulated link is the process's.
 #[tokio::test(start_paused = true)]
 async fn it_reads_an_electing_relation_in_no_more_round_trips() -> Result<()> {
