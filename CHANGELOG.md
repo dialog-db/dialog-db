@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A session layer answers what was written last, and a write there replaces a value of its own type alone
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1321](https://github.com/dialog-db/dialog-db/issues/1321) and [#1291](https://github.com/dialog-db/dialog-db/issues/1291).
+[#1381](https://github.com/dialog-db/dialog-db/pull/1381), for [#1321](https://github.com/dialog-db/dialog-db/issues/1321) and [#1291](https://github.com/dialog-db/dialog-db/issues/1291).
 
 A relation may hold a text beside a number, each written through a claim of
 its own. In the primary and in a durable layer a single-valued write replaces
@@ -135,7 +135,7 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
-- **Session layers** (#PR): nothing that is stored or synced changes. A
+- **Session layers** (#1381): nothing that is stored or synced changes. A
   backup of a stack keeps its format; it now lists the values of one cell oldest
   first, and a restore takes them in that order. A backup an older release
   made lists them in the order of their keys, so the last of those is taken for
