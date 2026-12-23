@@ -670,3 +670,166 @@ where
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(text: &str) -> Syntax {
+        Syntax::try_from(&crate::read(text).unwrap()[0]).unwrap()
+    }
+
+    /// The pattern a backtick holds, read as its rule would write it.
+    fn pattern(text: &str) -> Syntax {
+        let quoted = tree(&format!("`{text}"));
+        quoted.operand().unwrap().items[0].clone()
+    }
+
+    fn forms(fit: &Fit<'_, '_>, name: &str) -> String {
+        match taken(fit, name) {
+            Some(Bound::Form(form)) => form.to_string(),
+            Some(Bound::Items(items)) => items
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            Some(Bound::Entries(entries)) => entries
+                .iter()
+                .map(|(_, member)| member.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+            Some(Bound::Terms(terms)) => terms
+                .iter()
+                .map(|(label, term)| format!(":{label} {term}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => "nothing".into(),
+        }
+    }
+
+    #[test]
+    fn it_fits_once_for_each_member_a_pattern_names() {
+        let said = pattern("(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})");
+        let form = tree(
+            "(app/do {:effect #{(assert (?i :a 1)) (retract (?i :a 2)) (assert (?i :a 3))} \
+             :when #{(?i :b 1)}})",
+        );
+        let fits = fits(&said, &[], &form);
+        let mut facts: Vec<String> = fits.iter().map(|fit| forms(fit, "fact")).collect();
+        facts.sort();
+        assert_eq!(facts, ["(?i :a 1)", "(?i :a 3)"]);
+        assert_eq!(forms(&fits[0], "keys"), ":when #{(?i :b 1)}");
+    }
+
+    #[test]
+    fn it_fits_no_form_of_another_word_or_with_a_part_left_out() {
+        let said = pattern("(app/do {:when #{... ?premises} ... ?keys})");
+        assert!(fits(&said, &[], &tree("(app/other {:when #{(?i :b 1)}})")).is_empty());
+        assert!(
+            fits(
+                &said,
+                &[],
+                &tree("(app/do {:effect #{(assert (?i :a 1))}})")
+            )
+            .is_empty()
+        );
+        let with = tree("(app/do {:when #{(?i :b 1) (?i :b 2)}})");
+        let fit = fits(&said, &[], &with);
+        assert_eq!(fit.len(), 1);
+        assert_eq!(forms(&fit[0], "premises"), "(?i :b 1) (?i :b 2)");
+        // The same pattern with the key taken out takes only a form
+        // that leaves the key out.
+        let without = pattern("(app/do {... ?keys})");
+        let absent = ["when".to_string()];
+        assert!(fits(&without, &absent, &with).is_empty());
+        assert_eq!(
+            fits(&without, &absent, &tree("(app/do {:effect #{}})")).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn it_takes_the_parts_in_order_and_the_rest() {
+        let said = pattern("(app/derive ?fact ... ?premises)");
+        let form = tree("(app/derive (?i :a 1) (?i :b 1) (?i :c 1))");
+        let fit = fits(&said, &[], &form);
+        assert_eq!(fit.len(), 1);
+        assert_eq!(forms(&fit[0], "fact"), "(?i :a 1)");
+        assert_eq!(forms(&fit[0], "premises"), "(?i :b 1) (?i :c 1)");
+        assert!(fits(&said, &[], &tree("(app/derive)")).is_empty());
+        // A call that names no `...` takes exactly its parts, and no
+        // named part it does not write.
+        let exact = pattern("(app/tag ?t [?x ?y])");
+        assert_eq!(fits(&exact, &[], &tree("(app/tag ?i [1 2])")).len(), 1);
+        assert!(fits(&exact, &[], &tree("(app/tag ?i [1])")).is_empty());
+        assert!(fits(&exact, &[], &tree("(app/tag ?i [1 2] 3)")).is_empty());
+        assert!(fits(&exact, &[], &tree("(app/tag ?i [1 2] :more true)")).is_empty());
+    }
+
+    #[test]
+    fn it_takes_no_blank_for_a_member_and_one_thing_for_one_name() {
+        let said = pattern("(app/each #{?fact ... ?others})");
+        assert!(fits(&said, &[], &tree("(app/each #{})")).is_empty());
+        assert_eq!(fits(&said, &[], &tree("(app/each #{(?i :a 1)})")).len(), 1);
+        let twice = pattern("(app/same ?x ?x)");
+        assert_eq!(
+            fits(&twice, &[], &tree("(app/same #{1 2} #{2 1})")).len(),
+            1
+        );
+        assert!(fits(&twice, &[], &tree("(app/same 1 2)")).is_empty());
+        let fixed = pattern("(app/greet :world)");
+        assert_eq!(fits(&fixed, &[], &tree("(app/greet :world)")).len(), 1);
+        assert!(fits(&fixed, &[], &tree("(app/greet ?p)")).is_empty());
+    }
+
+    #[test]
+    fn trees_are_alike_where_their_values_are_one() {
+        let pairs = [
+            ("#{(a 1) (b 2)}", "#{(b 2) (a 1)}"),
+            ("(f {:x 1 :y #{2 3}})", "(f {:y #{3 2} :x 1})"),
+            ("[1 #{a b}]", "[1 #{b a}]"),
+            ("#{1 2}", "#{1 3}"),
+            ("[1 2]", "[2 1]"),
+            ("(f 1)", "(f 1 2)"),
+            ("(f ?x)", "(f ?y)"),
+            ("#{}", "#{1}"),
+        ];
+        for (a, b) in pairs {
+            let (a, b) = (tree(a), tree(b));
+            assert_eq!(
+                alike(&a, &b),
+                a.value().unwrap() == b.value().unwrap(),
+                "{a} and {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tree_known_to_be_kept_is_kept() {
+        for text in [
+            "(app/do {:effect #{(assert (?i :a 1))} :when #{(?i :b \"t\") (?i :c 1.5)}})",
+            "[1 2 #{} {:a 1 :b 2}]",
+        ] {
+            let tree = tree(text);
+            assert!(valid(&tree), "{text}");
+            assert!(tree.value().is_ok(), "{text}");
+        }
+        // A member twice, a key twice and a name too long are for the
+        // value to refuse.
+        let twice = phase::set(vec![tree("(a 1)"), tree("(a 1)")]);
+        assert!(!valid(&twice));
+        assert!(twice.value().is_err());
+        let again = phase::set(vec![tree("#{1 2}"), tree("#{2 1}")]);
+        assert!(!valid(&again));
+        assert!(again.value().is_err());
+        let key = Syntax::Map(vec![
+            (Syntax::Reference("a".into()), tree("1")),
+            (Syntax::Reference("a".into()), tree("2")),
+        ]);
+        assert!(!valid(&key));
+        assert!(key.value().is_err());
+        let long = Syntax::Reference("x".repeat(400));
+        assert!(!valid(&long));
+        assert!(long.value().is_err());
+    }
+}

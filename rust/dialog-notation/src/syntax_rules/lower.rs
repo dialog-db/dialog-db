@@ -952,6 +952,9 @@ struct Lowering {
     /// own relations name each variable: those are filled outside the
     /// engine.
     filled: BTreeMap<String, usize>,
+    /// The forms those conclusions are about, for each variable their
+    /// templates name.
+    filled_about: BTreeMap<String, Vec<Syntax>>,
     /// The variables that are parts a pattern took and that only such
     /// templates name beside it, each with its pattern.
     carried: BTreeMap<String, String>,
@@ -979,6 +982,7 @@ impl Lowering {
         }
         let mut templated: BTreeMap<String, usize> = BTreeMap::new();
         let mut filled: BTreeMap<String, usize> = BTreeMap::new();
+        let mut filled_about: BTreeMap<String, Vec<Syntax>> = BTreeMap::new();
         for member in &rule.assert {
             let mut inside = Vec::new();
             if let Some(template) = member
@@ -989,12 +993,19 @@ impl Lowering {
             {
                 template.variables(&mut inside);
             }
-            let own = phase::fact_parts(&member.form)
-                .and_then(|(_, relation, _)| relation.as_label())
-                .is_some_and(|label| Conclusion::of(label).is_some());
+            let about = phase::fact_parts(&member.form).and_then(|(subject, relation, _)| {
+                relation
+                    .as_label()
+                    .is_some_and(|label| Conclusion::of(label).is_some())
+                    .then(|| subject.cloned())
+            });
             for name in inside {
-                if own {
+                if let Some(about) = &about {
                     *filled.entry(name.clone()).or_default() += 1;
+                    filled_about
+                        .entry(name.clone())
+                        .or_default()
+                        .extend(about.clone());
                 }
                 *templated.entry(name).or_default() += 1;
             }
@@ -1004,6 +1015,7 @@ impl Lowering {
             uses,
             templated,
             filled,
+            filled_about,
             carried: BTreeMap::new(),
             ways: BTreeMap::new(),
             patterns: Vec::new(),
@@ -1105,7 +1117,14 @@ impl Lowering {
                 }
                 let here = inside.iter().filter(|other| *other == name).count();
                 let filled = self.filled.get(name).copied().unwrap_or(0);
-                if self.uses.get(name).copied().unwrap_or(0) > here + filled {
+                // A part is read again from the form a conclusion is
+                // about, so one a conclusion about another form names
+                // is kept.
+                let elsewhere = self
+                    .filled_about
+                    .get(name)
+                    .is_some_and(|about| about.iter().any(|about| about != subject));
+                if elsewhere || self.uses.get(name).copied().unwrap_or(0) > here + filled {
                     kept.push(name.clone());
                 } else if filled > 0 {
                     carried.push(name.clone());
