@@ -2,6 +2,7 @@
 //! with a member held to a constant, a recursive closure, a ranked field several rules state cases for, the
 //! first read after installing many rules, reads carrying their rule in
 //! their own overlay, and reads after session writes that change no rule.
+//! And commits of one rule on a branch that already holds many.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -513,4 +514,139 @@ pub async fn session(size: usize) -> Result<Box<dyn Prepared>> {
     seed_stuff(&env, size, Cardinality::One).await?;
     env.reopen().await?;
     Ok(Box::new(Session { env, size }))
+}
+
+/// How many commits `rule-commit` and `rule-commit-chain` measure, each of
+/// one rule: one alone moves a block or two with where its seams fall.
+const COMMITS: usize = 10;
+
+struct Commit {
+    env: Env,
+    rules: Vec<DeductiveRule>,
+    held: usize,
+}
+
+impl Prepared for Commit {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            for rule in &self.rules {
+                self.env.install(std::slice::from_ref(rule)).await?;
+            }
+            Ok(Outcome::from([
+                ("commits".into(), self.rules.len() as u64),
+                ("held".into(), self.held as u64),
+            ]))
+        })
+    }
+}
+
+/// The concept of the one relation `the`.
+fn name_at(the: &str) -> serde_json::Value {
+    serde_json::json!({ "with": { "name": { "the": the, "as": "text:" } } })
+}
+
+/// The rule deriving the relation `to` from the relation `from`.
+fn copy(from: &str, to: &str) -> DeductiveRule {
+    rule(serde_json::json!({
+        "deduce": name_at(to),
+        "when": [{
+            "assert": name_at(from),
+            "where": { "this": var("this"), "name": var("name") }
+        }]
+    }))
+}
+
+/// A branch that has been in use: a hundred stuff entities, `held`
+/// committed in one transaction, then `first` in a commit of its own, all
+/// through the handle the measured commits go through. What the branch
+/// keeps between commits is therefore in memory, and the first commit after
+/// the rules were loaded is not among those measured.
+async fn in_use(held: &[DeductiveRule], first: DeductiveRule) -> Result<Env> {
+    let env = Env::open().await?;
+    seed_stuff(&env, 100, Cardinality::One).await?;
+    env.install(held).await?;
+    env.install(&[first]).await?;
+    Ok(env)
+}
+
+/// The rule deriving `unrelated-{index}/name` from `source-{index}/name`,
+/// sharing no relation with the one at any other index.
+fn unrelated(index: usize) -> DeductiveRule {
+    copy(
+        &format!("source-{index}/name"),
+        &format!("unrelated-{index}/name"),
+    )
+}
+
+/// `rule-commit`: a branch in use that holds `size` rules, no two sharing a
+/// relation, then ten commits of one rule each, sharing no relation with
+/// any other either.
+pub async fn commit(size: usize) -> Result<Box<dyn Prepared>> {
+    let held: Vec<_> = (0..size).map(unrelated).collect();
+    let env = in_use(&held, unrelated(size)).await?;
+    let rules = (size + 1..=size + COMMITS).map(unrelated).collect();
+    Ok(Box::new(Commit {
+        env,
+        rules,
+        held: size,
+    }))
+}
+
+/// The relation the chain of `rule-commit-chain` concludes at `link`: the
+/// stored `stuff/name` at the bottom.
+fn link(link: usize) -> String {
+    match link {
+        0 => "stuff/name".into(),
+        link => format!("link-{link}/name"),
+    }
+}
+
+/// `rule-commit-chain`: a branch in use that holds a chain of `size` rules,
+/// each reading what the one before concludes, then ten commits of one rule
+/// each, every one reading the chain's end. None extends the chain, so all
+/// ten stand on the same `size` rules.
+pub async fn commit_chain(size: usize) -> Result<Box<dyn Prepared>> {
+    let held: Vec<_> = (1..=size)
+        .map(|to| copy(&link(to - 1), &link(to)))
+        .collect();
+    let end = link(size);
+    let reader = |index: usize| copy(&end, &format!("reader-{index}/name"));
+    let env = in_use(&held, reader(0)).await?;
+    let rules = (1..=COMMITS).map(reader).collect();
+    Ok(Box::new(Commit {
+        env,
+        rules,
+        held: size,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both scenarios measure a commit per rule, and the rule the last of
+    /// them commits reads the end of the whole chain: it answers for every
+    /// entity named at the chain's bottom.
+    #[dialog_common::test]
+    async fn it_commits_rules_beside_and_on_top_of_the_ones_held() -> Result<()> {
+        for prepared in [commit(5).await?, commit_chain(5).await?] {
+            let mut prepared = prepared;
+            let outcome = prepared.measure().await?;
+            assert_eq!(
+                outcome,
+                Outcome::from([("commits".into(), COMMITS as u64), ("held".into(), 5)])
+            );
+        }
+
+        let mut chain = commit_chain(5).await?;
+        let last = concept(name_at(&format!("reader-{COMMITS}/name")));
+        assert!(read(chain.env(), &last, &["name"], None).await?.is_empty());
+        chain.measure().await?;
+        assert_eq!(read(chain.env(), &last, &["name"], None).await?.len(), 100);
+        Ok(())
+    }
 }

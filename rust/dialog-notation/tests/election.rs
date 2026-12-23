@@ -2323,3 +2323,181 @@ async fn it_refuses_a_definition_typing_a_member_otherwise_in_any_later_document
     );
     Ok(())
 }
+
+/// What the primary holds of a one-valued claim, `t:1`'s, beside another
+/// value in the session and in `memory:a`: a title, a rank and an entry
+/// of a keyed relation.
+const OVERRULED: &str = r#"
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/rank integer) :app.todo/rank)
+(claim (:rec/keyed {text text}) :app.rec.keyed)
+(claim (:rec/keyed-many* {text text}) :app.rec.keyed-many)
+(claim (:rec/one {:a text :b text}) :app.rec/one)
+(claim (:todo/shown {:html any}) :app.todo/shown)
+(claim (:todo/kind text) :app.todo/kind)
+(claim (:todo/none text) :app.todo/none)
+(claim (:todo/poke {:item text}) :app.todo/poke)
+(claim (:todo/seen* text) :app.todo/seen)
+"#;
+
+/// The facts of [`OVERRULED`], `value` and `rank` in `layer`.
+fn overruling(value: &str, rank: u32, layer: &str) -> String {
+    format!(
+        r#"(assert (t:1 :todo/title "{value}" :in {layer}))
+           (assert (t:1 :todo/rank {rank} :in {layer}))
+           (assert (t:1 :rec/keyed {{"k" "{value}"}} :in {layer}))
+           (assert (t:1 :rec/keyed-many* {{"k" "{value}"}} :in {layer}))
+           (assert (t:1 :rec/one {{:a "{value}" :b "b"}} :in {layer}))"#
+    )
+}
+
+/// The reads of the primary that find `t:1` by what it holds there, with
+/// the subject free.
+const FINDS: [&str; 6] = [
+    r#"(?t :todo/title "mine")"#,
+    r#"(?t :todo/rank ?r) (?r < 5)"#,
+    r#"(?t :rec/keyed {"k" ?x})"#,
+    r#"(?t :rec/keyed {"k" "mine"})"#,
+    r#"(?t :rec/keyed-many* {"k" "mine"})"#,
+    r#"(?t :rec/one {:a "mine" :b _})"#,
+];
+
+/// A read of one layer finds a subject by what that layer holds, whatever
+/// the session, a durable layer or both hold beside it: by a value
+/// written out, a range, an entry of a keyed relation or a record's
+/// member, under `unless`, and in a rule that writes what it finds. Each
+/// was elected again across every layer, and gave no row where another
+/// layer overruled the primary (#1260).
+#[dialog_common::test]
+async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Result<()> {
+    let mut wrong = Vec::new();
+    for over in [
+        &[":session"][..],
+        &["memory:a"],
+        &[":session", "memory:a", "memory:b"],
+    ] {
+        for find in FINDS {
+            let mut replica = Replica::open(&format!(
+                r#"{OVERRULED}
+                   (concept (?t :todo/found {{:kind ?k}}) (?t :todo/kind ?k) {find})
+                   (concept (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
+                   (concept (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
+                   (concept (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
+                   (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+                     (assert (?t :todo/seen* ?i)))"#
+            ))
+            .await?;
+            replica
+                .write(r#"(assert (t:1 :todo/kind "todo")) (assert (t:2 :todo/kind "todo"))"#)
+                .await?;
+            replica.write(&overruling("mine", 3, ":memory")).await?;
+            for layer in over {
+                replica.write(&overruling("theirs", 9, layer)).await?;
+            }
+            replica.write(r#"(:todo/poke! {:item "found"})"#).await?;
+            for (select, expected) in [
+                (format!("(select {find})"), "t:1"),
+                (
+                    format!("(select {find} (?t :todo/none (option ?n)))"),
+                    "t:1",
+                ),
+                (
+                    format!(r#"(select {find} (unless (?t :todo/none "no")))"#),
+                    "t:1",
+                ),
+                (
+                    "(select (?t :todo/alone {:none (option ?n)}))".to_string(),
+                    "t:1",
+                ),
+                ("(select (?t :todo/without* {:x ?y}))".to_string(), "t:1"),
+                ("(select (?t :todo/found {:kind ?k}))".to_string(), "t:1"),
+                ("(select (?t :todo/unfound {:kind ?k}))".to_string(), "t:2"),
+                ("(select (?t :todo/seen* ?x))".to_string(), "t:1"),
+            ] {
+                let rows = replica.rows(&select).await?;
+                if rows.len() != 1 || !rows[0].starts_with(&format!("({expected} ")) {
+                    wrong.push(format!("{find} beside {over:?}: {select} answers {rows:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A subscription that finds a subject by what the primary holds keeps it
+/// as the session's own value comes, changes and goes, and one opened
+/// beside the session's value finds it.
+#[dialog_common::test]
+async fn a_subscription_keeps_what_the_primary_holds_as_the_sessions_value_comes_and_goes()
+-> Result<()> {
+    for find in FINDS {
+        let mut replica = Replica::open(&format!(
+            r#"{OVERRULED}
+               (view/html (b:1 :todo/shown [:ul ... #{{[:li ?t]}}]) {find})"#
+        ))
+        .await?;
+        replica.write(&overruling("mine", 3, ":memory")).await?;
+        let mut watched = replica.watch("(select (b:1 :todo/shown ?v))")?;
+        watched.poll(&replica).await?;
+        let first = watched.value();
+        assert!(first.contains("t:1"), "{find}: {first}");
+        for (value, rank) in [("theirs", 9), ("others", 8)] {
+            replica.write(&overruling(value, rank, ":session")).await?;
+            watched.poll(&replica).await?;
+            assert_eq!(
+                watched.value(),
+                first,
+                "{find}, the session holding {value}"
+            );
+            let mut late = replica.watch("(select (b:1 :todo/shown ?v))")?;
+            late.poll(&replica).await?;
+            assert_eq!(late.value(), first, "{find}, opened beside {value}");
+        }
+        replica
+            .write(&overruling("others", 8, ":session").replace("(assert", "(retract"))
+            .await?;
+        watched.poll(&replica).await?;
+        assert_eq!(
+            watched.value(),
+            first,
+            "{find}, the session holding nothing"
+        );
+    }
+    Ok(())
+}
+
+/// A value a command carries in the channel is no rival of the primary's:
+/// a rule reading the primary while such a command is heard finds the
+/// subject by what the primary holds.
+#[dialog_common::test]
+async fn a_rule_finds_what_the_primary_holds_beside_a_value_in_the_channel() -> Result<()> {
+    let mut wrong = Vec::new();
+    for find in FINDS {
+        let mut replica = Replica::open(&format!(
+            r#"{OVERRULED}
+               (effect (_ :todo/poke! {{:item ?i}}) :name :app.todo/seeing {find}
+                 (assert (?t :todo/seen* ?i)))
+               (effect (?t :todo/title! ?c) :name :app.todo/hearing
+                 (assert (?t :todo/none ?c)))"#
+        ))
+        .await?;
+        replica.write(&overruling("mine", 3, ":memory")).await?;
+        let sent = overruling("theirs", 9, ":channel");
+        replica
+            .write(&format!(r#"{sent} (:todo/poke! {{:item "found"}})"#))
+            .await?;
+        let heard = replica.rows("(select (?t :todo/none ?c))").await?;
+        assert_eq!(
+            heard,
+            [r#"(t:1 :todo/none "theirs")"#],
+            "the channel's is heard"
+        );
+        let rows = replica.rows("(select (?t :todo/seen* ?x))").await?;
+        if rows != [r#"(t:1 :todo/seen* "found")"#] {
+            wrong.push(format!("{find}: {rows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
