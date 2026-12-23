@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### Breaking: a check defines nothing until its document is on the branch
 
-Fixes [#1167](https://github.com/dialog-db/dialog-db/issues/1167).
+[#1420](https://github.com/dialog-db/dialog-db/pull/1420), which fixes
+[#1167](https://github.com/dialog-db/dialog-db/issues/1167).
 
 A check of a document put what it defines in force in the `Analyzer` at
 once. Where the document was then not applied, or its commit failed, a later
