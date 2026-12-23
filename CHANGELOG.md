@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A read that looks up rules no longer fetches every rule ahead
 
-Issue [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+[#1315](https://github.com/dialog-db/dialog-db/pull/1315). Issue
+[#1305](https://github.com/dialog-db/dialog-db/issues/1305).
 
 A replica that holds only part of a branch fetches the rest as it reads.
 Its first lookup of rules asked for three whole ranges of rule facts to be
