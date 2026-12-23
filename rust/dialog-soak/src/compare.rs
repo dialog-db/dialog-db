@@ -35,6 +35,14 @@
 //! not phase by phase. A baseline recorded before runs were seeded (`seed`
 //! absent) is held tight as before.
 //!
+//! Against the baseline files, what is not there fails by its name: a
+//! phase only one side has (a renamed phase is one missing and one with no
+//! baseline), a phase whose round trips are no longer counted, a report
+//! with no phases, and a report or a baseline file with no counterpart. A
+//! baseline file is expected to have a report when its profile was swept:
+//! the per-PR gate sweeps `none` alone, and leaves the shaped files to the
+//! nightly.
+//!
 //! The same comparison runs against two kinds of reference: the
 //! checked-in baseline files ([`Against::Baseline`]) and the sweep CI
 //! recorded for the commit a change lands on ([`Against::Sweep`]).
@@ -58,9 +66,10 @@ use crate::scenario::chain_is_exact;
 /// What the new sweep is compared against.
 #[derive(Debug, Clone)]
 pub enum Against {
-    /// Checked-in baseline files. Reports present on one side only are not
-    /// gated: the files hold shaped profiles the per-PR gate does not
-    /// sweep. One the sweep ran and no file holds is noted, as is a phase.
+    /// Checked-in baseline files. A report, a phase or a count present on
+    /// one side only fails, save the files of a profile the sweep did not
+    /// run at all: the files hold shaped profiles the per-PR gate does not
+    /// sweep.
     Baseline,
     /// The sweep of the commit the change lands on.
     Sweep {
@@ -82,6 +91,8 @@ pub enum Verdict {
     /// Grew past the allowance in a report whose baseline file the change
     /// re-records.
     Accepted,
+    /// On one side only, against the baseline files: the gate fails.
+    Missing,
     /// Shown for context, with no allowance of its own: a phase's bytes
     /// and modeled time are gated through the totals.
     Reported,
@@ -97,6 +108,7 @@ impl Verdict {
             Verdict::Regressed => "❌ past tolerance",
             Verdict::Improved => "✅ improved past tolerance",
             Verdict::Accepted => "⚠️ past tolerance, re-baselined",
+            Verdict::Missing => "❌ on one side only",
             Verdict::Ungated => "not gated",
         }
     }
@@ -135,6 +147,9 @@ pub struct Comparison {
     pub summary: Vec<String>,
     /// One line per detected regression; empty means the gate passes.
     pub regressions: Vec<String>,
+    /// One line per report, phase or count that only one side has, compared
+    /// against the baseline files; any fails the gate.
+    pub missing: Vec<String>,
     /// Growth past the allowance in re-baselined reports, compared
     /// against a sweep: shown, not failed.
     pub accepted: Vec<String>,
@@ -145,9 +160,9 @@ pub struct Comparison {
 }
 
 impl Comparison {
-    /// Whether the gate passes (no regressions).
+    /// Whether the gate passes: no regression, and nothing missing.
     pub fn passed(&self) -> bool {
-        self.regressions.is_empty()
+        self.regressions.is_empty() && self.missing.is_empty()
     }
 
     /// The comparison as one Markdown table: the rows that moved, then
@@ -311,6 +326,7 @@ pub fn compare_dirs(
         baseline.keys().any(|name| new.contains_key(name)),
         "no overlapping reports to compare"
     );
+    let swept: BTreeSet<&str> = new.values().map(|report| report.network.as_str()).collect();
 
     let mut comparison = Comparison::default();
     let names: BTreeSet<&String> = baseline.keys().chain(new.keys()).collect();
@@ -336,6 +352,7 @@ pub fn compare_dirs(
                         report: name,
                         comparable,
                         rebaselined,
+                        complete: matches!(against, Against::Baseline),
                     },
                     base_report,
                     new_report,
@@ -353,19 +370,26 @@ pub fn compare_dirs(
                 comparison
                     .notes
                     .push(format!("`{name}`: new, not in the base sweep"));
-                one_sided(&mut comparison, name, report, false);
+                one_sided(&mut comparison, name, report, false, Verdict::Ungated);
             }
             (Some(report), None, Against::Sweep { .. }) => {
                 comparison
                     .notes
                     .push(format!("`{name}`: in the base sweep, not in this one"));
-                one_sided(&mut comparison, name, report, true);
+                one_sided(&mut comparison, name, report, true, Verdict::Ungated);
             }
-            // The files hold no count of it, so nothing here gates it: said,
-            // or a scenario nobody recorded passes for one that holds.
-            (None, Some(_), Against::Baseline) => comparison
-                .notes
-                .push(format!("`{name}`: NOT GATED, it has no baseline file")),
+            (None, Some(report), Against::Baseline) => {
+                comparison
+                    .missing
+                    .push(format!("{name}: no baseline file for this report"));
+                one_sided(&mut comparison, name, report, false, Verdict::Missing);
+            }
+            (Some(report), None, Against::Baseline) if swept.contains(report.network.as_str()) => {
+                comparison.missing.push(format!(
+                    "{name}: a baseline file, and no report in the sweep"
+                ));
+                one_sided(&mut comparison, name, report, true, Verdict::Missing);
+            }
             (Some(_), None, Against::Baseline) | (None, None, _) => {}
         }
     }
@@ -402,27 +426,38 @@ fn quantities(phase: &PhaseReport) -> [(&'static str, Option<u64>, bool); 7] {
     ]
 }
 
-/// The rows of a report only one side ran, ungated.
-fn one_sided(out: &mut Comparison, name: &str, report: &Report, base_side: bool) {
+/// The rows of a report only one side ran, each of `verdict`.
+fn one_sided(out: &mut Comparison, name: &str, report: &Report, base_side: bool, verdict: Verdict) {
     for phase in &report.phases {
-        for (metric, value, _) in quantities(phase) {
-            if value.is_none() {
-                continue;
-            }
-            let (base, new) = if base_side {
-                (value, None)
-            } else {
-                (None, value)
-            };
-            out.rows.push(Row {
-                report: name.to_string(),
-                phase: phase.name.clone(),
-                metric,
-                base,
-                new,
-                verdict: Verdict::Ungated,
-            });
+        one_sided_phase(out, name, phase, base_side, verdict);
+    }
+}
+
+/// The rows of a phase only one side has, each of `verdict`.
+fn one_sided_phase(
+    out: &mut Comparison,
+    report: &str,
+    phase: &PhaseReport,
+    base_side: bool,
+    verdict: Verdict,
+) {
+    for (metric, value, _) in quantities(phase) {
+        if value.is_none() {
+            continue;
         }
+        let (base, new) = if base_side {
+            (value, None)
+        } else {
+            (None, value)
+        };
+        out.rows.push(Row {
+            report: report.to_string(),
+            phase: phase.name.clone(),
+            metric,
+            base,
+            new,
+            verdict,
+        });
     }
 }
 
@@ -433,9 +468,32 @@ struct Gate<'a> {
     comparable: bool,
     /// Whether the change re-records this report's baseline file.
     rebaselined: bool,
+    /// Whether both sides must carry the same phases and counts.
+    complete: bool,
 }
 
 impl Gate<'_> {
+    /// Record a phase only one side has: missing where both must carry the
+    /// same phases, ungated elsewhere.
+    fn one_side(&self, out: &mut Comparison, phase: &PhaseReport, base_side: bool) {
+        let verdict = if self.complete {
+            out.missing.push(format!(
+                "{}:{}: {}",
+                self.report,
+                phase.name,
+                if base_side {
+                    "a phase of the baseline, and not in the sweep"
+                } else {
+                    "a phase with no baseline"
+                }
+            ));
+            Verdict::Missing
+        } else {
+            Verdict::Ungated
+        };
+        one_sided_phase(out, self.report, phase, base_side, verdict);
+    }
+
     /// Record a row and route its verdict: growth past the allowance is a
     /// regression, or accepted in a re-baselined report. `None` for a
     /// tolerance records the row ungated by its own allowance.
@@ -472,6 +530,15 @@ impl Gate<'_> {
                 }
             }
             (Some(_), Some(_), None) => Verdict::Reported,
+            (Some(_), None, _) if self.complete => {
+                out.missing.push(format!(
+                    "{}:{phase}: {metric} in the baseline and not in the sweep",
+                    self.report
+                ));
+                Verdict::Missing
+            }
+            // A baseline recorded before a count existed gates only what it
+            // carries.
             _ => Verdict::Ungated,
         };
         out.rows.push(Row {
@@ -517,13 +584,25 @@ fn compare_reports(
     // fetches are still gated per phase.
     let per_phase = |metric: &str| new.network != "none" || exact || metric == "duplicate fetches";
 
+    if gate.complete {
+        for (side, report) in [("the baseline", base), ("the sweep", new)] {
+            if report.phases.is_empty() {
+                out.missing
+                    .push(format!("{}: no phases in {side}", gate.report));
+            }
+        }
+    }
+
     let base_phases: BTreeMap<_, _> = base.phases.iter().map(|p| (p.name.as_str(), p)).collect();
     let new_names: BTreeSet<&str> = new.phases.iter().map(|p| p.name.as_str()).collect();
     for new_phase in &new.phases {
-        let base_phase = base_phases.get(new_phase.name.as_str());
-        let base_values = base_phase.map(|phase| quantities(phase));
+        let Some(base_phase) = base_phases.get(new_phase.name.as_str()) else {
+            gate.one_side(out, new_phase, false);
+            continue;
+        };
+        let base_values = quantities(base_phase);
         for (index, (metric, after, gated)) in quantities(new_phase).into_iter().enumerate() {
-            let before = base_values.and_then(|values| values[index].1);
+            let before = base_values[index].1;
             gate.check(
                 out,
                 &new_phase.name,
@@ -553,28 +632,12 @@ fn compare_reports(
             given_up.join(", ")
         ));
     }
-    let unheld: Vec<&str> = new_names
-        .iter()
-        .filter(|name| !base_phases.contains_key(*name))
-        .copied()
-        .collect();
-    if !unheld.is_empty() {
-        out.notes.push(format!(
-            "`{}`: NOT GATED, phases the other side does not hold: {}",
-            gate.report,
-            unheld.join(", ")
-        ));
-    }
     for base_phase in base
         .phases
         .iter()
         .filter(|p| !new_names.contains(p.name.as_str()))
     {
-        for (metric, before, _) in quantities(base_phase) {
-            gate.check(out, &base_phase.name, metric, before, None, None, |_, _| {
-                String::new()
-            });
-        }
+        gate.one_side(out, base_phase, true);
     }
 
     for (scope, download) in [("lazy-join", false), ("download", true)] {
@@ -639,6 +702,7 @@ mod tests {
             report: "join-none",
             comparable: true,
             rebaselined: false,
+            complete: true,
         };
         super::compare_reports(&mut out, &gate, base, new, threshold_pct);
         out.regressions
@@ -903,6 +967,7 @@ mod tests {
             report: "join-none",
             comparable: true,
             rebaselined,
+            complete: !rebaselined,
         }
     }
 
@@ -942,23 +1007,6 @@ mod tests {
             "{markdown}"
         );
         assert!(folded.contains("rows unchanged"), "{markdown}");
-    }
-
-    /// A phase the baseline does not hold is not gated, and is named.
-    #[test]
-    fn it_names_the_phases_a_baseline_does_not_hold() {
-        let base = report("none", vec![phase("held", 10, 1000, 5)]);
-        let new = report(
-            "none",
-            vec![phase("held", 10, 1000, 5), phase("fresh", 99, 1000, 5)],
-        );
-        let mut out = Comparison::default();
-        super::compare_reports(&mut out, &gate(false), &base, &new, 1_000.0);
-        assert!(out.passed(), "{:?}", out.regressions);
-        assert_eq!(
-            out.notes,
-            ["`join-none`: NOT GATED, phases the other side does not hold: fresh"]
-        );
     }
 
     /// Requests given up as they were issued fail nothing, however many, and
@@ -1030,11 +1078,113 @@ mod tests {
                 .iter()
                 .all(|row| row.verdict == Verdict::Ungated)
         );
-        assert!(!against_file.passed(), "the file still gates the requests");
-        assert_eq!(
-            against_file.notes,
-            ["`join-mobile`: NOT GATED, it has no baseline file"]
+        assert!(
+            !against_file.regressions.is_empty(),
+            "the file still gates the requests"
         );
+        Ok(())
+    }
+
+    /// A phase the sweep lacks, one with no baseline, a renamed one (which
+    /// is both) and a phase whose round trips are no longer counted each
+    /// fail by name, however small. A baseline without the count gates
+    /// nothing on it.
+    #[test]
+    fn it_fails_a_phase_or_count_on_one_side_only() {
+        let missing = |base: Vec<PhaseReport>, new: Vec<PhaseReport>| {
+            let mut out = Comparison::default();
+            let (base, new) = (report("none", base), report("none", new));
+            super::compare_reports(&mut out, &gate(false), &base, &new, 10.0);
+            assert_eq!(out.passed(), out.missing.is_empty(), "{out:?}");
+            out.missing
+        };
+        let kept = || phase("render", 10, 1000, 5);
+        let small = |name| phase(name, 0, 0, 0);
+
+        assert_eq!(missing(vec![kept()], vec![kept()]), Vec::<String>::new());
+        assert_eq!(
+            missing(vec![kept(), small("claim")], vec![kept()]),
+            ["join-none:claim: a phase of the baseline, and not in the sweep"]
+        );
+        assert_eq!(
+            missing(vec![kept()], vec![kept(), small("claim")]),
+            ["join-none:claim: a phase with no baseline"]
+        );
+        assert_eq!(
+            missing(vec![kept(), small("claim")], vec![kept(), small("claimed")]),
+            [
+                "join-none:claimed: a phase with no baseline",
+                "join-none:claim: a phase of the baseline, and not in the sweep",
+            ]
+        );
+        let mut unchained = kept();
+        unchained.round_trips = None;
+        assert_eq!(
+            missing(vec![kept()], vec![unchained.clone()]),
+            ["join-none:render: round trips in the baseline and not in the sweep"]
+        );
+        assert!(missing(vec![unchained], vec![kept()]).is_empty());
+    }
+
+    /// A report with no phases fails by name on whichever side it is.
+    #[test]
+    fn it_fails_a_report_with_no_phases() {
+        let (full, empty) = (
+            report("none", vec![phase("render", 10, 1000, 5)]),
+            report("none", Vec::new()),
+        );
+        for (base, new, line) in [
+            (&full, &empty, "join-none: no phases in the sweep"),
+            (&empty, &full, "join-none: no phases in the baseline"),
+        ] {
+            let mut out = Comparison::default();
+            super::compare_reports(&mut out, &gate(false), base, new, 10.0);
+            assert!(!out.passed());
+            assert!(out.missing.iter().any(|said| said == line), "{out:?}");
+        }
+    }
+
+    /// Against the baseline files, a report with no file and a file with no
+    /// report fail by name; the files of a profile that was not swept do
+    /// not. Against another commit's sweep none of it fails.
+    #[test]
+    fn it_fails_a_file_on_one_side_only_of_a_swept_profile() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("dialog-soak-missing-{}", std::process::id()));
+        let (base_dir, new_dir) = (dir.join("base"), dir.join("new"));
+        let write = |dir: &Path, name: &str, network: &str| -> Result<()> {
+            fs::create_dir_all(dir)?;
+            let report = report(network, vec![phase("render", 10, 1000, 5)]);
+            fs::write(
+                dir.join(format!("{name}-{network}.json")),
+                serde_json::to_string(&report)?,
+            )?;
+            Ok(())
+        };
+        write(&base_dir, "join", "none")?;
+        write(&base_dir, "join", "mobile")?;
+        write(&new_dir, "join", "none")?;
+        let compare = |against: &Against| compare_dirs(&base_dir, &new_dir, 10.0, against);
+        let unswept = compare(&Against::Baseline)?;
+        write(&base_dir, "merge", "none")?;
+        write(&new_dir, "layers", "none")?;
+        let one_sided = compare(&Against::Baseline)?;
+        let against_base = compare(&Against::Sweep {
+            rebaselined: BTreeSet::new(),
+        })?;
+        fs::remove_dir_all(&dir)?;
+
+        assert!(unswept.passed(), "{:?}", unswept.missing);
+        assert!(!one_sided.passed());
+        assert_eq!(
+            one_sided.missing,
+            [
+                "layers-none: no baseline file for this report",
+                "merge-none: a baseline file, and no report in the sweep",
+            ]
+        );
+        assert!(one_sided.regressions.is_empty());
+        assert!(against_base.passed(), "{:?}", against_base.missing);
+        assert_eq!(against_base.notes.len(), 3, "{:?}", against_base.notes);
         Ok(())
     }
 }
