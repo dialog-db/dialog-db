@@ -43,7 +43,7 @@
 //! layer is not decided: a rule that folds is not rewritten.
 
 use super::DeductiveRule;
-use crate::attribute::layer::{every_layer, unsaid};
+use crate::attribute::layer::{each_place, every_layer, unsaid};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
@@ -76,6 +76,11 @@ pub(crate) enum Within {
     /// The one layer a read names, by a constant or a variable bound
     /// before it: [`LAYER`] is bound to it before any member runs.
     Layer(Entity),
+    /// None: each member reads every layer, and answers what it keeps
+    /// once for each place it lies in ([`each_place`]). For a read binding
+    /// each layer of a body that binds none, whose members say where its
+    /// deductions lie, and for what those members read, at any depth.
+    Places,
 }
 
 impl Within {
@@ -83,6 +88,7 @@ impl Within {
     pub(crate) fn key(&self) -> Vec<u8> {
         match self {
             Within::Each => b"each".to_vec(),
+            Within::Places => b"places".to_vec(),
             Within::Layer(layer) => [b"layer ".as_slice(), layer.to_string().as_bytes()].concat(),
         }
     }
@@ -115,6 +121,9 @@ impl DeductiveRule {
             return Err(TypeError::TypeInference {
                 reason: "a rewriting within a layer made to fail".to_string(),
             });
+        }
+        if *within == Within::Places {
+            return self.by_place(cyclic, plan_key);
         }
         let mut binds = false;
         let mut changed = false;
@@ -152,7 +161,7 @@ impl DeductiveRule {
             }
             Within::Each if !changed => return Ok(None),
             Within::Each if !binds => return Ok(None),
-            Within::Each => {}
+            Within::Each | Within::Places => {}
             // The layer named is bound before any member runs, so every
             // member reads it, an optional or a negated one too.
             Within::Layer(layer) => premises.insert(
@@ -165,6 +174,42 @@ impl DeductiveRule {
                 ))),
             ),
         }
+        self.running(premises, plan_key).map(Some)
+    }
+
+    /// This rule with every positive member of its body that names no
+    /// layer, or is written `:in _`, answering what it keeps once for each
+    /// place it lies in ([`Within::Places`]). A member under `unless` asks
+    /// only whether there is a match, and is kept as it is. `None` where no
+    /// member changes.
+    fn by_place(
+        &self,
+        cyclic: &[usize],
+        plan_key: Option<(Entity, Vec<u8>)>,
+    ) -> Result<Option<Self>, TypeError> {
+        let mut changed = false;
+        let mut premises = Vec::with_capacity(self.analysis.premises.len());
+        for (index, premise) in self.analysis.premises.iter().enumerate() {
+            let placed = match premise {
+                Premise::Assert(proposition) if !cyclic.contains(&index) => placed(proposition)?,
+                _ => None,
+            };
+            changed |= placed.is_some();
+            premises.push(placed.map_or_else(|| premise.clone(), Premise::Assert));
+        }
+        match changed {
+            true => self.running(premises, plan_key).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// This rule over `premises`, planned under `plan_key` where one is
+    /// given.
+    fn running(
+        &self,
+        premises: Vec<Premise>,
+        plan_key: Option<(Entity, Vec<u8>)>,
+    ) -> Result<Self, TypeError> {
         // Compiled to run as it is written, so the body reads its layer by
         // [`LAYER`] and a reader finds it there; a canonical spelling,
         // taken on first ask, would rename it. The head is kept as it is,
@@ -181,7 +226,7 @@ impl DeductiveRule {
         {
             analysis.plan_key = Some(Arc::new(key));
         }
-        Ok(Some(rule))
+        Ok(rule)
     }
 
     /// Whether this rule, which a read binding each layer evaluates as it
@@ -290,6 +335,49 @@ fn layered(proposition: &Proposition) -> Result<Option<Proposition>, TypeError> 
         _ => return Ok(None),
     };
     Ok(Some(layered))
+}
+
+/// `proposition` answering once for each place ([`each_place`]), or `None`
+/// where it names its layer or reads none.
+fn placed(proposition: &Proposition) -> Result<Option<Proposition>, TypeError> {
+    let every = |layer: &Term<Entity>| unsaid(layer) || *layer == every_layer();
+    Ok(Some(match proposition {
+        Proposition::Attribute(query) if every(query.layer()) => {
+            Proposition::Attribute(Box::new((**query).clone().with_layer(each_place())))
+        }
+        Proposition::OptionalAttribute(query) if every(query.query().layer()) => {
+            Proposition::OptionalAttribute(Box::new((**query).clone().with_layer(each_place())))
+        }
+        Proposition::Shaped(shaped) => match &**shaped {
+            Shaped::Read(read) if every(&read.layer) => {
+                let mut read = read.clone();
+                read.layer = each_place();
+                Proposition::Shaped(Box::new(Shaped::Read(read)))
+            }
+            _ => return Ok(None),
+        },
+        Proposition::Concept(query) => {
+            let mut changed = false;
+            let mut fields = Vec::new();
+            for (name, field) in query.predicate.with().iter() {
+                let every = field.descriptor().layer().is_none_or(every);
+                changed |= every;
+                let field = match every {
+                    true => field.in_layer(each_place()),
+                    false => field.clone(),
+                };
+                fields.push((name.to_string(), field));
+            }
+            if !changed {
+                return Ok(None);
+            }
+            Proposition::Concept(ConceptQuery {
+                predicate: ConceptDescriptor::try_from(fields)?,
+                terms: query.terms.clone(),
+            })
+        }
+        _ => return Ok(None),
+    }))
 }
 
 /// `query` with each field that names no layer read in [`LAYER`], under a

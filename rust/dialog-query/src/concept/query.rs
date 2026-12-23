@@ -19,6 +19,7 @@ pub use rules::{ConceptRules, Exact, Installed};
 use std::fmt;
 
 use crate::attribute::The;
+use crate::attribute::layer::by_place;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
@@ -1702,9 +1703,10 @@ impl ConceptQuery {
                         let asked = reads.as_deref().map(|reads| reads.asked(&input));
                         let reading = asked.as_ref().and_then(|asked| match &asked.named {
                             Some(layer) => Some(Within::Layer(layer.clone())),
+                            None if asked.by_place => Some(Within::Places),
                             None => asked.by_layer.then_some(Within::Each),
                         });
-                        let in_layer = reading.is_some();
+                        let in_layer = !matches!(reading, None | Some(Within::Places));
                         let (planned, conjunctions) = match reading {
                             Some(reading) => {
                                 let at = match within.iter().position(|(read, _, _)| *read == reading) {
@@ -1961,9 +1963,13 @@ impl ConceptQuery {
                         // among all of them; a plain read keeps what the
                         // cardinality keeps. A read binding the layer, or whether
                         // a fact was deduced, elects within each.
-                        let chosen = |candidates: Vec<Candidate>| match &ranking {
+                        let elected = |candidates: Vec<Candidate>| match &ranking {
                             Some(ranking) => Ok(pick(candidates, ranking)),
                             None => elect(candidates, &election),
+                        };
+                        let chosen = |candidates: Vec<Candidate>| match asked.by_place {
+                            true => each_placed(candidates, &elected),
+                            false => elected(candidates),
                         };
                         // A deduction that holds within every layer competes in
                         // each, wherever it is answered.
@@ -2037,7 +2043,7 @@ impl ConceptQuery {
             // names the primary (decision A', taken by agents 2026-12-20,
             // to confirm), and must answer where it answered before. A
             // layer the read binds is still refused: no row holds one.
-            let asks = !(self.layer_free() || self.layer_constant())
+            let asks = !(self.layer_free() || self.layer_constant() || self.reads_by_place())
                 || self.terms.get(DEDUCED).is_some()
                 || self.terms.get(CAUSE).is_some()
                 || ranking.is_some();
@@ -2102,6 +2108,13 @@ impl ConceptQuery {
         self.predicate
             .attribute_field()
             .is_none_or(|(_, field)| field.descriptor().layer().is_none())
+    }
+
+    /// Whether this query answers once for each place ([`by_place`]).
+    fn reads_by_place(&self) -> bool {
+        self.predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| field.descriptor().layer().is_some_and(by_place))
     }
 
     /// Whether this query reads its attribute in one layer a constant
@@ -3028,6 +3041,8 @@ struct Reads {
     slot: Option<String>,
     /// The caller's term for that parameter.
     slot_term: Option<Term<Any>>,
+    /// Whether the field answers once for each place ([`by_place`]).
+    by_place: bool,
     /// The caller's term for whether a fact was deduced.
     deduced: Option<Term<Any>>,
     /// Whether the caller asks for each fact's cause.
@@ -3042,6 +3057,9 @@ impl Reads {
             .predicate
             .attribute_field()
             .and_then(|(_, field)| field.descriptor().layer().cloned());
+        // A read by place reads every layer, and asks for none.
+        let places = layer.as_ref().is_some_and(by_place);
+        let layer = layer.filter(|_| !places);
         let slot = layer
             .as_ref()
             .and_then(|layer| layer.name())
@@ -3056,11 +3074,12 @@ impl Reads {
         let asks = query.terms.keys().any(|name| name.starts_with(ASKED));
         let deduced = asks.then(|| query.terms.get(DEDUCED).cloned()).flatten();
         let cause = asks && query.terms.get(CAUSE).is_some();
-        (layer.is_some() || deduced.is_some() || cause).then(|| {
+        (layer.is_some() || places || deduced.is_some() || cause).then(|| {
             Box::new(Reads {
                 layer,
                 slot,
                 slot_term,
+                by_place: places,
                 deduced,
                 cause,
             })
@@ -3100,6 +3119,7 @@ impl Reads {
             layer,
             named,
             by_layer,
+            by_place: self.by_place,
             deduced,
             by_deduced,
         }
@@ -3129,6 +3149,9 @@ struct Asked {
     /// Whether the read binds each candidate's layer, and elects within
     /// each layer.
     by_layer: bool,
+    /// Whether the read answers what it keeps once for each place it lies
+    /// in ([`each_placed`]).
+    by_place: bool,
     /// Written facts only (`false`) or deduced facts only (`true`).
     deduced: Option<bool>,
     /// Whether the read binds whether each candidate was deduced, and
@@ -3143,6 +3166,7 @@ impl Asked {
         layer: None,
         named: None,
         by_layer: false,
+        by_place: false,
         deduced: None,
         by_deduced: false,
     };
@@ -3209,7 +3233,8 @@ where
     /// answer is the one a read naming the layer elects. It is answered
     /// once, in the layer it lies in: a layer another layer's deduction
     /// wins answers nothing for the cell. One that wins and lies in no
-    /// layer is left out, and nothing it beat answers in its place.
+    /// layer is left out, and nothing it beat answers in its place; it is
+    /// said where no other deduction of its value is answered in a layer.
     fn elect(
         &self,
         candidates: Vec<Candidate>,
@@ -3246,20 +3271,13 @@ where
                 .chain(nowhere.iter().map(|(candidate, _)| candidate))
                 .cloned()
                 .collect();
-            if !nowhere.is_empty() {
-                let won = self.won(everywhere.clone())?;
-                for (candidate, unplaced) in nowhere {
-                    if won.contains(&distinct(&candidate)?) {
-                        unanswered.insert(unplaced);
-                    }
-                }
-            }
             let mut layers: Vec<Option<LayerId>> = Vec::new();
             for candidate in &placed {
                 if !layers.contains(&candidate.layer) {
                     layers.push(candidate.layer);
                 }
             }
+            let mut answers = Vec::new();
             for layer in layers {
                 let within = |candidate: &&Candidate| candidate.layer == layer;
                 let bound = placed.iter().filter(within).filter(|each| !each.unbound);
@@ -3270,8 +3288,20 @@ where
                         answered.push(candidate.clone());
                     }
                 }
-                survivors.extend((self.chosen)(answered)?);
+                answers.extend((self.chosen)(answered)?);
             }
+            if !nowhere.is_empty() {
+                let won = self.won(everywhere)?;
+                let placed: HashSet<Vec<u8>> =
+                    answers.iter().map(distinct).collect::<Result<_, _>>()?;
+                for (candidate, unplaced) in nowhere {
+                    let value = distinct(&candidate)?;
+                    if won.contains(&value) && !placed.contains(&value) {
+                        unanswered.insert(unplaced);
+                    }
+                }
+            }
+            survivors.append(&mut answers);
         }
         Ok((survivors, unanswered))
     }
@@ -3570,6 +3600,52 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking) -> Vec<Candidate> {
         }
     }
     picked
+}
+
+/// What `elected` keeps of `candidates`, once for each place it lies in: a
+/// value deduced in several ways, once for each layer one of them was read
+/// from, and once for those read from several, which lie in no one layer.
+/// The election itself is across them all.
+fn each_placed(
+    candidates: Vec<Candidate>,
+    elected: &impl Fn(Vec<Candidate>) -> Result<Vec<Candidate>, EvaluationError>,
+) -> Result<Vec<Candidate>, EvaluationError> {
+    if candidates.len() < 2 {
+        return elected(candidates);
+    }
+    let fact = |candidate: &Candidate| -> Result<Vec<u8>, EvaluationError> {
+        Ok(cell(&candidate.entity, &distinct(candidate)?))
+    };
+    let mut won: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    for candidate in elected(candidates.clone())? {
+        won.insert(fact(&candidate)?, Vec::new());
+    }
+    let mut kept: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        let Some(places) = won.get_mut(&fact(&candidate)?) else {
+            continue;
+        };
+        let layers = candidate.layers_read();
+        match places
+            .iter()
+            .find(|at| kept[**at].layers_read().lie_with(&layers))
+        {
+            Some(&at) => {
+                let held = &kept[at];
+                if derives_over(
+                    (&candidate, candidate.standing.as_ref()),
+                    (held, held.standing.as_ref()),
+                ) {
+                    kept[at] = candidate;
+                }
+            }
+            None => {
+                places.push(kept.len());
+                kept.push(candidate);
+            }
+        }
+    }
+    Ok(kept)
 }
 
 /// The candidates that survive the attribute's election under the

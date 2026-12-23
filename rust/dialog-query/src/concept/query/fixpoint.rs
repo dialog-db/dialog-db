@@ -132,7 +132,7 @@ impl Answer {
     /// Whether `other` lies where this does: in the same one layer, in the
     /// primary alone, or, each read from several, in no one layer.
     fn lies_with(&self, other: &Answer) -> bool {
-        self.layers == other.layers || (self.layers.are_several() && other.layers.are_several())
+        self.layers.lie_with(&other.layers)
     }
 
     /// Whether a row derived from this one could differ for `derived`,

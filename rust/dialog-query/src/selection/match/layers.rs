@@ -51,6 +51,12 @@ impl Layers {
         matches!(self.0, Held::Several(_))
     }
 
+    /// Whether what was read from these lies where what was read from
+    /// `other` does: in the same layer, or both in no one layer.
+    pub(crate) fn lie_with(&self, other: &Layers) -> bool {
+        self == other || (self.are_several() && other.are_several())
+    }
+
     /// Whether every layer of `other` is one of these.
     pub(crate) fn cover(&self, other: &Layers) -> bool {
         other

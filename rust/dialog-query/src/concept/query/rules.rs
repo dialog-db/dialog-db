@@ -379,6 +379,16 @@ impl ConceptRules {
                     && rule
                         .holds_in_every_layer(&cyclic)
                         .map_err(|error| unlayered(rule, error))?;
+                // A body no layer is bound in says where each deduction lies
+                // by what its members read, so they answer once for each
+                // place, and the deduction in every layer it lies in.
+                let rewritten = match unbound {
+                    true => self
+                        .plan_cache
+                        .within_layer(rule, &Within::Places, &cyclic)
+                        .map_err(|error| unlayered(rule, error))?,
+                    false => rewritten,
+                };
                 Ok((rewritten, unbound))
             };
         let mut installed = Vec::with_capacity(self.installed.len());

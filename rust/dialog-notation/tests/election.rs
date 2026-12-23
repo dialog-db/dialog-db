@@ -1469,10 +1469,12 @@ impl Kept {
 }
 
 /// A value two members bind stands as the newer of the two facts, whichever
-/// member that is and however they are written, so of two deductions of it
-/// the newer places it. Here the primary's stands on a `w` and a `v`, one
-/// written before and one after what the other layer's stands on. Each is
-/// read as stored, through a rule, or as the one value a rule derives.
+/// member that is and however they are written, so where one value is
+/// elected it wins over a value deduced between them. Here `1` stands on a
+/// `w` and a `v` of the primary, one written before and one after the other
+/// layer's `2`. Each is read as stored, through a rule, or as the one value a
+/// rule derives. The other layer deduces `1` too, and a read of each layer
+/// answers it in both.
 #[dialog_common::test]
 async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
     const PROGRAM: &str = "(claim (:n/w* integer) :app.n/w)
@@ -1517,14 +1519,33 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
                         .write(&format!("(assert (n:9 :n/z* {at} :in memory:b))"))
                         .await?;
                 }
-                replica.write("(assert (n:1 :n/z* 1 :in memory:b))").await?;
+                replica
+                    .write(
+                        "(assert (n:1 :n/z* 1 :in memory:b)) (assert (n:1 :n/z* 2 :in memory:b))",
+                    )
+                    .await?;
                 for at in 0..12 {
                     replica.write(&format!("(assert (n:8 :n/w* {at}))")).await?;
                 }
                 replica.write(&fact(late)).await?;
                 let rows = replica.rows("(select (n:1 :c/d* {:x ?x :l ?l}))").await?;
-                if rows != ["(n:1 :c/d* {:l :memory :x 1})"] {
-                    wrong.push(format!("{body}, {late} written last: {rows:?}"));
+                let mut placed = vec!["(n:1 :c/d* {:l :memory :x 1})"];
+                placed.extend([
+                    "(n:1 :c/d* {:l memory:b :x 1})",
+                    "(n:1 :c/d* {:l memory:b :x 2})",
+                ]);
+                let one = electing(asked(&replica, "(select (n:1 :h/r* ?x))")?)?;
+                let mut elected = replica.stack.subscription(one);
+                elected.poll(&replica.operator).await?;
+                let elected: Vec<String> = elected
+                    .results()
+                    .iter()
+                    .map(|row| format!("{:?}", row.view("r")))
+                    .collect();
+                if rows != placed || elected.len() != 1 || !elected[0].contains('1') {
+                    wrong.push(format!(
+                        "{body}, {late} written last: {rows:?}, {elected:?}"
+                    ));
                 }
             }
         }

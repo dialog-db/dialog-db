@@ -28,6 +28,26 @@ pub fn every_layer() -> Term<Entity> {
     Term::blank().with_kind(Type::from(ValueType::Entity).optional())
 }
 
+/// The layer of a read across every layer, as [`every_layer`], that
+/// answers what it keeps once for each place it lies in: a fact two
+/// layers hold, once in each, and a value deduced in several ways, once
+/// for each set of layers it was read from. What it keeps is elected
+/// across every layer all the same.
+///
+/// A read binding each layer rewrites the members of a body to read so
+/// (`Within::Places`), to answer what the body
+/// deduces in every layer it lies in. No rule is written or stored with
+/// one: the blank carries a kind no layer has.
+pub(crate) fn each_place() -> Term<Entity> {
+    Term::blank().with_kind(Type::from(ValueType::Boolean).optional())
+}
+
+/// Whether a read in `layer` answers once for each place
+/// ([`each_place`]).
+pub(crate) fn by_place(layer: &Term<Entity>) -> bool {
+    matches!(layer, Term::Variable { name: None, .. }) && *layer == each_place()
+}
+
 /// Whether a read in `layer` says nothing of its layer.
 pub(crate) fn unsaid(layer: &Term<Entity>) -> bool {
     matches!(layer, Term::Variable { name: None, .. }) && *layer == Term::blank()
