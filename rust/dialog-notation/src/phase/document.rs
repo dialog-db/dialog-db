@@ -39,6 +39,8 @@ pub(crate) struct Phased {
     /// laid over that select alone and never stored: a repeat of the
     /// select is a repeat of them.
     pub laid: BTreeSet<usize>,
+    /// What to say of each tree that does not refuse it.
+    pub warned: BTreeMap<usize, Vec<String>>,
 }
 
 impl Phased {
@@ -458,7 +460,7 @@ fn declare_with(
     refused
 }
 
-/// Find what a read of each concept binds, for the check of a write
+/// Find what a read of each concept binds, for the warning on a write
 /// ([`Claim::reads`]), from every definition held, this document's and
 /// the ones before it, whatever order they came in: a concept is what its
 /// definitions are between them ([`super::claim::either`]).
@@ -718,8 +720,8 @@ fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relat
             let Some(head) = core.assert.first() else {
                 return;
             };
-            let members = resolve::concept_members(&head.form, &when, &core.when, relations);
-            match relations.concept_claim(name, &Type::Record(members)) {
+            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            match relations.concept_claim(name, &value) {
                 Some(claim) => claim.the.clone(),
                 None => return,
             }
@@ -801,18 +803,21 @@ fn declare_concept(
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }
-        None if !relations.has_concept(name, &Type::Record(members.clone())) => {
+        None => {
+            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            if relations.has_concept(name, &value) {
+                return Ok(None);
+            }
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
                  declared: declare a claim for it, `(claim (:{name} {}) \
                  :domain.name/{})`, or write the relation in full in its head, \
                  `:domain.name/{}`",
-                Type::Record(members.clone()).form(),
+                value.form(),
                 name.rsplit('/').next().unwrap_or(name),
                 name.rsplit('/').next().unwrap_or(name)
             )))
         }
-        None => Ok(None),
     }
 }
 
@@ -1520,6 +1525,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 phased.refuse(at, tree, (Path::new(), Error::Unknown(tree.to_string())));
             }
             Ok(resolved) => {
+                let warned = phased.warned.entry(at).or_default();
+                for warning in resolved.iter().flat_map(|resolved| &resolved.warnings) {
+                    if !warned.contains(warning) {
+                        warned.push(warning.clone());
+                    }
+                }
                 phased.primitive.insert(
                     at,
                     resolved

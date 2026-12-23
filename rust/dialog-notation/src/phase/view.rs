@@ -508,7 +508,7 @@ pub(crate) fn commands(
             .unwrap_or_default();
         return Err((at, error));
     }
-    let types = types_read(premises, relations);
+    let types = types_written(premises, relations);
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
         posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
             let mut path = place.clone();
@@ -2187,7 +2187,14 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     types_by(premises, relations, Claim::value)
 }
 
-/// [`bound_types`] for the check of a write, with a value read of a
+/// [`bound_types`] for the check of a write, by what is written of a
+/// relation alone ([`Claim::written`]): a concept's definitions come in any
+/// order, and more may come later, so no refusal rests on them.
+pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
+    types_by(premises, relations, Claim::written)
+}
+
+/// [`bound_types`] for the warning on a write, with a value read of a
 /// concept typed by what the concept's body binds it to, as far as its
 /// definitions are known here ([`Claim::reads`]). Nothing a read answers,
 /// and nothing a rule compiles to, may rest on it: a concept can gain a
@@ -2525,7 +2532,7 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let types = types_read(&premises, relations);
+    let types = types_written(&premises, relations);
     for markup in found {
         posted(markup, relations, &BTreeSet::new(), &types)?;
     }

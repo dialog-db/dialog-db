@@ -151,6 +151,8 @@ pub struct Resolved {
     pub primitive: Definition,
     /// The uses, in the order of the sets and their members.
     pub uses: Vec<Use>,
+    /// What to say of it that does not refuse it ([`unmet`]).
+    pub(crate) warnings: Vec<String>,
 }
 
 /// How a fact is used.
@@ -449,7 +451,11 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             into.push(fact);
         }
     }
-    Ok(Resolved { primitive, uses })
+    Ok(Resolved {
+        primitive,
+        uses,
+        warnings: unmet(core, relations),
+    })
 }
 
 /// The trigger `core` is written with, `:on :todo/toggle!`, as the
@@ -562,7 +568,7 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// type that is `any`, or not known, refuses nothing.
 fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Option<Refusal> {
     let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
-    let types = super::view::types_read(&premises, relations);
+    let types = super::view::types_written(&premises, relations);
     for member in asserted {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
@@ -601,6 +607,50 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
         }
     }
     None
+}
+
+/// What to say of each write of `core`, or send of its head's handlers, of a
+/// value that the definitions known here of the concepts it is read
+/// through bind to a type no value of which is of the type written as it
+/// is: the rule is taken, as a definition that arrives later may bind
+/// another. From the ones known it concludes nothing, or, of a number, that
+/// number read as one of the type written.
+fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
+    let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
+    let concepts: std::collections::BTreeSet<String> = premises
+        .iter()
+        .filter_map(|premise| Some(fact_parts(premise)?.1.as_label()?.to_string()))
+        .filter(|name| relations.claims(name).iter().any(|claim| claim.concept))
+        .map(|name| format!("`:{name}`"))
+        .collect();
+    let asked = written_types(core, &[], relations).asked;
+    if concepts.is_empty() || asked.is_empty() {
+        return Vec::new();
+    }
+    let concepts = concepts.into_iter().collect::<Vec<_>>().join(" and ");
+    let types = super::view::types_read(&premises, relations);
+    let mut said = std::collections::BTreeSet::new();
+    for (name, writes) in asked {
+        for (kind, write) in writes {
+            let Some(bound) = types
+                .get(&name)
+                .and_then(|bound| super::view::unfit(&kind, bound))
+            else {
+                continue;
+            };
+            let misfit = crate::Mistyped {
+                write,
+                variable: format!("?{name}"),
+                declared: kind.form().to_string(),
+                bound,
+                folds: false,
+            };
+            if misfit.never() {
+                said.insert(misfit.unmet(&concepts));
+            }
+        }
+    }
+    said.into_iter().collect()
 }
 
 /// The refusal of `write`, which concludes `?name` into a `float` claim,
@@ -1019,6 +1069,12 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     }
                 }
             }
+            // A member of a value of no type said is of none either.
+            (Syntax::Map(entries), Type::Any) => {
+                for (_, member_value) in entries {
+                    kinds(member_value, kind, found);
+                }
+            }
             _ => {}
         }
     }
@@ -1052,7 +1108,7 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                 let mut read: std::collections::BTreeMap<String, Vec<&Type>> = Default::default();
                 for claim in relations.kept_under(attribute) {
                     let mut found = Vec::new();
-                    kinds(&fact.is, claim.reads(), &mut found);
+                    kinds(&fact.is, claim.written(), &mut found);
                     for (name, kind) in found {
                         add(&mut bound, &name, Bound::Read(kind));
                         read.entry(name).or_default().push(kind);
@@ -1959,6 +2015,28 @@ pub(crate) fn concept_members(
     members
 }
 
+/// The type of the value a concept's `head` concludes, which the claim
+/// declared of its name is to fit: the record of its members, or, of a
+/// value that is no record, `(?x :k/w ?v)`, what a member holding it
+/// would be.
+pub(crate) fn concept_value(
+    head: &Syntax,
+    when: &[Premise],
+    written: &[Member],
+    relations: &Relations,
+) -> Type {
+    let mut held = head.clone();
+    if let Syntax::Application(_, operand) = &mut held
+        && let Some(value) = operand.items.get_mut(1)
+        && !matches!(value, Syntax::Map(_))
+    {
+        *value = Syntax::Map(vec![(Syntax::Reference("value".into()), value.clone())]);
+        let member = concept_members(&held, when, written, relations).pop();
+        return member.map_or(Type::Any, |(_, field)| field.kind);
+    }
+    Type::Record(concept_members(head, when, written, relations))
+}
+
 /// `member`, a fact whose value elects, `(?a :account/status* (min ?s))`,
 /// with the variable in the election's place, `(?a :account/status*
 /// ?s)`: a read that elects binds one of the claims the relation holds,
@@ -1987,7 +2065,7 @@ fn unelected(member: &Member) -> Option<Member> {
 }
 
 /// What a read of a concept binds through `definition`, one of its
-/// definitions, for the check of a write ([`Claim::read`]): the claim it
+/// definitions, for the warning on a write ([`Claim::read`]): the claim it
 /// infers, each variable its head concludes typed by what the body binds
 /// it to with the concepts it reads as they are known now. What the claim
 /// says of a variable was found when its document was read, so it is not

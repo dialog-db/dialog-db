@@ -1307,7 +1307,9 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
 /// the to-do as it was.
 #[dialog_common::test]
 async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Result<()> {
-    let replace = r#"(claim (:todo/finish {:subject entity}) :xyz.todo/finish)
+    let replace = r#"(claim (:todo/item {:title text :state [:open :done] :list entity})
+          :app.todo/item)
+        (claim (:todo/finish {:subject entity}) :xyz.todo/finish)
         (claim (:todo/rename {:subject entity :title text}) :xyz.todo/rename)
         (induce {:when    #{(_ :todo/finish! {:subject ?t})
                             (?t :todo/item {:title ?title :state ?s :list ?l})}

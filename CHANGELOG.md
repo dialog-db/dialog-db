@@ -44,6 +44,22 @@ What this changes for you:
   record is declared".
 - A member read by several premises is typed alike in any order of them,
   and is optional only where every one of them reads it as optional.
+- **A write is judged by written claims only.** A concept with no written
+  claim is read as `any` by a rule that writes what it binds, and by a
+  view's handler that sends it. What its definitions bind refuses nothing.
+  Where the ones known can never give the type written, the rule is taken
+  with a warning that names the type they give. A number of a wider type is
+  read as one of the type written, as from a claim of `any`: a `float` 0.1
+  into a `float32` is stored as the nearest `float32`, with that warning.
+- **A concept with no written claim cannot fill a listing.** A write of its
+  value into `[:open :done]` is refused, `Error::Unlisted`, even where
+  every definition reads a listing: `any` need not be a case. Write the
+  claim: `(claim (:todo/item {:state [:open :done]}) :app.todo/item)`.
+- A claim can be written for a concept of a plain value, `(claim (:k/w*
+  text) :app.k/w)` beside `(concept (?x :k/w* ?v) …)`. It was refused,
+  "no claim of … with its record is declared".
+- A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
+  written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
   where its source is of the type. A case that a listing does not list is
   still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
@@ -1361,8 +1377,7 @@ the primary, since a layer is written inside the fact. It is now refused
 at the check. Retracting a rule the branch does not hold failed when the
 document was applied; it now takes nothing and says so. A rule that
 writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
-as mistyped, the value taken for a record, `{}`; it is now checked by the
-type the concept's body gives the value.
+as mistyped, the value taken for a record, `{}`; it is now taken.
 
 What this changes for you:
 
@@ -1381,9 +1396,9 @@ What this changes for you:
 - A rule may write, and a view's handler may send, what a concept's read
   binds, whole or as a record's member, whatever binds it in the
   concept's body: a claim, a fold, a formula or another concept. A value
-  the claim takes none of is refused as before, `Error::Mistyped`, which
-  now names the value's type. So is a value computed from a concept's,
-  `({:source ?u :fallback "none"} coalesce ?v)`.
+  the concept's written claim types as what the claim written into takes
+  none of is refused, `Error::Mistyped`; with no written claim it is
+  warned of (#1344).
 - Such a rule matches only the values of the type it writes, as one that
   reads a claim of `any` does, whichever definition gave them and whether
   it came before the rule, after it or from a peer: no value of another
@@ -1391,22 +1406,9 @@ What this changes for you:
   but an entity under a listing. A claim of a record is not among them: a
   write of a concept's plain value into one is accepted, as before, and
   puts the value there (#1280).
-- Such a write is checked by the concept's definitions held when it is
-  checked, whatever order they came in; one retracted has no part. A
-  document that retracts a definition, does not give it again, and holds
-  such a write is refused, as before. Where the definitions give the
-  value several types it is not refused, and each value is concluded
-  where it fits. Where they read it as cases of listings it is
-  a case of any of them, and is refused, `Error::Unlisted`, by a listing
-  without one of those cases. A definition that comes later, from a
-  document or a peer, is not checked against the writes already
-  installed, so a listing can come to hold a case it does not list, or
-  another entity (#1257).
-- Such a check knows a type of up to 1,000 members, those of records
+- The warning knows a type of up to 1,000 members, those of records
   within records counted. Of a larger one it knows the outer levels that
-  come to no more, and always the outermost: a record below them is
-  told as `{}`. A claim of text or a listing refuses it, as it would the
-  record, and a claim of a record takes it.
+  come to no more; a record below them is told as `{}`.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out

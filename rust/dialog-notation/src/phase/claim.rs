@@ -600,9 +600,10 @@ pub struct Claim {
     /// What a read of a concept binds, where `value` does not say: a
     /// variable its head concludes, `(concept (?x :k/w ?v) …)`, and a
     /// record's member read from one, which `value` types as the record of
-    /// no members. Only the check of a write asks ([`reads`](Self::reads)):
-    /// a concept can gain a definition of another type later, so what
-    /// reads match and rules compile to stays with `value`.
+    /// no members. Only the warning on a write asks ([`reads`](Self::reads)):
+    /// a concept can gain a definition of another type later, so what is
+    /// refused, what reads match and what rules compile to stay with
+    /// `value`.
     pub(crate) read: Option<Arc<Type>>,
 }
 
@@ -612,7 +613,17 @@ impl Claim {
         &self.value
     }
 
-    /// The type of what a read of it binds, for the check of a write, as
+    /// The type a claim written for it says, which a write is judged by:
+    /// `any` of a concept none is written for, whatever shape the
+    /// definitions known here have.
+    pub(crate) fn written(&self) -> &Type {
+        match self.concept {
+            true => &Type::Any,
+            false => &self.value,
+        }
+    }
+
+    /// The type of what a read of it binds, for the warning on a write, as
     /// far as its definitions are known ([`read`](Self::read)).
     pub(crate) fn reads(&self) -> &Type {
         self.read.as_deref().unwrap_or(&self.value)
@@ -1178,26 +1189,6 @@ pub(crate) fn either(one: &Type, other: &Type) -> Type {
     }
 }
 
-/// `value`, what a concept says of its relation, with each value it leaves
-/// generic one nothing is known of, the record of no members: what a read
-/// of it binds, for the check of a write, before its definitions are found.
-fn unknown(value: &Type) -> Type {
-    match value {
-        Type::Any => Type::Record(Vec::new()),
-        Type::Record(members) => Type::Record(
-            members
-                .iter()
-                .map(|(name, field)| {
-                    let kind = unknown(&field.kind);
-                    let optional = field.optional;
-                    (name.clone(), Field { kind, optional })
-                })
-                .collect(),
-        ),
-        value => value.clone(),
-    }
-}
-
 /// Whether `typed` is `other`, or says more of it: a member, an entry's
 /// value or the value itself of a type where `other` has `any`.
 pub(crate) fn refines(typed: &Type, other: &Type) -> bool {
@@ -1497,7 +1488,7 @@ impl Relations {
     /// definitions bind is found: one none is held of stays so.
     pub(crate) fn forget_reads(&mut self) {
         for claim in self.claims.values_mut().flatten() {
-            claim.read = claim.concept.then(|| Arc::new(unknown(&claim.value)));
+            claim.read = None;
         }
     }
 

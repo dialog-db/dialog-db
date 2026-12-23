@@ -432,6 +432,47 @@ impl Mistyped {
         format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
     }
 
+    /// Whether both types are of numbers: a number of one is read as a
+    /// number of the other, which may be another number.
+    fn numbers(&self) -> bool {
+        let number = |word: &str| crate::phase::claim::number(word);
+        number(&self.bound) && number(&self.declared)
+    }
+
+    /// Whether no value is of both types as it is: of two types of an
+    /// entity some values are, and of `any`, and of a record whose members
+    /// are not known (`{}`) into one, it is not told.
+    pub(crate) fn never(&self) -> bool {
+        self.bound != "any"
+            && !(self.bound == "{}" && self.declared.starts_with('{'))
+            && self.shares().is_none()
+    }
+
+    /// The warning on a write that is taken though no value the definitions
+    /// known of `concepts`, which it reads, bind is of the claim's type.
+    pub(crate) fn unmet(&self, concepts: &str) -> String {
+        let why = match self.numbers() {
+            true => format!(
+                "each is read as {}, which may be another number",
+                self.a_declared()
+            ),
+            false => format!(
+                "no {} is {}, so nothing is concluded from those definitions",
+                self.bound,
+                self.a_declared()
+            ),
+        };
+        format!(
+            "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
+             claim takes {}: {why}; declare a claim for the concept, or define it with {}",
+            self.write,
+            self.variable,
+            self.bound,
+            self.declared,
+            self.a_declared()
+        )
+    }
+
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
@@ -519,8 +560,7 @@ impl Mistyped {
         if let Some(why) = self.shares() {
             return why;
         }
-        let number = |word: &str| crate::phase::claim::number(word);
-        match number(&self.bound) && number(&self.declared) {
+        match self.numbers() {
             true => format!("a value read so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the rule would conclude nothing",
