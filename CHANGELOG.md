@@ -2580,6 +2580,30 @@ Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
 in a select, answered the same read two ways.
 
+### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
+
+[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), fixes [#1395](https://github.com/dialog-db/dialog-db/issues/1395).
+
+A subscription finds the rows a change reaches, and reads those again. It
+searched with each rule's body as it is stored, which takes one value of a cell
+across every layer, while the read evaluates the body within the layer it
+names. With `(w:1 :w/lo 6)` in `session:`, a write of `(w:1 :w/lo 1)` in the
+primary reached no row, and the live query kept the ones it had for good. The
+search now joins the bodies the read evaluates, each member in the same layer.
+
+What this changes for you:
+
+- A subscription, a live select and a live view over a stack or a branch with
+  an overlay give the rows a fresh read gives, where they left rows out or kept
+  some that no longer hold.
+- The same holds for a rule that reads a relation another rule derives: a value
+  that stopped being read there now reaches the rows above it.
+- In the Rust API, `concept::query::affected::affected_entities` takes the
+  `ConceptQuery` in place of its `ConceptDescriptor`, and `Application` has a
+  method `terms`, which has a default.
+
+Why: a live query and a fresh read agree, always.
+
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 
 Milestone 1.2 (`feat/m1.2`), R39 in `design/notation-requirements.md`;

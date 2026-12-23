@@ -103,7 +103,7 @@ use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
-use dialog_query::{Conclusion, QueryHash};
+use dialog_query::{ConceptDescriptor, ConceptQuery, Conclusion, Parameters, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
 use futures_util::stream;
@@ -1620,13 +1620,23 @@ where
                 // rule nearer the facts, and the concept's own rules are
                 // not resolved. A relation its own cycle derives is left
                 // to the concept's selecting rule.
+                // A field that takes its layer from the query's terms says it
+                // nowhere in its relation.
                 let picked = match concept.picked_relation() {
-                    Some(relation) => {
+                    Some(relation) if !relation.takes_a_layer() => {
                         let rules =
                             Provider::<SelectRules>::execute(&query_env, relation.clone()).await?;
                         rules.recursion().is_none().then_some((relation, rules))
                     }
-                    None => None,
+                    _ => None,
+                };
+                let applied = |predicate: &ConceptDescriptor, terms: Parameters| ConceptQuery {
+                    predicate: predicate.clone(),
+                    terms,
+                };
+                let read = match &picked {
+                    Some((relation, _)) => applied(relation, Parameters::new()),
+                    None => applied(concept, self.query.terms().cloned().unwrap_or_default()),
                 };
                 let (concept, rules) = match picked {
                     Some(picked) => picked,
@@ -1682,7 +1692,7 @@ where
                             .with_demand(self.demand.clone()),
                     )
                 };
-                match affected_entities(concept, asserted, retracted, &query_env, || {
+                match affected_entities(&read, asserted, retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 })
                 .await?
