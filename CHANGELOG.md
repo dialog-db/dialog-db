@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A read of one value that names one variable twice answers where the two agree
 
-Fixes [#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), which fixes
+[#1417](https://github.com/dialog-db/dialog-db/issues/1417).
 
 A premise of cardinality one whose terms name one variable twice, such as
 `p/b` of `?this` is `?this`, failed on the first fact whose terms differ.
