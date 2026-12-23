@@ -701,19 +701,19 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
                 if *laid {
                     return format!(
                         "a rule concluding {relation} was left out of this read, so it may \
-                         answer fewer rows: it also concludes a relation the notation keeps for \
+                         answer differently: it also concludes a relation the notation keeps for \
                          its own reads, which no rule stored on a branch may conclude, and \
                          `dialog.rule/invalid` reports it"
                     );
                 }
                 format!(
                     "a rule concluding {relation} was left out of this read, so it may answer \
-                     fewer rows: {}",
+                     differently: {}",
                     unindexed(reason)
                 )
             }
             crate::LeftOut::Other(said) => format!(
-                "this read left something out, so it may answer fewer rows: {}",
+                "this read left something out, so it may answer differently: {}",
                 unindexed(said)
             ),
         };
@@ -2287,7 +2287,8 @@ fn shape(
                 let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
                     return Err(Error::Unsupported(format!(
                         "{node}: a member that may be missing is read by its type, \
-                         `(option (text ?x))`, which the claim of the record gives"
+                         `(option (text ?x))`, which the claim of the record gives, and \
+                         one of `any` is not read yet"
                     )));
                 };
                 let Variable::Variable {
@@ -3433,6 +3434,10 @@ impl Scope {
             None => {}
             Some(Term::Entity(layer)) if !field.on_channel() => {
                 terms.insert("in".into(), json!({ "entity:": layer }));
+            }
+            // Every layer, said: the engine tells it from no layer said.
+            Some(Term::Blank) => {
+                terms.insert("in".into(), json!({ "?": {} }));
             }
             Some(_) => return unsupported("is read on a layer a variable or a command names"),
         }

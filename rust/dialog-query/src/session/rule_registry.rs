@@ -6,9 +6,11 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
-use crate::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
+use crate::source::{
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
+};
 use dialog_capability::Provider;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -428,6 +430,13 @@ impl Provider<SetAside> for RuleRegistry {
 impl Provider<AsideEpoch> for RuleRegistry {
     fn execute(&self, _: ()) -> dialog_capability::Resume<'_, u64> {
         dialog_capability::Resume::now(0)
+    }
+}
+
+/// A registry reports nothing.
+impl Provider<LeaveOut> for RuleRegistry {
+    fn execute(&self, _: BTreeSet<Unplaced>) -> dialog_capability::Resume<'_, ()> {
+        dialog_capability::Resume::now(())
     }
 }
 
