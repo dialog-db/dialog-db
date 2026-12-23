@@ -1,0 +1,220 @@
+//! A cold read of a relation whose rule names an elector takes no more
+//! round trips, and asks for nothing more, than the same read of the same
+//! rule without one: the elector arrives with the rule, and what it ranks
+//! are the candidates the read derives anyway.
+// Seeds with the one-shot `.commit().publish().perform(..)`, as the
+// scenarios do.
+#![allow(deprecated)]
+
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
+use dialog_query::query::{Output as _, PremiseQuery};
+use dialog_query::rule::DeduceDescriptor;
+use dialog_query::{DeductiveRule, Premise, Proposition};
+use dialog_remote_fs::simulation::{self, NetworkShape};
+use dialog_repository::Download;
+use serde_json::{Value as Json, json};
+
+use crate::scenario::{DEFAULT_SEED, Kind, Scenario, Site, measured};
+
+/// The relation one rule derives.
+const SINGLE: &str = "single/latest";
+/// The relation two rules derive, the second naming no elector.
+const DOUBLE: &str = "double/latest";
+
+/// How a read asks.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// Every subject, once.
+    Every,
+    /// One subject, once.
+    Subject,
+    /// Every subject, as a standing query's first poll.
+    Live,
+    /// The open subjects with their titles, once: a value-pinned join,
+    /// which has entity leaves to read ahead.
+    Joined,
+}
+
+fn variable(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+/// `(?p the {:at ?t})` for each `(?p from ?t)`, ranked by `:at` where
+/// `elects`.
+fn latest(the: &str, from: &str, elects: bool) -> Result<DeductiveRule> {
+    let mut write = json!({
+        "attribute": { "the": the, "cardinality": "one" },
+        "of": variable("p"),
+        "is": { "match": { "map": [[{ "text:": "at" }, variable("t")]] } }
+    });
+    if elects {
+        write["elect"] = json!({ "apply": "max", "member": "at" });
+    }
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [write],
+        "when": [{
+            "assert": { "the": { "symbol:": from }, "cardinality": "many" },
+            "where": { "of": variable("p"), "is": variable("t") }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+fn read(the: &str, asked: Asked) -> Result<PremiseQuery> {
+    let subject = match asked {
+        Asked::Subject => json!({ "entity:": "bug:0" }),
+        Asked::Every | Asked::Live | Asked::Joined => variable("p"),
+    };
+    let mut with = json!({ "value": { "the": the, "cardinality": "one" } });
+    let mut terms = json!({ "this": subject, "value": variable("value") });
+    if matches!(asked, Asked::Joined) {
+        with["title"] = json!({ "the": "bug/title", "as": "text:" });
+        with["status"] = json!({ "the": "bug/status", "as": "text:" });
+        terms["title"] = variable("title");
+        terms["status"] = json!("open");
+    }
+    let premise = Premise::Assert(serde_json::from_value::<Proposition>(
+        json!({ "assert": { "with": with }, "where": terms }),
+    )?);
+    Ok(match asked {
+        Asked::Subject => PremiseQuery::new(vec![premise], ["value"])?,
+        Asked::Every | Asked::Live => {
+            PremiseQuery::new(vec![premise], ["p", "value"])?.this("p")?
+        }
+        Asked::Joined => PremiseQuery::new(vec![premise], ["p", "value", "title"])?.this("p")?,
+    })
+}
+
+/// What one read cost.
+#[derive(Debug)]
+struct Cost {
+    read: String,
+    trips: u64,
+    requests: u64,
+}
+
+/// The cost of every read, each on a fresh replica, over a space of
+/// `entities` subjects whose first rules name an elector where `elects`.
+/// `ahead` runs over a link with speculation on, and otherwise a read asks
+/// for a block only when it needs it.
+async fn costs(entities: usize, ahead: bool, elects: bool) -> Result<Vec<Cost>> {
+    let scenario = Scenario {
+        kind: Kind::Join,
+        entities,
+        commits: 4,
+        members: 5,
+        network: ahead.then_some(NetworkShape {
+            latency: Duration::from_micros(400),
+            auth_latency: Duration::from_micros(400),
+            bandwidth: Some(125_000_000),
+            connections: None,
+        }),
+        network_label: "elector".into(),
+        vault_dir: std::env::temp_dir().join("dialog-soak-elector"),
+        seed: DEFAULT_SEED,
+    };
+    let _entropy = entropy::seed(scenario.seed);
+    let site = Site::seed(&scenario).await?;
+    for (the, from, elects) in [
+        (SINGLE, "bug/rank", elects),
+        (DOUBLE, "bug/rank", elects),
+        (DOUBLE, "bug/created", false),
+    ] {
+        site.branch
+            .transaction()
+            .assert(latest(the, from, elects)?)
+            .commit()
+            .publish()
+            .perform(&site.operator)
+            .await?;
+    }
+    site.branch
+        .push()
+        .perform(&site.operator)
+        .await?
+        .context("the rules should be pushed")?;
+
+    simulation::configure(scenario.network);
+    simulation::lockstep(!ahead);
+    simulation::reset_tally();
+    let outcome = reads(&site, entities).await;
+    simulation::configure(None);
+    simulation::lockstep(false);
+    let _ = std::fs::remove_dir_all(&site.run_dir);
+    outcome
+}
+
+async fn reads(site: &Site, entities: usize) -> Result<Vec<Cost>> {
+    let mut phases = Vec::new();
+    for the in [SINGLE, DOUBLE] {
+        for asked in [Asked::Every, Asked::Subject, Asked::Live, Asked::Joined] {
+            let name = format!("{the} {asked:?}");
+            let (client, operator) = site.mount(&name.replace(['/', ' '], "-")).await?;
+            client
+                .pull(Download::MinimalRanges)
+                .perform(&operator)
+                .await?;
+            let query = read(the, asked)?;
+            let found = measured(&name, &mut phases, async {
+                Ok(match asked {
+                    Asked::Live => client
+                        .subscribe(query)
+                        .poll(&operator)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("the first poll failed: {error}"))?
+                        .map_or(0, |delta| delta.asserted.len()),
+                    Asked::Every | Asked::Subject | Asked::Joined => client
+                        .query()
+                        .select(query)
+                        .perform(&operator)
+                        .try_vec()
+                        .await?
+                        .len(),
+                })
+            })
+            .await?;
+            let expected = match asked {
+                Asked::Subject => entities.min(1),
+                Asked::Every | Asked::Live => entities,
+                Asked::Joined => entities.div_ceil(3),
+            };
+            anyhow::ensure!(found == expected, "{name}: {found} of {expected} rows");
+        }
+    }
+    phases
+        .into_iter()
+        .map(|phase| {
+            Ok(Cost {
+                trips: phase.round_trips.context("the phase counts its chain")?,
+                requests: phase.traffic.requests,
+                read: phase.name,
+            })
+        })
+        .collect()
+}
+
+/// One test, since the simulated link is the process's.
+#[tokio::test(start_paused = true)]
+async fn it_reads_an_electing_relation_in_no_more_round_trips() -> Result<()> {
+    for entities in [0, 1000, 3000] {
+        for ahead in [false, true] {
+            let plain = costs(entities, ahead, false).await?;
+            let electing = costs(entities, ahead, true).await?;
+            assert_eq!(plain.len(), electing.len());
+            for (plain, electing) in plain.iter().zip(&electing) {
+                println!(
+                    "{entities} rows, ahead {ahead}, {}: {}/{} plain, {}/{} electing",
+                    plain.read, plain.trips, plain.requests, electing.trips, electing.requests
+                );
+                assert!(
+                    electing.trips <= plain.trips && electing.requests <= plain.requests,
+                    "{entities} rows, ahead {ahead}: {electing:?} against {plain:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

@@ -42,6 +42,8 @@
 
 pub mod catchup;
 pub mod compare;
+#[cfg(test)]
+mod elector_tests;
 pub mod join;
 pub mod report;
 pub mod scenario;
