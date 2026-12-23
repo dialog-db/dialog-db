@@ -125,6 +125,11 @@ pub enum Extent {
     /// of the range starts from and its size is estimated by. A short
     /// range lies in them.
     Edges,
+    /// The one block under the root that holds all of it, and nothing where
+    /// the root shows that it takes several: a guess for a reader that will
+    /// want some of the range and does not know which yet. It costs one
+    /// block at most, whatever the range holds.
+    Together,
 }
 
 /// A hint that a selector's blocks should replicate ahead of demand.

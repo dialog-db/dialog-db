@@ -3267,6 +3267,19 @@ impl QueryEnv<'_> {
             .first()
             .map(|source| source.as_view().plan_cache())
             .unwrap_or_default();
+        // A rule's body is stored under the rule's own entity, which its
+        // lookup is what tells. In a small tree the bodies share one block,
+        // whichever the lookup finds, so that block is asked for beside the
+        // lookup. A larger tree has them in several, and none is guessed.
+        Provider::<Preload>::execute(
+            self,
+            PreloadRequest {
+                selector: Selector::new().of_starting_with("rule:"),
+                extent: Extent::Together,
+                likelihood: Likelihood::Likely,
+            },
+        )
+        .await;
         let mut skipped = Vec::new();
         let bundle = self.resolve_bundle(input, plan_cache, &mut skipped).await?;
         let analysis = self.program_analysis(input, &bundle).await?;

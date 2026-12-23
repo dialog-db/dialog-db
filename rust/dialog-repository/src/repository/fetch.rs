@@ -29,6 +29,7 @@
 //!   the walk: the queue still holds only descriptions.
 
 use std::mem;
+use std::ops::Bound;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ use futures_util::{Stream, StreamExt as _};
 
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::selector_range;
-use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
+use dialog_search_tree::{DialogSearchTreeError, NodeBody, Traversable as _, Visit};
 
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
@@ -295,12 +296,26 @@ async fn warm_source(
         range.end().as_ref().to_vec(),
     );
     let scope = match request.extent {
-        Extent::Whole => vec![first..=last],
+        Extent::Whole | Extent::Together => vec![first..=last],
         Extent::Edges => vec![first.clone()..=first, last.clone()..=last],
     };
 
     let visits = tree.traverse_available_within(&storage, &scope);
     futures_util::pin_mut!(visits);
+    if request.extent == Extent::Together {
+        // The walk hands out the root before it asks for anything beneath,
+        // and then all of the range that the root routes to.
+        let Some(Ok(Visit::Present(root))) = visits.next().await else {
+            return Ok(());
+        };
+        if let NodeBody::Index(index) = root.body()
+            && index.children_within(Bound::Included(scope[0].end().as_slice()))?
+                <= index.route(scope[0].start())? + 1
+        {
+            let _ = visits.next().await;
+        }
+        return Ok(());
+    }
     while let Some(visit) = visits.next().await {
         // A present node has landed in the caches, which is the whole
         // point; an absent block is a partial region (nothing to warm);
