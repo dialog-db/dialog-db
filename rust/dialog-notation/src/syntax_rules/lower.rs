@@ -68,6 +68,8 @@ use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
+pub mod whole;
+
 /// The relation an author reads the form a rule is about by.
 pub const FORM: &str = "syntax/form";
 

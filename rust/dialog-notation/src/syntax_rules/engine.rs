@@ -11,8 +11,9 @@ use dialog_query::{AttributeDescriptor, ConceptQuery, DeductiveRule};
 use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
-use super::fit;
+use super::lower::whole::{FORM_CLAIMS, KEY_ATTRIBUTE, OPERATOR_ATTRIBUTE, VALUE_ATTRIBUTE};
 use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Takes};
+use super::{Eval, fit};
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, MOST, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
@@ -29,6 +30,12 @@ const ADVICE: &str = "retract one of the rules, rename the operator one of them 
 /// The rules about syntax of one text, lowered, checked and compiled.
 #[derive(Debug)]
 pub struct Rules {
+    /// How the rules are evaluated.
+    eval: Eval,
+    /// The attributes a form is kept under where the engine evaluates
+    /// the rules whole ([`Eval::Engine`]): the word it applies, the
+    /// value it is, and each name of its named parts.
+    form: [AttributeDescriptor; 3],
     lowered: Vec<Lowered>,
     /// The words the rules' patterns apply: a form of another word is
     /// none of theirs.
@@ -218,12 +225,30 @@ impl Rules {
     /// relations of their authors' own that they read and conclude. A
     /// form of `text` that is neither is refused, and so is a rule that
     /// says what the engine cannot evaluate yet.
+    ///
+    /// They are evaluated the way the environment chooses
+    /// ([`Eval::chosen`]).
     pub fn read(text: &str) -> Result<Rules, Error> {
-        Rules::of(&crate::parse(text)?)
+        Rules::read_by(text, Eval::chosen())
+    }
+
+    /// [`read`](Self::read), the rules evaluated by `eval`.
+    pub fn read_by(text: &str, eval: Eval) -> Result<Rules, Error> {
+        Rules::of_by(&crate::parse(text)?, eval)
     }
 
     /// [`read`](Self::read), of forms already read.
     pub fn of(forms: &[Syntax]) -> Result<Rules, Error> {
+        Rules::of_by(forms, Eval::chosen())
+    }
+
+    /// How the rules are evaluated.
+    pub fn eval(&self) -> Eval {
+        self.eval
+    }
+
+    /// [`of`](Self::of), the rules evaluated by `eval`.
+    pub fn of_by(forms: &[Syntax], eval: Eval) -> Result<Rules, Error> {
         let prelude = phase::Rules::prelude();
         let mut claims = Vec::new();
         let mut read = Vec::new();
@@ -244,7 +269,10 @@ impl Rules {
         let survey = lower::Survey::of(&read);
         let mut lowered = Vec::new();
         for rule in &read {
-            lowered.push(lower::lowered(rule, &survey)?);
+            lowered.push(match eval {
+                Eval::Inverted => lower::lowered(rule, &survey)?,
+                Eval::Engine => lower::whole::lowered(rule, &survey)?,
+            });
         }
 
         // Each pattern once, with the attributes of what is kept of the
@@ -260,8 +288,13 @@ impl Rules {
         // the claims of what is kept of the forms that fit each pattern,
         // the claims the text writes, then the lowered rules.
         const CLAIM: &str = "a claim of the rules about syntax";
-        let mut submitted: Vec<(String, std::borrow::Cow<'_, str>)> =
-            vec![(CLAIMS.to_string(), CLAIM.into())];
+        let mut submitted: Vec<(String, std::borrow::Cow<'_, str>)> = vec![(
+            match eval {
+                Eval::Inverted => CLAIMS.to_string(),
+                Eval::Engine => format!("{CLAIMS}{FORM_CLAIMS}"),
+            },
+            CLAIM.into(),
+        )];
         let mut patterns: Vec<Read> = Vec::new();
         let mut by_word: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
@@ -467,7 +500,17 @@ impl Rules {
             .iter()
             .flat_map(|rule| rule.words.iter().cloned())
             .collect();
+        let kept = |the: &str, cardinality: &str| -> Result<AttributeDescriptor, Error> {
+            serde_json::from_value(json!({ "the": the, "cardinality": cardinality }))
+                .map_err(|error| refused("the attribute a form is kept under", error))
+        };
         Ok(Rules {
+            eval,
+            form: [
+                kept(OPERATOR_ATTRIBUTE, "one")?,
+                kept(VALUE_ATTRIBUTE, "one")?,
+                kept(KEY_ATTRIBUTE, "many")?,
+            ],
             lowered,
             words,
             prelude,
@@ -543,6 +586,27 @@ impl Rules {
             let this = entity(format!("form:{at}"))?;
             held.forms.entities.push(this.clone());
             let word = form.applies().unwrap_or_default();
+            // Where the engine evaluates the rules whole the form is
+            // kept as it is: nothing is matched here.
+            if self.eval == Eval::Engine {
+                let [operator, value, key] = &self.form;
+                let mut with = vec![
+                    resolved(operator, Value::String(word.to_string()))?,
+                    resolved(value, form.value()?)?,
+                ];
+                for name in form
+                    .operand()
+                    .into_iter()
+                    .flat_map(|operand| operand.terms.keys())
+                {
+                    with.push(resolved(key, Value::String(name.clone()))?);
+                }
+                held.facts.push(ConceptStatement { this, with });
+                if self.words.contains(word) && !held.forms.words.contains(word) {
+                    held.forms.words.insert(word.to_string());
+                }
+                continue;
+            }
             let Some(indices) = self.by_word.get(word) else {
                 continue;
             };

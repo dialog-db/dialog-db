@@ -1,0 +1,1194 @@
+//! Lowering for the engine alone: a rule about syntax made the ordinary
+//! `deduce` rules the engine evaluates whole, the pattern too.
+//!
+//! Where [`lower`](super) keeps of a form what the notation's matcher
+//! read of it, this keeps the form as it is and leaves the reading to
+//! the engine. A form is kept as facts of its entity: the word it
+//! applies, under [`OPERATOR`], the value its tree is kept as
+//! ([`Syntax::value`]), under [`VALUE`], and the name of each of its
+//! named parts, under [`KEY`]. The pattern is written as what it says of
+//! that value:
+//!
+//! - the word the pattern applies is a premise of its own, read by the
+//!   index, so that a rule looks at the forms of its word alone;
+//! - the parts of the form are a pattern over the value, a record for a
+//!   node, a list for its parts in order;
+//! - a member of a set, and an entry of a map, is a premise of the
+//!   engine's `collection/member` over the entries the value keeps;
+//! - a template is the value its form is kept as, built by the engine
+//!   from what the premises bind, whatever relation concludes it; a
+//!   variable only the templates name is the node of a variable that
+//!   says it is the expansion's own ([`FRESH`]).
+//!
+//! What a rule concludes about a form by one of the notation's own
+//! relations ([`Conclusion`]) is concluded with the name of the rule,
+//! `{:rule "name" :is value}`, so that what two rules conclude can be
+//! told from what one rule concludes twice.
+//!
+//! This is what a rule about syntax means: the engine's evaluation of
+//! the rule its author wrote. What the engine cannot say yet is refused
+//! here, naming what it is and saying that it is not yet supported on
+//! the engine; each such refusal is a gap of the engine, listed in
+//! `design/macros/engine-gaps.md`. Nothing is lowered to a rule that
+//! means something else.
+
+use super::*;
+
+/// The relation the word a form applies is kept under, as text.
+pub const OPERATOR: &str = "syntax-form/operator";
+
+/// The relation the value a form's tree is kept as is kept under.
+pub const VALUE: &str = "syntax-form/value";
+
+/// The relation each name of a named part of a form is kept under, as
+/// text: `(app/do {:effect … :when …})` has the keys `effect` and
+/// `when`. A rule that takes a form which leaves a key out says so by
+/// it, since the engine negates one premise and a pattern over the value
+/// is several.
+pub const KEY: &str = "syntax-form/key*";
+
+/// The attribute the facts of [`KEY`] are kept under.
+pub const KEY_ATTRIBUTE: &str = "syntax.form/key";
+
+/// The attribute the facts of [`OPERATOR`] are kept under.
+pub const OPERATOR_ATTRIBUTE: &str = "syntax.form/operator";
+
+/// The attribute the facts of [`VALUE`] are kept under.
+pub const VALUE_ATTRIBUTE: &str = "syntax.form/value";
+
+/// The claims of the relations a form is kept under, beside
+/// [`CLAIMS`](super::CLAIMS).
+pub const FORM_CLAIMS: &str = r#"
+(claim (:syntax-form/operator text) :syntax.form/operator)
+(claim (:syntax-form/value any) :syntax.form/value)
+(claim (:syntax-form/key* text) :syntax.form/key)
+"#;
+
+/// How many keys of a pattern may be left out of a form, each doubling
+/// the rules the pattern lowers to.
+const OPTIONAL: usize = 3;
+
+/// Whether `node` is a set or a list that says only `... rest`: what a
+/// key left out of a form matches, binding nothing.
+fn all_rest(node: &Syntax) -> Option<Option<&Syntax>> {
+    let parts: Vec<&Syntax> = match node {
+        Syntax::Map(entries) if crate::select::is_set(node) => {
+            entries.iter().map(|(_, member)| member).collect()
+        }
+        Syntax::Tuple(items) => items.iter().collect(),
+        _ => return None,
+    };
+    match parts.as_slice() {
+        [first] if dots(first) => Some(None),
+        [first, rest] if dots(first) => Some(Some(rest)),
+        _ => None,
+    }
+}
+
+/// What a variable holds, by where a pattern or a premise binds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holds {
+    /// One form.
+    Form,
+    /// The parts of a call or of a list after the ones named: a list of
+    /// forms.
+    Items,
+    /// The named parts of a call a struct does not name: a record of
+    /// forms.
+    Terms,
+    /// Every entry of a set or a map, as its value keeps them.
+    Entries,
+    /// The set a premise gathers, `(distinct ?x)`.
+    Gathered,
+    /// What a premise that is no pattern binds.
+    Other,
+}
+
+/// `rule` lowered for the engine alone, among the rules `survey` read.
+pub(in crate::syntax_rules) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
+    let mut words = Vec::new();
+    let mut concludes = Vec::new();
+    let mut rules = Vec::new();
+    let mut needs = Vec::new();
+    for variant in variants(&rule.core)? {
+        let mut lowering = Lowering::of(&variant.core);
+        let made = lowering.rule(&variant, &rule.name, survey)?;
+        for word in lowering.words {
+            if !words.contains(&word) {
+                words.push(word);
+            }
+        }
+        for conclusion in lowering.concludes {
+            if !concludes.contains(&conclusion) {
+                concludes.push(conclusion);
+            }
+        }
+        for (made, needed) in made {
+            rules.push(made);
+            needs.push(needed);
+        }
+    }
+    Ok(Lowered {
+        name: rule.name.clone(),
+        words,
+        concludes,
+        rules,
+        needs,
+        patterns: Vec::new(),
+        heads: Vec::new(),
+    })
+}
+
+/// A rule with each key its pattern may find left out either named or
+/// left out.
+struct Variant {
+    core: Core,
+    /// For each key left out, the form it is left out of and the key:
+    /// the rule takes no form that has it.
+    absent: Vec<(Syntax, String)>,
+}
+
+/// `rule` once for each choice of the keys its patterns may find left
+/// out of a form. A key whose pattern is a set or a list that says only
+/// `... rest` matches a form that leaves the key out, binding nothing:
+/// the rule is lowered once with the key named and once without it,
+/// where `rest` is nothing.
+fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
+    // Each key that may be left out: the premise it is in, the key and
+    // the variable that takes its members.
+    let mut optional: Vec<(usize, String, Option<String>)> = Vec::new();
+    for (at, member) in rule.when.iter().enumerate() {
+        let Some((_, value)) = form_premise(&member.form) else {
+            continue;
+        };
+        let Some(Syntax::Application(_, operand)) = held(value) else {
+            continue;
+        };
+        // The keys are those of a struct that says `...`, or the named
+        // parts the reader makes of one that says none.
+        let fields: Vec<(&str, &Syntax)> = match struct_call(operand) {
+            Some(fields) => fields
+                .iter()
+                .filter_map(|(key, pattern)| match key {
+                    Syntax::Reference(key) => Some((key.as_str(), pattern)),
+                    _ => None,
+                })
+                .collect(),
+            None => operand
+                .terms
+                .iter()
+                .map(|(key, pattern)| (key.as_str(), pattern))
+                .collect(),
+        };
+        for (key, pattern) in fields {
+            let Some(rest) = all_rest(pattern) else {
+                continue;
+            };
+            let rest = match rest {
+                Some(Syntax::Variable(name)) => Some(name.clone()),
+                Some(Syntax::Blank) | None => None,
+                Some(other) => {
+                    return Err(unsupported(format!(
+                        "{pattern}: `... {other}`, a pattern each part not named is to match,"
+                    )));
+                }
+            };
+            optional.push((at, key.to_string(), rest));
+        }
+    }
+    if optional.len() > OPTIONAL {
+        return Err(unsupported(format!(
+            "a rule whose patterns may find more than {OPTIONAL} keys left out of a form \
+             ({} here)",
+            optional.len()
+        )));
+    }
+    let mut made = Vec::new();
+    for choice in 0..(1usize << optional.len()) {
+        let mut core = rule.clone();
+        let mut absent = Vec::new();
+        for (bit, (at, key, rest)) in optional.iter().enumerate() {
+            if choice & (1 << bit) == 0 {
+                continue;
+            }
+            let (subject, _) = form_premise(&rule.when[*at].form).expect("a form premise");
+            absent.push((subject.clone(), key.clone()));
+            // The key is taken out of the pattern.
+            let premise = &mut core.when[*at].form;
+            if let Some(Syntax::Application(_, operand)) = premise
+                .operand_mut()
+                .and_then(|operand| operand.items.get_mut(1))
+                .and_then(|value| value.operand_mut())
+                .and_then(|quasi| quasi.items.first_mut())
+            {
+                operand.terms.remove(key);
+                if let [Syntax::Map(entries)] = operand.items.as_mut_slice() {
+                    entries.retain(
+                        |(name, _)| !matches!(name, Syntax::Reference(name) if name == key),
+                    );
+                }
+            }
+            // What took its members is nothing, wherever a template
+            // writes it as the parts not named.
+            if let Some(rest) = rest {
+                for (index, member) in core.when.iter().enumerate() {
+                    if index != *at && names(&member.form, rest) {
+                        return Err(unsupported(format!(
+                            "{}: ?{rest}, the members of a key a form may leave out, read by \
+                             a premise",
+                            member.form
+                        )));
+                    }
+                }
+                if let Some(member) = core.unless.iter().find(|member| names(&member.form, rest)) {
+                    return Err(unsupported(format!(
+                        "{}: ?{rest}, the members of a key a form may leave out, read under \
+                         `unless`",
+                        member.form
+                    )));
+                }
+                for member in &mut core.assert {
+                    member.form = emptied(&member.form, rest);
+                    if names(&member.form, rest) {
+                        return Err(unsupported(format!(
+                            "{}: ?{rest}, the members of a key a form may leave out, written \
+                             where it is not the parts after `...`",
+                            member.form
+                        )));
+                    }
+                }
+            }
+        }
+        made.push(Variant { core, absent });
+    }
+    Ok(made)
+}
+
+/// Whether `node` names the variable `name`.
+fn names(node: &Syntax, name: &str) -> bool {
+    let mut held = Vec::new();
+    node.variables(&mut held);
+    held.iter().any(|held| held == name)
+}
+
+/// `node` with `... ?name` taken out of every set, list and call that
+/// writes it: what a template says where `name` holds nothing. A set
+/// left with no member is the empty set.
+fn emptied(node: &Syntax, name: &str) -> Syntax {
+    let taken = |parts: Vec<Syntax>| -> Vec<Syntax> {
+        let mut kept = Vec::with_capacity(parts.len());
+        let mut parts = parts.into_iter().peekable();
+        while let Some(part) = parts.next() {
+            if dots(&part) && matches!(parts.peek(), Some(Syntax::Variable(next)) if next == name) {
+                parts.next();
+                continue;
+            }
+            kept.push(emptied(&part, name));
+        }
+        kept
+    };
+    match node {
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(emptied(operator, name)),
+            Parameters {
+                items: taken(operand.items.clone()),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (label.clone(), emptied(term, name)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) if crate::select::is_set(node) => phase::set(taken(
+            entries.iter().map(|(_, member)| member.clone()).collect(),
+        )),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .filter(|(key, value)| {
+                    !(dots(key) && matches!(value, Syntax::Variable(rest) if rest == name))
+                })
+                .map(|(key, value)| (emptied(key, name), emptied(value, name)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(taken(items.clone())),
+        other => other.clone(),
+    }
+}
+
+/// The lowering of one rule: the names it has given, what each variable
+/// holds, and the premises its patterns add.
+struct Lowering {
+    /// Every variable the rule names, and each one given here.
+    taken: BTreeSet<String>,
+    /// How often the rule names each variable.
+    uses: BTreeMap<String, usize>,
+    /// How often the templates of its conclusions name each variable.
+    templated: BTreeMap<String, usize>,
+    holds: BTreeMap<String, Holds>,
+    /// The premises the patterns add beside the pattern over the value.
+    added: Vec<Syntax>,
+    words: Vec<String>,
+    concludes: Vec<Conclusion>,
+}
+
+impl Lowering {
+    fn of(rule: &Core) -> Lowering {
+        let mut named = Vec::new();
+        for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
+            member.form.variables(&mut named);
+        }
+        let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+        for name in &named {
+            *uses.entry(name.clone()).or_default() += 1;
+        }
+        let mut templated: BTreeMap<String, usize> = BTreeMap::new();
+        for member in &rule.assert {
+            let mut inside = Vec::new();
+            if let Some(template) = member
+                .form
+                .operand()
+                .and_then(|operand| operand.items.get(1))
+                .and_then(held)
+            {
+                template.variables(&mut inside);
+            }
+            for name in inside {
+                *templated.entry(name).or_default() += 1;
+            }
+        }
+        Lowering {
+            taken: named.into_iter().collect(),
+            uses,
+            templated,
+            holds: BTreeMap::new(),
+            added: Vec::new(),
+            words: Vec::new(),
+            concludes: Vec::new(),
+        }
+    }
+
+    /// A variable the rule does not name, called after `what` it holds.
+    fn fresh(&mut self, what: &str) -> Syntax {
+        let mut at = 1;
+        loop {
+            let name = format!("{what}{at}");
+            if self.taken.insert(name.clone()) {
+                return Syntax::Variable(name);
+            }
+            at += 1;
+        }
+    }
+
+    /// Note that the variable `name` holds `holds`. One a pattern binds
+    /// twice holds the same both times.
+    fn hold(&mut self, name: &str, holds: Holds, at: &Syntax) -> Result<(), Error> {
+        match self.holds.insert(name.to_string(), holds) {
+            Some(before) if before != holds && before != Holds::Other => Err(unsupported(format!(
+                "{at}: ?{name} taking the parts not named in two places of different kinds"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The ordinary rules `variant` of the rule called `name` is, one a
+    /// conclusion.
+    fn rule(
+        &mut self,
+        variant: &Variant,
+        name: &str,
+        survey: &Survey,
+    ) -> Result<Vec<(Syntax, Vec<String>)>, Error> {
+        let rule = &variant.core;
+        let mut premises = Vec::new();
+        let mut needed: Vec<String> = Vec::new();
+        // Beside a read that names no layer, or that takes a value
+        // apart and names its layer by a variable, the engine gives a
+        // fold its value over nothing and says nothing of it. So every
+        // read of a rule that gathers names the layer the forms are
+        // held in, where everything a rule that does not gather
+        // concludes about them is, and so does the fold.
+        let session = phase::keyword(LAYER);
+        let folds = rule
+            .when
+            .iter()
+            .any(|member| folded(&member.form).is_some());
+        // The patterns first: they say what each variable holds.
+        for member in &rule.when {
+            let Some((subject, value)) = form_premise(&member.form) else {
+                continue;
+            };
+            if !matches!(subject, Syntax::Variable(_)) {
+                return Err(unsupported(format!(
+                    "{}: a form read that is not named by a variable",
+                    member.form
+                )));
+            }
+            let pattern = match held(value) {
+                Some(pattern) => pattern,
+                None => {
+                    return Err(Error::Refused(format!(
+                        "{} reads the form {value}, and a pattern is syntax, written after a \
+                         backtick: `(?f :syntax/form `(app/greet ?who ?text))`",
+                        member.form
+                    )));
+                }
+            };
+            let (Syntax::Application(_, operand), Some(word)) = (pattern, pattern.applies()) else {
+                return Err(unsupported(format!(
+                    "{pattern}: a pattern that does not apply a word (a rule reads the forms \
+                     of its word alone)"
+                )));
+            };
+            if !self.words.iter().any(|known| known == word) {
+                self.words.push(word.to_string());
+            }
+            if !needed.iter().any(|known| known == word) {
+                needed.push(word.to_string());
+            }
+            let applies = fact(
+                subject,
+                OPERATOR,
+                Syntax::Constant(Value::String(word.to_string())),
+            );
+            let operand = self.operand(operand, true)?;
+            let shaped = fact(subject, VALUE, record(vec![("operand", operand)], None));
+            for read in [applies, shaped] {
+                premises.push(match folds {
+                    true => placed(&read, session.clone()),
+                    false => read,
+                });
+            }
+            premises.append(&mut self.added);
+        }
+        // Then the premises that are no pattern, as written.
+        for member in &rule.when {
+            if form_premise(&member.form).is_some() {
+                continue;
+            }
+            self.premise(&member.form)?;
+            // The relation a premise reads, where it is a fact, and
+            // whether a rule that gathers concludes it: such a relation
+            // answers in a layer that depends on the rule.
+            let read = phase::fact_parts(&member.form).and_then(|(_, relation, value)| {
+                relation.as_label().map(|label| (label.to_string(), value))
+            });
+            let gathered = read
+                .as_ref()
+                .is_some_and(|(relation, _)| survey.concluded.get(relation).is_some_and(|by| by.0));
+            let unplaced = phase::applied_layer(&member.form).is_none();
+            match (folded(&member.form), &read) {
+                (Some((_, into)), _) => {
+                    if let Some(into) = into {
+                        self.hold(into, Holds::Gathered, &member.form)?;
+                    }
+                    if gathered {
+                        return Err(unsupported(format!(
+                            "{}: gathering the values of a relation that a rule which gathers \
+                             concludes",
+                            member.form
+                        )));
+                    }
+                    premises.push(match unplaced {
+                        true => placed(&member.form, session.clone()),
+                        false => member.form.clone(),
+                    });
+                }
+                // What a rule that gathers concludes is read in
+                // whichever layer holds it, the value whole.
+                (None, Some((_, value))) if gathered && unplaced => {
+                    if !matches!(
+                        value,
+                        Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_)
+                    ) {
+                        return Err(unsupported(format!(
+                            "{}: taking apart the value of a relation that a rule which gathers \
+                             concludes",
+                            member.form
+                        )));
+                    }
+                    let layer = self.fresh("layer");
+                    premises.push(placed(&member.form, layer));
+                }
+                (None, Some(_)) if folds && unplaced => {
+                    premises.push(placed(&member.form, session.clone()));
+                }
+                _ => premises.push(member.form.clone()),
+            }
+        }
+        for name in rule.when.iter().flat_map(|member| {
+            let mut named = Vec::new();
+            if form_premise(&member.form).is_none() {
+                member.form.variables(&mut named);
+            }
+            named
+        }) {
+            self.holds.entry(name).or_insert(Holds::Other);
+        }
+        // What must not hold. A form read under `unless` is a shape
+        // the rule leaves to another: a rule of its own says which forms
+        // fit the pattern, and this rule takes none of them.
+        let mut fitting = Vec::new();
+        for member in &rule.unless {
+            let negated = match form_premise(&member.form) {
+                Some((subject, value)) => {
+                    let fits = self.fits(&member.form, subject, value)?;
+                    let helper = Core {
+                        when: vec![phase::Member::at(member.form.clone(), Vec::new())],
+                        assert: vec![phase::Member::at(fits.clone(), Vec::new())],
+                        ..Core::new(Kind::Deduce)
+                    };
+                    for variant in variants(&helper)? {
+                        fitting.extend(Lowering::of(&variant.core).rule(&variant, name, survey)?);
+                    }
+                    match folds {
+                        true => placed(&fits, session.clone()),
+                        false => fits,
+                    }
+                }
+                None => self.negated(&member.form, survey, folds)?,
+            };
+            premises.push(phase::apply("unless", vec![negated]));
+        }
+        // A key left out of the form: the rule takes no form that has
+        // it.
+        for (subject, key) in &variant.absent {
+            let has = fact(subject, KEY, Syntax::Constant(Value::String(key.clone())));
+            premises.push(phase::apply(
+                "unless",
+                vec![match folds {
+                    true => placed(&has, session.clone()),
+                    false => has,
+                }],
+            ));
+        }
+        let mut rules = Vec::new();
+        for member in &rule.assert {
+            let head = self.conclusion(&member.form, name)?;
+            let mut items = vec![head];
+            items.extend(premises.iter().cloned());
+            rules.push((phase::apply(Kind::Deduce.word(), items), needed.clone()));
+        }
+        rules.extend(fitting);
+        Ok(rules)
+    }
+
+    /// The fact that the form `subject` fits the pattern `value` holds,
+    /// which `premise` reads under `unless`: `(?f :syntax-rule/fits*
+    /// "pattern")`. The pattern says a shape of the form alone, so a
+    /// variable of it is its own: one the rule names elsewhere would
+    /// join the shape to the rest of the rule, which one fact about the
+    /// form does not say.
+    fn fits(&self, premise: &Syntax, subject: &Syntax, value: &Syntax) -> Result<Syntax, Error> {
+        if !matches!(subject, Syntax::Variable(_)) {
+            return Err(unsupported(format!(
+                "{premise}: a form read that is not named by a variable"
+            )));
+        }
+        let Some(pattern) = held(value) else {
+            return Err(Error::Refused(format!(
+                "{premise} reads the form {value}, and a pattern is syntax, written after a \
+                 backtick: `(unless (?f :syntax/form `(app/greet :world)))`"
+            )));
+        };
+        let mut inside = Vec::new();
+        pattern.variables(&mut inside);
+        for name in &inside {
+            let here = inside.iter().filter(|other| *other == name).count();
+            if self.uses.get(name).copied().unwrap_or(0) > here {
+                return Err(unsupported(format!(
+                    "{premise}: ?{name}, a variable of a pattern under `unless` that the rule \
+                     names elsewhere (the pattern says a shape of the form alone)"
+                )));
+            }
+        }
+        Ok(fact(
+            subject,
+            FITS,
+            Syntax::Constant(Value::String(pattern.to_string())),
+        ))
+    }
+
+    /// Check a premise that is no pattern: it holds no syntax, and reads
+    /// nothing a rule about syntax concludes about a form.
+    fn premise(&mut self, premise: &Syntax) -> Result<(), Error> {
+        if quoted(premise) {
+            return Err(unsupported(format!(
+                "{premise}: a backtick in a premise that does not read a form by `:{FORM}`"
+            )));
+        }
+        if let Some((_, relation, _)) = phase::fact_parts(premise)
+            && let Some(label) = relation.as_label()
+            && (Conclusion::of(label).is_some() || label == REWRITE)
+        {
+            return Err(unsupported(format!(
+                "{premise}: a premise that reads what the rules about syntax conclude"
+            )));
+        }
+        Ok(())
+    }
+
+    /// A premise that must not hold, as it is lowered.
+    fn negated(&mut self, premise: &Syntax, survey: &Survey, folds: bool) -> Result<Syntax, Error> {
+        self.premise(premise)?;
+        let reads = phase::fact_parts(premise)
+            .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));
+        let gathered = reads
+            .as_ref()
+            .is_some_and(|relation| survey.concluded.get(relation).is_some_and(|by| by.0));
+        // What a rule that gathers concludes answers in a layer that
+        // depends on the rule, and a negation reads one layer.
+        if gathered {
+            return Err(unsupported(format!(
+                "{premise}: `unless` of a relation that a rule which gathers concludes"
+            )));
+        }
+        Ok(
+            match folds && reads.is_some() && phase::applied_layer(premise).is_none() {
+                true => placed(premise, phase::keyword(LAYER)),
+                false => premise.clone(),
+            },
+        )
+    }
+
+    /// A conclusion as it is lowered: a template is the value it builds,
+    /// and what is concluded by one of the notation's own relations
+    /// carries the rule's name.
+    fn conclusion(&mut self, conclusion: &Syntax, name: &str) -> Result<Syntax, Error> {
+        let Some((Some(subject), relation, _)) = phase::fact_parts(conclusion) else {
+            return Err(unsupported(format!(
+                "{conclusion}: a conclusion that is no fact of a form"
+            )));
+        };
+        let label = relation.as_label().unwrap_or_default();
+        let written = conclusion
+            .operand()
+            .and_then(|operand| operand.items.get(1))
+            .expect("a fact has a value");
+        if phase::applied_layer(conclusion).is_some() {
+            return Err(unsupported(format!(
+                "{conclusion}: a conclusion that names a layer"
+            )));
+        }
+        let value = match held(written) {
+            Some(template) => self.template(template)?,
+            None if quoted(written) => {
+                return Err(unsupported(format!(
+                    "{conclusion}: a backtick inside a value (a template is the whole value)"
+                )));
+            }
+            None => written.clone(),
+        };
+        if label == REWRITE {
+            return Err(rewrite(conclusion));
+        }
+        match Conclusion::of(label) {
+            Some(conclusion) => {
+                if !self.concludes.contains(&conclusion) {
+                    self.concludes.push(conclusion);
+                }
+                Ok(fact(
+                    subject,
+                    conclusion.concluded(),
+                    record(
+                        vec![
+                            ("rule", Syntax::Constant(Value::String(name.to_string()))),
+                            ("is", value),
+                        ],
+                        None,
+                    ),
+                ))
+            }
+            None => Ok(fact(subject, label, value)),
+        }
+    }
+
+    /// The pattern over the value of what a call is applied to. `top` is
+    /// the form a rule reads, where a struct may leave a key out.
+    fn operand(&mut self, operand: &Parameters, top: bool) -> Result<Syntax, Error> {
+        if let Some(fields) = struct_call(operand) {
+            let mut named = Vec::new();
+            let mut rest = None;
+            for (key, pattern) in fields {
+                let Syntax::Reference(key) = key else {
+                    unreachable!("a struct of field names");
+                };
+                if key == REST {
+                    rest = Some(match pattern {
+                        Syntax::Variable(name) => {
+                            self.hold(name, Holds::Terms, pattern)?;
+                            pattern.clone()
+                        }
+                        Syntax::Blank => Syntax::Blank,
+                        other => {
+                            return Err(unsupported(format!(
+                                "`... {other}` in a struct of a pattern: a pattern each part \
+                                 not named is to match"
+                            )));
+                        }
+                    });
+                    continue;
+                }
+                if key == "of" {
+                    return Err(unsupported(
+                        "`:of` in a struct of a pattern, the part of a call with no name,",
+                    ));
+                }
+                // A key the form may leave out is lowered as two rules,
+                // which only the form a rule reads is ([`variants`]).
+                if !top && all_rest(pattern).is_some() {
+                    return Err(unsupported(format!(
+                        "{pattern} under the key :{key} of a form inside the form a rule reads \
+                         (a key such a pattern may find left out)"
+                    )));
+                }
+                named.push((key.as_str(), self.pattern(pattern)?));
+            }
+            // A struct that says no `...` is read by the reader as the
+            // call's named parts, so one here says it.
+            return Ok(kept(
+                "parameters",
+                vec![
+                    ("items", list(Vec::new(), None)),
+                    ("terms", record(named, Some(rest.unwrap_or(Syntax::Blank)))),
+                ],
+            ));
+        }
+        let items = self.parts(
+            operand.items.iter().collect(),
+            &Syntax::Tuple(operand.items.clone()),
+        )?;
+        // The named parts are exactly the ones written: a record read
+        // in a premise is open, so what it does not name is bound and
+        // said to be nothing.
+        let others = self.fresh("terms");
+        self.added.push(phase::apply_parts(
+            others.clone(),
+            "=",
+            Syntax::Map(Vec::new()),
+        ));
+        let mut named = Vec::new();
+        for (label, term) in &operand.terms {
+            if !top && all_rest(term).is_some() {
+                return Err(unsupported(format!(
+                    "{term} under the key :{label} of a form inside the form a rule reads (a \
+                     key such a pattern may find left out)"
+                )));
+            }
+            named.push((label.as_str(), self.pattern(term)?));
+        }
+        let terms = match named.is_empty() {
+            true => others,
+            false => record(named, Some(others)),
+        };
+        Ok(kept("parameters", vec![("items", items), ("terms", terms)]))
+    }
+
+    /// The pattern over a list of nodes `parts` say, in order.
+    fn parts(&mut self, parts: Vec<&Syntax>, of: &Syntax) -> Result<Syntax, Error> {
+        let Run { before, rest } = run(parts, of)?;
+        let rest = match rest {
+            None => None,
+            Some(None | Some(Syntax::Blank)) => Some(Syntax::Blank),
+            Some(Some(rest @ Syntax::Variable(name))) => {
+                self.hold(name, Holds::Items, rest)?;
+                Some(rest.clone())
+            }
+            Some(Some(other)) => {
+                return Err(unsupported(format!(
+                    "{of}: `... {other}`, a pattern each part not named is to match,"
+                )));
+            }
+        };
+        let mut items = Vec::new();
+        for part in before {
+            items.push(self.pattern(part)?);
+        }
+        Ok(list(items, rest))
+    }
+
+    /// The pattern over the value of the node `node` says.
+    fn pattern(&mut self, node: &Syntax) -> Result<Syntax, Error> {
+        if fixed(node, false) {
+            return Ok(quote(node));
+        }
+        match node {
+            Syntax::Variable(name) => {
+                self.hold(name, Holds::Form, node)?;
+                Ok(node.clone())
+            }
+            Syntax::Blank => Ok(Syntax::Blank),
+            Syntax::Application(operator, operand) => {
+                if node.applies() == Some(QUASIQUOTE) || node.applies() == Some(QUOTE) {
+                    return Err(unsupported(format!("{node}: a quote inside a pattern")));
+                }
+                let operator = self.pattern(operator)?;
+                let operand = self.operand(operand, false)?;
+                Ok(kept(
+                    "application",
+                    vec![("operator", operator), ("operand", operand)],
+                ))
+            }
+            Syntax::Map(entries) if crate::select::is_set(node) => {
+                let Run { before, rest } =
+                    run(entries.iter().map(|(_, member)| member).collect(), node)?;
+                let entries = match (before.as_slice(), rest) {
+                    // The set of one member, which is no blank: the
+                    // empty set is kept as one of a blank member.
+                    ([member], None) => {
+                        let member = self.member(member)?;
+                        list(vec![list(vec![Syntax::Blank, member], None)], None)
+                    }
+                    (_, None) => {
+                        return Err(unsupported(format!(
+                            "{node}: a set of several members with a variable among them and \
+                             no `...` (a set keeps its members in an order of its own)"
+                        )));
+                    }
+                    // Every member, as the value keeps them.
+                    ([], Some(rest)) => match rest {
+                        Some(rest @ Syntax::Variable(name)) => {
+                            self.hold(name, Holds::Entries, rest)?;
+                            rest.clone()
+                        }
+                        Some(Syntax::Blank) | None => Syntax::Blank,
+                        Some(other) => {
+                            return Err(unsupported(format!(
+                                "{node}: `... {other}`, a pattern each member is to match,"
+                            )));
+                        }
+                    },
+                    // Some member, the others let be.
+                    ([member], Some(rest)) => {
+                        self.unread(rest, node)?;
+                        let entries = self.fresh("members");
+                        // The member is read before what its pattern
+                        // says of it.
+                        let at = self.added.len();
+                        let member = self.member(member)?;
+                        self.added.insert(
+                            at,
+                            phase::apply_parts(
+                                entries.clone(),
+                                "collection/member",
+                                list(vec![Syntax::Blank, member], None),
+                            ),
+                        );
+                        entries
+                    }
+                    (_, Some(_)) => {
+                        return Err(unsupported(format!(
+                            "{node}: several members of one set named in a pattern (a rule \
+                             names one member, and another rule another)"
+                        )));
+                    }
+                };
+                Ok(kept("map", vec![("entries", entries)]))
+            }
+            Syntax::Map(entries) => {
+                let rest = entries
+                    .iter()
+                    .find(|(key, _)| dots(key))
+                    .map(|(_, rest)| rest);
+                let mut keyed = Vec::new();
+                for (key, value) in entries.iter().filter(|(key, _)| !dots(key)) {
+                    if !fixed(key, false) {
+                        return Err(unsupported(format!(
+                            "{node}: a key of a map that is a variable"
+                        )));
+                    }
+                    if all_rest(value).is_some() {
+                        return Err(unsupported(format!(
+                            "{value} under the key {key} of a map (a key such a pattern may \
+                             find left out)"
+                        )));
+                    }
+                    keyed.push((key, value));
+                }
+                let entries = match rest {
+                    // Exactly these entries, in the order the value
+                    // keeps them: by the bytes of their keys.
+                    None => {
+                        let mut ordered = Vec::new();
+                        for (key, value) in keyed {
+                            ordered.push((key.value()?.to_bytes(), key, value));
+                        }
+                        ordered.sort_by(|a, b| a.0.cmp(&b.0));
+                        let mut pairs = Vec::new();
+                        for (_, key, value) in ordered {
+                            pairs.push(list(vec![quote(key), self.pattern(value)?], None));
+                        }
+                        list(pairs, None)
+                    }
+                    Some(rest) if keyed.is_empty() => match rest {
+                        Syntax::Variable(name) => {
+                            self.hold(name, Holds::Entries, rest)?;
+                            rest.clone()
+                        }
+                        Syntax::Blank => Syntax::Blank,
+                        other => {
+                            return Err(unsupported(format!(
+                                "{node}: `... {other}`, a pattern each entry is to match,"
+                            )));
+                        }
+                    },
+                    Some(rest) => {
+                        self.unread(Some(rest), node)?;
+                        let entries = self.fresh("entries");
+                        for (key, value) in keyed {
+                            let at = self.added.len();
+                            let value = self.pattern(value)?;
+                            self.added.insert(
+                                at,
+                                phase::apply_parts(
+                                    entries.clone(),
+                                    "collection/member",
+                                    list(vec![quote(key), value], None),
+                                ),
+                            );
+                        }
+                        entries
+                    }
+                };
+                Ok(kept("map", vec![("entries", entries)]))
+            }
+            Syntax::Tuple(items) => {
+                let items = self.parts(items.iter().collect(), node)?;
+                Ok(kept("tuple", vec![("items", items)]))
+            }
+            Syntax::Reference(_) | Syntax::Constant(_) => Ok(quote(node)),
+        }
+    }
+
+    /// The pattern of a member of a set. A variable and a blank take any
+    /// member but the blank the empty set is kept with.
+    fn member(&mut self, member: &Syntax) -> Result<Syntax, Error> {
+        let taken = match member {
+            Syntax::Variable(name) => {
+                self.hold(name, Holds::Form, member)?;
+                member.clone()
+            }
+            Syntax::Blank => self.fresh("member"),
+            other => return self.pattern(other),
+        };
+        self.added.push(phase::apply(
+            "unless",
+            vec![phase::apply_parts(
+                taken.clone(),
+                "=",
+                quote(&Syntax::Blank),
+            )],
+        ));
+        Ok(taken)
+    }
+
+    /// What takes the members of a set, or the entries of a map, beside
+    /// the ones a pattern names is every one left. That is not said on
+    /// the engine, so the rule may name it there and nowhere else.
+    fn unread(&mut self, rest: Option<&Syntax>, of: &Syntax) -> Result<(), Error> {
+        match rest {
+            Some(Syntax::Variable(name)) if self.uses.get(name).copied().unwrap_or(0) > 1 => {
+                Err(unsupported(format!(
+                    "{of}: ?{name}, every member a pattern leaves once it has named one, read \
+                     elsewhere in the rule"
+                )))
+            }
+            Some(Syntax::Variable(_) | Syntax::Blank) | None => Ok(()),
+            Some(other) => Err(unsupported(format!(
+                "{of}: `... {other}`, a pattern each part not named is to match,"
+            ))),
+        }
+    }
+
+    /// The value the template `node` builds.
+    fn template(&mut self, node: &Syntax) -> Result<Syntax, Error> {
+        if fixed(node, true) {
+            return Ok(quote(node));
+        }
+        match node {
+            Syntax::Variable(name) => match self.holds.get(name) {
+                Some(Holds::Form | Holds::Gathered | Holds::Other) => Ok(node.clone()),
+                Some(Holds::Items | Holds::Terms | Holds::Entries) => Err(unsupported(format!(
+                    "?{name}, which takes the parts a pattern does not name, written where \
+                     one form stands"
+                ))),
+                // A variable only the templates name is the expansion's
+                // own, new at each use of the rule: the node says so,
+                // and whoever puts the expansion in its place names it
+                // apart ([`FRESH`]). One named once joins nothing.
+                None if self.templated.get(name).copied().unwrap_or(0) < 2 => {
+                    Err(Error::Refused(format!(
+                        "the expansion of a rule about syntax names ?{name} once, and no part \
+                         of its pattern is ?{name}. A variable that only the expansion names \
+                         is new at each use of the rule, and one named once joins nothing: it \
+                         is a variable of the pattern misspelt, or a part that `_` says"
+                    )))
+                }
+                None => Ok(kept(
+                    "variable",
+                    vec![
+                        ("name", Syntax::Constant(Value::String(name.clone()))),
+                        (FRESH, Syntax::Constant(Value::Boolean(true))),
+                    ],
+                )),
+            },
+            Syntax::Application(operator, operand) => {
+                if node.applies() == Some(QUASIQUOTE) || node.applies() == Some(QUOTE) {
+                    return Err(unsupported(format!("{node}: a quote inside a template")));
+                }
+                let operator = self.template(operator)?;
+                let (items, terms) = match struct_call(operand) {
+                    Some(fields) => {
+                        let mut named = Vec::new();
+                        let mut rest = None;
+                        for (key, value) in fields {
+                            let Syntax::Reference(key) = key else {
+                                unreachable!("a struct of field names");
+                            };
+                            if key == REST {
+                                rest = Some(self.spliced(value, &[Holds::Terms], node)?);
+                                continue;
+                            }
+                            named.push((key.as_str(), self.template(value)?));
+                        }
+                        (list(Vec::new(), None), record(named, rest))
+                    }
+                    None => {
+                        let items =
+                            self.built(operand.items.iter().collect(), &[Holds::Items], node)?;
+                        let mut named = Vec::new();
+                        for (label, term) in &operand.terms {
+                            named.push((label.as_str(), self.template(term)?));
+                        }
+                        (items, record(named, None))
+                    }
+                };
+                Ok(kept(
+                    "application",
+                    vec![
+                        ("operator", operator),
+                        (
+                            "operand",
+                            kept("parameters", vec![("items", items), ("terms", terms)]),
+                        ),
+                    ],
+                ))
+            }
+            // A set is kept as its entries, each a member. A member is
+            // written here as the form it is, and what a premise
+            // gathered stands as the members it gathered: reading the
+            // value back takes either for the members of the set.
+            Syntax::Map(entries) if crate::select::is_set(node) => {
+                let parts: Vec<&Syntax> = match crate::select::is_empty_set(node) {
+                    true => Vec::new(),
+                    false => entries.iter().map(|(_, member)| member).collect(),
+                };
+                let Run { before, rest } = run(parts, node)?;
+                let entries = match (before.is_empty(), rest) {
+                    (true, Some(Some(rest))) => self.spliced(
+                        rest,
+                        &[Holds::Entries, Holds::Items, Holds::Gathered, Holds::Other],
+                        node,
+                    )?,
+                    _ => {
+                        let rest = match rest {
+                            Some(Some(rest)) => {
+                                Some(self.spliced(rest, &[Holds::Entries, Holds::Items], node)?)
+                            }
+                            Some(None) => {
+                                return Err(unsupported(format!(
+                                    "{node}: `...` with nothing after it in a template"
+                                )));
+                            }
+                            None => None,
+                        };
+                        let mut members = Vec::new();
+                        for member in before {
+                            members.push(self.template(member)?);
+                        }
+                        list(members, rest)
+                    }
+                };
+                // The node says that it is a set, so that one built
+                // with no member reads back as the empty set.
+                Ok(kept(
+                    "map",
+                    vec![
+                        ("entries", entries),
+                        ("set", Syntax::Constant(Value::Boolean(true))),
+                    ],
+                ))
+            }
+            Syntax::Map(entries) => {
+                let mut pairs = Vec::new();
+                let mut rest = None;
+                for (key, value) in entries {
+                    if dots(key) {
+                        rest = Some(self.spliced(value, &[Holds::Entries], node)?);
+                        continue;
+                    }
+                    pairs.push(list(vec![self.template(key)?, self.template(value)?], None));
+                }
+                Ok(kept("map", vec![("entries", list(pairs, rest))]))
+            }
+            Syntax::Tuple(items) => {
+                let items = self.built(items.iter().collect(), &[Holds::Items], node)?;
+                Ok(kept("tuple", vec![("items", items)]))
+            }
+            Syntax::Blank | Syntax::Reference(_) | Syntax::Constant(_) => Ok(quote(node)),
+        }
+    }
+
+    /// The list of nodes a template's `parts` build, in order, what
+    /// follows `...` after them.
+    fn built(
+        &mut self,
+        parts: Vec<&Syntax>,
+        holds: &[Holds],
+        of: &Syntax,
+    ) -> Result<Syntax, Error> {
+        let Run { before, rest } = run(parts, of)?;
+        let rest = match rest {
+            Some(Some(rest)) => Some(self.spliced(rest, holds, of)?),
+            Some(None) => {
+                return Err(unsupported(format!(
+                    "{of}: `...` with nothing after it in a template"
+                )));
+            }
+            None => None,
+        };
+        let mut items = Vec::new();
+        for part in before {
+            items.push(self.template(part)?);
+        }
+        Ok(list(items, rest))
+    }
+
+    /// The variable after `...` in a template, where what it holds can
+    /// stand there: one of `holds`.
+    fn spliced(&mut self, rest: &Syntax, holds: &[Holds], of: &Syntax) -> Result<Syntax, Error> {
+        let Syntax::Variable(name) = rest else {
+            return Err(unsupported(format!(
+                "{of}: `... {rest}`, a template written once for each part,"
+            )));
+        };
+        match self.holds.get(name) {
+            Some(held) if holds.contains(held) => Ok(rest.clone()),
+            Some(held) => Err(unsupported(format!(
+                "{of}: `... ?{name}` where ?{name} holds {}",
+                match held {
+                    Holds::Form => "one form",
+                    Holds::Items => "the parts of a call or a list",
+                    Holds::Terms => "the named parts of a call",
+                    Holds::Entries => "the entries of a set or a map",
+                    Holds::Gathered => "the set a premise gathers",
+                    Holds::Other => "what a premise that is no pattern binds",
+                }
+            ))),
+            None => Err(unsupported(format!(
+                "{of}: `... ?{name}` where ?{name} is a variable only a template names, which \
+                 holds no parts,"
+            ))),
+        }
+    }
+}
