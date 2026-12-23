@@ -2082,10 +2082,10 @@ where
                             if current.is.stratum() != fact.is.stratum() {
                                 continue;
                             }
-                            // The cell holds the written value when a
-                            // reader of the value's type observes it: an
-                            // integer 4 asserted over a stored 4.3 is what
-                            // the cell already reads as.
+                            // The cell holds the written value when it
+                            // holds that number, in whatever type: the
+                            // integer 4 asserted over a stored 4.0 is
+                            // held, over a stored 4.3 it is not (#1145).
                             if current.is.reads_as(&fact.is) {
                                 held = Some(priors.len());
                             }

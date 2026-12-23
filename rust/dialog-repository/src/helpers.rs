@@ -445,6 +445,10 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// The greatest depth of a read answered so far, and of any issued: a
+    /// read is one deeper than every read answered before it was issued.
+    answered: u64,
+    longest_chain: u64,
 }
 
 /// Yields to the executor exactly once, so work polled alongside the
@@ -522,6 +526,14 @@ impl<P> Counting<P> {
     /// loop that owns it rather than guessed at.
     pub fn longest_serial_fetch_run_effects(&self) -> Vec<&'static str> {
         self.forks.lock().longest_alone.clone()
+    }
+
+    /// The round trips the remote fetches so far took: the longest run of
+    /// them in which each was issued only after the one before it had been
+    /// answered. Fetches open together count once. Two that only chance put
+    /// one after the other count as two, so this is never too low.
+    pub fn round_trips(&self) -> u64 {
+        self.forks.lock().longest_chain
     }
 
     /// Total executions of effects whose type name contains `needle`
@@ -631,8 +643,10 @@ impl<P> Counting<P> {
             return self.inner.execute(input).await;
         };
 
-        {
+        let depth = {
             let mut open = gauge.lock();
+            let depth = open.answered + 1;
+            open.longest_chain = open.longest_chain.max(depth);
             open.current += 1;
             open.peak = open.peak.max(open.current);
             if open.current == 1 {
@@ -643,14 +657,18 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            depth
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
         let output = self.inner.execute(input).await;
-        gauge.lock().current -= 1;
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(depth);
+        drop(open);
 
         output
     }

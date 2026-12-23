@@ -100,6 +100,7 @@ use crate::corpus::Type as ValueType;
 use crate::corpus::{Composite, Value};
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::number::Numeric;
+use crate::matching::as_read;
 use crate::selection::{Binding, Match, Selection};
 use crate::selective::Selective;
 use crate::term::Term;
@@ -575,6 +576,9 @@ struct Group {
 struct Table {
     group_terms: Vec<Term<Any>>,
     entries: Vec<ReduceEntry>,
+    /// The type each entry's inputs are chosen among through, where they
+    /// are held as stored ([`Reduce::fold_held`]).
+    read: Vec<Option<Type>>,
     groups: BTreeMap<Vec<u8>, Group>,
 }
 
@@ -583,6 +587,7 @@ impl Table {
         let Reduce { groups, entries } = reduce;
         Self {
             group_terms: groups.iter().map(|name| Term::var(name.as_str())).collect(),
+            read: vec![None; entries.len()],
             entries,
             groups: BTreeMap::new(),
         }
@@ -656,6 +661,7 @@ impl Table {
         let Self {
             group_terms,
             entries,
+            read,
             groups,
         } = self;
         let mut output = Vec::with_capacity(groups.len());
@@ -667,14 +673,17 @@ impl Table {
                     None => row.bind_absent(term)?,
                 }
             }
-            for ((entry, column), positions) in
-                entries.iter().zip(group.columns).zip(group.positions)
+            for (((entry, read), column), positions) in entries
+                .iter()
+                .zip(&read)
+                .zip(group.columns)
+                .zip(group.positions)
             {
                 let out: Term<Any> = Term::var(entry.field.as_str());
                 let folded = if entry.by.is_some() {
                     fold_positioned(entry, column, positions)?.map(|value| (value, None))
                 } else {
-                    fold_column(entry, column)?
+                    fold_column(entry, read.as_ref(), column)?
                 };
                 match folded {
                     Some((value, standing)) => {
@@ -711,6 +720,28 @@ impl Reduce {
     /// result is independent of input row order.
     pub async fn fold(self, selection: impl Selection) -> Result<Vec<Match>, EvaluationError> {
         let mut table = Table::new(self);
+        let mut selection = pin!(selection);
+        while let Some(row) = selection.try_next().await? {
+            table.add(&row)?;
+        }
+        table.finish()
+    }
+
+    /// [`fold`](Self::fold) of the rule by which a concept reads fields that
+    /// pick, over rows holding each number as it is stored. A pick chooses by
+    /// what the type `declared` for its field reads, and gives the number
+    /// held, which a number written out is met by.
+    pub(crate) async fn fold_held(
+        self,
+        selection: impl Selection,
+        declared: impl Fn(&str) -> Option<Type>,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        let mut table = Table::new(self);
+        table.read = table
+            .entries
+            .iter()
+            .map(|entry| declared(&entry.field))
+            .collect();
         let mut selection = pin!(selection);
         while let Some(row) = selection.try_next().await? {
             table.add(&row)?;
@@ -784,9 +815,13 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
 /// output field binds Absent (identity-less fold, no present input).
 /// A selective fold returns it with its standing;
 /// one that computes a value returns it with none.
-fn fold_column(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>, EvaluationError> {
+fn fold_column(
+    entry: &ReduceEntry,
+    read: Option<&Type>,
+    inputs: Vec<Input>,
+) -> Result<Option<Input>, EvaluationError> {
     if entry.is_selective() {
-        return choose(entry, inputs);
+        return choose(entry, read, inputs);
     }
     let values: Vec<Value> = inputs.into_iter().map(|(value, _)| value).collect();
     let folded = fold_values(entry, values)?;
@@ -800,10 +835,17 @@ fn fold_column(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>,
 /// take the newest among the values they hold equal. Among equal
 /// values the one standing greatest is returned, so the choice carries
 /// the newest fact that holds it.
-fn choose(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>, EvaluationError> {
+///
+/// Inputs held as stored are chosen among by what `read` reads them as,
+/// and by what they hold where that is one number.
+fn choose(
+    entry: &ReduceEntry,
+    read: Option<&Type>,
+    inputs: Vec<Input>,
+) -> Result<Option<Input>, EvaluationError> {
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
         for pair in inputs.windows(2) {
-            if order(&pair[0].0, &pair[1].0).is_none() {
+            if order(&as_read(read, &pair[0].0), &as_read(read, &pair[1].0)).is_none() {
                 return Err(fault(
                     entry,
                     format!("cannot order {:?} against {:?}", pair[0].0, pair[1].0),
@@ -816,16 +858,12 @@ fn choose(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>, Eval
         best = Some(match best {
             None => candidate,
             Some(incumbent) => {
-                let ahead = prefers(
-                    entry,
+                let (ours, theirs) = (
                     (&candidate.0, candidate.1.as_ref()),
                     (&incumbent.0, incumbent.1.as_ref()),
                 );
-                let behind = prefers(
-                    entry,
-                    (&incumbent.0, incumbent.1.as_ref()),
-                    (&candidate.0, candidate.1.as_ref()),
-                );
+                let ahead = prefers(entry, read, ours, theirs);
+                let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
                 // stand equal (`-0.0` and `0.0`). The smaller encoding
                 // is kept, so the choice is independent of row order.
@@ -841,16 +879,21 @@ fn choose(entry: &ReduceEntry, inputs: Vec<Input>) -> Result<Option<Input>, Eval
 }
 
 /// Whether a selective fold takes `candidate` over `incumbent`: as the
-/// aggregate of the same name elects (see [`Selective::prefers`]), by value
-/// and then by standing.
-fn prefers(entry: &ReduceEntry, candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
+/// aggregate of the same name elects (see [`Selective::prefers_as`]), by the
+/// value, as `read` reads it, and then by standing.
+fn prefers(
+    entry: &ReduceEntry,
+    read: Option<&Type>,
+    candidate: Contender<'_>,
+    incumbent: Contender<'_>,
+) -> bool {
     let aggregate = match entry.aggregator {
         Aggregator::Max => Selective::Max,
         Aggregator::Min => Selective::Min,
         Aggregator::Top => Selective::Top,
         _ => Selective::Last,
     };
-    aggregate.prefers(&entry.listed, candidate, incumbent)
+    aggregate.prefers_as(&entry.listed, read, candidate, incumbent)
 }
 
 /// Fold one group's column of present inputs, each at the position

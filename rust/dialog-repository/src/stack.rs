@@ -960,6 +960,9 @@ mod variable_layer_tests;
 mod layer_rows_tests;
 
 #[cfg(test)]
+mod layer_number_tests;
+
+#[cfg(test)]
 mod later_links_tests;
 
 #[cfg(test)]

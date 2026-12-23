@@ -6,6 +6,7 @@ use std::{iter, mem};
 use crate::Claim;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
+use crate::matching::Asked;
 use crate::term::{Term, VariableName};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -172,6 +173,13 @@ struct Frame {
     /// shares, so that no row grows to carry it; a frame inherits it from
     /// the frame it extends.
     eager: bool,
+    /// Whether this frame's bindings are numbers written out where a row
+    /// was seeded ([`Match::bind_written`]). Held on the frame, as `eager`
+    /// is, so that no binding grows to carry it.
+    written: bool,
+    /// Whether this frame or one it extends is [`written`](Self::written),
+    /// so a row of none asks nothing more.
+    writes: bool,
 }
 
 use dialog_corpus::LayerId;
@@ -275,12 +283,15 @@ impl Match {
             return;
         }
         let eager = self.binds_eagerly();
+        let writes = self.writes();
         let frame = Frame {
             bindings: mem::take(&mut self.bindings),
             claims: mem::take(&mut self.claims),
             standings: mem::take(&mut self.standings),
             parent: self.frame.take(),
             eager,
+            written: false,
+            writes,
         };
         self.frame = Some(Arc::new(frame));
     }
@@ -546,13 +557,24 @@ impl Match {
         // A row joined with one whose consumer reads every value is read
         // as that one is.
         if other.binds_eagerly() && !self.binds_eagerly() {
+            let writes = self.writes();
             self.frame = Some(Arc::new(Frame {
                 parent: self.frame.take(),
                 eager: true,
+                writes,
                 ..Frame::default()
             }));
         }
         self.bindings.reserve(other.bindings.len());
+        // A number written out where `other` was seeded is still one here.
+        if other.writes() {
+            let written: Vec<_> = other
+                .all_bindings()
+                .filter(|(name, _)| other.written(name) && self.find_slot(name).is_none())
+                .filter_map(|(name, slot)| Some((name.clone(), slot.binding().as_value()?.clone())))
+                .collect();
+            self.bind_written(written);
+        }
         for (name, slot) in other.all_bindings() {
             let narrower = match self.find_slot(name) {
                 None => {
@@ -568,7 +590,9 @@ impl Match {
                 }
                 Some(existing) => one_number(existing.binding(), slot.binding())?,
             };
-            if let Some(value) = narrower {
+            if let Some(value) = narrower
+                && !self.written(name)
+            {
                 self.rebind_narrower(name.clone(), value);
             }
         }
@@ -691,6 +715,17 @@ impl Match {
         value: Value,
     ) -> Result<(), EvaluationError> {
         let key = name.as_ref();
+        // A number written out is met by the number stored, whatever type
+        // the variable reads through, and stays as it was written.
+        if self.written(key)
+            && let Some(Binding::Present(written)) = self.find(key)
+        {
+            return if Asked::Written(written).met_by(&value) {
+                Ok(())
+            } else {
+                Err(already(key, &value, written))
+            };
+        }
         // A typed variable reads the value through its kind, as a scan
         // reads a stored fact (`Type::view`): a natural 40 binds an
         // integer variable as the integer 40, whatever path brought it
@@ -718,32 +753,20 @@ impl Match {
         };
         if let Some(existing) = self.find(key) {
             match existing {
-                // Two numbers agree when either reads as the other through
-                // the lens of the other's type (see `Value::reads_as`),
-                // whichever was bound first: a variable bound to the
-                // integer 4 takes the stored 4, 4.0 and 4.3, as a scan for
-                // the constant 4 admits them, and one bound to the stored
-                // 4.3 takes the constant 4. The first binding is kept,
-                // unless the second is the same number in a narrower type:
-                // then the variable holds the narrowest, whichever premise
-                // bound it first.
-                Binding::Present(existing_value) => {
-                    if *existing_value != value
-                        && !value.reads_as(existing_value)
-                        && !existing_value.reads_as(&value)
-                    {
-                        Err(EvaluationError::Assignment {
-                            reason: format!(
-                                "Can not set {:?} to {:?} because it is already set to {:?}.",
-                                key, value, existing_value
-                            ),
-                        })
-                    } else {
-                        if value.narrower(existing_value) && value.same_number(existing_value) {
-                            self.rebind_narrower(name.into_name(), value);
-                        }
-                        Ok(())
+                // `value` is the number the variable's type reads, met by
+                // the one another read bound where they are one number, in
+                // whatever types (#1145). The first binding is kept, unless
+                // the second is the same number in a narrower type: then
+                // the variable holds the narrowest, whichever premise bound
+                // it first.
+                Binding::Present(existing) => {
+                    if !Asked::Bound(existing, None).met_by(&value) {
+                        return Err(already(key, &value, existing));
                     }
+                    if value.narrower(existing) {
+                        self.rebind_narrower(name.into_name(), value);
+                    }
+                    Ok(())
                 }
                 Binding::Absent => Err(EvaluationError::Assignment {
                     reason: format!(
@@ -890,10 +913,31 @@ impl Match {
         from: &Match,
         name: &str,
     ) -> Result<Option<bool>, EvaluationError> {
-        let Some(slot) = from.find_slot(name) else {
-            return Ok(None);
-        };
-        Ok(Some(match slot {
+        match from.find_slot(name) {
+            Some(slot) => self.bind_held(term, slot).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::bind_slot_of`] to the variable `param`, which is named only
+    /// where `from` binds `name`: most parameters of a scope are ones its
+    /// caller asks for and binds nothing to.
+    pub(crate) fn bind_param(
+        &mut self,
+        param: &str,
+        from: &Match,
+        name: &str,
+    ) -> Result<(), EvaluationError> {
+        if let Some(slot) = from.find_slot(name) {
+            self.bind_held(&Term::var(param), slot)?;
+        }
+        Ok(())
+    }
+
+    /// Bind `term` to what `slot` holds: whether that is a value.
+    #[inline]
+    fn bind_held(&mut self, term: &Term<Any>, slot: &Slot) -> Result<bool, EvaluationError> {
+        Ok(match slot {
             Slot::Scanned { row, part } => match term {
                 Term::Variable {
                     name: Some(variable),
@@ -911,7 +955,58 @@ impl Match {
                 self.bind_absent(term)?;
                 false
             }
-        }))
+        })
+    }
+
+    /// Bind each of `numbers`, numbers written out where this row is
+    /// seeded (a caller's constants for a concept's parameters, each
+    /// name once and none the row binds), and hold them in a frame of
+    /// their own marked written ([`Frame::written`]), beneath the row's
+    /// own bindings: each is compared by the number it is wherever a read
+    /// meets it, never through the read's type (#1145).
+    pub(crate) fn bind_written(&mut self, numbers: impl IntoIterator<Item = (Arc<str>, Value)>) {
+        let bindings: Vec<_> = numbers
+            .into_iter()
+            .map(|(name, value)| (name, Slot::Bound(Binding::Present(value))))
+            .collect();
+        if bindings.is_empty() {
+            return;
+        }
+        let eager = self.binds_eagerly();
+        self.frame = Some(Arc::new(Frame {
+            bindings,
+            parent: self.frame.take(),
+            eager,
+            written: true,
+            writes: true,
+            ..Frame::default()
+        }));
+    }
+
+    /// Whether a frame this row extends holds a written number
+    /// ([`Frame::writes`]).
+    #[inline]
+    pub(crate) fn writes(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.writes)
+    }
+
+    /// Whether `name` is bound to a number written out
+    /// ([`Self::bind_written`]). A row with no written number along its
+    /// frames answers without looking `name` up.
+    #[inline]
+    pub(crate) fn written(&self, name: &str) -> bool {
+        self.writes() && self.holds_written(name)
+    }
+
+    /// [`Self::written`] of a row some frame of which holds a written number.
+    #[inline(never)]
+    fn holds_written(&self, name: &str) -> bool {
+        if probe(&self.bindings, name).is_some() {
+            return false;
+        }
+        self.frames()
+            .find(|frame| probe(&frame.bindings, name).is_some())
+            .is_some_and(|frame| frame.written)
     }
 
     /// The value bound to the variable `name`, read in place: `None` when
@@ -953,6 +1048,17 @@ impl Match {
             }),
             Term::Constant(value) => Ok(Binding::Present(value.clone())),
         }
+    }
+}
+
+/// The error of binding `value` to the variable `name`, which holds
+/// `existing`, another value.
+#[cold]
+fn already(name: &str, value: &Value, existing: &Value) -> EvaluationError {
+    EvaluationError::Assignment {
+        reason: format!(
+            "Can not set {name:?} to {value:?} because it is already set to {existing:?}."
+        ),
     }
 }
 
@@ -1059,12 +1165,14 @@ mod tests {
                 "{first:?} then {second:?}"
             );
         }
-        // A rebind the lens agrees with but that is another number keeps
-        // the first binding.
+        // A rebind to another number does not agree, whatever types hold
+        // the two (#1145), and keeps the first binding.
         let mut row = Match::new();
         row.bind(&term, Value::SignedInt(4)).expect("binds");
-        row.bind(&term, Value::Float(4.3))
-            .expect("agrees through the lens");
+        assert!(matches!(
+            row.bind(&term, Value::Float(4.3)),
+            Err(EvaluationError::Assignment { .. })
+        ));
         assert_eq!(
             row.lookup(&term)
                 .expect("bound")
