@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule may have any number of premises
+
+For [#1277](https://github.com/dialog-db/dialog-db/issues/1277).
+
+Each premise of a rule was read inside the next, and the stack a read took
+grew with the premises. Reading a rule with a few hundred overflowed it, which
+ends the process. The premises of a long rule are now run from a list, and the
+stack a read takes no longer grows with them.
+
+What this changes for you:
+
+- A rule of any number of premises answers a select, a subscription and a
+  commit. A chain of 200 relations, each derived by a rule of 30 premises, is
+  read with about 700 KiB of stack in an optimised native build.
+- Rules of up to 8 premises run as they did. A longer one gives the same rows
+  and reads the same facts when it did.
+- Planning still takes time that grows faster than the premises: 1,500
+  formulas that each read the one before take about a minute.
+
+Why: a rule arrives from a peer without the check its author met, and none a
+peer can write may end the process.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of

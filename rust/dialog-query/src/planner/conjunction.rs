@@ -1,5 +1,6 @@
 use super::Plan;
 use super::fit::{PlanChecks, fitting};
+use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -254,7 +255,9 @@ impl Conjunction {
     }
 
     /// The nested-loop fold: each step feeds its output to the next,
-    /// and the reads the steps make are polled on `descent`.
+    /// and the reads the steps make are polled on `descent`. The steps of a
+    /// long plan are run in [`Segments`], so that they take no more stack
+    /// than those of a short one.
     fn fold_within<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -265,8 +268,8 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        if self.placed {
-            return self.fold_placed(selection, env, descent);
+        if self.placed || self.steps.len() > SEGMENT {
+            return self.fold_apart(selection, env, descent);
         }
         let Some(checks) = self.checks else {
             return self.steps.into_iter().fold(selection, |selection, plan| {
@@ -282,10 +285,12 @@ impl Conjunction {
             })
     }
 
-    /// [`fold_within`](Self::fold_within) where several steps answer once
-    /// for each place: each multiplies the rows of the ones before it, so
-    /// what comes out of it is kept to one row for each place.
-    fn fold_placed<'a, Env>(
+    /// [`fold_within`](Self::fold_within) for the plans whose steps are not
+    /// all nested in one another as they are. One of more than [`SEGMENT`]
+    /// steps is run in [`Segments`]. Where several steps answer once for each
+    /// place, each multiplies the rows of the ones before it, so what comes
+    /// out of it is kept to one row for each place.
+    fn fold_apart<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
@@ -294,23 +299,34 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        let first = self.steps.iter().position(Plan::by_place);
-        let checks = self.checks;
-        self.steps
-            .into_iter()
-            .enumerate()
-            .fold(selection, |selection, (index, plan)| {
-                let selection = match &checks {
-                    Some(checks) => fitting(selection, checks.step(index)),
-                    None => selection,
-                };
-                let settles = first.is_some_and(|first| index > first) && plan.by_place();
-                let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-                match settles {
-                    true => settled(rows),
-                    false => rows,
-                }
-            })
+        let first = match self.placed {
+            true => self.steps.iter().position(Plan::by_place),
+            false => None,
+        };
+        let Conjunction { steps, checks, .. } = self;
+        let count = steps.len();
+        let mut steps = steps.into_iter().enumerate();
+        let mut nest = |input: Pin<Box<dyn Selection + 'a>>| {
+            steps
+                .by_ref()
+                .take(SEGMENT)
+                .fold(input, |selection, (index, plan)| {
+                    let selection = match &checks {
+                        Some(checks) => fitting(selection, checks.step(index)),
+                        None => selection,
+                    };
+                    let settles = first.is_some_and(|first| index > first) && plan.by_place();
+                    let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
+                    match settles {
+                        true => settled(rows),
+                        false => rows,
+                    }
+                })
+        };
+        if count <= SEGMENT {
+            return nest(selection);
+        }
+        Box::pin(Segments::over(selection, count.div_ceil(SEGMENT), nest))
     }
 
     /// The single variable every step is sorted on, if this conjunction is

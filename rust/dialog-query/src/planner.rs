@@ -3,6 +3,7 @@ mod disjunction;
 mod feasibility;
 pub(crate) mod fit;
 mod plan;
+mod segments;
 
 pub use conjunction::*;
 pub use disjunction::*;
