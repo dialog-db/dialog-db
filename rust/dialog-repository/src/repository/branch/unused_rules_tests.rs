@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::mem::take;
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
@@ -18,7 +19,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_peer::helpers::{Seed, test_session_with_peer};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -181,10 +182,7 @@ impl Origin {
             .with_credential(seed.signer("space").await?)
             .perform(&operator)
             .await?;
-        let location = Location::new(
-            Directory::Temp,
-            dialog_peer::helpers::unique_name("unused-rules"),
-        );
+        let location = Location::new(Directory::Temp, unique_name("unused-rules"));
         let site = FileSystem::open(&location).await?;
         repository
             .did()
@@ -296,7 +294,7 @@ impl Origin {
             .perform(&session)
             .await?;
         let repository = peer
-            .space(dialog_peer::helpers::unique_name("replica"))
+            .space(unique_name("replica"))
             .open()
             .perform(&session)
             .await?;
@@ -595,7 +593,7 @@ where
             } = brought(&origin, env, branch).await;
             if bodies == Bodies::Inline {
                 match ahead {
-                    false => on_demand = std::mem::take(&mut fetched),
+                    false => on_demand = take(&mut fetched),
                     true => fetched.retain(|marker| !on_demand.contains(marker)),
                 }
             }

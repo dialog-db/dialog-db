@@ -4667,7 +4667,7 @@ mod rule_tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{Counting, connect, test_repo};
+    use crate::helpers::{Counting, test_repo};
     use crate::{Branch, Repository, Transaction};
     use dialog_corpus::Update as _;
     use dialog_credentials::Credential;
