@@ -40,7 +40,7 @@ fn reads_twice(order: Order) -> Result<DeductiveRule> {
 
 /// `heads`, each a relation and its type, of an entity from its `from`
 /// read as `from_as`: one rule with a head per relation.
-fn many_headed(
+pub(super) fn many_headed(
     order: Order,
     heads: &[(&str, Option<&str>)],
     from: &str,

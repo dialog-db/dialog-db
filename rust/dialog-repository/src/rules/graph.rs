@@ -18,7 +18,8 @@
 //! variable leads nowhere: the program analysis draws no edge for one, so
 //! no commit is refused for a cycle through it.
 //!
-//! What it guarantees: where a cycle of rules runs through what a written
+//! What it guarantees, where the indexes of the rules held list each under
+//! all it concludes and reads, as every commit writes them: where a cycle of rules runs through what a written
 //! rule concludes, or through what a rule that waited for a relation a
 //! written rule derives concludes, [`may_recur`] says so. It draws every
 //! read by which the program analysis or an evaluation goes from a rule to
@@ -27,6 +28,12 @@
 //! commit of making, joining or changing any cycle, and `true` says only
 //! that the program has to be looked at. Both hold of graphs that were
 //! asked about the commit's rules first, as `rules_around` does.
+//!
+//! A peer may have written a rule and not all of its index facts. No rule
+//! is found under a name it is not listed under, here as in a query, so a
+//! commit closing a cycle through that name is let through. It fails
+//! nothing: reads find the rule where it is listed, and set aside and
+//! report a rule of a relation they see typed twice on a cycle.
 
 use std::mem::take;
 use std::sync::{Arc, LazyLock};

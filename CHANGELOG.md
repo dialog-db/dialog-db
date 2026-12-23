@@ -861,9 +861,15 @@ What this changes for you:
   read it by name in its body is refused, `CommitError::InvalidRule`, and
   writes nothing: a rule is brought into force by what derives its need,
   and is found then by what it reads. The rules the notation stores read
-  what they need. One a peer wrote stops nothing: it is evaluated as
-  before, a later commit is not judged for it, and where it types a cycle
-  twice it is set aside by reads and reported.
+  One a peer wrote stops nothing: it is evaluated as
+  before, and no commit is judged for it, whatever was committed before or
+  beside it. So too one a peer wrote without the index fact saying it reads
+  what it needs. Where such a rule types a cycle twice once its need is
+  derived, reads set aside a rule of the cycle by identity, which may be
+  another than the peer's, and report it.
+- No rule is found under a relation it concludes and is not indexed under,
+  by a read or by this check: a cycle through one is not refused, and is
+  not reported.
 - New: `ProgramAnalysis::names(rule, share)` and `RuleNames`, the names a
   rule concludes, reads and waits for.
 - `RuleRegistry` (the in-memory registry) finds rules the same way and

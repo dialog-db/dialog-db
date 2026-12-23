@@ -58,7 +58,6 @@ use crate::repository::ephemeral::Window;
 use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
-#[cfg(test)]
 use crate::rules::error::need_unread;
 use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 use crate::rules::graph::{Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph};
@@ -4519,6 +4518,9 @@ impl<'a> QueryEnv<'a> {
         }
         let mut resolved = Vec::with_capacity(gathered.len());
         for (rule, installed) in gathered {
+            if self.verdict_on().is_some() && !Box::pin(self.counts(&rule)).await? {
+                continue;
+            }
             match self.unmet_boxed(rule.needs()).await? {
                 None => resolved.push((rule, installed)),
                 Some(relation) => skipped.push(Entry::RuleSkipped {
@@ -4529,6 +4531,50 @@ impl<'a> QueryEnv<'a> {
             }
         }
         Ok(resolved)
+    }
+
+    /// Whether `rule` takes part in a verdict on a commit: what it needs
+    /// derived, it reads, and the `reads` index lists it under. What
+    /// derives a relation brings in force the rules listed so, and finds
+    /// them there. One a peer wrote that is not would be judged where some
+    /// other read met it and not where none did, so by what was committed
+    /// before, and in which commit. It is judged nowhere. Where it types a cycle
+    /// twice, reads set a rule of the cycle aside, by identity: it may be
+    /// another than this one.
+    async fn counts(&self, rule: &DeductiveRule) -> Result<bool, EvaluationError> {
+        if need_unread(rule).is_some() {
+            return Ok(false);
+        }
+        let this = rule.this();
+        for need in rule.needs() {
+            let on = need.parse::<CorpusRelation>().ok();
+            let Some(on) = on.and_then(|the| on_entity(&the)) else {
+                return Ok(false);
+            };
+            let selector = Selector::new()
+                .the(reads_attr())
+                .of(this.clone())
+                .is(Value::Entity(on));
+            let mut listed = self
+                .overlays()
+                .any(|overlay| !overlay.scan(&selector).is_empty())
+                || self
+                    .rule_layers()
+                    .any(|staged| !staged.scan(&selector).is_empty());
+            for source in &self.sources {
+                if listed {
+                    break;
+                }
+                let facts = self.select_tree(source, selector.clone()).await;
+                let facts = facts
+                    .map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")))?;
+                listed = !facts.is_empty();
+            }
+            if !listed {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// [`unmet`](Self::unmet), asked only of a rule needing something,
@@ -5519,7 +5565,8 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// The rules `graphs` hold that wait for what `own` concludes, read
-    /// where they are held.
+    /// where they are held: those of them that [count](Self::counts). A
+    /// graph holds others too, where a commit before this one met them.
     pub(crate) async fn awaiting(
         &self,
         graphs: &[Arc<RuleGraph>],
@@ -5547,10 +5594,15 @@ impl<'a> QueryEnv<'a> {
             for staged in self.rule_layers() {
                 bodies.extend(self.judged_bodies(staged.scan(&selector), true));
             }
-            found.extend(bodies.into_iter().find_map(|(_, judged)| match judged {
+            let rule = bodies.into_iter().find_map(|(_, judged)| match judged {
                 Ok(Hydrated::Deductive(rule)) => Some(rule),
                 _ => None,
-            }));
+            });
+            if let Some(rule) = rule
+                && self.counts(&rule).await?
+            {
+                found.push(rule);
+            }
         }
         Ok(found)
     }
@@ -5633,10 +5685,15 @@ impl<'a> QueryEnv<'a> {
             return;
         }
         let (view, _) = self.noting_unheld();
-        let Ok(mut waiting) = view.every_rule().await else {
+        let Ok(every) = view.every_rule().await else {
             return;
         };
-        waiting.retain(|rule| !rule.needs().is_empty() && need_unread(rule).is_none());
+        let mut waiting = Vec::new();
+        for rule in every {
+            if !rule.needs().is_empty() && matches!(view.counts(&rule).await, Ok(true)) {
+                waiting.push(rule);
+            }
+        }
         let (view, _) = self.noting_unheld();
         if let Ok(whole) = view.commits_recursion(layers, rules, &waiting).await {
             assert_eq!(
