@@ -35,10 +35,11 @@ use dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::try_join_all;
+use futures_util::future::{Either, select, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -4319,13 +4320,32 @@ impl<'a> QueryEnv<'a> {
                 // where no rule concludes entries
                 // of any collection, no head reads one, and none is
                 // looked at.
-                let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
-                let reads = rules
-                    .iter()
-                    .any(|(rule, _)| ProgramAnalysis::reads_relations(rule));
-                let derivations = match reads {
-                    false => None,
-                    true => Some(self.derivations().await?),
+                // The set is asked for beside the rules and not after them:
+                // nearly every rule reads a relation, and the two wait for
+                // none of the same blocks but the index's.
+                let reads = |rules: &[(DeductiveRule, Installed)]| {
+                    rules
+                        .iter()
+                        .any(|(rule, _)| ProgramAnalysis::reads_relations(rule))
+                };
+                let resolving = pin!(self.resolve_rules(Index::Deriving, &on, skipped));
+                let (rules, derivations) = match select(resolving, pin!(self.derivations())).await {
+                    Either::Left((rules, deriving)) => {
+                        let rules = rules?;
+                        let derivations = match reads(&rules) {
+                            false => None,
+                            true => Some(deriving.await?),
+                        };
+                        (rules, derivations)
+                    }
+                    Either::Right((derivations, resolving)) => {
+                        let rules = resolving.await?;
+                        let derivations = match reads(&rules) {
+                            false => None,
+                            true => Some(derivations?),
+                        };
+                        (rules, derivations)
+                    }
                 };
                 let collected = derivations
                     .as_ref()

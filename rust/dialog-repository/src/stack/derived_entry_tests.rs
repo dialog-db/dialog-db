@@ -23,7 +23,7 @@ use std::result::Result as StdResult;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Failing, test_repo};
+use crate::helpers::{Counting, Failing, test_repo};
 use crate::{
     Branch, CommitError, Download, HeldCaches, LayerDeclaration, LayerType, Stack, session_layer,
 };
@@ -734,6 +734,58 @@ async fn it_reads_no_index_of_unrelated_rules_to_commit() -> Result<()> {
         few.iter().zip(&many).all(|(few, many)| *many <= few + 1),
         "{few:?} blocks beside 100 rules, {many:?} of {whole} beside 1,000"
     );
+    Ok(())
+}
+
+/// Settling a write against the rules deriving it costs no round trip: the
+/// first commit on a replica that holds nothing yet waits for as many reads,
+/// one after another, where rules derive what it writes as where none does,
+/// however many unrelated rules there are.
+#[dialog_common::test]
+async fn it_waits_for_no_more_reads_where_a_rule_derives_the_write() -> Result<()> {
+    for count in [0, 1_000, 3_000] {
+        let peers = test_session_with_peer().await;
+        let env = &peers.0;
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let branch = repo.branch("main").open().perform(env).await?;
+        let line = Line::Branch(Box::new(branch));
+        let mut rules = unrelated_rules(count)?;
+        for cell in [Cell::Attribute, Cell::Entry] {
+            cell.deriving()?.assert(&mut rules);
+        }
+        line.commit(env, rules).await?;
+        for (the, is) in [
+            ("doc/label", "d"),
+            ("doc/key", "a"),
+            ("doc/tag", "x"),
+            ("doc.tags/a", "x"),
+        ] {
+            line.commit(env, one(the, is)?).await?;
+        }
+
+        let rounds = async |the: &str| {
+            HeldCaches::of(env).release(&repo.did());
+            let branch = repo.branch("main").load().perform(env).await?;
+            let cold = Counting::new(env.clone());
+            let write = branch
+                .transaction()
+                .assert(one(the, "w")?)
+                .commit()
+                .publish();
+            let (landed, rounds) = cold.in_rounds(write.perform(&cold)).await;
+            landed?;
+            anyhow::Ok(rounds)
+        };
+        for (derived, plain) in [("doc/tag", "doc/other"), ("doc.tags/a", "doc.free/a")] {
+            let (derived_rounds, plain_rounds) = (rounds(derived).await?, rounds(plain).await?);
+            assert!(!plain_rounds.is_empty(), "a cold commit reads");
+            assert!(
+                derived_rounds.len() <= plain_rounds.len(),
+                "beside {count} rules, blocks read each round: {derived} {derived_rounds:?}, \
+                 {plain} {plain_rounds:?}"
+            );
+        }
+    }
     Ok(())
 }
 

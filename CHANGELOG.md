@@ -280,9 +280,12 @@ What this changes for you:
   fails the commit.
 - An inductive rule's write lands so too beside a rule that never settles.
   For any other error the match that makes it is set aside, as before.
-- A commit still looks up the rules deriving what it writes by key: it never
-  reads the index of what every rule derives. The answer is kept until a rule
-  changes, not until the next commit.
+- A commit still asks by key whether a rule derives what it writes. Only
+  where one does, it reads which relations rules derive at all, as it did for
+  a relation before, and now for an entry too. The first commit on a replica
+  that holds nothing yet waits for no more reads one after another than where
+  no rule does: for a relation, two fewer than before. The answer is kept
+  until a rule changes, not until the next commit.
 - A write of an entry that takes the place of a derived value withdraws no
   stored claim, as a write of a plain relation does not.
 - A commit that installs inductive rules writing over each other without end

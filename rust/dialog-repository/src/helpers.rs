@@ -8,10 +8,11 @@ use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::{Future, poll_fn};
+use std::mem::take;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
 
 use dialog_capability::{Command, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
@@ -313,6 +314,7 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    rounds: Arc<Mutex<Rounds>>,
     loads: Loads<P>,
 }
 
@@ -447,6 +449,35 @@ struct InFlight {
     longest_alone: Vec<&'static str>,
 }
 
+/// The block reads of work driven by [`Counting::in_rounds`], held back
+/// until the work can go no further without one.
+#[derive(Debug, Default)]
+struct Rounds {
+    /// Whether reads are held back.
+    held: bool,
+    /// How many reads each round answered.
+    answered: Vec<usize>,
+    /// The reads issued since the last round.
+    waiting: Vec<Waker>,
+    /// Wakes the driver, for a read issued by a task of its own.
+    driver: Option<Waker>,
+}
+
+/// Notes that work it was handed to can go on.
+struct Woken {
+    /// Whether it was woken since last asked.
+    woken: AtomicBool,
+    /// Wakes the task that drives the work.
+    task: Waker,
+}
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.woken.store(true, Ordering::SeqCst);
+        self.task.wake_by_ref();
+    }
+}
+
 /// Yields to the executor exactly once, so work polled alongside the
 /// caller gets a chance to run before the caller resumes.
 async fn yield_once() {
@@ -471,6 +502,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            rounds: Arc::new(Mutex::new(Rounds::default())),
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -533,6 +565,75 @@ impl<P> Counting<P> {
             .filter(|(name, _)| name.contains(needle))
             .map(|(_, tally)| *tally)
             .sum()
+    }
+
+    /// Runs `work` and answers beside its output how many block reads each
+    /// of its rounds took: the length is the longest chain of reads each
+    /// issued only after the one before it was answered, the round trips
+    /// `work` pays where no block is held.
+    ///
+    /// Every read waits until `work` can go no further without one, and all
+    /// that wait are answered together. So the count follows what depends on
+    /// what, never the time a read or a computation takes.
+    pub async fn in_rounds<F: Future>(&self, work: F) -> (F::Output, Vec<usize>) {
+        *self.rounds.lock() = Rounds {
+            held: true,
+            ..Rounds::default()
+        };
+        let mut work = Box::pin(work);
+        let output = poll_fn(|context| {
+            let woken = Arc::new(Woken {
+                woken: AtomicBool::new(false),
+                task: context.waker().clone(),
+            });
+            let waker = Waker::from(woken.clone());
+            self.rounds.lock().driver = Some(waker.clone());
+            loop {
+                woken.woken.store(false, Ordering::SeqCst);
+                if let Poll::Ready(output) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
+                    return Poll::Ready(output);
+                }
+                if woken.woken.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let waiting = {
+                    let mut rounds = self.rounds.lock();
+                    let waiting = take(&mut rounds.waiting);
+                    if !waiting.is_empty() {
+                        rounds.answered.push(waiting.len());
+                    }
+                    waiting
+                };
+                // Waits for something other than a block.
+                if waiting.is_empty() {
+                    return Poll::Pending;
+                }
+                waiting.into_iter().for_each(Waker::wake);
+            }
+        })
+        .await;
+        (output, take(&mut *self.rounds.lock()).answered)
+    }
+
+    /// Waits for the round that answers a read issued now, where reads are
+    /// held back.
+    async fn round(&self) {
+        let mut issued = None;
+        poll_fn(|context| {
+            let mut rounds = self.rounds.lock();
+            if !rounds.held || issued.is_some_and(|round| round < rounds.answered.len()) {
+                return Poll::Ready(());
+            }
+            if issued.is_none() {
+                issued = Some(rounds.answered.len());
+                rounds.waiting.push(context.waker().clone());
+                if let Some(driver) = &rounds.driver {
+                    driver.wake_by_ref();
+                }
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     /// Block reads performed so far: archive `Get` executions.
@@ -649,6 +750,9 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        if name.contains("archive::Get") {
+            self.round().await;
+        }
         let output = self.inner.execute(input).await;
         gauge.lock().current -= 1;
 
