@@ -48,7 +48,7 @@ use crate::reads::*;
 use core::ops::RangeInclusive;
 use dialog_capability::Provider;
 use dialog_effects::archive::prelude::ArchiveScope;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::iter::repeat_n;
 use std::sync::{Arc, Mutex};
 
@@ -277,7 +277,10 @@ where
             async move { screen_record(change?, &local, &storage).await }
         })
         .buffered(SCREEN_LOOKAHEAD)
-        .map_ok(|screened| stream::iter(screened.into_iter().map(Ok)))
+        .map_ok({
+            let mut retired = Retired::default();
+            move |screened| stream::iter(retired.settle(screened).into_iter().map(Ok))
+        })
         .try_flatten()
 }
 
@@ -289,7 +292,7 @@ async fn screen_record<Backend>(
     change: Change<Key, State<Datum>>,
     local: &Corpus,
     storage: &Backend,
-) -> Result<Vec<Change<Key, State<Datum>>>, DialogSearchTreeError>
+) -> Result<Screened, DialogSearchTreeError>
 where
     Backend: Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
@@ -302,7 +305,7 @@ where
         // A history key vanishing from the upstream would mean history
         // was rewritten; the guarded remove makes it a no-op unless our
         // copy matches theirs byte for byte.
-        remove @ Change::Remove(_) => return Ok(vec![remove]),
+        remove @ Change::Remove(_) => return Ok(Screened::plain(remove)),
     };
 
     // A record covers claims iff its supersedes set is non-empty (a
@@ -319,7 +322,7 @@ where
         }
         _ => None,
     };
-    let mut screened = vec![Change::Add(entry)];
+    let mut screened = Screened::plain(Change::Add(entry));
 
     // R3: the record covers claims — retire any still live locally in
     // the record's (entity, attribute) slot. Covered claims are matched
@@ -349,31 +352,87 @@ where
             if !datum.versions().any(|version| superseded.contains(version)) {
                 continue;
             }
-            // The entry may collapse several same-value claims; the
-            // record retires exactly the ones it names. Full coverage
-            // removes the entry (guarded, so a claim the record never
-            // observed is untouched); partial coverage replaces it with
-            // the entry standing on its surviving claims, at all three
-            // orderings.
-            let Some(keys) = covered_keys(&candidate.key) else {
+            screened.covered.push((candidate.key, datum.clone()));
+        }
+        screened.superseded = superseded;
+    }
+    Ok(screened)
+}
+
+/// One change of the history region, with the claims it covers.
+struct Screened {
+    /// The change itself.
+    change: Change<Key, State<Datum>>,
+    /// The versions the record supersedes, when it covers any claim here.
+    superseded: Vec<Version>,
+    /// The entries of the receiver's snapshot holding one of them.
+    covered: Vec<(Key, Datum)>,
+}
+
+impl Screened {
+    /// A change that covers nothing.
+    fn plain(change: Change<Key, State<Datum>>) -> Self {
+        Self {
+            change,
+            superseded: Vec::new(),
+            covered: Vec::new(),
+        }
+    }
+}
+
+/// What the records of one delta have left of the entries they cover.
+///
+/// The records are screened side by side, each against the receiver's
+/// snapshot, and an entry may collapse several claims that several records
+/// of one delta cover between them. Each record therefore retires its claims
+/// from what the records before it left, not from the snapshot: worked out
+/// from the snapshot, the second would miss its guarded remove, or put back
+/// a claim the first retired.
+///
+/// Holds only entries of more than one version: a record that covers an
+/// entry of one version covers all of it, whichever records came before.
+#[derive(Default)]
+struct Retired(HashMap<Key, Option<Datum>>);
+
+impl Retired {
+    /// The changes `screened` makes: the record, and for each entry it
+    /// covers a guarded remove, with the entry standing on its surviving
+    /// claims beside it when some do, at all three orderings.
+    fn settle(&mut self, screened: Screened) -> Vec<Change<Key, State<Datum>>> {
+        let mut changes = vec![screened.change];
+        for (key, held) in screened.covered {
+            let Some(keys) = covered_keys(&key) else {
                 continue;
             };
-            let surviving = datum.retire_covered(&superseded);
+            let several = held.versions().nth(1).is_some();
+            let Some(standing) = self.0.get(&key).cloned().unwrap_or(Some(held)) else {
+                continue;
+            };
+            if !standing
+                .versions()
+                .any(|version| screened.superseded.contains(version))
+            {
+                continue;
+            }
+            let surviving = standing.retire_covered(&screened.superseded);
             for key in keys {
-                screened.push(Change::Remove(Entry::new(
+                changes.push(Change::Remove(Entry::new(
                     key.clone(),
-                    candidate.value.clone(),
+                    State::Added(standing.clone()),
                 )));
                 if let Some(surviving) = &surviving {
-                    screened.push(Change::Add(Entry::new(
+                    changes.push(Change::Add(Entry::new(
                         key,
                         State::Added(surviving.clone()),
                     )));
                 }
             }
+            if several {
+                self.0.insert(key, surviving);
+            }
         }
+        changes
     }
-    Ok(screened)
 }
 
 /// Whether two replicas have never observed one another: no origin
@@ -1110,3 +1169,5 @@ mod screen_tests {
 
 #[cfg(test)]
 mod changed_entry_tests;
+#[cfg(test)]
+mod shared_coverage_tests;
