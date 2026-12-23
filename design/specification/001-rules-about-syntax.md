@@ -1,16 +1,22 @@
 # 001 Rules about syntax
 
-> Direction changed on 2026-12-23, after this text. Irakli: "I also think syntax
-> rules should be regular rules not something made to look like them". A rule
-> about syntax is to be evaluated as any other rule, over facts about the forms
-> of the source text being compiled, kept in a layer that lasts as long as the
-> compilation. The invariants on comparing two rules and on the bound, and the
-> algorithm, describe rewriting and are to be revised. The record is in
-> `design/macros/design-clauses.md`, under "Direction, Irakli (2026-12-23)".
+> Revised on 2026-12-23 to the direction Irakli set that day: a rule about
+> syntax is an ordinary rule, evaluated by the engine, stored as any rule is.
+> Revised: "Text and forms" (the rest), "Rules about syntax" (what a rule
+> concludes), "The relations of syntax are reserved", "Rules about syntax are
+> stored", "How a rule about syntax is evaluated" (new), "What a rule about
+> syntax reads", the security considerations and five conformance cases.
+> Not yet revised, and written for rewriting: "What two rules are compared by",
+> "Ambiguity", the "Algorithm", and the passes of "The rules and claims in
+> force for a source text". Where they differ from "How a rule about syntax is
+> evaluated", that section holds. What is built, on which branch, and what is
+> still his to decide: `design/macros/handover-2026-12-23.md`. Each decision
+> with his words: `design/macros/design-clauses.md`.
 
 - Status: draft
 - Builds on: [specification 000](000-foundation.md)
-- Implementations: none
+- Implementations: none merged. A driver that evaluates such rules on the query
+  engine is on branches without a pull request (dialog-db#1353, #1407)
 - Explored in: [macros, how matching clauses combine](../macros/design-clauses.md), [prior art on metaprogramming](../macros/prior-art-metaprogramming.md)
 
 ## Introduction
@@ -87,8 +93,17 @@ says what it is:
 | `:map` | `entries`, a map from a node to a node | `{:title ?t}` |
 | `:tuple` | `items`, a list of nodes | `[a b]` |
 
-A reference named `...` marks the rest of a run, as in `... ?premises`. The
-tree gives it no meaning of its own, and the rules about syntax read it.
+`...` and the form after it are one node, a rest, as in `... ?premises`. The
+reader reads them as one node wherever they stand: in a pattern, in an
+expansion, in a premise, in a claim, in markup. Space between the two is
+allowed, and `...?premises` reads the same. Decided by Irakli on 2026-12-23,
+asked whether one node only after a backtick would do: "Everywhere". The
+reason is the last paragraph of this section: the members of a set are kept by
+their content, so a `...` and the form after it, as two members, would part.
+
+Open: the fields of the rest node and its row in the table above. Open: what a
+`...` with nothing after it reads as. Open: whether `...` among the entries of
+a map stays a key with its value.
 
 For example, the reader reads `(app/greet person:ada "Hello")` as this tree:
 
@@ -131,14 +146,32 @@ their order. The names of variables are part of the tree, so `(app/a ?x)` and
 
 ## Rules about syntax
 
-A rule about syntax is a `deduce` that concludes one of three relations of a
-form `?f`:
+A rule about syntax is a `deduce` like any other. It is one because of what it
+reads and concludes: a relation of a form `?f`. Irakli, on 2026-12-23: "I also
+think syntax rules should be regular rules not something made to look like
+them". It concludes one of these:
 
-- `(?f :syntax/expansion* E)` says that the form becomes `E`.
+- `(?f :syntax/expansion* E)` says that the form becomes `E`, a form that is
+  compiled in its place.
+- `(?f :syntax/claim* C)`, `(?f :syntax/deduction* D)` and
+  `(?f :syntax/induction* I)` say what the form compiles to: `C`, `D` or `I`
+  is a core form of that kind.
+- A relation of the author's own, such as `(?f :app.do/assert* ?fact)`, which
+  other rules about syntax read. Irakli, on 2026-12-23: a rule "could deduce
+  syntax/claim, syntax/deduction syntax/induction all having concrete form
+  that can be then compiled. Syntax rules can produce whatever intermediate
+  relations to get there."
 - `(?f :syntax/error* {:at ?part :reason "…"})` refuses the form, at the place
   where `?part` matched.
 - `(?f :syntax/warning* {:at ?part :reason "…"})` reports something about the
   form, and refuses nothing.
+
+A rule that reads what another concludes is evaluated after it, as with any
+two rules. No order is declared anywhere.
+
+Open: whether an expansion carries a star. Decided "Starred" on 2026-12-22,
+when an expansion was the only result. The driver that is built takes
+`:syntax/expansion` as one form of a form, and refuses two that differ.
 
 The premise `(?f :syntax/form P)` matches the pattern `P` against a form's tree.
 
@@ -434,6 +467,15 @@ Every expansion, error and warning of a form must be seen: an ambiguity is found
 only when both expansions are, and one rule can give several forms.
 `:syntax/form` carries no star, because a form has one tree.
 
+What marks a stored rule as a rule about syntax, and what it is found by, is a
+fact under `dialog.` as well, written by Dialog when the rule is stored and
+never by the author. Irakli, on 2026-12-23: "Classification can be stored as
+dialog. Prefixed attribute which is reserved for dialog." The reservation
+holds where a local write is committed. A peer's data arrives already written,
+so a peer that can write can write such a fact. An implementation must take the
+fact as an index, and must check it against the rule itself before it uses
+the rule.
+
 So a form's expansions come only from rules about syntax. Every one of them is
 subject to the section "Operators and who may define them", and an error can
 name the rule behind each.
@@ -447,9 +489,44 @@ Open: whether the short spelling `:syntax/expansion*` stands for the full name
 
 ### Rules about syntax are stored
 
-A rule about syntax is stored and synced as other rules are. A peer's rule
-about syntax that does not decode, type or plan is set aside and reported, as
-specification 000 states.
+A rule about syntax is stored and synced as other rules are, in the form other
+rules are stored in. There is no form of storage for rules about syntax alone.
+Irakli, on 2026-12-23: "I do not think we should make custom forms for the
+syntax rules which increases decoherence, on the contrary if we find a need for
+a thing in syntax rule we probably have a need for it in regular rules".
+
+- What is stored is the compiled rule in its canonical form, as data. The text
+  is not stored, and nothing stored has to be parsed. "We should be storing
+  data not strings that we then need to parse."
+- The rule is named by the hash of its canonical form. Two spellings of one
+  rule, with other names for its variables or another order of its premises,
+  are one rule.
+- What the author wrote is derived from the rule and its source map, as the
+  section "What is kept after compilation" states.
+- What is stored carries a version, so that a later release can migrate it.
+- A stored rule about syntax is found by the operator of the form it matches. A
+  replica fetches the rules of the operators that a source text applies, and
+  the rules of the relations those rules read. It need not hold any other rule
+  about syntax. Irakli, on 2026-12-23: "we work with partial on demand query
+  driven replication and that means syntax rules that are not used should not
+  be replicated".
+
+Open: the canonical form itself, for a rule whose premise holds a pattern and
+whose conclusion holds an expansion. Irakli: "define a good canonical form that
+makes most sense for us and migrate everything to it". It is not designed.
+
+Open: a rule about syntax that a replica cannot read, such as one stored by a
+later release. Specification 000 sets a peer's rule that does not decode, type
+or plan aside, and reports it. For a rule about syntax that lets two releases
+compile one form to different records. The other choice refuses a form of that
+operator until the replica can read the rule.
+
+Open: a compile on a replica that cannot reach the rules it has not fetched.
+Proposed: the compile fails, and never goes on with the rules that the replica
+happens to hold, since another replica would compile the form with all of them.
+
+Open: whether a compiled record names the rules about syntax it was compiled
+under, so that a later change of them can be found.
 
 ### The rules and claims in force for a source text
 
@@ -500,6 +577,42 @@ pass, and the source text is refused at the bound.
 
 Expansion takes a form and the rules about syntax in force, and gives the core
 forms that the form becomes. It happens when a source text is compiled.
+
+### How a rule about syntax is evaluated
+
+What a rule about syntax concludes of a form is what the query engine
+concludes, evaluating the rule as it evaluates any rule over the facts that
+the reader gave. That is the meaning of the rule.
+
+An implementation may reach the same conclusions another way. It may match the
+pattern of each rule against each form before it asks the engine, and fill in
+the expansions itself. Whatever it does, it must give exactly what the engine
+alone gives: the same expansions and results, the same errors and warnings, and
+the same rule named for each. Irakli, on 2026-12-23: "inversion should be
+implementation detail like JIT to boost evaluation, but everything should still
+work without it that is to say we need to fill engine gaps."
+
+- An implementation must be able to evaluate every rule about syntax with the
+  engine alone.
+- Nothing of a faster way is stored or synced.
+- Where the engine cannot evaluate a rule that this specification allows, the
+  engine is changed, for every rule and not only for rules about syntax.
+
+Open: whose the loop is. As built, it is the compiler's: it asks for the
+conclusions of every form of the source text, makes each expansion a form, and
+asks again, until no form has an expansion left, with the bounds of invariant
+7 on that loop. The other way lets rules write each expansion back as a form,
+so that the engine's own rounds are the loop.
+
+The kind of a result is the relation it is concluded under. So invariant 3
+reads: results under different relations stand together. Invariant 4 reads:
+two rules that conclude different values of one relation for one form, where
+the form is meant to have one, refuse the form as ambiguous, and the error
+names both rules.
+
+Open: how a form that is meant to give two results of one relation is told
+from two authors who disagree. The driver that is built takes two values from
+one rule as meant, and two values from two rules as a conflict.
 
 ### Definitions
 
@@ -789,8 +902,9 @@ source text is compiled.
 
 ## What a rule about syntax reads
 
-A rule about syntax reads two things: the form it matches, with the expansions
-of that form, and the claims in force when the source text is compiled. A rule
+A rule about syntax reads three things: the form it matches, with the
+expansions of that form; the relations of a form that other rules about syntax
+conclude; and the claims in force when the source text is compiled. A rule
 whose premises read any other fact is refused when it is asserted.
 
 So two replicas that compile the same text with different claims in force can
@@ -845,6 +959,14 @@ made, and everything else in it keeps working.
 - A peer's rule cannot make compilation run forever. The bound of invariant 7
   refuses a form whose chain of steps is too long, and the bound on passes
   refuses a source text whose rules do not settle.
+- A relation has no owner. Anyone who can write to the database can store a
+  rule that concludes into a relation that another author's rules read, and
+  can write a fact under `dialog.`, since the reservation holds only where a
+  local write is committed. So nothing here prevents a peer with write access
+  from changing what a form compiles to. What an implementation can do is
+  detect it: name the rules behind each result, and check an index entry
+  against the rule it names. Irakli, on 2026-12-23: "I don't think there is
+  real defense available besides not giving write access to untrusted peers."
 - A peer cannot change Dialog's own forms, because a peer's rule for an
   operator without a namespace is set aside.
 - A rule for an operator expands a form of that operator wherever it stands
@@ -1106,6 +1228,46 @@ Setup: a rule about syntax for `app/greet` is in force. A peer syncs a stored
 fact that gives `(app/greet person:ada "Hello")` another expansion. Pass: the
 fact is set aside and reported. The form compiles as it did before the sync,
 and it is not ambiguous.
+
+### The engine alone gives what a faster way gives
+
+Setup: every rule and form of the other cases. Evaluate each with the engine
+alone, and with whatever the implementation does to be faster. Pass: the two
+give the same expansions, results, errors and warnings, with the same text and
+the same rules named.
+
+### A rule reads what another rule about syntax concludes
+
+Setup: one rule concludes `(?f :app.do/assert* ?fact)` for each
+`(assert ?fact)` inside an `app/do` form. A second concludes the same of each
+`(retract ?fact)`, under `:app.do/retract*`. A third reads both relations and
+concludes one `:syntax/induction*` of the form. Compile an `app/do` form with
+two asserts and one retract, under every order of the three rules. Pass: every
+run gives the same one `induce`, with both asserts and the retract.
+
+### A rest is one node wherever it is read
+
+Setup: read `` `#{(app/a ?x) ... ?others} `` and the same set with its members
+written in the other order. Pass: the two are one form, with one entity. Keep
+the pattern as a value and read it back. Pass: it matches the same forms as
+before. Setup: read a form that holds a `...` and a form after it outside any
+backtick, such as a premise or markup. Pass: the two are one node there too.
+
+### A stored rule about syntax is found by its operator
+
+Setup: a database that holds the rules of `app/greet`, the rules of
+`app/label`, and the rules of four hundred other operators. A replica that
+holds only the head compiles `(app/greet person:ada "Hello")`. Pass: it
+fetches the rules of `app/greet` and of the relations they read, and no rule
+of `app/label`. The compiled record equals that of a replica that holds every
+rule. A second compile fetches nothing.
+
+### An index entry that its rule does not bear out is not used
+
+Setup: write, as a peer does, a fact that marks a rule as a rule for
+`app/greet`, where the rule's pattern is for `app/label`. Compile an
+`app/greet` form. Pass: the rule is not applied to it, and the entry is
+reported.
 
 ### A rule that reads a fact other than a claim is refused
 
