@@ -11,6 +11,9 @@
 //! It reads nothing the commit does not read itself, with one exception: a
 //! commit that changes nothing ends before it reads the record, and one
 //! refused may end before any of it.
+//!
+//! A replica with no remote reads nothing here: every block it lacks it
+//! lacks for good.
 
 use std::pin::pin;
 
@@ -26,7 +29,7 @@ use super::induce::{Dispatch, LOOKUPS, RuleEnv, committed, derives};
 use crate::repository::archive::erased;
 use crate::repository::source::View;
 use crate::rules::Trigger;
-use crate::{Index, Staged};
+use crate::{Index, Routes, Staged};
 
 /// The reads of one commit on the line at `view`.
 pub(super) struct Ahead<'a> {
@@ -64,6 +67,10 @@ impl Ahead<'_> {
         let Some(head) = self.view.revision() else {
             return;
         };
+        // With no remote to fetch from, nothing here is a round trip.
+        if !Routes::of(env).fetches(self.view.subject().did()) {
+            return;
+        }
         let keys = written_keys(&self.changes, &self.transients);
         let elected = elected_keys(&self.changes);
         let dispatch = Dispatch::resolve(self.view.clone());
