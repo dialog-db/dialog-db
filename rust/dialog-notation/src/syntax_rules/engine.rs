@@ -203,33 +203,21 @@ impl Rules {
             lowered.push(lower::lowered(rule, &survey)?);
         }
 
-        // The lowered rules are checked and compiled as any rule is.
-        let mut analyzer = Analyzer::new()?;
-        let mut rules = Vec::new();
-        let mut submit = |text: &str, what: &str| -> Result<(), Error> {
-            let checked = check(&mut analyzer, text);
-            if let Some(refusal) = checked.refusals().next() {
-                return Err(Error::Refused(format!(
-                    "{what} is refused: {}",
-                    refusal.message
-                )));
-            }
-            for step in checked.steps() {
-                if let Step::Deduce(rule) = step {
-                    rules.push((**rule).clone());
-                }
-            }
-            Ok(())
-        };
-        submit(CLAIMS, "a claim of the rules about syntax")?;
-        // Each pattern once, and the claims of what is kept of the forms
-        // that fit it.
+        // Each pattern once, with the attributes of what is kept of the
+        // forms that fit it.
         let attribute = |relation: &str| -> Result<AttributeDescriptor, Error> {
             serde_json::from_value(
                 json!({ "the": Pattern::attribute(relation), "cardinality": "many" }),
             )
             .map_err(|error| refused("the attribute a form is kept under", error))
         };
+        // What is checked and compiled, in order, each text with what a
+        // refusal of it calls it: the claims of the notation's relations,
+        // the claims of what is kept of the forms that fit each pattern,
+        // the claims the text writes, then the lowered rules.
+        const CLAIM: &str = "a claim of the rules about syntax";
+        let mut submitted: Vec<(String, std::borrow::Cow<'_, str>)> =
+            vec![(CLAIMS.to_string(), CLAIM.into())];
         let mut patterns: Vec<Read> = Vec::new();
         let mut by_word: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
@@ -240,7 +228,7 @@ impl Rules {
                     continue;
                 }
                 for claim in said.claims() {
-                    submit(&claim, "a claim of the rules about syntax")?;
+                    submitted.push((claim, CLAIM.into()));
                 }
                 by_name.insert(said.id.clone(), patterns.len());
                 by_word
@@ -274,15 +262,51 @@ impl Rules {
             }
         }
         for claim in &claims {
-            submit(claim, claim)?;
+            submitted.push((claim.clone(), claim.clone().into()));
         }
         for rule in &lowered {
             for form in &rule.rules {
                 let text = form.to_string();
-                submit(
-                    &text,
-                    &format!("the rule {}, which is the rule `{text}`,", rule.name),
-                )?;
+                let what = format!("the rule {}, which is the rule `{text}`,", rule.name);
+                submitted.push((text, what.into()));
+            }
+        }
+
+        // The lowered rules are checked and compiled as any rule is: all
+        // of them as one document, so that a text of many rules is
+        // analysed once and not once a rule over everything before it.
+        // A document is refused whole, so when it is, each text is
+        // checked on its own after the ones before it, which says which
+        // is refused and why.
+        let mut analyzer = Analyzer::new()?;
+        let mut rules = Vec::new();
+        let mut whole = String::new();
+        for (text, _) in &submitted {
+            whole.push_str(text);
+            whole.push('\n');
+        }
+        let checked = check(&mut analyzer, &whole);
+        if checked.refusals().next().is_some() {
+            analyzer = Analyzer::new()?;
+            for (text, what) in &submitted {
+                let checked = check(&mut analyzer, text);
+                if let Some(refusal) = checked.refusals().next() {
+                    return Err(Error::Refused(format!(
+                        "{what} is refused: {}",
+                        refusal.message
+                    )));
+                }
+                for step in checked.steps() {
+                    if let Step::Deduce(rule) = step {
+                        rules.push((**rule).clone());
+                    }
+                }
+            }
+        } else {
+            for step in checked.steps() {
+                if let Step::Deduce(rule) = step {
+                    rules.push((**rule).clone());
+                }
             }
         }
 
