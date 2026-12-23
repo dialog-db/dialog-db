@@ -500,6 +500,10 @@ pub struct Rule {
     pattern: Syntax,
     when: Vec<(String, Syntax)>,
     unless: Vec<(String, Syntax)>,
+    /// The shapes its form does not have, each ``(unless (?f :syntax/form
+    /// `pattern))``: the rule takes no form that one of them matches. It
+    /// is how a rule is kept apart from another of its word.
+    unlike: Vec<Syntax>,
     /// The formulas over syntax among its premises, `(input name
     /// output)`, in the order written ([`formula`]).
     formulas: Vec<(Syntax, String, Syntax)>,
@@ -759,11 +763,39 @@ impl Rule {
                 }
             }
         }
-        let unless = core
-            .unless
-            .iter()
-            .map(|premise| test(premise).map_err(|why| refusal(premise, why)))
-            .collect::<Result<Vec<_>, _>>()?;
+        // Under `(unless …)`, a test of a part, or a shape the form does
+        // not have: the form's own variable, and a pattern after a
+        // backtick. A variable of that pattern is its own, and binds
+        // nothing of the rule.
+        let mut unless = Vec::new();
+        let mut unlike = Vec::new();
+        for premise in &core.unless {
+            let Some((subject, value)) = fact_of(&premise.form, FORM) else {
+                unless.push(test(premise).map_err(|why| refusal(premise, why))?);
+                continue;
+            };
+            let Some(shape) = held(value) else {
+                return refuse(
+                    premise,
+                    format!(
+                        "it reads the form {value}, and a pattern is syntax, written after a \
+                         backtick: ``(unless (?f :syntax/form `(app/greet ?who :loud)))``"
+                    ),
+                );
+            };
+            if about.last().is_some_and(|(form, _)| *form != subject) {
+                return refuse(
+                    premise,
+                    format!(
+                        "{} is about {subject}, and a rule about syntax is about one form: \
+                         the shape it does not have is said of the variable its pattern \
+                         names",
+                        premise.form
+                    ),
+                );
+            }
+            unlike.push(shape.clone());
+        }
         let Some(pattern) = pattern else {
             return Err((
                 Path::new(),
@@ -866,6 +898,7 @@ impl Rule {
             pattern,
             when,
             unless,
+            unlike,
             formulas,
             answer,
             prelude: false,
@@ -980,6 +1013,17 @@ impl Rule {
                 Some(false) => {}
                 Some(true) => return Ok(None),
                 None => return Err(self.spent(form)),
+            }
+        }
+        // A shape the form does not have: the rule leaves a form that
+        // one of them matches to the rule that is for it.
+        for shape in &self.unlike {
+            let like = matches_in(form, shape, Bindings::new(), Order::Written).is_some();
+            if crate::pattern::exhausted() {
+                return Err(self.spent(form));
+            }
+            if like {
+                return Ok(None);
             }
         }
         for (input, name, output) in &self.formulas {

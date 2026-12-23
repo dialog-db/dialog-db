@@ -14,6 +14,19 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax says a shape its form does not have
+
+A rule about syntax can keep apart from another rule of its word. With
+``(unless (?f :syntax/form `pattern))`` among its premises it takes no form
+that the pattern matches, and leaves that form to the rule that is for it. A
+variable of that pattern binds nothing in the rule.
+
+```clj
+(deduce (?f :syntax/expansion* `(?t :todo/tag ?k))
+  (?f :syntax/form `(app/tagged ?t ?k))
+  (unless (?f :syntax/form `(app/tagged ?any :urgent))))
+```
+
 ### Breaking: a rule about syntax is written as relations of a form
 
 The milestone "Macros as data", task

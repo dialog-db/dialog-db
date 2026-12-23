@@ -297,3 +297,58 @@ fn a_backtick_inside_a_backtick_is_refused_in_a_documents_rule() {
         ]
     );
 }
+
+/// "A rule says a shape its form does not have": with ``(unless (?f
+/// :syntax/form `pattern))`` a rule leaves a form of that shape to the
+/// rule that is for it. A variable of that pattern binds nothing.
+#[dialog_common::test]
+fn a_rule_leaves_a_form_of_another_shape_to_the_rule_for_it() -> Result<()> {
+    let rules = rules(&[
+        // The general rule, apart from the special one.
+        "(deduce (?f :syntax/expansion* `(?t :todo/tag ?k)) \
+           (?f :syntax/form `(app/tagged ?t ?k)) \
+           (unless (?f :syntax/form `(app/tagged ?any :urgent))))",
+    ])?;
+    assert_eq!(
+        shown(&core(&rules, "(deduce (?a :app/x true) (app/tagged ?a :later))")?.when),
+        ["(?a :todo/tag :later)"]
+    );
+    // The form of the shape it does not have is left as written.
+    assert_eq!(
+        shown(&core(&rules, "(deduce (?a :app/x true) (app/tagged ?a :urgent))")?.when),
+        ["(app/tagged ?a :urgent)"]
+    );
+    // Written as a core form, the same rule.
+    let core_rules = self::rules(&["(deduce {:when #{(?f :syntax/form `(app/tagged ?t ?k)) \
+                          (unless (?f :syntax/form `(app/tagged ?any :urgent)))} \
+                  :assert #{(?f :syntax/expansion* `(?t :todo/tag ?k))}})"])?;
+    assert_eq!(
+        shown(
+            &core(
+                &core_rules,
+                "(deduce (?a :app/x true) (app/tagged ?a :urgent))"
+            )?
+            .when
+        ),
+        ["(app/tagged ?a :urgent)"]
+    );
+    Ok(())
+}
+
+/// The shape a form does not have is syntax after a backtick, said of
+/// the rule's own form.
+#[dialog_common::test]
+fn a_shape_a_form_does_not_have_is_a_pattern_of_the_rules_form() {
+    let (_, why) = refused(
+        "(deduce (?f :syntax/expansion* `(?t :todo/tag ?k)) \
+           (?f :syntax/form `(app/tagged ?t ?k)) \
+           (unless (?f :syntax/form (app/tagged ?any :urgent))))",
+    );
+    assert!(why.contains("written after a backtick"), "{why}");
+    let (_, why) = refused(
+        "(deduce (?f :syntax/expansion* `(?t :todo/tag ?k)) \
+           (?f :syntax/form `(app/tagged ?t ?k)) \
+           (unless (?g :syntax/form `(app/tagged ?any :urgent))))",
+    );
+    assert!(why.contains("is about one form"), "{why}");
+}

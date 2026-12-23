@@ -17,7 +17,9 @@
 ; `(variable ?x)`, `(fact ?f)` (a fact, `(subject :relation value)`, or
 ; the set the reader reads a fact of several relations as) and `(relation
 ; ?r)` (a relation written in full, a dotted domain and a name); under
-; `(unless …)`, what it is not. A rule may conclude `(refusal ?part
+; `(unless …)`, what it is not. Under `(unless …)` too, a shape the form
+; does not have, ``(?form :syntax/form `pattern)``: the rule leaves a form
+; of that shape to the rule that is for it. A rule may conclude `(refusal ?part
 ; "why")` in place of an expansion: the form is refused, at the part.
 ;
 ; In a pattern's run of parts, `... {?key ?value}` takes the attributes
