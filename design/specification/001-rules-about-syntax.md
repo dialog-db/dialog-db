@@ -207,6 +207,20 @@ A rule about syntax can narrow its match with more premises:
   checks the value.
 - A test of a claim in force.
 - A negated premise, such as `(unless (text ?t))`.
+- A shape that the form does not have, ``(unless (?f :syntax/form `pattern))``.
+  The rule matches no form that this pattern matches. A variable of this
+  pattern is its own, and binds nothing in the rule.
+
+The last one keeps two rules for one operator apart. A general rule names the
+shape of the special case, and leaves a form of that shape to the rule that is
+for it:
+
+```clj
+(deduce
+  (?f :syntax/expansion* `(?t :todo/tag ?k))
+  (?f :syntax/form `(app/tagged ?t ?k))
+  (unless (?f :syntax/form `(app/tagged ?any :urgent))))
+```
 
 A rule that concludes an expansion can test that a claim is in force. It must
 not test that a claim is absent, and it must not negate `:syntax/expansion*`.
@@ -504,6 +518,10 @@ forms that the form becomes. It happens when a source text is compiled.
    ends at a `deduce`, the form becomes both.
 4. One kind, two results, is ambiguous. When two matches both end at core forms
    of one kind, and those forms differ, the form is refused as ambiguous.
+   Decided by Irakli on 2026-12-22, and again on 2026-12-23 with a way to
+   narrow a rule: "Conflict plus narrowing". No rule is preferred for being
+   newer or for naming more of the form. A preference can be added later
+   without a change to any form that compiled.
 5. An error refuses the form. A `:syntax/error*` of a form, from any match,
    refuses the form. A `:syntax/warning*` is reported, and refuses nothing.
 6. Expansion ends at core forms. An expansion is itself a form, and it is
