@@ -319,9 +319,14 @@ impl Demand {
     ) {
         self.keyed_under(manifest);
         // A tree with a band for each number type scans some selectors without
-        // their bounds, and the cover must hold what the scan reads.
+        // their bounds, and one with a band for all of them scans a number as
+        // a range: of every type that holds it, and of every number its places
+        // read as it. The cover must hold what the scan reads.
+        let ranged = selector
+            .value()
+            .is_some_and(|value| value.data_type().is_number());
         let fitted;
-        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND {
+        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND && !ranged {
             selector
         } else {
             fitted = selector.clone().for_manifest(manifest);

@@ -222,6 +222,48 @@ async fn it_follows_a_number_written_out_whatever_type_spells_it() -> Result<()>
     Ok(())
 }
 
+/// A number written out for the query's own field, over one that is it in
+/// another type, or that the places of a decimal read as it (R69).
+#[dialog_common::test]
+async fn it_follows_a_number_the_query_is_asked_with() -> Result<()> {
+    let held = Entity::new()?;
+    for (declared, asked, stored) in [
+        (Some("decimal:0"), Value::UnsignedInt(1), Value::Float(1.5)),
+        (Some("decimal:2"), Value::Float(4.36), Value::Float(4.369)),
+        (Some("integer:"), Value::UnsignedInt(1), Value::Float(1.0)),
+        (None, Value::Float(1.0), Value::UnsignedInt(1)),
+    ] {
+        for cardinality in ["one", "many"] {
+            let mut value = serde_json::json!({ "the": "cell/value", "cardinality": cardinality });
+            if let Some(declared) = declared {
+                value["as"] = declared.into();
+            }
+            let predicate: ConceptDescriptor =
+                serde_json::from_value(serde_json::json!({ "with": { "value": value } }))?;
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("value".into(), Term::Constant(asked.clone()));
+            // A rule that concludes nothing: the query reads what is stored.
+            let when = vec![premise(
+                Spelled::Concept,
+                "none/value",
+                "natural:",
+                "this",
+                variable("value"),
+            )];
+            follows(
+                rule("other/value", "natural:", when)?,
+                ConceptQuery { predicate, terms },
+                Vec::new(),
+                fact(&the!("cell/value"), &held, stored.clone()),
+                &held,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// A relation that derives itself, a chain of entities each holding what
 /// the next does, over a number stored in another type than its claim's
 /// (#1299).
