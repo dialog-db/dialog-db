@@ -896,15 +896,22 @@ async fn it_leaves_out_under_unless_what_the_read_gives() -> Result<()> {
 /// A number a concept's optional member holds matches as one a required
 /// read holds, in either order. A member of `any` is read as it is stored:
 /// what the caller's other reads give the variable does not reach into the
-/// concept.
+/// concept. The other way, a read of `any` takes the type of the member a
+/// claim is written for (`o`), and of a concept with none (`u`) takes no
+/// type (#1295): it then joins the numbers the two reads give.
 #[dialog_common::test]
 async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut grid = Grid::write(Notebook::open().await?, numbers()).await?;
     let concepts: String = CLAIMS
         .iter()
         .map(|(word, _)| {
+            let concept = |name: &str| {
+                format!("(concept (?p :{name}/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n")
+            };
             format!(
-                "(concept (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                "(claim (:o/{word} {{:n any :v (option {word})}}) :xyz.o/{word})\n{}{}",
+                concept("o"),
+                concept("u")
             )
         })
         .collect();
@@ -913,22 +920,23 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut questions = Vec::new();
     for (left, one) in CLAIMS {
         for (right, other) in CLAIMS {
-            let one = one.or(other);
-            let pairs = (0..grid.numbers.len())
-                .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
-                .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
-                .collect::<BTreeSet<_>>();
-            let first = format!("(?p :g/{left} ?v)");
-            let second = format!("(?q :o/{right} {{:n ?n :v ?v}})");
-            for (body, subject) in [
-                (format!("{first} {second}"), Subject::Left),
-                (format!("{second} {first}"), Subject::Right),
-            ] {
-                questions.push(Question {
-                    body,
-                    pairs: pairs.clone(),
-                    subject,
-                });
+            for (concept, one) in [("o", one.or(other)), ("u", one)] {
+                let pairs = (0..grid.numbers.len())
+                    .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
+                    .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
+                    .collect::<BTreeSet<_>>();
+                let first = format!("(?p :g/{left} ?v)");
+                let second = format!("(?q :{concept}/{right} {{:n ?n :v ?v}})");
+                for (body, subject) in [
+                    (format!("{first} {second}"), Subject::Left),
+                    (format!("{second} {first}"), Subject::Right),
+                ] {
+                    questions.push(Question {
+                        body,
+                        pairs: pairs.clone(),
+                        subject,
+                    });
+                }
             }
         }
     }
