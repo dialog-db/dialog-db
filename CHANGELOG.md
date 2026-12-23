@@ -2057,6 +2057,63 @@ name a rule what it is not.
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
 
+### A write takes a listing within the claim's, whatever order its cases are written in
+
+[#1306](https://github.com/dialog-db/dialog-db/pull/1306), fixing
+[#1253](https://github.com/dialog-db/dialog-db/issues/1253).
+
+A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, took
+a value only from a claim whose listing was written the same. It now
+takes one from any claim whose cases it all lists.
+
+What this changes for you:
+
+- A rule that writes a value read as `[:done]`, or as `[:todo :done]`,
+  into a claim of `[:done :todo]` is accepted and concludes, directly
+  and through a concept. It was refused, `Error::Mistyped`. The same
+  holds of what an effect asserts or retracts and of what a view's
+  handler sends.
+- A listing with a case the claim does not list is refused as before:
+  `Error::Unlisted` where a rule or an effect asserts it,
+  `Error::Mistyped` where an effect retracts it or a handler sends it.
+- A value read as a listing is taken by a claim of `keyword` or of
+  `entity`, and one read as `keyword` by a claim of `entity`: every case
+  is a keyword, and a keyword is the entity it names. Each was refused,
+  `Error::Mistyped`. The other way round is refused as before.
+- A value several premises read is of the cases each of them lists, in a
+  rule and in a concept's member, whatever order the premises and the
+  cases are in: read by `[:done :todo]` and by `[:done]` it is `:done`.
+  A concept of such a member was refused. The same holds of a listing
+  beside a `keyword` or an `entity`: it is a case of the listing. The
+  member may be missing only where every read of it may be. Written on, it
+  is taken by a claim that lists the case, and by one of `keyword` or
+  `entity`.
+- Two definitions of a concept whose members list the same cases in
+  other orders are one record, where the second was refused,
+  `Error::Unlike`. A concept derives into a claim declared for it that
+  lists the same cases in another order.
+- A concept whose member is read by listings with no case in common is
+  refused, `Error::Disjoint`, as it would hold nothing.
+- A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
+  read `?v` as a `keyword` and as a listing or an `entity`, is of the
+  narrower type, where it was of none. So what is written from it is
+  checked as it is without the concept, and writes that were accepted
+  are refused, `Error::Mistyped`: any write into a claim of `text` or of a
+  number; and a retraction, an assertion under a key and a view's send
+  into a listing without one of the cases. The retraction did work for a
+  case the claim lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]`
+  from a `[:done]` for `:done`. To keep that, claim the narrower listing
+  over the attribute that is read, `(claim (:c/done [:done]) :xyz.c/a)`,
+  and add `(?x :c/done ?v)` to the concept or to the effect.
+- The message of `Error::Mistyped` no longer says that a rule would
+  conclude nothing where some values it reads are of the claim's type: it
+  names the cases the claim does not list, and says how to read the others.
+- Every other rule accepted before is accepted still, with the same
+  identity.
+
+Why: the order cases are written in says nothing about them, and each
+value of the narrower listing is one the claim takes.
+
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
 Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
@@ -11465,6 +11522,7 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
   rows or a rule's storage written by hand under an earlier release, or a
