@@ -2582,7 +2582,7 @@ in a select, answered the same read two ways.
 
 ### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), fixes [#1395](https://github.com/dialog-db/dialog-db/issues/1395).
+[#1415](https://github.com/dialog-db/dialog-db/pull/1415), fixes [#1395](https://github.com/dialog-db/dialog-db/issues/1395).
 
 A subscription finds the rows a change reaches, and reads those again. It
 searched with each rule's body as it is stored, which takes one value of a cell
