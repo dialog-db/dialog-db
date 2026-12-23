@@ -19,7 +19,7 @@ use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
-use dialog_query::ConceptConclusion;
+use dialog_query::{ConceptConclusion, ConceptQuery};
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -1533,11 +1533,39 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
     Ok(())
 }
 
+/// The query `select` asks.
+fn asked(replica: &Replica, select: &str) -> Result<ConceptQuery> {
+    check(&mut replica.analyzer.clone(), select)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some(query.select.clone()),
+            _ => None,
+        })
+        .context("a query")
+}
+
+/// `query` with its relation read as one value a subject. Notation refuses
+/// that beside a claim of many, and Rust can ask it.
+fn electing(mut query: ConceptQuery) -> Result<ConceptQuery> {
+    let mut shape = serde_json::to_value(&query.predicate)?;
+    for field in shape["with"]
+        .as_object_mut()
+        .context("fields")?
+        .values_mut()
+    {
+        field["cardinality"] = "one".into();
+    }
+    query.predicate = serde_json::from_value(shape)?;
+    Ok(query)
+}
+
 /// A kept recursion is carried on from what changed, though one of its rows
 /// is deduced from two sets of layers: what a poll reads does not grow with
 /// the recursion. In a program that reads every layer, a row witnessed in
 /// two; in one naming no layer, a chain a session's one edge opens a second
-/// path through. The change is a leaf of the chain, or a row beside it.
+/// path through. The change is a leaf of the chain, or a row beside it. So is
+/// one value elected of the recursion.
 #[dialog_common::test]
 async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<()> {
     const CLAIMS: &str = "(claim (:n/w* text) :app.n/w)
@@ -1562,16 +1590,13 @@ async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<(
             }
             replica.write(&text).await?;
             let mut kept = Kept::open(&replica, SELECT).await?;
-            let query = check(&mut replica.analyzer.clone(), SELECT)
-                .steps()
-                .iter()
-                .find_map(|step| match step {
-                    Step::Query(query) => Some(query.select.clone()),
-                    _ => None,
-                })
-                .context("a query")?;
-            let mut counted = replica.stack.subscription(query).counting();
-            counted.poll(&replica.operator).await?;
+            let query = asked(&replica, SELECT)?;
+            let mut counted = Vec::new();
+            for query in [query.clone(), electing(query)?] {
+                let mut subscription = replica.stack.subscription(query).counting();
+                subscription.poll(&replica.operator).await?;
+                counted.push(subscription);
+            }
             let mut read = Vec::new();
             for write in [
                 "(assert (n:9000 :n/next* n:0))",
@@ -1580,10 +1605,12 @@ async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<(
                 "(retract (n:9001 :n/w* \"u\"))",
             ] {
                 replica.write(write).await?;
-                let before = counted.rows_read().context("it counts")?;
-                let moved = counted.poll(&replica.operator).await?;
-                assert!(moved.is_some(), "{size}: {write} moves a row");
-                read.push(counted.rows_read().context("it counts")? - before);
+                for counted in &mut counted {
+                    let before = counted.rows_read().context("it counts")?;
+                    let moved = counted.poll(&replica.operator).await?;
+                    assert!(moved.is_some(), "{size}: {write} moves a row");
+                    read.push(counted.rows_read().context("it counts")? - before);
+                }
                 kept.poll(&replica).await?;
                 assert_eq!(kept.held, replica.rows(SELECT).await?, "{size}: {write}");
             }
@@ -1603,8 +1630,8 @@ async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<(
 
 /// What a kept recursion's table can hold beyond a fresh one's shows in no
 /// answer: a fact asserted again in a second layer leaves the place of its
-/// older copy, and a session's fact stands as it did when it was read,
-/// though commits after it move its standing on. Every read is asked after
+/// older copy, and a session's fact stands past every commit, those after it
+/// too. Every read is asked after
 /// every write, kept and afresh: of the recursion, of the one value elected
 /// of it by standing, of the layer a definition over it is placed in, and of
 /// what each leaves out.
@@ -1634,29 +1661,7 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
     for select in SELECTS {
         kept.push(Kept::open(&replica, select).await?);
     }
-    // The recursion read as one value a subject, which notation refuses
-    // beside its claim: elected of the kept table's rows.
-    let one = {
-        let checked = check(&mut replica.analyzer.clone(), SELECTS[0]);
-        let mut query = checked
-            .steps()
-            .iter()
-            .find_map(|step| match step {
-                Step::Query(query) => Some(query.select.clone()),
-                _ => None,
-            })
-            .context("a query")?;
-        let mut shape = serde_json::to_value(&query.predicate)?;
-        for field in shape["with"]
-            .as_object_mut()
-            .context("fields")?
-            .values_mut()
-        {
-            field["cardinality"] = "one".into();
-        }
-        query.predicate = serde_json::from_value(shape)?;
-        query
-    };
+    let one = electing(asked(&replica, SELECTS[0])?)?;
     let said = |rows: &[ConceptConclusion]| {
         let mut said: Vec<String> = rows
             .iter()

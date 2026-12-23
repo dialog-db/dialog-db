@@ -2044,12 +2044,14 @@ impl<'a> QueryEnv<'a> {
             // *beneath* it, never its own. Pushed only when it has rows,
             // for the same reason the per-query stream is below. An
             // overlay row is the newest fact of its cell: it stands past
-            // the edition the next commit mints, above every committed row
-            // and every staged write, so a cardinality-one read elects it,
-            // until the session takes it back.
+            // every edition a commit mints, above every committed row of
+            // every line and every staged write, so a cardinality-one read
+            // elects it, until the session takes it back. It stands there
+            // whatever is committed after it, so what a subscription keeps
+            // of it is not outdated by a commit.
+            //
             // The edition the next commit mints, found only for a read that
-            // meets an overlay or staged row: it reads the first line's
-            // revision.
+            // meets a staged row: it reads the first line's revision.
             let minted = Cell::new(None);
             let pending = || {
                 minted.get().unwrap_or_else(|| {
@@ -2058,23 +2060,9 @@ impl<'a> QueryEnv<'a> {
                     edition
                 })
             };
-            // Past every line's head, not only the first's: a join reads
-            // lines of different lengths, and an overlay row is newer than
-            // every committed row of every line it is read beside. Found
-            // only for a read that meets an overlay row, since it reads
-            // every line's revision.
             // One window for every in-memory store this read meets, so the
             // key range is built once, and not at all when they are empty.
             let window = Window::new(&input);
-            let mut session = None;
-            let newest = || {
-                self.sources
-                    .iter()
-                    .filter_map(|source| source.revision())
-                    .map(|revision| revision.edition.successor())
-                    .fold(pending(), |newest, edition| newest.max(edition))
-                    .successor()
-            };
             for (index, line) in format.lines.iter().enumerate() {
                 let Some(layer) = layer(&|| self.overlay_layer(index)) else {
                     continue;
@@ -2085,15 +2073,13 @@ impl<'a> QueryEnv<'a> {
                 if rows.is_empty() {
                     continue;
                 }
-                let session = *session.get_or_insert_with(newest);
                 // Each row says which layer it lies in, unless it is the
                 // primary's, as a read binding `in` would name it.
                 let stamp = Some(self.overlay_layer(index)).filter(|at| *at != memory_layer());
-                let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
-                        .into_iter()
-                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
-                ));
+                let rows: FactStream<'a> =
+                    Box::pin(stream::iter(ordered(rows).into_iter().map(move |fact| {
+                        Ok(pending_in(fact, Edition::LATEST, stamp.as_ref()))
+                    })));
                 sessions.push(filter_hidden(
                     rows,
                     line.staged.clone(),
@@ -2113,13 +2099,11 @@ impl<'a> QueryEnv<'a> {
                 if rows.is_empty() {
                     continue;
                 }
-                let session = *session.get_or_insert_with(newest);
                 let stamp = Some(name.clone()).filter(|at| *at != memory_layer());
-                let rows: FactStream<'a> = Box::pin(stream::iter(
-                    ordered(rows)
-                        .into_iter()
-                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
-                ));
+                let rows: FactStream<'a> =
+                    Box::pin(stream::iter(ordered(rows).into_iter().map(move |fact| {
+                        Ok(pending_in(fact, Edition::LATEST, stamp.as_ref()))
+                    })));
                 // Filtered with what is staged for this layer alone: a
                 // retraction staged for the primary, or for another layer,
                 // leaves this layer's row, as its commit does.

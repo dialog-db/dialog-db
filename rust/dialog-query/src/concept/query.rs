@@ -1087,11 +1087,7 @@ impl ConceptQuery {
                 // never runs.
                 let table = match rules.continuation() {
                     Some(continuation) => {
-                        let elects = app
-                            .predicate
-                            .attribute_field()
-                            .is_some_and(|(_, field)| Election::of(field).elects());
-                        Box::pin(continuation.rows(&app.predicate, elects, analysis, env, &descent))
+                        Box::pin(continuation.rows(&app.predicate, analysis, env, &descent))
                             .await?
                     }
                     None => {

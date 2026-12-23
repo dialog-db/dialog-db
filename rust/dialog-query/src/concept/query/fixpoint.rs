@@ -204,15 +204,13 @@ pub trait AnswerTable {
 /// joins it. This needs a variable several premises bind to stand as the
 /// newest of them whichever is joined last (`Match::cite_variable_standing`).
 ///
-/// A kept table can hold a place, or an older standing, that one built anew
-/// does not, in two cases no change names: a fact asserted again in a second
-/// layer is read as its newest copy only, and the standing of a session's
-/// fact moves with the commits after it. Both take a layer beside the
-/// primary. The rows are the same, and a read of the recursion answers rows
-/// and not where they lie, while a definition that reads the recursion
-/// builds its own table. A read that elects one value of the rows does
-/// compare standings, so it does not carry such a table on
-/// ([`Continuation::rows`]).
+/// A kept table can hold a place that one built anew does not, in one case
+/// no change names: a fact asserted again in a second layer is read as its
+/// newest copy only, and the place of the older copy stays. It gives no row
+/// another standing, since a row stands as the newest over its places and
+/// the copy read is the newest, so an election of the rows is not moved by
+/// it. A read of the recursion answers rows and not where they lie, and a
+/// definition that reads the recursion builds its own table.
 #[derive(Debug, Default)]
 pub struct InMemoryAnswerTable {
     /// Whether the last round derived a row no round before it had.
@@ -315,15 +313,6 @@ impl InMemoryAnswerTable {
     /// [`total_rows`](Self::total_rows) of the previous round.
     fn delta_rows(&self, concept: &Entity) -> Vec<&Answer> {
         answers(self.delta.get(concept))
-    }
-
-    /// Whether every row was read from the primary alone.
-    fn is_of_primary(&self) -> bool {
-        self.total
-            .values()
-            .flat_map(BTreeMap::values)
-            .flat_map(Places::iter)
-            .all(|answer| answer.layers.as_slice().is_empty())
     }
 
     /// Remove a row from the total (DRed's over-delete step), wherever it
@@ -2004,13 +1993,10 @@ impl Continuation {
     /// The queried concept's fixpoint rows, reusing the retained
     /// table when possible. The table is taken out of the handle
     /// for the duration (an error mid-evaluation leaves the handle
-    /// empty, so the next evaluation rebuilds). `elects` says that one
-    /// value is elected of the rows, by their standings: a table with rows
-    /// of a layer is then built anew, since theirs may have moved.
+    /// empty, so the next evaluation rebuilds).
     pub(crate) async fn rows<'a, Env>(
         &self,
         root: &ConceptDescriptor,
-        elects: bool,
         analysis: &ProgramAnalysis,
         env: &'a Env,
         descent: &Descent<'a>,
@@ -2019,7 +2005,6 @@ impl Continuation {
         Env: crate::Scope<'a>,
     {
         let prior = self.table.lock().expect("fixpoint table lock").take();
-        let prior = prior.filter(|table| !elects || table.is_of_primary());
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {
