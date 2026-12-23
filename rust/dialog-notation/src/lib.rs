@@ -668,7 +668,8 @@ impl Unlisted {
                 self.variable
             ),
             None => format!(
-                "read {} through a claim of `{}` over the attribute it is read from",
+                "read {} through a claim of `{}` over the attribute it is read from, in a \
+                 premise beside this write",
                 self.variable, self.listing
             ),
         }

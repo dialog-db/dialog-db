@@ -888,6 +888,16 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                             && unlisted.listing == "[:done :todo]"),
                     "{program}: {refused:?}"
                 );
+                // A premise in the concept alone changes nothing here.
+                let message = refused.map(|refused| refused.to_string());
+                assert_eq!(
+                    message.is_some_and(|message| message.ends_with(
+                        "read ?v through a claim of `[:done :todo]` over the attribute it is \
+                         read from, in a premise beside this write"
+                    )),
+                    said.is_none(),
+                    "{program}"
+                );
                 let listed = format!("{read} (?t :c/v ?v)");
                 let taken = refusal(claims, &format!("{concept} {}", write(to, &listed)))?;
                 assert!(taken.is_none(), "{to} {listed}: {taken:?}");
