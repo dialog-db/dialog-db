@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### Blank members that meet several values cost a row a member, not one a choice of values
 
-For [#1390](https://github.com/dialog-db/dialog-db/issues/1390).
+Part of [#1390](https://github.com/dialog-db/dialog-db/issues/1390): a concept read by a
+pattern that holds a blank is left.
 
 A body reading many relations with a blank, `(?t :n/a* _) (?t :n/b* _)` and
 so on, built a row for each choice of the values they hold: `2^n` equal rows
