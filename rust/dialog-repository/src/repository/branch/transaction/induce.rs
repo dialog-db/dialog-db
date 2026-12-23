@@ -11,7 +11,10 @@
 //!    view, so rules installed in the same commit fire). Rules that
 //!    don't watch a touched attribute are never loaded, planned, or
 //!    evaluated — dispatch cost follows the delta, not the rule
-//!    population.
+//!    population. An effect, a rule written with a trigger
+//!    (`dialog.rule/trigger`), is indexed by all it reads and fires on
+//!    its trigger alone: a candidate whose trigger the round did not
+//!    touch is passed over ([`trigger`]).
 //! 2. Each candidate's body evaluates against the frozen round view
 //!    (branch ⊕ durable changes ⊕ this round's transients). Sibling
 //!    rules in a round read identical state.
@@ -55,6 +58,11 @@
 //! A candidate with a premise reading a touched attribute directly (an
 //! attribute read, not a concept premise) is evaluated in full too: a
 //! seed binds rows into concept premises only.
+//!
+//! For an effect only its trigger decides this, and an evaluation in full
+//! writes only the matches whose trigger row the round touched
+//! ([`trigger`]). An effect the round itself installs fires on what
+//! already holds, as any rule does.
 //!
 //! A narrower test, firing in full only when a rule can derive for an
 //! entity other than the one its touched premises read, is not sound:
@@ -116,6 +124,7 @@ use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
 use std::sync::LazyLock;
+use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
 /// round's writes into layers (its tick), how many rounds ran, and what
@@ -217,12 +226,15 @@ where
     // comes first, and what a channel carries after it: a rule body among
     // the first installs its rule, one among the rest is a channel's
     // data, which runs no rule (`installable` counts the first).
-    let mut stimulus: Vec<Instruction> = changes.clone().into_instructions();
-    stimulus.extend(layered_instructions(changes));
-    stimulus.extend(lag_delta(view, env).await?);
-    let mut installable = stimulus.len();
-    stimulus.extend(transients.clone().into_instructions());
-    stimulus.extend(layered_instructions(&transients));
+    let mut stimulus = Stimulus::default();
+    stimulus.land(changes.clone().into_instructions());
+    stimulus.land_layered(changes);
+    // Where the arrivals stand in it: the state before the first round is
+    // the branch with them undone (see `arrivals_undone`).
+    let arrived = stimulus.rows.len();
+    stimulus.land(lag_delta(view, env).await?);
+    let arrived = arrived..stimulus.rows.len();
+    stimulus.dispatch(&transients);
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
@@ -278,6 +290,11 @@ where
     // half of the bound: what a cycle that does not settle is made of,
     // whatever its period. Noted only once a run is that long.
     let mut late: BTreeSet<Entity> = BTreeSet::new();
+    // What the round before this one read, and how many of its staged
+    // layers after the first two are writes that land: the state before
+    // this round is it without that round's transients. `None` in the
+    // first round, which starts from the head without what arrived.
+    let mut previous: Option<(QueryEnv<'_>, usize)> = None;
     while !stimulus.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
@@ -322,7 +339,7 @@ where
                 unsettled.insert(rule);
             }
             stimulus = start.stimulus.clone();
-            installable = start.installable;
+            previous = None;
             transient_overlay = start.transients.clone();
             induced = Changes::new();
             ticks = Vec::new();
@@ -342,7 +359,7 @@ where
         let mut assert_rows: Vec<Fact> = Vec::new();
         let mut retract_attrs: BTreeSet<Relation> = BTreeSet::new();
         let mut replace_attrs: BTreeSet<Relation> = BTreeSet::new();
-        for instruction in &stimulus {
+        for instruction in &stimulus.rows {
             match instruction {
                 Instruction::Assert(a, policy) => {
                     assert_rows.push(a.clone());
@@ -360,6 +377,7 @@ where
         // attribute, and a rule reading or writing a collection
         // reaches every attribute of that half.
         let mut touched: BTreeSet<Reach> = stimulus
+            .rows
             .iter()
             .map(|instruction| match instruction {
                 Instruction::Assert(a, _) | Instruction::Retract(a) => {
@@ -388,7 +406,7 @@ where
         let reads = reads_attr();
         let mut installed: BTreeSet<Entity> = BTreeSet::new();
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
-        for instruction in &stimulus[..installable] {
+        for instruction in &stimulus.rows[..stimulus.installable] {
             if let Instruction::Assert(a, _) = instruction {
                 if a.the == on {
                     installed.insert(a.of.clone());
@@ -435,6 +453,7 @@ where
                 shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
+        let landing = shares.len();
         let mut control = transient_overlay.clone();
         let transient_shares = control.take_shares();
         let view = QueryEnv::over(layered, shared_metadata(from_ref(view), &operator), env)
@@ -495,6 +514,19 @@ where
             let Some(rule) = dispatch.load(&entity, &overlay, env).await? else {
                 continue;
             };
+            // An effect fires on its trigger alone, whatever else its body
+            // reads, and the index files it under all of that: one whose
+            // trigger the round did not touch is passed over. One the
+            // round installs meets what holds already, as any rule does.
+            let trigger = match installed.contains(&entity) {
+                true => None,
+                false => Trigger::of(&rule),
+            };
+            if let Some(trigger) = &trigger
+                && !trigger.wakes(&assert_rows, &expanded)
+            {
+                continue;
+            }
             // An effect whose trigger's claim is revoked is dormant: kept,
             // and firing on nothing (`dialog.rule/dormant` reports it).
             if dormancy.sleeps(&rule, &dispatch.view, env).await? {
@@ -540,17 +572,26 @@ where
                 unless,
                 direct,
             } = premise_reach(&rule);
-            let full = installed.contains(&entity)
-                || expanded
-                    .iter()
-                    .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
-                || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
-                || retract_attrs
-                    .iter()
-                    .any(|a| unless.iter().any(|u| u.covers(a)))
-                || replace_attrs
-                    .iter()
-                    .any(|a| unless.iter().any(|u| u.covers(a)));
+            // An effect is seeded by its trigger's rows, and evaluated in
+            // full where its trigger changed derivedly or is read
+            // directly; no other premise decides it. In full, only the
+            // matches of a trigger row the round touched are written.
+            let full = match &trigger {
+                Some(trigger) => trigger.in_full(&direct, &expanded),
+                None => {
+                    installed.contains(&entity)
+                        || expanded
+                            .iter()
+                            .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
+                        || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
+                        || retract_attrs
+                            .iter()
+                            .any(|a| unless.iter().any(|u| u.covers(a)))
+                        || replace_attrs
+                            .iter()
+                            .any(|a| unless.iter().any(|u| u.covers(a)))
+                }
+            };
             // What the rule or the data it reads makes a firing raise is
             // set aside with the rule named, and the commit lands; what
             // the store fails with fails it (see [`Judge`]).
@@ -580,10 +621,30 @@ where
                 judge,
                 aside: &mut reasons,
             };
-            match full {
-                true => fire(&rule, transient_head, &view, &mut emits).await?,
-                false => {
+            match (full, &trigger) {
+                (true, None) => fire(&rule, transient_head, &view, &mut emits).await?,
+                (true, Some(trigger)) => {
+                    let before = trigger.derived(&expanded).then(|| match &previous {
+                        Some((view, landing)) => before(view, *landing),
+                        None => arrivals_undone(&view, composite, &stimulus.rows[arrived.clone()]),
+                    });
+                    fire_triggered(
+                        &rule,
+                        trigger,
+                        transient_head,
+                        &stimulus,
+                        &view,
+                        before.as_ref(),
+                        &mut emits,
+                    )
+                    .await?
+                }
+                (false, None) => {
                     fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await?
+                }
+                (false, Some(trigger)) => {
+                    let rows = trigger.rows(&stimulus);
+                    fire_seeded(&rule, transient_head, &rows, &view, &mut emits).await?
                 }
             }
             aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
@@ -638,22 +699,19 @@ where
         // The round's writes into layers are its tick: kept apart, so
         // each layer takes them as one instant, and folded into
         // `changes` too, so the next round's view reads them.
-        let mut next = layered_instructions(&novelty);
-        next.extend(novelty.clone().into_instructions());
-        let next_installable = next.len();
-        next.extend(emitted_transients.clone().into_instructions());
-        next.extend(layered_instructions(&emitted_transients));
+        let mut next = Stimulus::default();
+        next.land_layered(&novelty);
+        next.land(novelty.clone().into_instructions());
+        next.dispatch(&emitted_transients);
         // Another round runs: keep what this first one started from, as
         // nothing below has moved it yet.
         if first.is_none() && !next.is_empty() {
             first = Some(FirstRound {
                 stimulus: take(&mut stimulus),
-                installable,
                 transients: take(&mut transient_overlay),
             });
         }
         stimulus = next;
-        installable = next_installable;
         let shares = novelty.take_shares();
         for (layer, share) in &shares {
             changes.merge_noting(share.clone().into_layer(layer.clone()), &mut folded);
@@ -665,10 +723,11 @@ where
         emitted_transients.clone().assert(&mut induced);
         if marks {
             let marked = invoked(&emitted_transients, round + 1);
-            stimulus.extend(marked.clone().into_instructions());
+            stimulus.dispatch(&marked);
             emitted_transients.merge(marked);
         }
         transient_overlay = emitted_transients;
+        previous = Some((view, landing));
     }
 
     aside.extend(unsettled_reasons);
@@ -691,9 +750,7 @@ fn absorb(round: &mut Changes, firing: Changes) {
 /// writes, kept to start the run again when its rounds do not settle.
 struct FirstRound {
     /// The first round's stimulus.
-    stimulus: Vec<Instruction>,
-    /// How many of `stimulus`'s rows can install a rule.
-    installable: usize,
+    stimulus: Stimulus,
     /// The transients the first round read.
     transients: Changes,
 }
@@ -2762,26 +2819,6 @@ pub(crate) fn succession_in_own(own: &Ephemeral, share: &Changes) -> Changes {
     retractions
 }
 
-/// The writes into layers among `changes`, as instructions: what a round's
-/// heads landing in a layer give the next round as stimulus, beside the
-/// writes bound for the primary.
-fn layered_instructions(changes: &Changes) -> Vec<Instruction> {
-    changes
-        .iter_in()
-        .map(|(_, of, the, change)| {
-            let fact = |is: &Value| Fact {
-                the: the.clone(),
-                of: of.clone(),
-                is: is.clone(),
-            };
-            match change {
-                Change::Assert(is, cardinality) => Instruction::Assert(fact(is), *cardinality),
-                Change::Retract(is) => Instruction::Retract(fact(is)),
-            }
-        })
-        .collect()
-}
-
 /// Whether applying `instruction` would change the view: asserting a
 /// triple already present (or replacing with the value already held)
 /// contributes nothing, and neither does retracting an absent triple.
@@ -2938,6 +2975,7 @@ mod oracle {
 }
 
 mod dormancy;
+mod trigger;
 
 #[cfg(test)]
 mod subject_tests;

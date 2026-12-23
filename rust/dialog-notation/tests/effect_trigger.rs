@@ -1,0 +1,514 @@
+//! An effect fires on the relation in its head and on no other premise
+//! (R58, R60; the maintainer, 2026-12-13, Q21). What else its body reads
+//! is its circumstance, read when the head fires it:
+//!
+//! - a premise that comes to hold later, asserted, retracted under an
+//!   `unless`, derived, or written by another effect, fires nothing;
+//! - a fact of the head fires it for that fact alone, however many older
+//!   ones hold beside it;
+//! - a head that is a concept fires when the concept comes to hold or
+//!   changes, in a field the effect names or in another;
+//! - an `induce` written with no `:on` fires on every premise.
+//!
+//! Each runs on the volatile and the filesystem providers, in the
+//! session that installed the effect and after the branch is opened
+//! again, and with an effect that a peer's data brought.
+
+#![allow(deprecated)]
+
+use anyhow::Result;
+use dialog_corpus::Statement as _;
+use dialog_notation::apply::Writer;
+use dialog_notation::{Analyzer, ApplyError, Step, check};
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::InductiveRule;
+use dialog_repository::CommitError;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
+
+const CLAIMS: &str = r#"(claim (:c/done text) :app.c/done)
+(claim (:c/note text) :app.c/note)
+(claim (:o/v* text) :app.o/v)
+(claim (:o/hold boolean) :app.o/hold)
+(claim (:o/out* text) :app.o/out)
+(claim (:o/count integer) :app.o/count)
+(concept (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
+(concept (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
+
+/// The effect of #1339: what is done is taken out of `:o/v`.
+const TAKES: &str = r#"(effect (?x :c/done ?v) :name :app/e
+  (?x :o/v* ?v)
+  (retract (?x :o/v* ?v)))"#;
+
+/// `TAKES` with no trigger: the core `induce`.
+const TAKES_ON_EITHER: &str = r#"(induce {:when #{(?x :c/done ?v) (?x :o/v* ?v)}
+  :retract #{(?x :o/v* ?v)}})"#;
+
+/// Copies what a thing holds when it is done.
+const COPIES: &str = r#"(effect (?x :c/done _) :name :app/copy
+  (?x :o/v* ?v)
+  (assert (?x :o/out* ?v)))"#;
+
+/// The rows `select` answers.
+async fn rows<E: Writer>(notebook: &mut Notebook<E>, select: &str) -> Result<Vec<String>> {
+    Ok(notebook.submit(select).await?.0)
+}
+
+/// The `:o/out` rows.
+async fn out<E: Writer>(notebook: &mut Notebook<E>) -> Result<Vec<String>> {
+    rows(notebook, "(select (?x :o/out* ?v))").await
+}
+
+/// The inductive rules `text` compiles to beside `CLAIMS`.
+fn induced(text: &str) -> Result<Vec<InductiveRule>> {
+    let mut analyzer = Analyzer::new()?;
+    check(&mut analyzer, CLAIMS);
+    let checked = check(&mut analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        anyhow::bail!("{text} is refused: {}", refused.message);
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Induce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// How an effect comes to a branch.
+#[derive(Clone, Copy, Debug)]
+enum Installed {
+    /// Submitted to the notebook that goes on writing.
+    Live,
+    /// Submitted, and the branch opened again.
+    Reopened,
+    /// Arrived as what a peer stored: the facts an effect stored before
+    /// this release holds too, its index naming every premise.
+    Synced,
+}
+
+const INSTALLED: [Installed; 3] = [Installed::Live, Installed::Reopened, Installed::Synced];
+
+/// A notebook on a branch of `repository` of its own, holding `CLAIMS`
+/// and `rules`, come as `installed` says.
+async fn holding<S: PeerSpace + 'static>(
+    operator: &Peer<S, Session>,
+    repository: &Repository,
+    rules: &str,
+    installed: Installed,
+) -> Result<Notebook<Peer<S, Session>>>
+where
+    Peer<S, Session>: Writer,
+{
+    let name = dialog_peer::helpers::unique_name("branch");
+    let open = || repository.branch(name.clone()).open().perform(operator);
+    let mut notebook = Notebook::on(operator.clone(), open().await?)?;
+    match installed {
+        Installed::Live => {
+            notebook.submit(&format!("{CLAIMS}\n{rules}")).await?;
+        }
+        Installed::Reopened => {
+            notebook.submit(&format!("{CLAIMS}\n{rules}")).await?;
+            notebook = Notebook::on(operator.clone(), open().await?)?;
+            notebook.submit(CLAIMS).await?;
+        }
+        Installed::Synced => {
+            notebook.submit(CLAIMS).await?;
+            let mut changes = dialog_corpus::Changes::new();
+            for rule in induced(rules)? {
+                rule.assert(&mut changes);
+            }
+            dialog_repository::helpers::arrive(&notebook.branch, operator, changes).await?;
+            notebook.branch.refresh(operator).await?;
+            // The commit that finds the rules arrived installs them.
+            notebook.submit("(assert (x:0 :c/note \"-\"))").await?;
+        }
+    }
+    Ok(notebook)
+}
+
+/// #1339 as written, and an `induce` with no trigger beside it.
+async fn fires_on_its_head<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let held = "(select (?x :o/v* ?v))";
+    for installed in INSTALLED {
+        for (rule, premise_fires) in [(TAKES, false), (TAKES_ON_EITHER, true)] {
+            let mut n = holding(&operator, &repository, rule, installed).await?;
+            n.submit(r#"(assert (x:1 :o/v* "a"))"#).await?;
+            n.submit(r#"(assert (x:1 :c/done "a"))"#).await?;
+            assert_eq!(
+                rows(&mut n, held).await?,
+                Vec::<String>::new(),
+                "{installed:?}: the head comes last: {rule}"
+            );
+            n.submit(r#"(assert (x:2 :c/done "a"))"#).await?;
+            n.submit(r#"(assert (x:2 :o/v* "a"))"#).await?;
+            let stays = vec![r#"(x:2 :o/v* "a")"#.to_string()];
+            assert_eq!(
+                rows(&mut n, held).await?,
+                if premise_fires { vec![] } else { stays },
+                "{installed:?}: the head comes first: {rule}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Both facts in one commit are read together, in either order.
+async fn sees_what_is_written_with_it<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for installed in INSTALLED {
+        let mut n = holding(&operator, &repository, COPIES, installed).await?;
+        n.submit(r#"(assert (x:1 :c/done "d")) (assert (x:1 :o/v* "a"))"#)
+            .await?;
+        n.submit(r#"(assert (x:2 :o/v* "b")) (assert (x:2 :c/done "d"))"#)
+            .await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#, r#"(x:2 :o/out* "b")"#],
+            "{installed:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Two things were done before; what they hold since fires nothing, and
+/// when one is done again the effect writes for that one alone.
+async fn writes_for_the_touched_row_alone<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    for installed in INSTALLED {
+        let mut n = holding(&operator, &repository, COPIES, installed).await?;
+        n.submit(r#"(assert (x:1 :c/done "d")) (assert (x:2 :c/done "d"))"#)
+            .await?;
+        n.submit(r#"(assert (x:1 :o/v* "a")) (assert (x:2 :o/v* "b"))"#)
+            .await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{installed:?}");
+        n.submit(r#"(assert (x:2 :c/done "again"))"#).await?;
+        let second = r#"(x:2 :o/out* "b")"#;
+        assert_eq!(out(&mut n).await?, [second], "{installed:?}: a new value");
+        n.submit(r#"(assert (x:3 :c/done "d")) (assert (x:3 :o/v* "c"))"#)
+            .await?;
+        let third = r#"(x:3 :o/out* "c")"#;
+        assert_eq!(
+            out(&mut n).await?,
+            [second, third],
+            "{installed:?}: a third"
+        );
+        n.submit(r#"(assert (x:1 :c/done "d"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#, second, third],
+            "{installed:?}: a held fact asserted again fires, as it did"
+        );
+    }
+    Ok(())
+}
+
+/// A premise that comes to hold as an `unless` lifts, as a concept
+/// derives, or as another effect writes it, fires nothing.
+async fn no_other_premise_fires<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let lifted = r#"(effect (?x :c/done ?d) :name :app/unless
+        (unless (?x :o/hold true)) (assert (?x :o/out* ?d)))"#;
+    let derived = r#"(effect (?x :c/done ?d) :name :app/derived
+        (?x :o/open* ?v) (assert (?x :o/out* ?v)))"#;
+    let written = r#"(effect (?x :c/done ?d) :name :app/first (assert (?x :o/v* ?d)))
+        (effect (?x :c/done ?d) :name :app/second
+          (?x :o/v* ?v) (assert (?x :o/out* ?v)))"#;
+    for installed in INSTALLED {
+        let mut n = holding(&operator, &repository, lifted, installed).await?;
+        n.submit(r#"(assert (x:1 :o/hold true)) (assert (x:1 :c/done "d"))"#)
+            .await?;
+        n.submit("(retract (x:1 :o/hold true))").await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{installed:?}");
+        n.submit(r#"(assert (x:1 :c/done "e"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "e")"#],
+            "{installed:?}"
+        );
+
+        let mut n = holding(&operator, &repository, derived, installed).await?;
+        n.submit(
+            r#"(assert (x:1 :o/hold true)) (assert (x:1 :c/done "d")) (assert (x:1 :o/v* "a"))"#,
+        )
+        .await?;
+        n.submit("(retract (x:1 :o/hold true))").await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new(), "{installed:?}");
+        n.submit(r#"(assert (x:1 :c/done "e"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#],
+            "{installed:?}"
+        );
+
+        let mut n = holding(&operator, &repository, written, installed).await?;
+        n.submit(r#"(assert (x:1 :c/done "d"))"#).await?;
+        assert_eq!(
+            rows(&mut n, "(select (?x :o/v* ?v))").await?,
+            [r#"(x:1 :o/v* "d")"#],
+            "{installed:?}"
+        );
+        assert_eq!(
+            out(&mut n).await?,
+            Vec::<String>::new(),
+            "{installed:?}: what an effect writes in answer comes a round later"
+        );
+    }
+    Ok(())
+}
+
+/// A concept in the head fires as it comes to hold and as it changes, in
+/// the field the effect names and in the other, for the entity it
+/// changed for; no retraction, and no other premise, fires it.
+async fn fires_on_a_concept<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let ready = r#"(effect (?x :c/ready {:done ?d}) :name :app/ready
+        (?x :o/v* ?v) (assert (?x :o/out* ?v)))"#;
+    for installed in INSTALLED {
+        let mut n = holding(&operator, &repository, ready, installed).await?;
+        n.submit(
+            r#"(assert (x:1 :c/done "d")) (assert (x:1 :c/note "n"))
+               (assert (x:2 :c/done "d")) (assert (x:2 :o/v* "b"))"#,
+        )
+        .await?;
+        n.submit(r#"(assert (x:1 :o/v* "a"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            Vec::<String>::new(),
+            "{installed:?}: the first is ready with no value, the second is not"
+        );
+        n.submit(r#"(assert (x:2 :c/note "n"))"#).await?;
+        let second = r#"(x:2 :o/out* "b")"#;
+        assert_eq!(out(&mut n).await?, [second], "{installed:?}: comes to hold");
+        n.submit(r#"(assert (x:1 :c/note "m"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#, second],
+            "{installed:?}: the field not named"
+        );
+        n.submit(r#"(assert (x:1 :o/v* "c")) (assert (x:2 :o/v* "d"))"#)
+            .await?;
+        assert_eq!(out(&mut n).await?.len(), 2, "{installed:?}");
+        n.submit(r#"(retract (x:1 :c/note "m"))"#).await?;
+        assert_eq!(out(&mut n).await?.len(), 2, "{installed:?}: a retraction");
+        n.submit(r#"(assert (x:2 :c/done "e"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:1 :o/out* "a")"#, second, r#"(x:2 :o/out* "d")"#],
+            "{installed:?}: the field named"
+        );
+    }
+    Ok(())
+}
+
+/// Facts that arrive, raw or from a peer, fire an effect as facts of a
+/// commit do, at the next one: a stored head, and a derived one, for
+/// what arrived alone.
+async fn fires_on_what_arrives<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let ready = r#"(effect (?x :c/ready {:done ?d}) :name :app/ready
+        (?x :o/v* ?v) (assert (?x :o/out* ?v)))"#;
+    for (rule, arrives) in [(COPIES, "app.c/done"), (ready, "app.c/note")] {
+        let mut n = holding(&operator, &repository, rule, Installed::Live).await?;
+        n.submit(
+            r#"(assert (x:1 :c/done "d")) (assert (x:1 :c/note "n"))
+               (assert (x:2 :c/done "d"))"#,
+        )
+        .await?;
+        n.submit(r#"(assert (x:1 :o/v* "a")) (assert (x:2 :o/v* "b"))"#)
+            .await?;
+        assert_eq!(out(&mut n).await?, Vec::<String>::new());
+        let mut changes = dialog_corpus::Changes::new();
+        dialog_corpus::Update::associate(
+            &mut changes,
+            arrives.parse()?,
+            "x:2".parse()?,
+            dialog_corpus::Value::String("new".into()),
+            dialog_corpus::Cardinality::Many,
+        );
+        dialog_repository::helpers::arrive(&n.branch, &operator, changes).await?;
+        n.branch.refresh(&operator).await?;
+        n.submit(r#"(assert (x:9 :o/hold true))"#).await?;
+        assert_eq!(out(&mut n).await?, [r#"(x:2 :o/out* "b")"#], "{rule}");
+    }
+    Ok(())
+}
+
+/// A retraction of a whole cell of the trigger's own relation reads the
+/// cell to empty it, and is no premise that fires.
+async fn the_cell_it_retracts_fires_nothing<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    // `?x` done is what fires; `?y`, named by its note, is emptied.
+    let rule = r#"(effect (?x :c/done "all") :name :app/empties
+        (?y :o/hold true)
+        (retract (?y :c/done _))
+        (assert (?y :o/out* "emptied")))"#;
+    for installed in INSTALLED {
+        let mut n = holding(&operator, &repository, rule, installed).await?;
+        n.submit(r#"(assert (x:1 :c/done "all"))"#).await?;
+        n.submit("(assert (x:2 :o/hold true))").await?;
+        n.submit(r#"(assert (x:2 :c/done "one"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            Vec::<String>::new(),
+            "{installed:?}: the head, `all`, is old"
+        );
+        n.submit(r#"(assert (x:3 :c/done "all"))"#).await?;
+        assert_eq!(
+            out(&mut n).await?,
+            [r#"(x:2 :o/out* "emptied")"#],
+            "{installed:?}"
+        );
+        assert_eq!(
+            rows(&mut n, r#"(select (?x :c/done ?d))"#).await?,
+            [r#"(x:1 :c/done "all")"#, r#"(x:3 :c/done "all")"#],
+            "{installed:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A ring closed through another premise ends once an effect fires on
+/// its head alone, so the commit that installs it lands; one closed
+/// through the heads is refused, and writes nothing.
+async fn a_ring_through_its_heads_is_refused<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    repository: Repository,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let counts = r#"(effect (?x :c/done _) :name :app/count
+        (?x :o/count ?n) ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+    let ring = r#"(effect (?x :o/count ?n) :name :app/ring
+        ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+    let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
+    let count = "(select (?x :o/count ?n))";
+
+    let mut n = holding(&operator, &repository, "", Installed::Live).await?;
+    n.submit(&format!("{counts}\n{facts}")).await?;
+    assert_eq!(rows(&mut n, count).await?, ["(x:1 :o/count 1)"]);
+    n.submit(r#"(assert (x:1 :c/done "e"))"#).await?;
+    assert_eq!(rows(&mut n, count).await?, ["(x:1 :o/count 2)"]);
+
+    let mut n = holding(&operator, &repository, "", Installed::Live).await?;
+    let refused = n.submit(&format!("{ring}\n{facts}")).await;
+    let error = refused.err();
+    assert!(
+        matches!(
+            error.as_ref().and_then(|error| error.downcast_ref()),
+            Some(ApplyError::Commit(CommitError::InductionDivergence(_)))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(rows(&mut n, count).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A session and a fresh repository, on the volatile provider.
+async fn volatile() -> Result<(
+    Peer<dialog_storage::provider::storage::VolatileSpace, Session>,
+    Repository,
+)> {
+    let (operator, profile) = dialog_peer::helpers::test_session_with_peer().await;
+    let repository = dialog_peer::helpers::test_repo(&operator, &profile).await;
+    Ok((operator, repository))
+}
+
+/// Each scenario as two tests: on the volatile provider, and on the
+/// filesystem one. The second is native only: in the browser a branch is
+/// kept in IndexedDB and OPFS, and the web run of the first pins the same
+/// scenario there.
+macro_rules! on_both_providers {
+    ($($scenario:ident: $volatile:ident, $filesystem:ident;)*) => {$(
+        #[dialog_common::test]
+        async fn $volatile() -> Result<()> {
+            let (operator, repository) = volatile().await?;
+            $scenario(operator, repository).await
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[dialog_common::test]
+        async fn $filesystem() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let (operator, repository) = filesystem::repository(root.path()).await?;
+            $scenario(operator, repository).await
+        }
+    )*};
+}
+
+on_both_providers! {
+    fires_on_its_head:
+        it_fires_on_its_head_on_a_volatile_branch,
+        it_fires_on_its_head_on_a_filesystem_branch;
+    sees_what_is_written_with_it:
+        it_sees_what_is_written_with_its_head_on_a_volatile_branch,
+        it_sees_what_is_written_with_its_head_on_a_filesystem_branch;
+    writes_for_the_touched_row_alone:
+        it_writes_for_the_touched_row_alone_on_a_volatile_branch,
+        it_writes_for_the_touched_row_alone_on_a_filesystem_branch;
+    no_other_premise_fires:
+        no_other_premise_fires_it_on_a_volatile_branch,
+        no_other_premise_fires_it_on_a_filesystem_branch;
+    fires_on_a_concept:
+        it_fires_on_each_field_of_a_concept_on_a_volatile_branch,
+        it_fires_on_each_field_of_a_concept_on_a_filesystem_branch;
+    fires_on_what_arrives:
+        it_fires_on_what_arrives_on_a_volatile_branch,
+        it_fires_on_what_arrives_on_a_filesystem_branch;
+    the_cell_it_retracts_fires_nothing:
+        the_cell_it_retracts_fires_nothing_on_a_volatile_branch,
+        the_cell_it_retracts_fires_nothing_on_a_filesystem_branch;
+    a_ring_through_its_heads_is_refused:
+        a_ring_through_its_heads_is_refused_on_a_volatile_branch,
+        a_ring_through_its_heads_is_refused_on_a_filesystem_branch;
+}

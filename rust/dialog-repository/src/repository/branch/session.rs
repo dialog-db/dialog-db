@@ -1157,6 +1157,37 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
+    /// This env reading `layers` in place of the ones it holds: over the
+    /// same lines and metadata, with nothing kept of what this one read
+    /// (which its own layers decided).
+    pub(crate) fn restaged(&self, layers: Vec<Staged>) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            layered: self.layered.clone(),
+            overlay: self.overlay.clone(),
+            layers,
+            format: Arc::new(OnceCell::new()),
+            demand: None,
+            reporting: false,
+            shared: Report::default(),
+            fixpoint: None,
+            fetches: self.fetches.clone(),
+            memo: Memo::default(),
+            env: self.env,
+        }
+    }
+
+    /// This env over `composite` in place of its own lines and memory
+    /// layers, reading `layers` (see [`restaged`](Self::restaged)).
+    pub(crate) fn recomposed(&self, composite: Composite, layers: Vec<Staged>) -> Self {
+        Self::over(composite, self.overlay.clone(), self.env).with_layers(layers)
+    }
+
+    /// The staged layers this env reads above its lines.
+    pub(crate) fn staged(&self) -> &[Staged] {
+        &self.layers
+    }
+
     /// The staged layers holding writes bound for the primary: the
     /// transaction's own writes, its earlier rounds of induction among
     /// them, as opposed to a layer's share or the loopback.

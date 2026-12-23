@@ -1,0 +1,436 @@
+//! What a commit costs a replica that holds none of the tree but its
+//! root, where effects are stored: the round trips it waits for one after
+//! another, and the blocks it fetches.
+//!
+//! An effect fires on the relation in its head alone
+//! (dialog-db/dialog-db#1339). Where that relation is derived, a commit
+//! reads it as it stood before the commit too, and that read may put no
+//! round trip behind another. No scenario of the Replication gate commits
+//! where an effect is stored, so this test is what holds the count.
+//!
+//! Native only, as the whole harness is: requests are served in lockstep
+//! under tokio's paused clock, so the counts repeat from run to run, but
+//! for the commit installing an effect, which takes 33 round trips or 34.
+//! One test, since the count is of the process.
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(deprecated)]
+
+use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Value};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_peer::{Peer, Session};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::canonical::Label;
+use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_remote_fs::FsAddress;
+use dialog_remote_fs::simulation;
+use dialog_repository::{
+    Branch, ConnectedReplica, Download, LayerDeclaration, LayerType, Repository,
+    RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::{Did, Principal as _};
+use serde_json::json;
+
+/// The documents upstream holds, each with a body.
+const DOCUMENTS: usize = 1_500;
+
+type Operator = Peer<VolatileSpace, Session>;
+
+fn fact(the: &str, of: &str, is: &str) -> Result<Instruction> {
+    Ok(Instruction::Assert(
+        Fact {
+            the: the.parse()?,
+            of: of.parse()?,
+            is: Value::String(is.into()),
+        },
+        Cardinality::One,
+    ))
+}
+
+/// The replica of `subject` served at `address`, as `operator` reaches it
+/// through a contact, the peer `vault`.
+async fn connect(
+    address: SiteAddress,
+    vault: &Did,
+    subject: Did,
+    operator: &Operator,
+) -> Result<ConnectedReplica> {
+    contact(vault)
+        .add_address(address)
+        .name("origin")
+        .perform(operator)
+        .await?;
+    Ok(contact("origin")
+        .connect()
+        .repository(subject)
+        .open()
+        .perform(operator)
+        .await?)
+}
+
+/// `doc/label` of a document is its `doc/title`: a derived trigger.
+fn label_rule() -> Result<DeductiveRule> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": {
+            "with": { "label": { "the": "doc/label", "as": "text:", "cardinality": "one" } }
+        },
+        "when": [{
+            "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "title": { "?": { "name": "label" } }
+            }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// The effect `at`: on `trigger`, it copies the document's kind.
+fn effect(at: usize, trigger: &str) -> Result<InductiveRule> {
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": {
+            "with": { "seen": { "the": format!("log/seen-{at}"), "as": "text:" } }
+        },
+        "when": [
+            {
+                "assert": { "with": { "on": { "the": trigger, "as": "text:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "on": { "?": { "name": "on" } } }
+            },
+            {
+                "assert": { "with": { "kind": { "the": "doc/kind", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "kind": { "?": { "name": "seen" } } }
+            }
+        ]
+    }))?;
+    Ok(rule.labeled(Label {
+        name: Some(format!("app/effect-{at}")),
+        trigger: Some(trigger.into()),
+    })?)
+}
+
+/// What upstream holds beside its documents.
+#[derive(Clone, Copy)]
+struct Stored {
+    /// How many effects, all on `trigger`.
+    effects: usize,
+    trigger: &'static str,
+    /// How many durable layers it declares.
+    layers: usize,
+    /// How many documents have a title and a kind.
+    titled: usize,
+}
+
+/// What the replica commits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Commit {
+    /// One title: what triggers, itself or through the label.
+    Title,
+    /// One kind: what an effect reads beside its trigger.
+    Kind,
+    /// One effect more.
+    Effect,
+    /// One kind, once the replica has committed and then pulled a title
+    /// of upstream's, which this commit is the first to react to.
+    KindAfterPull,
+}
+
+struct Site {
+    address: SiteAddress,
+    vault: Did,
+    repository: Repository<dialog_credentials::SignerCredential>,
+    operator: Operator,
+    upstream: Branch,
+}
+
+/// A served repository holding the documents and what `stored` says.
+async fn site(seed: &Seed, stored: Stored) -> Result<Site> {
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("effect-commit"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("effect-commit"));
+    let files = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&files)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let vault = seed.signer("vault").await?.did();
+    let remote = connect(address.clone(), &vault, repository.did(), &operator).await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+
+    let mut facts = Vec::new();
+    for at in 0..DOCUMENTS {
+        let of = format!("doc:{at}");
+        if at < stored.titled {
+            facts.push(fact("doc/title", &of, &format!("title {at}"))?);
+            facts.push(fact("doc/kind", &of, &format!("kind {at}"))?);
+        }
+        facts.push(fact("doc/body", &of, &format!("{at:0>200}"))?);
+    }
+    let mut transaction = upstream
+        .transaction()
+        .integrate(facts.into_iter().collect::<Changes>())
+        .assert(label_rule()?);
+    for at in 0..stored.layers {
+        let layer: Entity = format!("memory:layer-{at}").parse()?;
+        transaction = transaction.assert(LayerDeclaration::new(layer, LayerType::Branch));
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let mut transaction = upstream.transaction();
+    for at in 0..stored.effects {
+        transaction = transaction.assert(effect(at, stored.trigger)?);
+    }
+    transaction
+        .integrate([fact("doc/body", "doc:0", "rules")?].into_iter().collect())
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    upstream.push().perform(&operator).await?.context("push")?;
+    Ok(Site {
+        address,
+        vault,
+        repository,
+        operator,
+        upstream,
+    })
+}
+
+/// The round trips and the blocks `commit` costs a replica that adopted
+/// the head and read nothing.
+async fn cost(at: usize, stored: Stored, commit: Commit) -> Result<(u64, u64)> {
+    let seed = Seed::new(1339 + at as u64);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let site = site(&seed, stored).await?;
+    let joiner = Seed::new(9_000 + at as u64);
+    let (session, peer) = joiner.session_with_peer().await;
+    peer.access()
+        .save(
+            site.repository
+                .access()
+                .claim(&site.repository)
+                .delegate(peer.did())
+                .perform(&site.operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    let replica = peer
+        .space(joiner.name("replica"))
+        .open()
+        .perform(&session)
+        .await?;
+    let origin = connect(
+        site.address.clone(),
+        &site.vault,
+        site.repository.did(),
+        &session,
+    )
+    .await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = origin.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    let pull = || branch.pull(Download::MinimalRanges).perform(&session);
+    pull().await?.context("the replica adopts the head")?;
+    if commit == Commit::KindAfterPull {
+        branch
+            .transaction()
+            .integrate([fact("doc/body", "doc:9", "own")?].into_iter().collect())
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        site.upstream
+            .transaction()
+            .integrate(
+                [fact("doc/title", "doc:8", "pulled")?]
+                    .into_iter()
+                    .collect(),
+            )
+            .commit()
+            .publish()
+            .perform(&site.operator)
+            .await?;
+        site.upstream
+            .push()
+            .perform(&site.operator)
+            .await?
+            .context("push")?;
+        pull().await?.context("the replica follows")?;
+    }
+
+    simulation::lockstep(true);
+    let trips = simulation::longest_chain();
+    let gets = simulation::get_ledger();
+    let write = match commit {
+        Commit::Title => fact("doc/title", "doc:7", "new")?,
+        Commit::Kind | Commit::KindAfterPull => fact("doc/kind", "doc:7", "new")?,
+        Commit::Effect => fact("doc/body", "doc:7", "new")?,
+    };
+    let write: Changes = [write].into_iter().collect();
+    if stored.layers == 0 {
+        let mut transaction = branch.transaction().integrate(write);
+        if commit == Commit::Effect {
+            transaction = transaction.assert(effect(99, stored.trigger)?);
+        }
+        transaction.commit().publish().perform(&session).await?;
+    } else {
+        let stack = branch.stack().perform(&session).await?;
+        stack
+            .transaction()
+            .assert(write)
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+    }
+    let trips = simulation::longest_chain() - trips;
+    let blocks = simulation::get_ledger().since(&gets).unique_blocks();
+    simulation::lockstep(false);
+    Ok((trips, blocks))
+}
+
+/// Each commit takes at most the round trips beside it. None is more
+/// than it took when an effect fired on every premise (`d2ef55b`): a
+/// commit touching a derived trigger took 29 of them over every document
+/// and 14 over twenty, and with eight effects 63.
+#[tokio::test(start_paused = true)]
+async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
+    let on = |effects, trigger, layers, titled| Stored {
+        effects,
+        trigger,
+        layers,
+        titled,
+    };
+    let (stored, derived) = ("doc/title", "doc/label");
+    let all = DOCUMENTS;
+    let cases = [
+        ("a fact, no effect", on(0, stored, 0, all), Commit::Title, 5),
+        ("a trigger", on(1, stored, 0, all), Commit::Title, 7),
+        ("another premise", on(1, stored, 0, all), Commit::Kind, 6),
+        (
+            "a derived trigger",
+            on(1, derived, 0, all),
+            Commit::Title,
+            9,
+        ),
+        (
+            "a derived trigger, few titled",
+            on(1, derived, 0, 20),
+            Commit::Title,
+            7,
+        ),
+        (
+            "a derived trigger, the first titled",
+            on(1, derived, 0, 0),
+            Commit::Title,
+            6,
+        ),
+        (
+            "another premise, derived trigger",
+            on(1, derived, 0, all),
+            Commit::Kind,
+            6,
+        ),
+        (
+            "a trigger of eight",
+            on(8, stored, 0, all),
+            Commit::Title,
+            7,
+        ),
+        (
+            "a derived trigger of eight",
+            on(8, derived, 0, all),
+            Commit::Title,
+            11,
+        ),
+        (
+            "a derived trigger of eight, few titled",
+            on(8, derived, 0, 20),
+            Commit::Title,
+            8,
+        ),
+        ("an effect", on(0, stored, 0, all), Commit::Effect, 34),
+        (
+            "an effect on a derived trigger",
+            on(0, derived, 0, all),
+            Commit::Effect,
+            34,
+        ),
+        (
+            "a trigger, one layer",
+            on(1, stored, 1, all),
+            Commit::Title,
+            7,
+        ),
+        (
+            "a derived trigger, one layer",
+            on(1, derived, 1, all),
+            Commit::Title,
+            9,
+        ),
+        (
+            "a trigger, three layers",
+            on(1, stored, 3, all),
+            Commit::Title,
+            7,
+        ),
+        (
+            "a derived trigger, three layers",
+            on(1, derived, 3, all),
+            Commit::Title,
+            9,
+        ),
+        (
+            "a derived trigger, three layers, few titled",
+            on(1, derived, 3, 20),
+            Commit::Title,
+            7,
+        ),
+        (
+            "a trigger pulled",
+            on(1, stored, 0, all),
+            Commit::KindAfterPull,
+            3,
+        ),
+        (
+            "a derived trigger pulled",
+            on(1, derived, 0, all),
+            Commit::KindAfterPull,
+            5,
+        ),
+        (
+            "a derived trigger pulled, few titled",
+            on(1, derived, 0, 20),
+            Commit::KindAfterPull,
+            3,
+        ),
+    ];
+    let mut over = Vec::new();
+    for (at, (name, stored, commit, most)) in cases.into_iter().enumerate() {
+        let (trips, blocks) = cost(at, stored, commit).await.context(name)?;
+        println!("{name}: {trips} round trips (at most {most}), {blocks} blocks");
+        if trips > most {
+            over.push(format!("{name}: {trips} round trips, at most {most}"));
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    Ok(())
+}
