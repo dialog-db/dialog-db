@@ -10,8 +10,14 @@
 //! asked about again in the next round; the loop of rounds is the
 //! driver's, and so are its bounds.
 //!
-//! The timing test prints lines that start with `SLICE ` and asserts
-//! nothing about time:
+//! A pattern is matched by the notation's matcher and a template
+//! filled by the notation's fill, the ones today's expander uses, so
+//! the rules of `fixtures/core-form.clj` are written here with the
+//! fixture's own patterns and templates and checked form for form.
+//!
+//! The two timing tests print lines that start with `SLICE ` (`SLICE
+//! port ` for the fifteen rules of the core form) and assert nothing
+//! about time:
 //!
 //! ```text
 //! CARGO_INCREMENTAL=0 cargo test -p dialog-notation --test syntax_rules_engine -- --nocapture
