@@ -1012,9 +1012,10 @@ async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
 }
 
 /// Members of other kinds whose blank can meet several rows, over records
-/// apart: optional ones, ones a rule derives, and concepts. A concept read
-/// by a pattern, `{:v _}`, is not one: it binds the whole of what it meets
-/// to a variable of the body, and still builds a row a choice of values.
+/// apart: optional ones, ones a rule derives, concepts, and ones whose entity
+/// is a blank. A concept read by a pattern, `{:v _}`, and an entry read with
+/// a blank key, `{_ _}`, are not among them: each binds what it meets to a
+/// variable of the body, and still builds a row a choice of values.
 #[dialog_common::test]
 async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
     let members = 24;
@@ -1027,6 +1028,14 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
         (
             "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
             "(?t :c/k{at}* _)",
+        ),
+        // A blank entity, beside a blank and beside a constant.
+        ("", "(_ :n/b{at}* _)"),
+        ("", "(_ :n/b{at}* 1)"),
+        ("(claim (:n/o{at} natural) :app.n/o{at})", "(_ :n/o{at} _)"),
+        (
+            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(_ :c/k{at}* _)",
         ),
     ] {
         let mut text = String::from(
@@ -1044,7 +1053,13 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
         ))
         .await?;
         for record in ["n:1", "n:2", "n:3"] {
-            replica.write(&filled(members, record, ":memory")).await?;
+            let mut text = filled(members, record, ":memory");
+            for at in 0..members {
+                if declared.contains(":n/o") {
+                    text += &format!("(assert ({record} :n/o{at} 1))\n");
+                }
+            }
+            replica.write(&text).await?;
         }
         let before = rows_built();
         let rows = replica.rows("(select (?t :k/full* ?x))").await?;

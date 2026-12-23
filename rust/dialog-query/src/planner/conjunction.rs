@@ -7,7 +7,7 @@ use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{left_merge_join, multi_merge_join_placed};
 use crate::optional::OptionalAttributeQuery;
-use crate::selection::{Match, Selection, one_a_place};
+use crate::selection::{Match, Run, Selection, one_a_place};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, EvaluationError, SortOrder, Term};
@@ -18,7 +18,6 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
-use std::mem::take;
 use std::sync::Arc;
 
 /// Largest ratio of the widest to narrowest scan range estimate that still
@@ -792,24 +791,20 @@ fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a
 }
 
 /// `rows`, each run of them that binds the same made one for each place
-/// ([`one_a_place`]), as it ends.
+/// ([`Run`]), as it ends.
 ///
 /// A step that binds nothing new answers the rows of one binding one after
 /// another, so this is all of them, and no read waits for the rows past the
 /// ones it asks for, as it would for [`settled`].
 fn settled_runs<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
     Box::pin(crate::try_stream! {
-        let mut run: Vec<Match> = Vec::new();
+        let mut run = Run::default();
         for await row in rows {
-            let row = row?;
-            if run.first().is_some_and(|first| !first.binds_as(&row)) {
-                for row in one_a_place(take(&mut run)) {
-                    yield row;
-                }
+            for row in run.add(row?) {
+                yield row;
             }
-            run.push(row);
         }
-        for row in one_a_place(run) {
+        for row in run.end() {
             yield row;
         }
     })

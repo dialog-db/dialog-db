@@ -339,11 +339,15 @@ impl Plan {
 
     /// Whether this step can answer one binding with several rows: once for
     /// each place it lies in ([`by_place`](Self::by_place)), or once for
-    /// each value a blank of its meets. Each such step multiplies the rows
-    /// of the others.
+    /// each value, entity or key a blank of its meets. Each such step
+    /// multiplies the rows of the others.
     pub(crate) fn repeats(&self) -> bool {
+        // Several entities and several keys can hold one value, however many
+        // values each of them holds.
         let blank = |query: &DynamicAttributeQuery| {
-            query.cardinality() == Cardinality::Many && query.is().is_blank()
+            query.of().is_blank()
+                || query.the().is_blank()
+                || (query.cardinality() == Cardinality::Many && query.is().is_blank())
         };
         self.by_place()
             || match self {
@@ -351,11 +355,10 @@ impl Plan {
                 Plan::OptionalScan(_, query) => blank(query.query()),
                 // A rule can conclude several rows of one entity, whatever
                 // the concept's fields say of themselves.
-                Plan::Concept(_, query) => query
-                    .predicate
-                    .with()
-                    .iter()
-                    .any(|(name, _)| query.terms.get(name).is_none_or(Term::is_blank)),
+                Plan::Concept(_, query) => {
+                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
+                }
                 _ => false,
             }
     }

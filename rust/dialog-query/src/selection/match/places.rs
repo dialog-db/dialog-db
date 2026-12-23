@@ -3,7 +3,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::mem::swap;
+use std::mem::{swap, take};
 use std::sync::Arc;
 
 use super::{Match, READ};
@@ -40,14 +40,7 @@ pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
             other.layers().lie_with(&layers) && other.binds_as(&row)
         });
         match same {
-            // The one kept is the newer, whose claims it goes on citing.
-            Some(&at) => {
-                let mut row = row;
-                if kept[at].newest() < row.newest() {
-                    swap(&mut kept[at], &mut row);
-                }
-                kept[at].stand_for(&row);
-            }
+            Some(&at) => kept[at].take_in(row),
             None => {
                 alike.push(kept.len());
                 kept.push(row);
@@ -55,6 +48,42 @@ pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
         }
     }
     kept
+}
+
+/// Rows that bind the same and come one after another, made one for each
+/// place as [`one_a_place`] makes them, and as they come: no more rows are
+/// held than there are places.
+#[derive(Default)]
+pub(crate) struct Run {
+    kept: Vec<Match>,
+}
+
+impl Run {
+    /// Takes `row` in, and gives the rows of the run it ends, if it binds
+    /// something else than they do.
+    pub(crate) fn add(&mut self, row: Match) -> Vec<Match> {
+        #[cfg(feature = "count-rows")]
+        BUILT.with(|built| built.set(built.get() + 1));
+        let ended = match self.kept.first() {
+            Some(first) if !first.binds_as(&row) => take(&mut self.kept),
+            _ => Vec::new(),
+        };
+        let layers = row.layers();
+        let same = self
+            .kept
+            .iter_mut()
+            .find(|kept| kept.layers().lie_with(&layers));
+        match same {
+            Some(kept) => kept.take_in(row),
+            None => self.kept.push(row),
+        }
+        ended
+    }
+
+    /// The rows of the last run.
+    pub(crate) fn end(self) -> Vec<Match> {
+        self.kept
+    }
 }
 
 #[cfg(feature = "count-rows")]
@@ -90,6 +119,15 @@ impl Match {
             && self
                 .all_bindings()
                 .all(|(name, slot)| other.get(name) == Some(slot.binding()))
+    }
+
+    /// Make `row`, which binds the same and lies in the same place, one with
+    /// this one. What is kept is the newer, whose claims it goes on citing.
+    fn take_in(&mut self, mut row: Match) {
+        if self.newest() < row.newest() {
+            swap(self, &mut row);
+        }
+        self.stand_for(&row);
     }
 
     /// Stand for `other` too, a row that binds the same: each variable as

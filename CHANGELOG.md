@@ -14,23 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
-### Blank members that meet several values cost a row a member, not one a choice of values
+### The rows a body builds no longer double with each member read with a blank
 
-Part of [#1390](https://github.com/dialog-db/dialog-db/issues/1390): a concept read by a
-pattern that holds a blank is left.
+[#1414](https://github.com/dialog-db/dialog-db/pull/1414), the first part of
+[#1390](https://github.com/dialog-db/dialog-db/issues/1390).
 
-A body reading many relations with a blank, `(?t :n/a* _) (?t :n/b* _)` and
-so on, built a row for each choice of the values they hold: `2^n` equal rows
-for `n` members of two values each, a cost another replica could cause by
-writing a second value. After each such member the rows that bind the same
+A body reading many relations with a blank value or a blank entity,
+`(?t :n/a* _) (_ :n/b _)` and so on, built a row for each choice of what the
+blanks meet: `2^n` equal rows for `n` members of two values each, a cost
+another replica could cause by writing a second value. After each such member the rows that bind the same
 are now made one for each layer they were read from, as for members read
 `:in _`.
 
 What this changes for you:
 
 - Answers and counts are as before: equal rows were counted once already.
-- A concept read by a pattern in the body, `(?t :c/k* {:v _})`, is not
-  covered: each still multiplies the rows.
+- Two kinds of blank still multiply the rows with each member: a concept read
+  by a pattern, `(?t :c/k* {:v _})`, and an entry read with a blank key,
+  `(?t :n/e {_ _})`.
+- Two blank members of many values each still build a row for each pair of
+  their values: only the growth with the number of members is gone.
+- `Match::standing()` of such a row is the newest over all choices of the
+  blanks, where it was that of one of them.
 - `dialog_query::Conjunction::placed` is set for such a body too.
 
 Why: what another replica writes may not stop a working one.
