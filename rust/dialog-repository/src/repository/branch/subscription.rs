@@ -527,7 +527,7 @@ pub use dialog_query::query::Delta;
 /// A standing query over a branch. Created by
 /// [`Branch::subscribe`]; driven by [`poll`](Subscription::poll).
 pub struct Subscription<Q: Application> {
-    branch: Branch,
+    branch: Arc<Branch>,
     query: Q,
     /// The revision the retained results were evaluated at. `None`
     /// until the first poll.
@@ -627,9 +627,9 @@ impl Stack {
 impl<Q: Application> Subscription<Q> {
     /// A standing query over `branch`, read through `stack` when there
     /// is one.
-    fn over(branch: Branch, stack: Option<Stack>, query: Q) -> Self {
+    fn over(branch: impl Into<Arc<Branch>>, stack: Option<Stack>, query: Q) -> Self {
         Subscription {
-            branch,
+            branch: branch.into(),
             query,
             revision: None,
             overlay_sequence: 0,
@@ -1311,7 +1311,7 @@ where
     /// What the subscription reads: the branch, and through a stack
     /// its durable layers and its memory layers.
     fn composite(&self) -> Composite {
-        let (sources, names) = self.lines(Source::from(self.branch.clone()));
+        let (sources, names) = self.lines(Source::from(Arc::clone(&self.branch)));
         Composite {
             sources,
             memories: self.memories(),
@@ -1599,7 +1599,7 @@ where
                     .perform(env)
                     .await
                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+                let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
                 let overlay = layer.overlay(&operator);
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1699,7 +1699,7 @@ where
                     .perform(env)
                     .await
                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+                let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
                 let overlay = layer.overlay(&operator);
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1825,7 +1825,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+            let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             demand.anchor_metadata(self.branch.metadata(&operator).branch.this);
             // Named env lifetime: keeps the poll future Send-general
@@ -1846,9 +1846,14 @@ where
             // does (see `crate::repository::fetch`).
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(query.clone().perform(&query_env));
-            Driven::new(results, vec![Source::from(self.branch.clone())], env, queue)
-                .try_vec()
-                .await
+            Driven::new(
+                results,
+                vec![Source::from(Arc::clone(&self.branch))],
+                env,
+                queue,
+            )
+            .try_vec()
+            .await
         })
     }
 
@@ -1891,7 +1896,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+            let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             self.demand
                 .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1908,9 +1913,14 @@ where
             // continuation's reads warm through the ambient queue.
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(self.query.clone().perform(&query_env));
-            Driven::new(results, vec![Source::from(self.branch.clone())], env, queue)
-                .try_vec()
-                .await
+            Driven::new(
+                results,
+                vec![Source::from(Arc::clone(&self.branch))],
+                env,
+                queue,
+            )
+            .try_vec()
+            .await
         })
     }
 }
