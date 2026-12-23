@@ -86,7 +86,12 @@ mod browser {
             if is_room() {
                 return Poll::Ready(());
             }
-            WAITING.with_borrow_mut(|waiting| waiting.push(context.waker().clone()));
+            WAITING.with_borrow_mut(|waiting| {
+                let waker = context.waker();
+                if !waiting.iter().any(|waits| waits.will_wake(waker)) {
+                    waiting.push(waker.clone());
+                }
+            });
             Poll::Pending
         })
         .await;
