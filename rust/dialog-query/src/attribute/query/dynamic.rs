@@ -1,6 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
+use crate::attribute::layer::by_place;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
@@ -634,6 +635,7 @@ impl DynamicAttributeQuery {
                 descriptor = descriptor.in_layer(Term::var(LAYER));
                 terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
             }
+            layer if by_place(layer) => descriptor = descriptor.in_layer(layer.clone()),
             _ => {}
         }
         if !self.deduced().is_blank() {

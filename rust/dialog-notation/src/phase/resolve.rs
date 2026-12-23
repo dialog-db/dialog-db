@@ -85,7 +85,9 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
-use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
+use super::{
+    Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed, written_type,
+};
 
 /// A use of a short name: the name written, what it referred to, its
 /// arguments where it is a concept's, and the part of the core form it
@@ -196,6 +198,16 @@ impl Unmarked {
         match self {
             Unmarked::Memory => keyword(crate::primitive::MEMORY),
             Unmarked::Within => Syntax::Blank,
+        }
+    }
+
+    /// The layer a read written `:in _` is given, every layer: said, in
+    /// a definition, as the layer the definition is read in fills a
+    /// member that says none. A direct read is read in no other.
+    fn every(self) -> Syntax {
+        match self {
+            Unmarked::Memory => Syntax::Blank,
+            Unmarked::Within => super::primitive::every(),
         }
     }
 }
@@ -405,7 +417,9 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
-                if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
+                if matches!(role, Role::Write | Role::Retract)
+                    && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
+                {
                     return Err((
                         member.written(&[Segment::Operator]),
                         Error::Unplaced(member.form.to_string()),
@@ -1156,6 +1170,11 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
         Constant(Syntax),
         // The output of the formula or resolver named.
         Output(String),
+        // One premise's read, of which every claim kept under its
+        // attribute is a listing: the cases they list between them, any
+        // of which may be stored. A value several premises read is a case
+        // each of them may answer.
+        Cases(std::collections::BTreeSet<&'a String>),
     }
     let mut bound: Vec<(String, Bound)> = Vec::new();
     fn add<'a>(bound: &mut Vec<(String, Bound<'a>)>, name: &str, by: Bound<'a>) {
@@ -1169,11 +1188,26 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                 let super::primitive::The::Attribute(attribute) = &fact.the else {
                     continue;
                 };
+                let mut read: std::collections::BTreeMap<String, Vec<&Type>> = Default::default();
                 for claim in relations.kept_under(attribute) {
                     let mut found = Vec::new();
                     kinds(&fact.is, claim.reads(), &mut found);
                     for (name, kind) in found {
                         add(&mut bound, &name, Bound::Read(kind));
+                        read.entry(name).or_default().push(kind);
+                    }
+                }
+                for (name, kinds) in read {
+                    let listings: Option<Vec<&Vec<String>>> = kinds
+                        .iter()
+                        .map(|kind| match kind {
+                            Type::Enum(cases) => Some(cases),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(listings) = listings {
+                        let cases = listings.into_iter().flatten().collect();
+                        add(&mut bound, &name, Bound::Cases(cases));
                     }
                 }
             }
@@ -1252,15 +1286,55 @@ fn unlisted(asserted: &[Member], when: &[Premise], relations: &Relations) -> Opt
                     .is_some_and(|case| listing.iter().any(|listed| listed == case)),
                 _ => false,
             };
-            if bindings.is_empty() || bindings.iter().any(listed) {
+            // The cases every read of it may answer, of several reads.
+            let common = bindings
+                .iter()
+                .filter_map(|by| match by {
+                    Bound::Cases(cases) => Some(cases.clone()),
+                    _ => None,
+                })
+                .reduce(|one, other| one.intersection(&other).copied().collect())
+                .filter(|cases| !cases.is_empty());
+            if bindings.is_empty()
+                || bindings.iter().any(listed)
+                || common
+                    .as_ref()
+                    .is_some_and(|cases| cases.iter().all(|case| listing.contains(case)))
+            {
                 continue;
             }
-            let said = match bindings[0] {
-                Bound::Read(kind) => kind.form().to_string(),
-                Bound::Constant(constant) => constant.to_string(),
-                Bound::Output(name) if name == "entity/from" => "entity".to_string(),
-                Bound::Output(name) => format!("the output of `{name}`"),
-            };
+            let reads = bindings
+                .iter()
+                .filter(|by| matches!(by, Bound::Read(Type::Enum(_))))
+                .count();
+            // Every read of it, in one order whatever order the premises
+            // are in: a listing as written where it is the one read, and
+            // the cases several listings have in common where they have any.
+            let shared = common.as_ref().filter(|_| reads > 1).map(|cases| {
+                let cases = cases.iter().map(|case| (*case).clone());
+                Type::Enum(cases.collect()).form().to_string()
+            });
+            let said: std::collections::BTreeSet<String> = bindings
+                .iter()
+                .filter_map(|by| match by {
+                    // Said by the reads it is of.
+                    Bound::Cases(_) => None,
+                    Bound::Read(Type::Enum(_)) if shared.is_some() => None,
+                    Bound::Read(kind) if reads > 1 => Some(
+                        super::claim::common(&[(*kind).clone()])
+                            .as_ref()
+                            .unwrap_or(kind)
+                            .form()
+                            .to_string(),
+                    ),
+                    Bound::Read(kind) => Some(kind.form().to_string()),
+                    Bound::Constant(constant) => Some(constant.to_string()),
+                    Bound::Output(name) if name == "entity/from" => Some("entity".to_string()),
+                    Bound::Output(name) => Some(format!("the output of `{name}`")),
+                })
+                .chain(shared.clone())
+                .collect();
+            let said = said.into_iter().collect::<Vec<_>>().join(" and ");
             return Some((
                 member.written(&[]),
                 Error::Unlisted(Box::new(crate::Unlisted {
@@ -1686,7 +1760,10 @@ fn resolved(
                 )),
             ));
         }
-        at.clone()
+        match at {
+            Syntax::Blank => unmarked.every(),
+            at => at.clone(),
+        }
     } else {
         match (&claim.layer, role) {
             (Some(layer), _) => keyword(layer),
@@ -1729,7 +1806,7 @@ fn resolved(
             }),
         _ => None,
     };
-    let value = elected.map_or(value, |(inner, _)| inner);
+    let value = &super::without_any(elected.map_or(value, |(inner, _)| inner));
     let (the, is) = match &claim.value {
         Type::Keyed { value: kind, .. } => {
             let Syntax::Map(entries) = value else {
@@ -1999,6 +2076,17 @@ pub(crate) fn nearest(value: &Syntax, kind: &Type) -> Syntax {
     }
 }
 
+/// Whether a member that reads of several types of an entity bind, a
+/// listing and a `keyword` among them, may be missing.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Missing {
+    /// Where every one of them may be: a value some read requires is there
+    /// (#1077), whatever order they are written in.
+    Every,
+    /// Where the first written may be, as every other member is said to be.
+    First,
+}
+
 /// The members of a concept's record, typed as `when`, the concept's
 /// body resolved, types the variables each holds: what
 /// [`Relations::concept`] declares. A variable a fact of the body reads
@@ -2010,6 +2098,7 @@ pub(crate) fn concept_members(
     when: &[Premise],
     written: &[Member],
     relations: &Relations,
+    missing: Missing,
 ) -> Vec<(String, Field)> {
     // What the body's reads say first, as before; then what a read that
     // elects says of its variable, so a member only an election reads is
@@ -2019,7 +2108,7 @@ pub(crate) fn concept_members(
     let elected: Vec<Member> = written.iter().filter_map(unelected).collect();
     let mut known = claimed(written, relations, Claim::value);
     known.extend(claimed(&elected, relations, Claim::value));
-    let mut members = typed_members(head, when, known);
+    let mut members = typed_members(head, when, known, missing);
     members.sort_by(|(a, _), (b, _)| a.cmp(b));
     members
 }
@@ -2219,7 +2308,7 @@ pub(crate) fn plain_holes(
             let (Some(subject), relation, value) = fact_parts(premise)? else {
                 return None;
             };
-            let name = match typed(&value) {
+            let name = match written_type(&value) {
                 Some((_, Syntax::Variable(name))) => name.clone(),
                 _ => match &value {
                     Syntax::Variable(name) => name.clone(),
@@ -2262,10 +2351,42 @@ pub(crate) fn variable_types(
 }
 
 /// `kinds`, what the premises binding one value give it, as the value
-/// holds them: a value of each ([`held`]), the number types kept to the
-/// narrowest ([`narrowest_numbers`]).
+/// holds them: a value of each ([`held`]), the number types and those of
+/// an entity kept to the narrowest ([`narrowest_numbers`],
+/// [`narrowest_entities`]).
 pub(crate) fn met_types(kinds: Vec<Type>) -> Vec<Type> {
-    narrowest_numbers(held(kinds))
+    narrowest_entities(narrowest_numbers(held(kinds)))
+}
+
+/// `kinds`, the types of the reads of one value, with those of an entity
+/// kept to the narrowest of them: a value a listing and a `keyword` or an
+/// `entity` read is a case of the listing, and one several listings read
+/// is a case each of them lists, in one order whatever order they are
+/// read or written in ([`super::claim::common`]). Listings with no case in
+/// common are kept as they are: no value is of both, so nothing holds
+/// what is read so.
+fn narrowest_entities(mut kinds: Vec<Type>) -> Vec<Type> {
+    let entity = |kind: &Type| *kind == Type::Word("entity".into());
+    let listings: Vec<Type> = kinds
+        .iter()
+        .filter(|kind| matches!(kind, Type::Enum(_)))
+        .cloned()
+        .collect();
+    if listings.is_empty() {
+        if kinds.contains(&Type::Keyword) {
+            kinds.retain(|kind| !entity(kind));
+        }
+        return kinds;
+    }
+    kinds.retain(|kind| !entity(kind) && *kind != Type::Keyword);
+    if listings.len() > 1
+        && let Some(Type::Enum(cases)) = super::claim::common(&listings)
+        && !cases.is_empty()
+    {
+        kinds.retain(|kind| !matches!(kind, Type::Enum(_)));
+        kinds.push(Type::Enum(cases));
+    }
+    kinds
 }
 
 /// `kinds`, the types of the reads of one value, with the number types
@@ -2550,7 +2671,7 @@ pub(crate) fn tied_across_number_types(
             return None;
         };
         // A read `hole_lenses` already wrote through its type is one too.
-        let name = match typed(&value) {
+        let name = match written_type(&value) {
             Some((_, Syntax::Variable(name))) => name.clone(),
             _ => match &value {
                 Syntax::Variable(name) => name.clone(),
@@ -2858,6 +2979,9 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
             if let Syntax::Variable(name) = inner {
                 known.push((name.clone(), word.to_string()));
             }
+            return bind(inner, kind, known);
+        }
+        if let Some((_, inner)) = written_type(value) {
             return bind(inner, kind, known);
         }
         match (value, kind) {
@@ -3185,7 +3309,7 @@ fn claimed(
         if let Some(inner) = option(value) {
             return bind(inner, kind, true, known);
         }
-        if let Some((_, inner)) = typed(value) {
+        if let Some((_, inner)) = written_type(value) {
             return bind(inner, kind, optional, known);
         }
         match (value, kind) {
@@ -3243,14 +3367,63 @@ fn claimed(
     known
 }
 
+/// The types the reads `known` give `variable`, met ([`met_types`]).
+fn read_as(variable: &str, known: &[(String, Type, bool)]) -> Vec<Type> {
+    met_types(
+        known
+            .iter()
+            .filter(|(name, _, _)| name == variable)
+            .map(|(_, kind, _)| kind.clone())
+            .collect(),
+    )
+}
+
+/// The refusal of the first member, by name, of the record `head`
+/// concludes that facts of `written`, a concept's body, read by listings
+/// with no case in common, [`Error::Disjoint`]: no value is a case of each,
+/// so the concept would hold nothing.
+pub(crate) fn disjoint_member(
+    head: &Syntax,
+    written: &[Member],
+    relations: &Relations,
+) -> Option<Error> {
+    let known = claimed(written, relations, Claim::value);
+    let Some((_, _, Syntax::Map(entries))) = fact_parts(head) else {
+        return None;
+    };
+    let mut found: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .filter_map(|(key, value)| {
+            let Syntax::Variable(variable) = option(value).unwrap_or(value) else {
+                return None;
+            };
+            let mut listings: Vec<String> = read_as(variable, &known)
+                .iter()
+                .filter(|kind| matches!(kind, Type::Enum(_)))
+                .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
+                .map(|kind| kind.form().to_string())
+                .collect();
+            listings.sort();
+            (listings.len() > 1)
+                .then(|| (format!(":{}", member(key).unwrap_or_default()), listings))
+        })
+        .collect();
+    found.sort();
+    let (name, listings) = found.into_iter().next()?;
+    Some(Error::Disjoint(head.to_string(), name, listings))
+}
+
 /// The members of a concept's record, in the order its head writes them,
 /// `known` the types the claims its body fits say.
 fn typed_members(
     head: &Syntax,
     when: &[Premise],
     known: Vec<(String, Type, bool)>,
+    missing: Missing,
 ) -> Vec<(String, Field)> {
     let mut known = known;
+    // What the claims say, before what the premises are resolved to.
+    let claims = known.len();
     fn learn(value: &Syntax, optional: bool, known: &mut Vec<(String, Type, bool)>) {
         if let Some(inner) = option(value) {
             return learn(inner, true, known);
@@ -3292,20 +3465,61 @@ fn typed_members(
             // every other, `float` of a `float` and an `any` read, so a
             // write of the member is checked against each. Of the number
             // types, the narrowest: a natural and an integer read meet at
-            // the naturals (#1078).
+            // the naturals (#1078). Of listings, the cases each of them
+            // lists, sorted, so a member is of one type whatever order the
+            // premises and the cases are in ([`met_types`]). Listings with
+            // no case in common are said by the first of their written
+            // forms: no value is of them all ([`disjoint_member`]). Of other
+            // types none of which holds the rest, two records of the same
+            // members among them, it is the one read first: the type is
+            // part of what the concept's rule is, and a stored one is held
+            // to it (#1295 is to give both orders one type).
             let found = variable.and_then(|variable| {
-                let kinds: Vec<Type> = narrowest_numbers(held(
-                    known
+                let kinds = read_as(variable, &known);
+                let (_, first, bound_optional) =
+                    known.iter().find(|(name, _, _)| name == variable)?;
+                // A value read as `any` first, and then by a listing or a
+                // keyword, is one of `any`: the type is part of what the
+                // concept's rule is, and a stored one is held to it
+                // (#1295 is to give both orders one type).
+                if *first == Type::Any
+                    && kinds
+                        .iter()
+                        .any(|kind| matches!(kind, Type::Enum(_) | Type::Keyword))
+                {
+                    return Some((Type::Any, *bound_optional));
+                }
+                let kind = super::view::holding(&kinds)
+                    .or_else(|| {
+                        let disjoint = kinds.iter().all(|kind| matches!(kind, Type::Enum(_)));
+                        match disjoint {
+                            true => kinds
+                                .iter()
+                                .min_by_key(|kind| kind.form().to_string())
+                                .cloned(),
+                            false => Some(first.clone()),
+                        }
+                    })
+                    .map(|kind| {
+                        super::claim::common(std::slice::from_ref(&kind)).unwrap_or(kind)
+                    })?;
+                let mut entities: Vec<&Type> = Vec::new();
+                for (name, kind, _) in &known[..claims] {
+                    if name == variable
+                        && kind.word() == Some("entity")
+                        && !entities.contains(&kind)
+                    {
+                        entities.push(kind);
+                    }
+                }
+                let bound_optional = match missing {
+                    Missing::Every if entities.len() > 1 => known
                         .iter()
                         .filter(|(name, _, _)| name == variable)
-                        .map(|(_, kind, _)| kind.clone()),
-                ));
-                known.iter().find(|(name, _, _)| name == variable).map(
-                    |(_, kind, bound_optional)| {
-                        let kind = super::view::holding(&kinds).unwrap_or_else(|| kind.clone());
-                        (kind, *bound_optional)
-                    },
-                )
+                        .all(|(_, _, optional)| *optional),
+                    _ => *bound_optional,
+                };
+                Some((kind, bound_optional))
             });
             let (kind, bound_optional) = match (found, value) {
                 (Some(found), _) => found,
