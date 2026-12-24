@@ -1,0 +1,44 @@
+use anyhow::Result;
+use dialog_corpus::{Entity, Relation as CorpusRelation, Value};
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_query::query::Output as _;
+use dialog_query::{AttributeQuery, Relation, Term};
+use dialog_remote_fs::FsAddress;
+use dialog_varsig::Principal as _;
+use crate::helpers::connect;
+use crate::{RepositoryExt as _, SiteAddress};
+
+pub fn location(layout: &str) -> Location {
+    Location::new(Directory::At(format!("{}/remotes", std::env::var("ZZ_DIR").unwrap())), format!("remote-{layout}"))
+}
+
+#[tokio::test]
+async fn zz_read() -> Result<()> {
+    let Ok(_) = std::env::var("ZZ_DIR") else { return Ok(()) };
+    for layout in ["none", "today", "typed"] {
+        let (session, peer) = test_session_with_peer().await;
+        let signer = Seed::new(77).signer("space").await?;
+        let repo = peer.space(unique_name("reader")).create().with_credential(signer).perform(&session).await?;
+        let origin = connect("origin", SiteAddress::Fs(FsAddress::new(location(layout))), repo.did(), &session).await?;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let remote = origin.branch("main").open().perform(&session).await?;
+        branch.set_upstream(remote).perform(&session).await?;
+        let pulled = branch.pull(crate::Download::Everything).perform(&session).await.map(|head| head.is_some());
+        println!("READ | {layout} | pull | {pulled:?}");
+        let branch = repo.branch("main").open().perform(&session).await?;
+        for the in ["l/title", "m/title", "dialog.rule/derives", "dialog.rule/invalid", "dialog.rule/error"] {
+            let query = AttributeQuery::new(
+                Term::from(Relation::from(the.parse::<CorpusRelation>()?)),
+                Term::<Entity>::var("this"), Term::var("value"), Term::blank(), None);
+            let rows = branch.query().select(query).perform(&session).try_vec().await;
+            match rows {
+                Ok(rows) => { let mut said: Vec<String> = rows.iter().map(|row| match row.is() { Value::String(s) => s.clone(), other => format!("{other:?}") }).collect(); said.sort(); println!("READ | {layout} | {the} | {said:?}") }
+                Err(error) => println!("READ | {layout} | {the} | ERROR {error}"),
+            }
+        }
+        let written = branch.transaction().assert(dialog_query::AttributeStatement { the: Relation::from("l/title".parse::<CorpusRelation>()?), of: "id:c".parse()?, is: Value::String("later".into()), cardinality: Some(dialog_query::Cardinality::Many) }).commit().publish().perform(&session).await;
+        println!("READ | {layout} | commit of l/title | {}", match written { Ok(_) => "ok".into(), Err(e) => format!("ERROR {e}") });
+    }
+    Ok(())
+}

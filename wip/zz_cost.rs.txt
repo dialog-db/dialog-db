@@ -1,0 +1,49 @@
+
+use anyhow::Result;
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
+use dialog_peer::helpers::{Metered, Tally, test_session_with_peer};
+use dialog_query::DeductiveRule;
+use futures_util::TryStreamExt as _;
+use serde_json::json;
+use crate::helpers::{arrive, test_repo};
+use crate::repository::caches::HeldCaches;
+
+fn rule(head: &str, body: &str) -> Result<DeductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "v": { "the": head, "as": "text:" } } },
+        "when": [{ "assert": { "with": { "s": { "the": body, "as": "text:" } } },
+                   "where": { "this": {"?":{"name":"this"}}, "s": {"?":{"name":"v"}} } }]
+    }))?)
+}
+fn on(name: &str) -> Value { Value::Entity(name.parse::<Entity>().expect("an entity")) }
+
+#[tokio::test]
+async fn zz_cost() -> Result<()> {
+    for (n, d, r) in [(100,1,0),(1000,1,0),(10000,1,0),(1000,1000,0),(10000,100,0),(1000,1,1000)] {
+        let (session, peer) = test_session_with_peer().await;
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let mut changes = Changes::new();
+        for i in 0..n { (&rule(&format!("u{i}/title"), &format!("v{i}/t"))?).assert(&mut changes); }
+        for i in 0..d { (&rule(&format!("l/title{i}"), &format!("w{i}/t"))?).assert(&mut changes); }
+        for i in 0..r { (&rule(&format!("r{i}/title"), "l/title0")?).assert(&mut changes); }
+        arrive(&branch, &session, changes).await?;
+        drop(branch);
+        let the = || "dialog.rule/derives".parse::<CorpusRelation>().expect("a relation");
+        for (named, selector) in [
+            ("all of derives", Selector::new().the(the())),
+            ("own key", Selector::new().the(the()).is(on("on:l/title0"))),
+            ("absent key", Selector::new().the(the()).is(on("on:zz/none"))),
+            ("domain", Selector::new().the(the()).is_between(on("on:l/a"), on("on:l/~"))),
+        ] {
+            HeldCaches::of(&session).clear();
+            let env = Metered::new(session.clone(), Tally::default());
+            let branch = repo.branch("main").open().perform(&env).await?;
+            let opened = (env.meter().reads(), env.meter().read_bytes());
+            let rows: Vec<_> = branch.claims().select(selector).to_owned().perform(&env).await?.try_collect().await?;
+            println!("COST | {n} | {d} | {r} | {named} | rows {} | blocks {} | bytes {} | open {:?}", rows.len(),
+                env.meter().reads()-opened.0, env.meter().read_bytes()-opened.1, opened);
+        }
+    }
+    Ok(())
+}

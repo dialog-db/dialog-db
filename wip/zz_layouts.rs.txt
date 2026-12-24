@@ -1,0 +1,83 @@
+
+use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Relation as CorpusRelation, Selector, Update as _, Value};
+use dialog_corpus::selector::Constrained;
+use dialog_peer::helpers::{Metered, Tally, test_session_with_peer};
+use dialog_query::DeductiveRule;
+use futures_util::TryStreamExt as _;
+use serde_json::json;
+use crate::helpers::{arrive, test_repo};
+use crate::repository::caches::HeldCaches;
+
+fn rule(head: &str, body: &str) -> Result<DeductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "deduce": { "with": { "v": { "the": head, "as": "text:" } } },
+        "when": [{ "assert": { "with": { "s": { "the": body, "as": "text:" } } },
+                   "where": { "this": {"?":{"name":"this"}}, "s": {"?":{"name":"v"}} } }]
+    }))?)
+}
+fn e(name: &str) -> Value { Value::Entity(name.parse::<Entity>().expect("an entity")) }
+fn the(name: &str) -> CorpusRelation { name.parse().expect("a relation") }
+fn put(changes: &mut Changes, layout: &str, head: &str, body: &str, ty: &str) -> Result<()> {
+    let rule = rule(head, body)?;
+    let of = rule.this();
+    let mut w = |a: &str, v: Value| changes.record(the(a), of.clone(), v, Cardinality::Many);
+    w("dialog.rule/conclusion", Value::Entity(rule.conclusion().this()));
+    w("dialog.rule/source", Value::Bytes(rule.encode()));
+    w("dialog.rule/reads", e(&format!("on:{body}")));
+    let typed = e(&format!("on:{head}?{ty}"));
+    match layout {
+        "today" => w("dialog.rule/derives", e(&format!("on:{head}"))),
+        "1 in value" => w("dialog.rule/derives", typed),
+        "2 fact by rule" => { w("dialog.rule/derives", e(&format!("on:{head}"))); w("dialog.rule/type", typed) }
+        _ => { w("dialog.rule/derives", e(&format!("on:{head}"))); w("dialog.rule/concludes", typed) }
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn zz_layouts() -> Result<()> {
+    for run in 0..3 { for n in [1000usize, 10000] { for d in [1usize, 50] { for t in [4usize, 60, 600, 3000] {
+        if n == 10000 && t == 3000 && run > 0 { continue; }
+        for layout in ["today", "1 in value", "2 fact by rule", "3 fact by relation"] {
+            if layout == "today" && t != 4 { continue; }
+            let (session, peer) = test_session_with_peer().await;
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let mut changes = Changes::new();
+            let ty = |i: usize| { let k = format!("{i:x}t"); k.chars().cycle().take(t).collect::<String>() };
+            for i in 0..n { put(&mut changes, layout, &format!("u{i}/title"), &format!("v{i}/t"), &ty(i))?; }
+            for i in 0..d { put(&mut changes, layout, "l/title", &format!("w{i}/t"), &ty(i))?; }
+            let writer = Metered::new(session.clone(), Tally::default());
+            arrive(&branch, &writer, changes).await?;
+            let written = writer.meter().write_bytes();
+            drop(branch);
+            let key = |on: &str| Selector::new().the(the("dialog.rule/derives")).is(e(on));
+            let range = |a: &str, r: &str| Selector::new().the(the(a)).is_at_least(e(&format!("on:{r}?"))).is_less_than(e(&format!("on:{r}@")));
+            for (what, r) in [("definitions and types", "l/title"), ("absent", "zz/none"), ("bodies", "l/title")] {
+                if what == "bodies" && layout != "today" { continue; }
+                HeldCaches::of(&session).clear();
+                let env = Metered::new(session.clone(), Tally::default());
+                let branch = repo.branch("main").open().perform(&env).await?;
+                let (b0, y0) = (env.meter().reads(), env.meter().read_bytes());
+                let read = async |s: Selector<Constrained>| -> Result<Vec<Fact>> {
+                    Ok(branch.claims().select(s).to_owned().perform(&env).await?.try_collect().await?)
+                };
+                let mut found = read(key(&format!("on:{r}"))).await?;
+                match layout {
+                    "1 in value" => found.extend(read(range("dialog.rule/derives", r)).await?),
+                    "3 fact by relation" => { let types = read(range("dialog.rule/concludes", r)).await?; assert_eq!(types.len(), found.len()); }
+                    "2 fact by rule" => for f in &found {
+                        assert_eq!(read(Selector::new().the(the("dialog.rule/type")).of(f.of.clone())).await?.len(), 1);
+                    },
+                    _ if what == "bodies" => for f in &found {
+                        assert_eq!(read(Selector::new().the(the("dialog.rule/source")).of(f.of.clone())).await?.len(), 1);
+                    },
+                    _ => {}
+                }
+                assert_eq!(found.len(), if what == "absent" { 0 } else { d });
+                println!("COST|{n}|{d}|{t}|{layout}|{what}|{}|{}|{written}", env.meter().reads()-b0, env.meter().read_bytes()-y0);
+            }
+        }
+    }}}}
+    Ok(())
+}

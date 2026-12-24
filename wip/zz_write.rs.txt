@@ -1,0 +1,53 @@
+use dialog_effects::credential::prelude::*;
+use dialog_peer::helpers::Seed;
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
+use dialog_remote_fs::FsAddress;
+use dialog_varsig::Principal as _;
+use crate::{RepositoryExt as _, SiteAddress};
+
+#[tokio::test]
+async fn zz_write() -> Result<()> {
+    let Ok(_) = std::env::var("ZZ_DIR") else { return Ok(()) };
+    for layout in ["none", "today", "typed"] {
+        let (session, peer) = test_session_with_peer().await;
+        let signer = Seed::new(77).signer("space").await?;
+        let repo = peer.space(dialog_peer::helpers::unique_name("writer")).create().with_credential(signer).perform(&session).await?;
+        let location = super::zz_read::location(layout);
+        let site = FileSystem::open(&location).await?;
+        repo.did().credential().key("self").save(dialog_credentials::Credential::Signer(repo.credential().clone())).perform(&site).await?;
+        let origin = crate::helpers::connect("origin", SiteAddress::Fs(FsAddress::new(location)), repo.did(), &session).await?;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let remote = origin.branch("main").open().perform(&session).await?;
+        branch.set_upstream(remote).perform(&session).await?;
+        let mut changes = Changes::new();
+        for (a, of, is) in [("l/title", "id:a", "stored"), ("s/title", "id:b", "derived"), ("m/title", "id:a", "unrelated")] {
+            changes.associate(the(a), of.parse()?, Value::String(is.into()), Cardinality::Many);
+        }
+        match layout { "today" => put(&mut changes, "today", "l/title", "s/title", "text")?, "typed" => put(&mut changes, "1", "l/title", "s/title", "text")?, _ => {} }
+        arrive(&branch, &session, changes).await?;
+        assert!(branch.push().perform(&session).await?.is_some());
+    }
+    Ok(())
+}
+
+/// Ten commits of one rule each, on a branch holding 1,000.
+#[tokio::test]
+async fn zz_commit() -> Result<()> {
+    let Ok(layout) = std::env::var("ZZ_C") else { return Ok(()) };
+    let t: usize = std::env::var("ZZ_T")?.parse()?;
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let env = Metered::new(session.clone(), Tally::default());
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let ty = |i: usize| { let k = format!("{i:x}t"); k.chars().cycle().take(t).collect::<String>() };
+    let mut changes = Changes::new();
+    for i in 0..1000 { put(&mut changes, &layout, &format!("u{i}/title"), &format!("v{i}/t"), &ty(i))?; }
+    arrive(&branch, &env, changes).await?;
+    let mut batches = Vec::new();
+    for i in 0..10 { let mut c = Changes::new(); put(&mut c, &layout, &format!("n{i}/title"), &format!("m{i}/t"), &ty(i))?; batches.push(c); }
+    let before = (env.meter().writes(), env.meter().write_bytes(), env.meter().reads());
+    zz_measured(async { for c in batches { arrive(&branch, &env, c).await?; } anyhow::Ok(()) })?;
+    println!("WROTE|{}|{}|{}", env.meter().writes()-before.0, env.meter().write_bytes()-before.1, env.meter().reads()-before.2);
+    Ok(())
+}
