@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A cold read or commit ends however few requests the transport carries at once
 
-For [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
+[#1627](https://github.com/dialog-db/dialog-db/pull/1627), for [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
 
 A block read in progress no longer depends on the reader that asked for it.
 Each peer's scheduler has a task that goes on with the requests whose readers
