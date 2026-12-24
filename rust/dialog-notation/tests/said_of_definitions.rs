@@ -368,3 +368,90 @@ fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     }
     Ok(())
 }
+
+/// A document says all of it at once: a rule it names, retracts, and writes
+/// again without a name has its name wherever it stands, whichever of the
+/// forms comes first. Retracted last, it is gone and its name with it. Three
+/// documents say it one after another, and the last leaves the rule without
+/// a name.
+#[dialog_common::test]
+async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
+    let named = format!("{DEDUCE} @name :n/loud)");
+    let bare = format!("{DEDUCE})");
+    let [rule] = rules(&named)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("one"))?;
+    let gone = format!("(retract {rule})");
+    let [named, gone, bare] = [named.as_str(), gone.as_str(), bare.as_str()];
+    for (documents, stands, has_name) in [
+        (vec![[named, gone, bare].join(" ")], true, true),
+        (vec![[gone, named, bare].join(" ")], true, true),
+        (vec![[gone, bare, named].join(" ")], true, true),
+        (vec![[bare, gone, named].join(" ")], true, true),
+        (vec![[named, bare, gone].join(" ")], false, false),
+        (vec![[bare, named, gone].join(" ")], false, false),
+        (vec![named.into(), gone.into(), bare.into()], true, false),
+    ] {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut analyzer = analyzer()?;
+        for text in &documents {
+            submit(&mut analyzer, &branch, &operator, text).await?;
+        }
+        let title = "(assert (x:1 :todo/title \"a\"))";
+        submit(&mut analyzer, &branch, &operator, title).await?;
+        let loud = "(select (?t :todo/loud ?x))";
+        let loud = submit(&mut analyzer, &branch, &operator, loud).await?;
+        let names = submit(&mut analyzer, &branch, &operator, NAMES).await?;
+        assert_eq!(
+            (loud.len(), names.len()),
+            (usize::from(stands), usize::from(has_name)),
+            "{documents:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What a chain of claims, each saying a relation of the one before, comes
+/// to where the first is refused for what is said of it: every one is
+/// refused. Each read refuses one, so the reads are as many as the claims.
+fn refuses_a_chain(length: usize) -> Result<()> {
+    let mut text = String::from("(claim (:c/n0 text) :xyz.c/n0 @name 3)");
+    for at in 1..length {
+        let before = at - 1;
+        text.push_str(&format!(
+            "\n(claim (:c/n{at} text) :xyz.c/n{at} @c/n{before} \"v\")"
+        ));
+    }
+    let checked = check_forms(&mut analyzer()?, &text);
+    assert_eq!(checked.refusals().count(), length);
+    assert!(checked.steps().is_empty());
+    let undeclared = checked
+        .refusals()
+        .filter(|said| matches!(said.refusal, Some(Error::Undeclared(_))));
+    assert_eq!(undeclared.count(), length - 1);
+    Ok(())
+}
+
+/// The reads of such a chain are one after another and not one within
+/// another, so a long one is refused on a small stack as a short one is.
+///
+/// Native only: a thread is given its stack. In the browser
+/// `it_refuses_a_chain_of_what_is_said` runs the chain on the stack the
+/// browser gives.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+fn it_refuses_a_chain_of_what_is_said_on_a_small_stack() -> Result<()> {
+    std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| refuses_a_chain(120))?
+        .join()
+        .map_err(|_| anyhow::anyhow!("the check panicked"))?
+}
+
+/// As above, in the browser too.
+#[dialog_common::test]
+fn it_refuses_a_chain_of_what_is_said() -> Result<()> {
+    refuses_a_chain(40)
+}

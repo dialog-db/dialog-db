@@ -224,6 +224,9 @@ What this changes for you:
   there, and the value has to be of its type. `dialog.meta/` is the engine's
   to write: an `assert` or a rule of it is refused as before. Retracting a
   rule takes what is said of it under `dialog.meta/` with it.
+- A document says all of it at once: a rule it names, retracts, and writes
+  again without a name keeps the name. Sent as three documents, the last
+  leaves the rule without one.
 - A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
   between the values of a starred key it is refused, `Error::StrayComma`. It
   was read as part of the word beside it, so `[1, 2]` was refused and
