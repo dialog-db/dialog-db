@@ -14,38 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a recursion follows a chain of facts of any length
-
-[#1406](https://github.com/dialog-db/dialog-db/pull/1406), for
-[#1307](https://github.com/dialog-db/dialog-db/issues/1307).
-
-A recursion was refused after 1,000 rounds, and it takes a round for each
-link of a chain, so a chain of more than about 1,000 facts failed every read
-of what the rule derives. A recursion that only passes on the values facts
-hold ends by itself, and has no limit now. One that makes values, through a
-formula say, is refused only once more than 1,000 steps of one derivation came
-back to a place it was at: a row alike in everything but the values made.
-
-What this changes for you:
-
-- What a chain leads to, and how far along it each thing is, answers for a
-  chain of any length.
-- A recursion that counts without end, or that counts its steps round a cycle
-  of facts, is refused as before with `EvaluationError::FixpointDivergence`.
-  Round a cycle of N facts that takes about N + 1,000 rounds, not 1,000.
-- A recursion that counts to a bound above 1,000 about one thing is still
-  refused where it is read afresh. A subscription that carries it on may
-  answer it.
-- A subscription to such a count no longer hangs when a commit, or a peer,
-  replaces the bound with a far larger one. It counted on to the new bound,
-  however far; it is now refused where a fresh read is, and answers again once
-  the bound is lowered.
-- `concept::query::fixpoint::MAX_ROUNDS` is gone. The limit is
-  `concept::query::growth::MAX_REVISITS`.
-
-Why: a peer writes as many facts as it likes, and a limit that first shows
-when they are read stops a replica that worked.
-
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
@@ -4285,6 +4253,38 @@ layers a stack holds or react to one appearing.
   session:` and `channel:` declarations are now listed by
   `Stack::set_aside` (see the entry below); nothing is rewritten and
   nothing needs running.
+
+### Breaking: a recursion follows a chain of facts of any length
+
+[#1406](https://github.com/dialog-db/dialog-db/pull/1406), for
+[#1307](https://github.com/dialog-db/dialog-db/issues/1307).
+
+A recursion was refused after 1,000 rounds, and it takes a round for each
+link of a chain, so a chain of more than about 1,000 facts failed every read
+of what the rule derives. A recursion that only passes on the values facts
+hold ends by itself, and has no limit now. One that makes values, through a
+formula say, is refused only once more than 1,000 steps of one derivation came
+back to a place it was at: a row alike in everything but the values made.
+
+What this changes for you:
+
+- What a chain leads to, and how far along it each thing is, answers for a
+  chain of any length.
+- A recursion that counts without end, or that counts its steps round a cycle
+  of facts, is refused as before with `EvaluationError::FixpointDivergence`.
+  Round a cycle of N facts that takes about N + 1,000 rounds, not 1,000.
+- A recursion that counts to a bound above 1,000 about one thing is still
+  refused where it is read afresh. A subscription that carries it on may
+  answer it.
+- A subscription to such a count no longer hangs when a commit, or a peer,
+  replaces the bound with a far larger one. It counted on to the new bound,
+  however far; it is now refused where a fresh read is, and answers again once
+  the bound is lowered.
+- `concept::query::fixpoint::MAX_ROUNDS` is gone. The limit is
+  `concept::query::growth::MAX_REVISITS`.
+
+Why: a peer writes as many facts as it likes, and a limit that first shows
+when they are read stops a replica that worked.
 
 ### Breaking: a handler is written under the key HTML gives its event, and only in a view
 
