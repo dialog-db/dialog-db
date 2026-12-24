@@ -1,12 +1,11 @@
 //! A relation only the notation's laid rules conclude
 //! (`dialog_query::notation::is_laid_only`: a select's report, a view
-//! layer's rows, anything under `dialog.n` but a concept's derived fields
-//! and a fold's count) is concluded by no stored rule: a commit writing
+//! layer's rows, anything under `dialog.n` but a fold's count) is concluded by no stored rule: a commit writing
 //! one is refused, `RuleError::Reserved`, and writes nothing; a peer's is
 //! set aside and reported, answers nothing, and every other rule answers
 //! as before. The same rule laid over a query answers, as the notation's
-//! own report rules do. A stored rule concluding a concept's derived
-//! field, `dialog.n.c.<hash>/…`, is accepted as before.
+//! own report rules do. A stored rule concluding a fold's count,
+//! `dialog.n.f.<hash>/…`, is accepted.
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -33,8 +32,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A select's report relation, as the notation names one.
 const REPORT: &str = "dialog.n.report.qabc123/c0";
 
-/// A concept's derived field, as the notation names one.
-const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
+/// A fold's count, in the family a stored rule may conclude.
+const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A deduction concluding `attribute`'s text from `doc/title`.
 fn concluding(attribute: &str) -> Result<DeductiveRule> {
@@ -140,7 +139,7 @@ async fn laid_conclusion_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let report = concluding(REPORT)?;
-    let derived = concluding(DERIVED)?;
+    let derived = concluding(FOLDED)?;
     let unrelated = concluding("mail/subject")?;
     let hello = vec![("doc:1".parse::<Entity>()?, Value::String("hello".into()))];
 
@@ -176,7 +175,7 @@ async fn laid_conclusion_scenario<S: PeerSpace>(
     // Laid over a query, as the notation lays its report, it answers.
     assert_eq!(answered(&branch, session, &report, true).await?, hello);
 
-    // A concept's derived field stays a family a stored rule concludes.
+    // A fold's count stays in a family a stored rule concludes.
     branch
         .transaction()
         .assert(&derived)

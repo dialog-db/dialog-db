@@ -444,7 +444,7 @@ fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
 /// Whether a rule concludes relations only the notation's laid rules
 /// may conclude ([`dialog_query::notation::is_laid_only`]: a select's
 /// report, a view layer's rows, any relation under `dialog.n` but a
-/// concept's derived fields and a fold's count). A rule laid over a query
+/// fold's count). A rule laid over a query
 /// or on a session overlay may conclude one; one stored on a branch may
 /// not, since it would change what the notation's own answers say
 /// ([`RuleError::Reserved`]).
@@ -523,8 +523,8 @@ pub(crate) fn stored(judged: Result<Hydrated, RuleError>) -> Result<Hydrated, Ru
 
 /// Refuse a commit writing a fact under a relation only the notation's
 /// laid rules conclude ([`is_laid_only`]: a select's report, a view
-/// layer's rows, any relation under `dialog.n` but a concept's derived
-/// fields and a fold's count), into any layer: the primary, a durable
+/// layer's rows, any relation under `dialog.n` but a fold's
+/// count), into any layer: the primary, a durable
 /// layer, a session layer or a channel. What a read of one answers comes
 /// from the rules laid over it alone, and a stored fact there would say
 /// something no rule derived. The primary's tree refuses it as any

@@ -16,7 +16,7 @@
 //!   attribute prefix reaching `dialog.n`, a name, a name shape, a
 //!   range), through a branch's claims and through a stack reading a
 //!   durable layer, answers no peer's fact under a laid relation, and
-//!   still answers the facts under a stored family (`dialog.n.c`) and
+//!   still answers the facts under a stored family (`dialog.n.f`) and
 //!   under a namespace that only shares the first bytes (`dialog.notes`).
 //!
 //! Each runs on the volatile and the filesystem providers, and each
@@ -70,8 +70,8 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A concept's derived field: a stored family.
-const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
+/// A fold's count: the stored family.
+const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
 const NOTES: &str = "dialog.notes/x";
@@ -409,7 +409,7 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
     let (repo, branch) = fixture(operator, peer).await?;
     let mut changes = Changes::new();
     let z = Value::String("Z".into());
-    for relation in LAID.iter().chain([&DERIVED, &NOTES]) {
+    for relation in LAID.iter().chain([&FOLDED, &NOTES]) {
         let the: dialog_corpus::Relation = relation.parse()?;
         changes.associate(the.clone(), doc(9), z.clone(), Cardinality::Many);
         changes.associate_in(notes(), the, doc(9), z.clone(), Cardinality::Many);
@@ -423,17 +423,17 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
         (
             "an entity",
             Selector::new().of(doc(9)),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[FOLDED, NOTES, "doc/forged"],
         ),
         (
             "a value",
             Selector::new().is(z.clone()),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[FOLDED, NOTES, "doc/forged"],
         ),
         (
             "the namespace",
             Selector::new().the_starting_with("dialog.n"),
-            &[DERIVED, NOTES],
+            &[FOLDED, NOTES],
         ),
         (
             "a family",
@@ -448,12 +448,12 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
         (
             "a shorter prefix",
             Selector::new().the_starting_with("dialog."),
-            &[DERIVED, NOTES],
+            &[FOLDED, NOTES],
         ),
         (
             "the empty prefix",
             Selector::new().the_starting_with(""),
-            &[DERIVED, NOTES, "doc/forged", "doc/title"],
+            &[FOLDED, NOTES, "doc/forged", "doc/title"],
         ),
         (
             "a name",
@@ -467,19 +467,19 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
             Selector::new()
                 .of(doc(9))
                 .with_name_shape(NameShape::Symbol),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[FOLDED, NOTES, "doc/forged"],
         ),
         (
             "a range",
             Selector::new()
                 .the_at_least("dialog.n")
                 .the_less_than("dialog.o"),
-            &[DERIVED, NOTES],
+            &[FOLDED, NOTES],
         ),
         (
             "a range from below",
             Selector::new().the_at_least("a").of(doc(9)),
-            &[DERIVED, NOTES, "doc/forged"],
+            &[FOLDED, NOTES, "doc/forged"],
         ),
     ];
     let mut failures = Vec::new();
@@ -499,7 +499,7 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
     let found = stacked(&branch, operator, &doc(9)).await?;
     if found
         .iter()
-        .any(|the| the.contains("dialog.n.") && !the.contains(DERIVED))
+        .any(|the| the.contains("dialog.n.") && !the.contains(FOLDED))
     {
         failures.push(format!("through a stack: {found:?}"));
     }

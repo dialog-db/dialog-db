@@ -6,7 +6,7 @@
 //!   a peer's stored fact under a relation only the notation lays. Every
 //!   range around the namespace's edges, with and without an entity, a
 //!   value and a prefix beside it, still answers no laid fact, and still
-//!   answers the facts under a stored family (`dialog.n.c`), under
+//!   answers the facts under a stored family (`dialog.n.f`), under
 //!   `dialog.notes`, and under relations on either side of the namespace.
 //! - 5e8136a1e: a commit writing a value that is not bytes under
 //!   `dialog.rule/source` is refused as a write into what Dialog-DB keeps,
@@ -54,8 +54,8 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A concept's derived field: a stored family.
-const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
+/// A fold's count: the stored family.
+const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
 const NOTES: &str = "dialog.notes/x";
@@ -106,7 +106,7 @@ async fn range_edges_scenario<S: PeerSpace>(
     let every: Vec<&str> = LAID
         .iter()
         .copied()
-        .chain([DERIVED, NOTES, BELOW, ABOVE])
+        .chain([FOLDED, NOTES, BELOW, ABOVE])
         .collect();
     for relation in &every {
         let the: dialog_corpus::Relation = relation.parse()?;
@@ -147,7 +147,7 @@ async fn range_edges_scenario<S: PeerSpace>(
         ("from dialog.na", (Some(("dialog.na", true)), None)),
         (
             "across the namespace",
-            (Some(("dialog.m", true)), Some(("dialog.n.c~", true))),
+            (Some(("dialog.m", true)), Some(("dialog.n.f~", true))),
         ),
         (
             "pinned to one laid relation",
@@ -158,7 +158,7 @@ async fn range_edges_scenario<S: PeerSpace>(
         ),
         (
             "inside the stored family",
-            (Some(("dialog.n.c", true)), Some(("dialog.n.c~", true))),
+            (Some(("dialog.n.f", true)), Some(("dialog.n.f~", true))),
         ),
         (
             "wholly above",

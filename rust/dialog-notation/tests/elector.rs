@@ -11,11 +11,13 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Error, Result, bail};
+use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::live::{Live, Standing};
 use dialog_notation::{Analyzer, Error as Refused, Step, check};
 use dialog_query::query::Output as _;
 use dialog_query::{Composite, ConceptQuery, DeductiveRule, Parameters, Term, Value};
-use dialog_repository::{Branch, Download, Transaction};
+use dialog_repository::helpers::arrive;
+use dialog_repository::{Branch, CommitError, Download, RuleError, Transaction};
 
 #[path = "support/session.rs"]
 mod session;
@@ -291,24 +293,69 @@ async fn land(transaction: Transaction<&Branch>, notebook: &Notebook) -> Result<
     Ok(())
 }
 
-/// The rules an earlier release stored for an electing concept answer as
-/// they did, alone and beside a definition evaluated since.
+/// The two rules a build before 0.6 stored for an electing concept are not
+/// carried over: a commit of them is refused, and where they are held
+/// already the one that gathers the candidates is set aside and reported.
+/// The concept answers nothing by them, everything else answers as before,
+/// and the concept answers once it is evaluated again.
 #[dialog_common::test]
-async fn it_answers_by_the_rules_an_older_release_stored() -> Result<()> {
+async fn it_sets_aside_the_rules_an_unreleased_build_stored() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(FACTS).await?;
-    let mut transaction = notebook.branch.transaction();
+    let mut older = Vec::new();
     for stored in OLDER {
         let rule = DeductiveRule::decode(stored).map_err(Error::msg)?;
         assert_eq!(rule.encode(), stored, "stored as it was");
-        transaction = transaction.assert(rule);
+        older.push(rule);
     }
-    land(transaction, &notebook).await?;
+    let gathers = older[0].this();
+
+    let before = notebook.branch.revision();
+    let refused = notebook
+        .branch
+        .transaction()
+        .assert(older[0].clone())
+        .assert(older[1].clone())
+        .commit()
+        .publish()
+        .perform(&notebook.operator)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule { rule, reason: RuleError::Reserved { attribute } })
+                if *rule == gathers && attribute.starts_with("dialog.n.c.")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(notebook.branch.revision(), before, "nothing is written");
+
+    let mut changes = Changes::new();
+    for rule in &older {
+        rule.assert(&mut changes);
+    }
+    arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    assert_eq!(ranks(&notebook).await?, []);
+    let (aside, _) = notebook
+        .submit(
+            "(claim (:rule/error text) :dialog.rule/error)
+             (select (?r :rule/error ?why))",
+        )
+        .await?;
+    assert!(
+        matches!(aside.as_slice(), [row]
+            if row.contains(&gathers.to_string()) && row.contains("reserved:")),
+        "{aside:?}"
+    );
+    let held = rows(&mut notebook, "(select (?p :e/at* ?t))").await?;
+    assert_eq!(held, ["(p:1 :e/at* 1)", "(p:1 :e/at* 5)"]);
+
+    notebook.submit(GREATEST).await?;
+    assert_eq!(rows(&mut notebook, SELECT).await?, latest(5));
     let record = Composite::map([(Value::String("at".into()), Value::UnsignedInt(5))])?;
     assert_eq!(ranks(&notebook).await?, [record]);
-    notebook.submit(GREATEST_LO).await?;
-    assert_eq!(rows(&mut notebook, SELECT).await?, latest(8));
     Ok(())
 }
 
