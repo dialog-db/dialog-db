@@ -168,7 +168,7 @@ pub fn checked(layout: Layout, identifier: &str, form: &Value, known: u64) -> Re
     if self::identifier(layout, form).ok().as_deref() != Some(identifier) {
         return Err(Refusal::Misnamed);
     }
-    if held > known {
+    if held < FIRST || held > known {
         return Err(Refusal::Unknown { version: held });
     }
     Ok(())
@@ -278,7 +278,7 @@ fn digest(values: &[(String, Value)]) -> Result<String> {
 /// The digest of the corpus's values as they were before any construct
 /// was added to the writer. A spelling that is added moves it only if
 /// it moves a value a rule already had.
-const CORPUS: &str = "H7ZetLKU9pBCGsuXMGutdrg87cQ9AE6HN3vGeZ6JJy2o";
+const CORPUS: &str = "6CDt2WXxYjPJrgKH3NxqdrNpQSAshwLukr5nJr4oFujt";
 
 /// The version is in the value and in the identifier: every rule of
 /// the corpus is of the first version; its identifier opens with the
@@ -421,6 +421,12 @@ fn a_replica_keeps_a_definition_of_a_version_it_does_not_know_and_does_not_read_
         Err(Refusal::Unversioned)
     ));
     assert!(matches!(named("rule:001.abc"), Err(Refusal::Unreadable)));
+    // No definition is of a version below the first.
+    let zero = stamped(layout, value, 0)?;
+    assert!(matches!(
+        checked(layout, &identifier(layout, &zero)?, &zero, 2),
+        Err(Refusal::Unknown { version: 0 })
+    ));
     assert_eq!(
         checked(layout, &identifier(layout, &first)?, &first, FIRST),
         Ok(())

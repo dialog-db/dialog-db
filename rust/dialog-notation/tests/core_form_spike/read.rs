@@ -219,13 +219,29 @@ impl Reader {
         })
     }
 
-    /// A typed variable, `(?0 type)`, when `value` is one.
+    /// A type and the value it types, `(type value)`, when `value` is
+    /// one: a call of two forms that no word of the notation opens.
+    fn typing(&self, value: &Value) -> Option<(Value, Value)> {
+        let Form::Call(parts) = self.form(value) else {
+            return None;
+        };
+        let [kind, typed] = parts.as_slice() else {
+            return None;
+        };
+        if word(kind).is_some_and(|word| {
+            is_marked(word) || matches!(word, "quote" | "quasiquote" | "unquote")
+        }) {
+            return None;
+        }
+        Some((kind.clone(), typed.clone()))
+    }
+
+    /// A typed variable, `(type ?0)`, when `value` is one.
     fn typed(&self, value: &Value) -> Result<Option<Ipld>> {
-        if let Form::Call(parts) = self.form(value)
-            && let [variable, kind] = parts.as_slice()
-            && word(variable).is_some_and(|word| word == "_" || word.starts_with('?'))
+        if let Some((kind, variable)) = self.typing(value)
+            && word(&variable).is_some_and(|word| word == "_" || word.starts_with('?'))
         {
-            return self.variable_term(variable, Some(self.kind(kind)?));
+            return self.variable_term(&variable, Some(self.kind(&kind)?));
         }
         Ok(None)
     }
@@ -384,19 +400,10 @@ impl Reader {
         })
     }
 
-    /// A relation with its type: the name, whether it holds many, the
-    /// type beside it, and what it is when it is no name.
-    fn relation(&self, value: &Value) -> Result<(Relation, Option<Value>)> {
-        let (relation, kind) = match self.form(value) {
-            Form::Call(parts) if !matches!(parts.first(), Some(first) if word(first).is_some()) => {
-                match parts.as_slice() {
-                    [relation, kind] => (relation.clone(), Some(kind.clone())),
-                    _ => bail!("a relation with its type is `(relation type)`"),
-                }
-            }
-            _ => (value.clone(), None),
-        };
-        let relation = match &relation {
+    /// A relation: the name and whether it holds many, or what it is
+    /// when it is no name.
+    fn relation(&self, value: &Value) -> Result<Relation> {
+        Ok(match value {
             Value::Entity(entity) => match entity.as_label() {
                 Some(label) => match label.strip_suffix('*') {
                     Some(name) => Relation::Named(name.to_string(), true),
@@ -405,8 +412,7 @@ impl Reader {
                 None => bail!("a relation that is no keyword: {entity}"),
             },
             other => Relation::Other(other.clone()),
-        };
-        Ok((relation, kind))
+        })
     }
 
     /// The options a read or a write holds after its three parts.
@@ -440,7 +446,12 @@ impl Reader {
         };
         let mut attribute = Fields::new();
         let mut write = Fields::new();
-        let (relation, kind) = self.relation(relation)?;
+        let relation = self.relation(relation)?;
+        // A type beside a written value is the written attribute's.
+        let (kind, is) = match self.typing(is) {
+            Some((kind, is)) => (Some(kind), is),
+            None => (None, is.clone()),
+        };
         let mut many = false;
         match relation {
             Relation::Named(name, starred) => {
@@ -478,7 +489,7 @@ impl Reader {
         }
         write.insert("attribute".into(), Ipld::Map(attribute));
         write.insert("of".into(), self.term(of)?);
-        write.insert("is".into(), self.term(is)?);
+        write.insert("is".into(), self.term(&is)?);
         Ok(Ipld::Map(write))
     }
 
@@ -541,7 +552,7 @@ impl Reader {
         };
         let mut head = Fields::new();
         let mut cells = Fields::new();
-        let (relation, kind) = self.relation(relation)?;
+        let relation = self.relation(relation)?;
         let mut many = false;
         match relation {
             Relation::Named(name, starred) => {
@@ -581,21 +592,15 @@ impl Reader {
         let of = match self.variable_term(of, Some(entity()))? {
             Some(variable) => variable,
             None => match self.form(of) {
-                Form::Call(typed) if matches!(typed.as_slice(), [_, kind] if word(kind) == Some("any")) => {
-                    self.variable_term(&typed[0], None)?
+                Form::Call(typed) if matches!(typed.as_slice(), [kind, _] if word(kind) == Some("any")) => {
+                    self.variable_term(&typed[1], None)?
                         .ok_or_else(|| anyhow!("`any` is said of a variable"))?
                 }
                 _ => self.term(of)?,
             },
         };
         cells.insert("of".into(), of);
-        let is = match &kind {
-            Some(kind) => self
-                .variable_term(is, Some(self.kind(kind)?))?
-                .ok_or_else(|| anyhow!("a relation's type is its variable's"))?,
-            None => self.term(is)?,
-        };
-        cells.insert("is".into(), is);
+        cells.insert("is".into(), self.term(is)?);
         Ok(object([
             ("assert", Ipld::Map(head)),
             ("where", Ipld::Map(cells)),

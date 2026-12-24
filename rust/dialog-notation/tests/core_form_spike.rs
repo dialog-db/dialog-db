@@ -19,6 +19,8 @@
 //! measure a design, not what the crates do.
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "core_form_spike/bundle.rs"]
+mod bundle;
 #[path = "core_form_spike/constructs.rs"]
 mod constructs;
 #[path = "core_form_spike/label.rs"]

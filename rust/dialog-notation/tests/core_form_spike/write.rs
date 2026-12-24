@@ -253,12 +253,18 @@ impl Writer {
         Ok(Some(value))
     }
 
+    /// A value with the type it is of, the type first: `(text ?0)`,
+    /// `(natural 4)`, `(text _)`.
+    fn typed(&self, kind: Value, value: Value) -> Result<Value> {
+        self.call(vec![kind, value])
+    }
+
     /// A term where a premise, a write or a formula's cell holds one: a
     /// variable, a blank, a constant, or a pattern.
     fn term(&self, term: &Ipld) -> Result<Value> {
         if let Some((variable, kind)) = self.variable_parts(term)? {
             return match kind {
-                Some(kind) => self.call(vec![variable, self.kind(kind)?]),
+                Some(kind) => self.typed(self.kind(kind)?, variable),
                 None => Ok(variable),
             };
         }
@@ -284,7 +290,7 @@ impl Writer {
     fn leaf(&self, term: &Ipld) -> Result<Value> {
         if let Some((variable, kind)) = self.variable_parts(term)? {
             return match kind {
-                Some(kind) => self.escaped(self.call(vec![variable, self.kind(kind)?])?),
+                Some(kind) => self.escaped(self.typed(self.kind(kind)?, variable)?),
                 None => Ok(variable),
             };
         }
@@ -358,7 +364,7 @@ impl Writer {
     fn data(&self, data: &Ipld) -> Result<Value> {
         if let Some((variable, kind)) = self.variable_parts(data)? {
             return match kind {
-                Some(kind) => self.call(vec![variable, self.kind(kind)?]),
+                Some(kind) => self.typed(self.kind(kind)?, variable),
                 None => Ok(variable),
             };
         }
@@ -395,13 +401,7 @@ impl Writer {
     /// is one. Anything else a premise or a write reads (a variable, a
     /// keyed collection) is written as it is, with `many` among the
     /// options.
-    fn relation(
-        &self,
-        the: &Ipld,
-        many: bool,
-        kind: Option<Value>,
-        options: &mut Vec<(Value, Value)>,
-    ) -> Result<Value> {
+    fn relation(&self, the: &Ipld, many: bool, options: &mut Vec<(Value, Value)>) -> Result<Value> {
         let name = match the {
             Ipld::String(name) => Some(name.clone()),
             other => match self.tagged(other)? {
@@ -409,7 +409,7 @@ impl Writer {
                 _ => None,
             },
         };
-        let relation = match name {
+        Ok(match name {
             Some(name) if !name.ends_with('*') => {
                 let star = if many { "*" } else { "" };
                 Value::Entity(
@@ -426,11 +426,7 @@ impl Writer {
                     None => self.data(the)?,
                 }
             }
-        };
-        match kind {
-            Some(kind) => self.call(vec![relation, kind]),
-            None => Ok(relation),
-        }
+        })
     }
 
     /// The writes of a head, in either of the two ways a body lists them.
@@ -512,7 +508,14 @@ impl Writer {
             match key.as_str() {
                 "attribute" => {}
                 "of" => of = Some(self.term(value)?),
-                "is" => is = Some(self.term(value)?),
+                "is" => {
+                    // A type beside a written value is the written
+                    // attribute's, so the value holds none of its own.
+                    if matches!(self.variable_parts(value)?, Some((_, Some(_)))) {
+                        bail!("a write of a typed variable");
+                    }
+                    is = Some(self.term(value)?)
+                }
                 "key" => options.push((text("key"), self.term(value)?)),
                 "optional" => options.push((text("optional"), self.data(value)?)),
                 "fold" => options.push((text("fold"), self.data(value)?)),
@@ -522,13 +525,16 @@ impl Writer {
         let relation = self.relation(
             the.ok_or_else(|| anyhow!("a write of no relation"))?,
             many,
-            kind,
             &mut options,
         )?;
+        let is = is.ok_or_else(|| anyhow!("a write of no value"))?;
         let mut parts = vec![
             of.ok_or_else(|| anyhow!("a write of no entity"))?,
             relation,
-            is.ok_or_else(|| anyhow!("a write of no value"))?,
+            match kind {
+                Some(kind) => self.typed(kind, is)?,
+                None => is,
+            },
         ];
         if !options.is_empty() {
             parts.push(map(options)?);
@@ -614,9 +620,9 @@ impl Writer {
         self.data(concept)
     }
 
-    /// An attribute read, `(of relation is)`: the relation typed by what
-    /// its value is typed, the entity a variable of entities unless it
-    /// says otherwise, and what few reads say in a struct after them.
+    /// An attribute read, `(of relation is)`: the entity a variable of
+    /// entities unless it says otherwise, a type with the value it
+    /// types, and what few reads say in a struct after them.
     fn read(&self, head: &Fields, cells: &Ipld) -> Result<Value> {
         let mut options = Vec::new();
         let mut the = None;
@@ -636,35 +642,26 @@ impl Writer {
         let the = the.ok_or_else(|| anyhow!("a read of no relation"))?;
         let mut of = None;
         let mut is = None;
-        let mut kind = None;
         for (key, value) in fields(cells)? {
             match key.as_str() {
                 "of" => {
                     of = Some(match self.variable_parts(value)? {
                         Some((variable, kind)) => match kind {
                             Some(kind) if self.kind(kind)? == sym("entity")? => variable,
-                            Some(kind) => self.call(vec![variable, self.kind(kind)?])?,
-                            None => self.call(vec![variable, sym("any")?])?,
+                            Some(kind) => self.typed(self.kind(kind)?, variable)?,
+                            None => self.typed(sym("any")?, variable)?,
                         },
                         None => self.term(value)?,
                     })
                 }
-                "is" => {
-                    is = Some(match self.variable_parts(value)? {
-                        Some((variable, Some(typed))) if self.names(the)? => {
-                            kind = Some(self.kind(typed)?);
-                            variable
-                        }
-                        _ => self.term(value)?,
-                    })
-                }
+                "is" => is = Some(self.term(value)?),
                 "by" | "cause" | "in" | "deduced" | "key" => {
                     options.push((text(key), self.term(value)?))
                 }
                 other => bail!("a read holds no `{other}`"),
             }
         }
-        let relation = self.relation(the, many, kind, &mut options)?;
+        let relation = self.relation(the, many, &mut options)?;
         let of = of.ok_or_else(|| anyhow!("a read of no entity"))?;
         if super::value::word(&of).is_some_and(|word| !is_marked(word)) {
             bail!("a read of a symbol, which reads as a formula's word");
@@ -678,17 +675,5 @@ impl Writer {
             parts.push(map(options)?);
         }
         self.call(parts)
-    }
-
-    /// Whether `the` is a relation's name, which a keyword writes and a
-    /// type can stand beside.
-    fn names(&self, the: &Ipld) -> Result<bool> {
-        Ok(match the {
-            Ipld::String(name) => !name.ends_with('*'),
-            other => matches!(
-                self.tagged(other)?,
-                Some(Value::Symbol(symbol)) if !symbol.as_str().ends_with('*')
-            ),
-        })
     }
 }

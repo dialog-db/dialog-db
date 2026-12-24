@@ -597,7 +597,7 @@ fn plan(hash: Hash, refine: bool, mirrors: bool) -> Plan {
 
 /// The figures the corpus gives, pinned: see the test below.
 #[rustfmt::skip]
-const FIGURES: [usize; 16] = [24896, 14594, 49, 11, 48, 11, 0, 0, 1, 2, 8, 8, 2, 9617, 9672, 9693];
+const FIGURES: [usize; 16] = [24896, 14594, 49, 11, 48, 11, 0, 0, 1, 2, 8, 8, 2, 9591, 9693, 9673];
 
 /// The plain statement numbers every rule of the corpus as the engine's
 /// search does, and here is how often each of its steps has work to do.

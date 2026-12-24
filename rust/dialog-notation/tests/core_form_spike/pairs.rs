@@ -385,7 +385,7 @@ fn one_text_under_two_claims_is_two_values_exactly_where_it_is_two_rules() -> Re
         (333, 219, 183)
     );
     assert!(
-        typed_value.contains("(:xyz.thing/size int)"),
+        typed_value.contains(":xyz.thing/size (int "),
         "{typed_value}"
     );
     assert!(!untyped_value.contains("int"), "{untyped_value}");
@@ -474,8 +474,8 @@ fn which_of_the_spellings_the_notation_reads_today() -> Result<()> {
             false,
         ),
         (
-            "a relation with its type, as a claim's head writes it",
-            "(deduce {:when #{(?0 (:xyz.thing/size int) _)} :assert #{(?0 (:xyz.thing/big boolean) true)}})",
+            "a type with the value it types, as a claim's head gives it",
+            "(deduce {:when #{(?0 :xyz.thing/size (int _))} :assert #{(?0 :xyz.thing/big (boolean true))}})",
             false,
         ),
         (
@@ -510,7 +510,7 @@ fn which_of_the_spellings_the_notation_reads_today() -> Result<()> {
         ),
         (
             "a variable with its type",
-            "(deduce {:when #{((?0 entity) :thing/size ?1)} :assert #{(?0 :thing/size ?1)}})",
+            "(deduce {:when #{((entity ?0) :thing/size ?1)} :assert #{(?0 :thing/size ?1)}})",
             false,
         ),
         (
