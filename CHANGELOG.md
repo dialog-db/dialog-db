@@ -9553,8 +9553,17 @@ What this changes for you:
 - The same holds of a variable tied through another, `(?v = ?w) (?w = 1)`, and
   of a fact that may be missing, `(option ?v)`.
 - `(any ?v)` beside a tie reads as `?v` does there.
+- The value reaches within `unless`: `(?t :c/w ?v) (?v = :a) (unless (?t :c/v
+  ?v))` holds where `(?t :c/w :a) (unless (?t :c/v :a))` does, in every form, so
+  a fact and its opposite never hold together. A type written outside `unless`
+  still does not reach inside; with both written, `(?t :c/w (entity ?v)) (?v =
+  :a)`, the value does.
 - To ask whether the value elected among every type is `:a`, read it in a rule
   of its own and compare what that concludes.
+- Not yet so where a rule concludes into the relation read
+  ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)): with `1` and then
+  `"x"` stored in `:k/e` and a `deduce` that concludes `:k/e`, `(?t :k/e ?v) (?v
+  = 1)` holds in a select and not in a rule, an effect or an `induce`.
 - A tie refuses nothing it did not refuse: a constant no value of the
   variable's type equals holds of no row, as before.
 

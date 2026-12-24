@@ -15,6 +15,7 @@ use session::Notebook;
 
 const CLAIMS: &str = "(claim (:c/go any) :xyz.c/go)
     (claim (:c/v any) :xyz.c/v)
+    (claim (:c/w any) :xyz.c/w)
     (claim (:c/r* {:m any}) :xyz.c/r)
     (claim (:out/rule* any) :xyz.out/rule)
     (claim (:out/effect* any) :xyz.out/effect)
@@ -139,5 +140,166 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// Whether a body holds of `t:1` as a rule, a concept, a select, an effect and
+/// an `induce` say, in that order. `facts` are submitted one by one.
+async fn forms(facts: &[String], body: &str) -> Result<[bool; 5]> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for line in [
+        format!("(deduce (?t :out/rule* true) (?t :c/go ?g) {body})"),
+        format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
+        format!("(effect (?t :c/go ?g) :name :app/e {body} (assert (?t :out/effect* true)))"),
+        format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
+    ] {
+        notebook.submit(&line).await?;
+    }
+    for fact in facts {
+        notebook.submit(fact).await?;
+    }
+    notebook.submit("(assert (t:1 :c/go 1))").await?;
+    Ok([
+        holds(&mut notebook, "(select (?t :out/rule* ?v))").await?,
+        holds(&mut notebook, "(select (?t :k/v {:g ?g}))").await?,
+        holds(&mut notebook, &format!("(select (?t :c/go ?g) {body})")).await?,
+        holds(&mut notebook, "(select (?t :out/effect* ?v))").await?,
+        holds(&mut notebook, "(select (?t :out/induce* ?v))").await?,
+    ])
+}
+
+/// A constant tied to a variable is its value within `unless` too, whatever
+/// type is written outside: `(?t :c/w ?v) (?v = :a) (unless (?t :c/v ?v))`
+/// holds in every form where the body with `:a` written in both reads does.
+#[dialog_common::test]
+async fn it_reads_a_tied_constant_within_unless_in_every_form() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (constant, kind) in [
+        (":a", "entity"),
+        ("\"a\"", "text"),
+        ("true", "boolean"),
+        ("1", "number"),
+    ] {
+        for (second, other) in [(":b", "entity"), ("\"x\"", "text"), ("2", "number")] {
+            let facts = [
+                format!("(assert (t:1 :c/w {constant}))"),
+                format!("(assert (t:1 :c/v {constant}))"),
+                format!("(assert (t:1 :c/v {second}))"),
+            ];
+            // Another value of the constant's kind is elected over it.
+            let expected = kind == other;
+            let mut bodies = vec![
+                format!("(?t :c/w {constant}) (unless (?t :c/v {constant}))"),
+                format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/v ?v))"),
+                format!("(unless (?t :c/v ?v)) ({constant} = ?v) (?t :c/w ?v)"),
+                format!("(?t :c/w ?v) (?v = ?u) (?u = {constant}) (unless (?t :c/v ?u))"),
+            ];
+            if kind != "number" {
+                bodies.push(format!(
+                    "(?t :c/w ({kind} ?v)) (?v = {constant}) (unless (?t :c/v ?v))"
+                ));
+            }
+            for body in bodies {
+                let held = forms(&facts, &body).await?;
+                if held != [expected; 5] {
+                    wrong.push(format!("{body}, then {second}: {held:?}"));
+                }
+                // With the other value stored after it in both relations,
+                // either both reads find the constant or neither does.
+                let mut both = facts.to_vec();
+                both.push(format!("(assert (t:1 :c/w {second}))"));
+                let held = forms(&both, &body).await?;
+                if held != [false; 5] {
+                    wrong.push(format!("{body}, then {second} in both: {held:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// With nothing stored after it, a tied value the read under `unless` finds
+/// leaves the row out: a fact and its opposite never hold together.
+#[dialog_common::test]
+async fn it_never_holds_with_its_opposite() -> Result<()> {
+    for constant in [":a", "\"a\"", "true", "1", "3.5"] {
+        for second in [":b", "\"x\"", "2"] {
+            let facts = [
+                format!("(assert (t:1 :c/v {constant}))"),
+                format!("(assert (t:1 :c/v {second}))"),
+            ];
+            let body = format!("(?t :c/v ?v) (?v = {constant}) (unless (?t :c/v ?v))");
+            assert_eq!(forms(&facts, &body).await?, [false; 5], "{body}, {second}");
+        }
+    }
+    Ok(())
+}
+
+/// A read of the session's layer, and of every layer, elects by the tied
+/// constant's kind in every form that may ask them.
+#[dialog_common::test]
+async fn it_elects_by_a_tied_constant_in_a_layer() -> Result<()> {
+    for layer in [":session", "_"] {
+        for (constant, second) in [(":a", "\"x\""), ("\"a\"", ":b"), ("1", "\"x\"")] {
+            let facts = [
+                format!("(assert (t:1 :c/v {constant} :in :session))"),
+                format!("(assert (t:1 :c/v {second} :in :session))"),
+            ];
+            let written = forms(&facts, &format!("(?t :c/v {constant} :in {layer})")).await?;
+            let tied = forms(
+                &facts,
+                &format!("(?t :c/v ?v :in {layer}) (?v = {constant})"),
+            )
+            .await?;
+            assert_eq!(written, [true; 5], "{constant} in {layer}");
+            assert_eq!(tied, written, "{constant} then {second} in {layer}");
+        }
+    }
+    Ok(())
+}
+
+/// A number tied beside a read of another number type is compared by its
+/// value within `unless`, and through no type's lens: `1.5` is no integer, so
+/// the read of `1` under `unless` never matches it.
+#[dialog_common::test]
+async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
+    for (stored, constant, expected) in [("1", "1", false), ("1", "2", true), ("2", "1", true)] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submit("(claim (:c/i integer) :xyz.c/i)").await?;
+        notebook
+            .submit(&format!(
+                "(assert (t:1 :c/i {stored})) (assert (t:1 :c/w {constant}))"
+            ))
+            .await?;
+        let body = format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/i ?v))");
+        notebook
+            .submit(&format!("(deduce (?t :out/rule* true) {body})"))
+            .await?;
+        for text in [
+            "(select (?t :out/rule* ?v))".to_string(),
+            format!("(select {body})"),
+        ] {
+            assert_eq!(
+                holds(&mut notebook, &text).await?,
+                expected,
+                "{text}, {stored}"
+            );
+        }
+    }
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(claim (:c/i integer) :xyz.c/i) (assert (t:1 :c/i 1)) (assert (t:1 :c/w 1.5))")
+        .await?;
+    let body = "(?t :c/w ?v) (?v = 1.5) (unless (?t :c/i ?v))";
+    assert!(holds(&mut notebook, &format!("(select {body})")).await?);
     Ok(())
 }

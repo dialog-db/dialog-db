@@ -101,6 +101,10 @@ pub struct TypeEnv {
     by_name: HashMap<String, Kind>,
     narrowings: Vec<Narrowing>,
     dead_optionality: Vec<DeadOptionality>,
+    /// The variables a positive equality ties to a constant, directly or
+    /// through others, each with what a value equal to it may be of
+    /// ([`Self::tied`]).
+    tied: HashMap<String, Kind>,
     /// The slots that hold values of their type whatever the body binds,
     /// where the body is one that is known of.
     typed_slots: Typed,
@@ -419,6 +423,7 @@ impl TypeEnv {
             Self::settle_equalities(&mut ctx, &equalities, &signed)?;
         }
 
+        let tied = Self::tied_to_constants(&ctx, &constants, &equalities);
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
@@ -447,6 +452,7 @@ impl TypeEnv {
         }
 
         Ok(Self {
+            tied,
             typed_slots: fit::typed(premises, &by_name),
             by_name,
             narrowings,
@@ -478,6 +484,54 @@ impl TypeEnv {
             Some(_) => Primitive::NUMBERS,
             None => own,
         }
+    }
+
+    /// Each variable `constants` ties to a constant, or `equalities` tie to
+    /// one so tied, with the types a value equal to the constant may be of
+    /// ([`Self::kin`]). One tied to constants of different kinds is of
+    /// neither: no row holds it.
+    fn tied_to_constants(
+        ctx: &Context,
+        constants: &[(VarId, Primitive)],
+        equalities: &[(VarId, VarId)],
+    ) -> HashMap<String, Kind> {
+        if constants.is_empty() {
+            return HashMap::new();
+        }
+        let mut kin: HashMap<VarId, Option<Primitive>> = HashMap::new();
+        let meet = |held: Option<Option<Primitive>>, with: Option<Primitive>| match held {
+            Some(held) => held.zip(with).and_then(|(held, with)| held.intersect(with)),
+            None => with,
+        };
+        for (var, own) in constants {
+            let met = meet(kin.get(var).copied(), Some(*own));
+            kin.insert(*var, met);
+        }
+        loop {
+            let mut changed = false;
+            for &(a, b) in equalities {
+                for (from, to) in [(a, b), (b, a)] {
+                    let Some(own) = kin.get(&from).copied() else {
+                        continue;
+                    };
+                    let held = kin.get(&to).copied();
+                    let met = meet(held, own);
+                    if held != Some(met) {
+                        kin.insert(to, met);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        ctx.named_vars()
+            .filter_map(|(name, var)| {
+                let own = (*kin.get(var)?)?;
+                Some((name.clone(), Kind::from(own)))
+            })
+            .collect()
     }
 
     /// Narrow each variable tied to a constant to what a value equal to it
@@ -1015,6 +1069,15 @@ impl TypeEnv {
     /// Look up the inferred type for a variable by name.
     pub fn get(&self, name: &str) -> Option<&Kind> {
         self.by_name.get(name)
+    }
+
+    /// The types a value of `name` may be of where a positive equality ties
+    /// it to a constant, directly or through other variables: the
+    /// constant's own, or every number's for a number. Unlike what a sibling
+    /// premise types the variable as ([`Self::get`]), this is said of the
+    /// value itself, so it holds within `unless` as outside it.
+    pub fn tied(&self, name: &str) -> Option<&Kind> {
+        self.tied.get(name)
     }
 
     /// Record a variable's type directly, bypassing inference. Used
