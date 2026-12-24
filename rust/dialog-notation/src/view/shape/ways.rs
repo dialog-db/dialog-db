@@ -264,6 +264,15 @@ impl<'a> Ways<'a> {
         once: &[BTreeSet<String>],
     ) -> Vec<Reads> {
         let everywhere: BTreeSet<&String> = shown.iter().flatten().collect();
+        // What the parts inside one show.
+        let inside: Vec<BTreeSet<&String>> = (0..parts.len())
+            .map(|at| {
+                (0..parts.len())
+                    .filter(|part| *part != at && above(parts, at, *part))
+                    .flat_map(|part| &shown[part])
+                    .collect()
+            })
+            .collect();
         let mut given: Vec<Reads> = Vec::new();
         // The parts above one stand before it.
         for (at, part) in parts.iter().enumerate() {
@@ -288,7 +297,10 @@ impl<'a> Ways<'a> {
                 .collect();
             let settled = determined(&entities, self.premises, self.functional);
             for value in shown[at].iter().filter(|name| !settled.contains(*name)) {
-                tells.extend(self.holders(value, &mut BTreeSet::new()));
+                // What a part inside this one shows is told apart there, so
+                // that things stand under the tag they have in common.
+                let held = self.holders(value, &mut BTreeSet::new());
+                tells.extend(held.into_iter().filter(|name| !inside[at].contains(name)));
             }
             tells.extend(once[at].iter().cloned());
             // A row above may have as what holds its value what this row
@@ -309,13 +321,15 @@ impl<'a> Ways<'a> {
         }
         // What is on a part's way and on that of one inside it is one for
         // the two of them.
+        // Not so for what one inside it shows, which is told apart there; that
+        // a part beside it shows the same makes no difference to its rows.
         for at in 0..parts.len() {
-            let inside: BTreeSet<String> = (0..parts.len())
+            let ways: BTreeSet<String> = (0..parts.len())
                 .filter(|other| *other != at && above(parts, at, *other))
                 .flat_map(|other| given[other].on_way.iter().cloned())
-                .filter(|name| !everywhere.contains(name))
+                .filter(|name| !inside[at].contains(name))
                 .collect();
-            let both: Vec<String> = given[at].on_way.intersection(&inside).cloned().collect();
+            let both: Vec<String> = given[at].on_way.intersection(&ways).cloned().collect();
             given[at].tells.extend(both);
         }
         given

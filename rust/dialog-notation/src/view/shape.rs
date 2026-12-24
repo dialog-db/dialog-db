@@ -2118,6 +2118,10 @@ fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
     let Syntax::Reference(domain) = &**operator else {
         return None;
     };
+    // `(?n = ?t)` and the comparisons are written alike and read nothing.
+    if matches!(domain.as_str(), "==" | "<" | "<=" | ">" | ">=") {
+        return None;
+    }
     let [subject] = operand.items.as_slice() else {
         return None;
     };

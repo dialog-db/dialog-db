@@ -2334,9 +2334,14 @@ const FOUND: &str = r#"
 /// What the view with the premises `body` draws over [`FOUND`], in every
 /// order of them where there are five or fewer, and else in 60.
 async fn finds(body: &[&str], expected: &str) -> Result<()> {
+    finds_in(FOUND, body, expected).await
+}
+
+/// As [`finds`], over the facts of `facts`.
+async fn finds_in(facts: &str, body: &[&str], expected: &str) -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, model::DOC).await?;
-    write(&mut notebook, FOUND).await?;
+    write(&mut notebook, facts).await?;
     let body: Vec<String> = body.iter().map(ToString::to_string).collect();
     let mut orders: Vec<Vec<String>> = vec![Vec::new()];
     if body.len() <= 5 {
@@ -2491,6 +2496,147 @@ async fn it_keeps_a_condition_on_what_no_row_shows_with_the_way_to_it() -> Resul
         .await?;
     }
     Ok(())
+}
+
+/// Two things that a page has and two that it is linked to, all of one name.
+const NAMESAKES: &str = r#"
+    (assert (page:1 :s/title "Home"))
+    (assert (page:1 :s/has* e:1))
+    (assert (page:1 :s/has* e:2))
+    (assert (page:1 :s/to* e:3))
+    (assert (page:1 :s/to* e:4))
+    (assert (e:1 :s/block* e:3))
+    (assert (e:1 :s/name "red"))
+    (assert (e:2 :s/name "red"))
+    (assert (e:3 :s/name "red"))
+    (assert (e:4 :s/name "red"))"#;
+
+/// Things grouped under a text stand under one heading, since the list
+/// inside tells them apart.
+#[dialog_common::test]
+async fn it_groups_things_under_the_text_they_have_in_common() -> Result<()> {
+    finds_in(
+        NAMESAKES,
+        &[
+            "(?p :s/title _)",
+            "(?p :s/has* ?a)",
+            "(?a :s/name ?t)",
+            "(?view = [:main [:div ... #{[:p [:b ?t] [:div ... #{[:p {:of ?a}]}]]}]])",
+        ],
+        r#"<main><div><p><b>red</b><div><p of="e:1"></p><p of="e:2"></p></div></p></div></main>"#,
+    )
+    .await
+}
+
+/// A value that a formula or an equality gives is told apart by what holds
+/// the value it is given.
+#[dialog_common::test]
+async fn it_draws_a_computed_value_for_each_holder_of_what_gives_it() -> Result<()> {
+    for (gives, drawn) in [("(?t text/length ?n)", "3"), ("(?n = ?t)", "red")] {
+        finds_in(
+            NAMESAKES,
+            &[
+                "(?p :s/title _)",
+                "(?p :s/has* ?a)",
+                "(?a :s/name ?t)",
+                gives,
+                "(?view = [:main [:div ... #{[:p ?n]}]])",
+            ],
+            &format!("<main><div><p>{drawn}</p><p>{drawn}</p></div></main>"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Where two reads give one value, what holds it in each tells the rows
+/// apart: one for each pair, whichever read is written first.
+#[dialog_common::test]
+async fn it_draws_a_value_of_two_reads_for_each_pair_that_holds_it() -> Result<()> {
+    let body = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?a)",
+        "(?a :s/name ?t)",
+        "(?p :s/to* ?b)",
+        "(?b :s/name ?t)",
+        "(?view = [:main [:div ... #{[:p ?t]}]])",
+    ];
+    let drawn = |rows: usize| format!("<main><div>{}</div></main>", "<p>red</p>".repeat(rows));
+    finds_in(NAMESAKES, &body, &drawn(4)).await?;
+    let fewer = NAMESAKES.replace("(assert (page:1 :s/to* e:4))", "");
+    finds_in(&fewer, &body, &drawn(2)).await
+}
+
+/// What gives a value that a row shows is read by the row that shows its
+/// holder too.
+#[dialog_common::test]
+async fn it_reads_the_name_of_what_a_row_shows() -> Result<()> {
+    finds_in(
+        NAMESAKES,
+        &[
+            "(?p :s/title _)",
+            "(?p :s/has* ?a)",
+            "(?a :s/name ?t)",
+            "(?view = [:main [:div ... #{[:p {:of ?a} ?t]}]])",
+        ],
+        r#"<main><div><p of="e:1">red</p><p of="e:2">red</p></div></main>"#,
+    )
+    .await
+}
+
+/// A relation between what two lists beside each other show belongs to
+/// neither, whether it is asked for or excluded.
+#[dialog_common::test]
+async fn it_refuses_a_relation_between_two_lists() -> Result<()> {
+    for relation in ["(?a :s/block* ?b)", "(unless (?a :s/block* ?b))"] {
+        let body = [
+            "(?p :s/title _)",
+            "(?p :s/has* ?a)",
+            "(?p :s/to* ?b)",
+            relation,
+            "(?view = [:main [:div ... #{[:p {:of ?a}]}] [:div ... #{[:p {:of ?b}]}]])",
+        ];
+        for first in 0..body.len() {
+            let mut body = body;
+            body.rotate_left(first);
+            let refused = refusal(
+                &[model::DOC],
+                &format!("(view/html (?p :s/view ?view) {})", body.join(" ")),
+            );
+            assert!(
+                matches!(&refused, Error::Shape(ShapeError::Crossed { premise }) if premise.contains("block")),
+                "{refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What a list holds is the same whether a list beside it shows what its
+/// rows go through or not: an author stands once for each message, whose
+/// links stand inside.
+#[dialog_common::test]
+async fn it_draws_a_list_alike_whatever_a_list_beside_it_shows() -> Result<()> {
+    let list = r#"<div><p of="e:3"><div><p of="e:3"></p></div></p><p of="e:3"><div><p of="e:3"></p></div></p></div>"#;
+    let body = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?m)",
+        "(?m :s/by ?a)",
+        "(?m :s/to* ?t)",
+    ];
+    let shows = "[:div ... #{[:p {:of ?a} [:div ... #{[:p {:of ?t}]}]]}]";
+    let alone = format!("(?view = [:main {shows}])");
+    finds(
+        &[&body[..], &[&alone]].concat(),
+        &format!("<main>{list}</main>"),
+    )
+    .await?;
+    let beside = format!("(?view = [:main {shows} [:div ... #{{[:p {{:of ?m}}]}}]])");
+    finds(
+        &[&body[..], &[&beside]].concat(),
+        &format!(r#"<main>{list}<div><p of="e:1"></p><p of="e:2"></p></div></main>"#),
+    )
+    .await
 }
 
 /// A condition that names what no row shows, and what the page determines,

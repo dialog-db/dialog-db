@@ -14,22 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
-### What a view's row shows does not change which rows there are
+### Breaking: the rows of a view are what they show, whatever leads to them
 
-[#1362](https://github.com/dialog-db/dialog-db/issues/1362),
+[#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes
+[#1362](https://github.com/dialog-db/dialog-db/issues/1362) and
 [#1393](https://github.com/dialog-db/dialog-db/issues/1393).
 
-A variable that nothing in a view shows belongs to the outermost row that
-cannot be had without it. In `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c
-:c/log {?k ?m}) (?m :m/text ?x)`, the message `?m` is the item's, whether or
-not the list shows `?c`. Before, it went to the row it was fewest premises
-from, so showing an entity could move it. The rule is in
-`design/views/differential-subscriptions.md`, §2.
+A spread's rows are told apart by what the row shows: its entities, and for
+a text or a number the entity that holds it. The premises that lead there
+only find the rows. Each spread reads the premises on its own ways, so
+neither the order they are written in, nor what a spread beside it reads,
+changes what it holds. Before, a variable that no row shows went to the row
+it was fewest premises from, and that decided which rows there were. The rule
+is in `design/views/differential-subscriptions.md`, §2.
 
 What this changes for you:
 
-- The view above is accepted. It was refused with a message that said `?k`
-  is not the key of an entry, which it is.
+- `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
+  ?x)` is accepted. It was refused with a message that said `?k` is not the
+  key of an entry, which it is.
 - **Results differ: a set draws every row.** `... #{[:li ?x]}` over `(?c
   :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set, drew one
   item, whatever the entity held.
@@ -38,17 +41,29 @@ What this changes for you:
   too. The row was drawn once for each thing inside, and left out where
   there was none.
 - **Results differ: a set draws each item once**, however many ways lead to
-  it. Over `(?p :p/tag* ?t) (?i :i/tag* ?t) (?i :i/name ?x)` an item that
-  shares two tags with the page was drawn twice where the page showed
-  nothing of itself. A text that several entities hold is still drawn for
-  each of them.
-- Two repeats beside each other that read one entity each range over their
-  own rows alone.
-- A repeat that only the premises of a repeat inside it name is refused as
-  before, `ShapeError::Unread`, with a message that says so.
+  it: an author of three messages stands once in `... #{[:li ?a]}` over
+  `(?p :p/has* ?m) (?m :m/by ?a)`, and counts once in `(count ?a)`. To
+  have a row for each message, show the message in it: `[:li {:data-m ?m}
+  ?a]`. A text that several entities hold is still drawn for each of them,
+  and what a formula or `=` gives for each holder of what it is given.
+- Things can be grouped under a text they share: `... #{[:li ?t [:ul ...
+  #{[:li {:of ?a}]}]]}` over `(?p :p/has* ?a) (?a :a/tag ?t)` has one row a
+  tag. It was refused.
+- Two repeats beside each other range over their own rows alone. A premise
+  that only one of them needs no longer leaves rows out of the other.
+- A set may show the key of an entry and spread what the entry holds, `#{[:li
+  ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
+  which was `ShapeError::Ordered`. A table whose row names the key its cells
+  are under is accepted, which was `ShapeError::Unread`.
+- `(concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/req {:x ?x :y ?y}))`,
+  where one read binds what the row shows and what it gathers, is accepted.
+  Showing the key of a read whose values are gathered beside it is refused
+  as `ShapeError::Undetermined`, which was `ShapeError::Unbound`.
+- Nothing stored changes, and there is nothing to run: no rule is stored for
+  a view, and a rule that repeats nothing keeps its identity.
 
-Why: whether a view was right depended on what its rows happened to show,
-and one that was wrong was accepted.
+Why: whether a view was right depended on what its rows happened to show and
+on the order of its premises, and one that was wrong was accepted.
 
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
