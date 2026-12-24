@@ -34,16 +34,14 @@ pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 /// is fetched on a guess, once its reader has taken `taken` before it and the
 /// evaluation's other premises hold `others`, which they may have taken from
 /// this one to look ahead. A reader that stops early never says so, so what
-/// it has taken is all there is to go by: the first row is probed alone, and
-/// what is asked for together then grows with what was taken.
+/// it has taken is all there is to go by. A few rows are held from the first
+/// on, which costs a reader of one row a few blocks at most and saves every
+/// longer read a round trip, and [`PROBE_LOOKAHEAD`] once those were taken.
 fn held_ahead(taken: usize, others: usize) -> usize {
-    if taken == 0 {
-        return 0;
-    }
-    match taken.saturating_sub(others) {
-        0..16 => 16,
-        16..64 => 64,
-        _ => PROBE_LOOKAHEAD,
+    const FIRST: usize = 16;
+    match taken.saturating_sub(others) < FIRST {
+        true => FIRST,
+        false => PROBE_LOOKAHEAD,
     }
 }
 
@@ -242,22 +240,22 @@ mod tests {
     }
 
     /// Where only lookups of rows in hand are made, what is held grows with
-    /// what the reader has taken: nothing before the first row is.
+    /// what the reader has taken.
     #[dialog_common::test]
     async fn it_holds_more_rows_as_the_reader_takes_them() -> anyhow::Result<()> {
         let env = Listening::to(Some(Likelihood::Needed));
         let mut read = Box::pin(pipelined(rows(1000), &env, probe));
         let mut held = Vec::new();
-        for taken in 1..=70 {
+        for taken in 1..=17 {
             read.next().await.expect("a row")?;
-            if matches!(taken, 1 | 2 | 17 | 65) {
+            if matches!(taken, 1 | 2 | 16 | 17) {
                 held.push(env.hinted.lock().expect("no panic").len());
             }
         }
         assert_eq!(
             held,
-            [0, 16, 79, 319],
-            "none beside the first row, then 16, 64 and 256 past the one probed"
+            [16, 17, 31, 272],
+            "16 past the row probed until it took 16, then 256"
         );
         assert!(
             env.hinted
@@ -284,7 +282,11 @@ mod tests {
                 hinted.push(env.hinted.lock().expect("no panic").len());
             }
         }
-        assert_eq!(hinted, [31, 46, 95], "16 ahead until it took 16 past those");
+        assert_eq!(
+            hinted,
+            [32, 47, 288],
+            "16 ahead until it took 16 past those"
+        );
         while read.next().await.transpose()?.is_some() {}
         assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");
         Ok(())
@@ -315,7 +317,7 @@ mod tests {
         }
         assert_eq!(env.hinted.lock().expect("no panic").len(), 0);
         read.next().await.expect("a row")?;
-        assert_eq!(env.hinted.lock().expect("no panic").len(), 64);
+        assert_eq!(env.hinted.lock().expect("no panic").len(), PROBE_LOOKAHEAD);
         Ok(())
     }
 

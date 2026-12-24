@@ -38,17 +38,16 @@ const MERGE_COST_BALANCE: usize = 3;
 ///
 /// A number's estimate used to count far more than it holds, so nearly every
 /// read of one merged, and took a few round trips on a cold replica. Counted
-/// as they are, a number that a hundredth of the entities hold still takes
-/// fewer by the merge, and fewer blocks: the loop reads nearly a leaf an
-/// entity, and a leaf holds a few hundred facts. With the tree at hand the
-/// merge is the slower of the two well before that, by some milliseconds over
-/// 10,000 entities, which a round trip outweighs.
+/// as they are, a number that a twentieth of the entities hold still takes
+/// fewer by the merge. Past that the loop, which looks up the rows it holds
+/// together, takes about as many. It fetches more blocks then, nearly a leaf
+/// an entity, and with the tree at hand it is several times the faster.
 ///
 /// The ratios say nothing of what the replica holds already. Merging only
 /// where blocks have to be fetched would take fewer round trips the first
 /// time and spare the time of a merge later, but the two plans read other
 /// blocks: the same read, asked again, would look up what it never fetched.
-const MERGE_NUMBER_BALANCE: usize = 100;
+const MERGE_NUMBER_BALANCE: usize = 20;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality
@@ -1067,10 +1066,11 @@ mod tests {
         Ok(())
     }
 
-    /// A value that a quarter of the entities hold: fields of cardinality
+    /// A number that an eighth of the entities hold: fields of cardinality
     /// many merge, since the loop's probes would read entity leaves nothing
     /// else reads. Fields of cardinality one fold, since the pinned scan
-    /// checks each fact against its cell and so reads those leaves anyway.
+    /// checks each fact against its cell and so reads those leaves anyway,
+    /// and so does a text that as many hold.
     #[dialog_common::test]
     async fn it_merges_for_longer_where_the_probes_are_reads_of_their_own() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;
@@ -1085,13 +1085,24 @@ mod tests {
                         .of(entity.clone())
                         .is(format!("name-{i}")),
                 )
-                .assert(the!("thing/role").of(entity).is(format!("role-{}", i % 4)));
+                .assert(
+                    the!("thing/role")
+                        .of(entity.clone())
+                        .is(format!("role-{}", i % 8)),
+                )
+                .assert(the!("thing/rank").of(entity).is((i % 8) as u128));
         }
         tx.commit().publish().perform(&operator).await?;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
 
-        for (cardinality, merges) in [(Cardinality::Many, true), (Cardinality::One, false)] {
+        let role = Value::String("role-1".to_string());
+        let rank = Value::UnsignedInt(1);
+        for (cardinality, pinned_by, value, merges) in [
+            (Cardinality::Many, the!("thing/rank"), &rank, true),
+            (Cardinality::One, the!("thing/rank"), &rank, false),
+            (Cardinality::Many, the!("thing/role"), &role, false),
+        ] {
             let scan = |the, value: &str, cause: &str| {
                 Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
                     Term::from(the),
@@ -1103,18 +1114,15 @@ mod tests {
             };
             let plan = Planner::from(vec![
                 scan(the!("thing/name"), "name", "c1"),
-                scan(the!("thing/role"), "role", "c2"),
+                scan(pinned_by.clone(), "pinned", "c2"),
             ])
             .plan(&Environment::new())?;
             let mut pinned = Match::new();
-            pinned.bind(
-                &Term::<Any>::var("role"),
-                Value::String("role-1".to_string()),
-            )?;
+            pinned.bind(&Term::<Any>::var("pinned"), value.clone())?;
             assert_eq!(
                 plan.scans_balanced_for(&pinned, &env).await,
                 merges,
-                "{cardinality:?}"
+                "{cardinality:?} {value:?}"
             );
         }
         Ok(())

@@ -42,10 +42,10 @@ const HELD: usize = 40;
 /// The round trips a read of the entities that hold the text takes, in every
 /// order its blocks can be answered in. Looked up one after another, their
 /// leaves alone take 9.
-const TRIPS: usize = 7;
+const TRIPS: usize = 6;
 
 /// The same for the commit whose effect reads them.
-const COMMIT_TRIPS: usize = 8;
+const COMMIT_TRIPS: usize = 7;
 
 type Env = Counting<Peer<VolatileSpace, Session>>;
 
@@ -277,13 +277,12 @@ async fn it_looks_up_the_rows_an_effect_holds_together() -> Result<()> {
     Ok(())
 }
 
-/// A reader that takes one row has that row's lookups made and no other's,
-/// and one that stops after a few leaves nothing for the next read, whoever
-/// makes it: the lookups were of rows that reader held.
+/// A reader that stops after a few rows has their lookups made beside those of
+/// the rows held with them, in the round trips one row's take, and leaves
+/// nothing for the next read, whoever makes it.
 #[dialog_common::test]
 async fn it_leaves_no_lookup_to_another_read_when_a_reader_stops() -> Result<()> {
     for order in Order::ALL {
-        let mut fetched = Vec::new();
         for taken in [1, 5] {
             let (env, branch) = cold_replica().await?;
             let source = branch.query();
@@ -291,22 +290,16 @@ async fn it_leaves_no_lookup_to_another_read_when_a_reader_stops() -> Result<()>
             let read = read.take(taken).try_collect::<Vec<_>>();
             let (rows, rounds) = env.rounds(order, read).await;
             assert_eq!(rows?.len(), taken);
-            if taken == 1 {
-                assert!(
-                    rounds.iter().all(|blocks| *blocks == 1),
-                    "one row is read a block at a time: {order:?}: {rounds:?}"
-                );
-            }
-            fetched.push(rounds.iter().sum::<usize>());
+            let (path, together) = rounds.split_at(4);
+            assert_eq!(path, [1; 4], "down to the leaf: {order:?}: {rounds:?}");
+            assert_eq!(together.len(), 1, "{taken} rows, {order:?}: {rounds:?}");
+            assert!(
+                together[0] <= 16 + taken,
+                "{taken} rows, {order:?}: {rounds:?}"
+            );
             let queue = Provider::<Speculation>::execute(&env, ()).await;
             assert_eq!(queue.pending(), 0, "after {taken} rows");
         }
-        assert!(
-            fetched[1] <= fetched[0] + 16,
-            "five rows: {} blocks, one: {}, {order:?}",
-            fetched[1],
-            fetched[0]
-        );
     }
     Ok(())
 }

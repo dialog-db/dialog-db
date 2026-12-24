@@ -1867,7 +1867,6 @@ mod tests {
     use crate::type_system::{Conformance, Interval, IntervalBound, NameShape, Refinement, Views};
     use crate::types::Typed;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
-    use std::collections::BTreeSet;
     use std::slice::from_ref;
 
     /// Reading a number as stored changes how `is` is bound and no slot: a

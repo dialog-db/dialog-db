@@ -103,7 +103,7 @@ use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
-use dialog_query::{Conclusion, QueryHash};
+use dialog_query::{ConceptDescriptor, ConceptQuery, Conclusion, Parameters, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
 use futures_util::stream;
@@ -812,11 +812,17 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
 /// elects may have changed either way; re-derivation settles it. A
 /// cell of an attribute read as many-valued is left as the moves
 /// report it: every claim is read, so the moves are the change.
+///
+/// `beside` says that some layer beside the primary's tree holds facts. A
+/// claim is named here without its layer, so one asserted in a layer may
+/// have stood in another before, and is retracted too: the session takes
+/// the value the primary was read as, and the primary moves on.
 async fn widened<'a>(
     env: &QueryEnv<'a>,
     asserted: &[Fact],
     retracted: &[Fact],
     elected: &Elected,
+    beside: bool,
 ) -> Result<(Vec<Fact>, Vec<Fact>), EvaluationError> {
     let identity = |fact: &Fact| {
         (
@@ -854,7 +860,7 @@ async fn widened<'a>(
             .map_err(|error| EvaluationError::Store(format!("cell read: {error}")))?;
         for claim in claims {
             let key = identity(&claim);
-            if !raw_asserted.contains(&key) && have_retracted.insert(key.clone()) {
+            if (beside || !raw_asserted.contains(&key)) && have_retracted.insert(key.clone()) {
                 widened_retracted.push(claim.clone());
             }
             if have_asserted.insert(key) {
@@ -1328,6 +1334,15 @@ where
         }
     }
 
+    /// Whether some layer beside the primary's tree holds facts now.
+    fn holds_beside(&self) -> bool {
+        !self.branch.overlay().is_empty()
+            || self.stack.as_ref().is_some_and(|stack| {
+                !stack.durables().sources().is_empty()
+                    || (stack.memories().iter()).any(|(_, memory)| !memory.is_empty())
+            })
+    }
+
     /// The composite as the last evaluation read it: the branch at its
     /// pinned revision under its session overlay rewound to the pinned
     /// sequence, and each memory layer rewound the same way, in the same
@@ -1627,13 +1642,23 @@ where
                 // rule nearer the facts, and the concept's own rules are
                 // not resolved. A relation its own cycle derives is left
                 // to the concept's selecting rule.
+                // A field that takes its layer from the query's terms says it
+                // nowhere in its relation.
                 let picked = match concept.picked_relation() {
-                    Some(relation) => {
+                    Some(relation) if !relation.takes_a_layer() => {
                         let rules =
                             Provider::<SelectRules>::execute(&query_env, relation.clone()).await?;
                         rules.recursion().is_none().then_some((relation, rules))
                     }
-                    None => None,
+                    _ => None,
+                };
+                let applied = |predicate: &ConceptDescriptor, terms: Parameters| ConceptQuery {
+                    predicate: predicate.clone(),
+                    terms,
+                };
+                let read = match &picked {
+                    Some((relation, _)) => applied(relation, Parameters::new()),
+                    None => applied(concept, self.query.terms().cloned().unwrap_or_default()),
                 };
                 let (concept, rules) = match picked {
                     Some(picked) => picked,
@@ -1654,8 +1679,14 @@ where
                 // so the discovery and the fixpoint learn of the readable
                 // change, not the stored one.
                 let elected = elected_attributes(concept, &query_env).await?;
-                let (asserted, retracted) =
-                    widened(&query_env, asserted, retracted, &elected).await?;
+                let (asserted, retracted) = widened(
+                    &query_env,
+                    asserted,
+                    retracted,
+                    &elected,
+                    self.holds_beside(),
+                )
+                .await?;
                 let (asserted, retracted) = (asserted.as_slice(), retracted.as_slice());
                 if rules.recursion().is_some() {
                     // Fixpoint continuation: deletions retract via DRed,
@@ -1689,7 +1720,7 @@ where
                             .with_demand(self.demand.clone()),
                     )
                 };
-                match affected_entities(concept, asserted, retracted, &query_env, || {
+                match affected_entities(&read, asserted, retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 })
                 .await?
@@ -1719,8 +1750,14 @@ where
                 )
                 .with_demand(self.demand.clone());
                 let elected = elected_attributes_of_body(body, &query_env).await?;
-                let (asserted, retracted) =
-                    widened(&query_env, asserted, retracted, &elected).await?;
+                let (asserted, retracted) = widened(
+                    &query_env,
+                    asserted,
+                    retracted,
+                    &elected,
+                    self.holds_beside(),
+                )
+                .await?;
                 let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
                 let view = || {
                     Some(
@@ -6650,6 +6687,81 @@ mod tests {
             );
             assert_eq!(failing.results(), reference.results());
         }
+        Ok(())
+    }
+
+    /// A store that does not read a block fails the poll that needs it. The
+    /// search for the rows a change reaches gives up where the state before
+    /// cannot be read, and the poll then reads the query whole: whichever
+    /// block does not read, the poll raises the store's error or answers what
+    /// a clean one does, and one that raised it answers so once the store
+    /// reads again.
+    #[dialog_common::test]
+    async fn it_raises_a_storage_error_a_maintained_poll_meets() -> anyhow::Result<()> {
+        use crate::helpers::Failing;
+        use crate::repository::caches::HeldCaches;
+        use concepts::{Badge, Manager, Name, Report};
+        use dialog_query::Query;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let manager: Entity = "id:manager".parse()?;
+        let mut seed = branch
+            .transaction()
+            .assert(Badge::of(manager.clone()).is("A-1"));
+        for index in 0..400 {
+            let report: Entity = format!("id:report-{index}").parse()?;
+            seed = seed.assert(Name::of(report.clone()).is(format!("Report {index}")));
+            if index < 3 {
+                seed = seed.assert(Manager::of(report).is(manager.clone()));
+            }
+        }
+        seed.commit().publish().perform(&operator).await?;
+
+        let mut subscriptions = Vec::new();
+        for _ in 0..65 {
+            let mut subscription = branch.subscribe(Query::<Report>::default());
+            subscription.poll(&operator).await?.expect("initial");
+            subscriptions.push(subscription);
+        }
+        branch
+            .transaction()
+            .retract(Badge::of(manager.clone()).is("A-1"))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let cold = || HeldCaches::of(&operator).release(branch.of());
+        cold();
+        let recording = Failing::new(operator.clone());
+        let mut reference = subscriptions.pop().expect("one subscription");
+        reference.poll(&recording).await?.expect("covered write");
+        assert_eq!(reference.maintenances(), 1, "the poll was maintained");
+        assert!(reference.results().is_empty());
+        let nodes = recording.asked();
+        assert!(!nodes.is_empty() && nodes.len() <= subscriptions.len());
+
+        let mut raised = 0;
+        for (node, mut subscription) in nodes.into_iter().zip(subscriptions) {
+            cold();
+            let failing = Failing::new(operator.clone());
+            failing.fail(node);
+            match subscription.poll(&failing).await {
+                Ok(_) => {}
+                Err(EvaluationError::Store(reason)) if reason.contains("the disk failed") => {
+                    raised += 1;
+                    assert_eq!(subscription.results().len(), 3, "as they were");
+                    failing.heal();
+                    subscription.poll(&failing).await?;
+                }
+                Err(error) => anyhow::bail!("the store's own error, got {error:?}"),
+            }
+            assert!(failing.failed() > 0, "the poll read the block");
+            assert_eq!(subscription.results(), reference.results());
+        }
+        assert!(raised > 0, "some block is read by the poll alone");
         Ok(())
     }
 }

@@ -1732,11 +1732,7 @@ impl ConceptQuery {
                         // asking for one layer, or binding each, evaluates the
                         // rules within that layer.
                         let asked = reads.as_deref().map(|reads| reads.asked(&input));
-                        let reading = asked.as_ref().and_then(|asked| match &asked.named {
-                            Some(layer) => Some(Within::Layer(layer.clone())),
-                            None if asked.by_place => Some(Within::Places),
-                            None => asked.by_layer.then_some(Within::Each),
-                        });
+                        let reading = asked.as_ref().and_then(Asked::within);
                         let in_layer = !matches!(reading, None | Some(Within::Places));
                         let (planned, conjunctions) = match reading {
                             Some(reading) => {
@@ -3217,6 +3213,18 @@ impl Reads {
     }
 }
 
+/// The layer the rules of `query`'s concept are evaluated within for a read
+/// made by a body evaluated within `outer`, or made by no body: the one it
+/// names, each where it binds one, which a body may have bound before it.
+pub(crate) fn read_within(query: &ConceptQuery, outer: Option<&Within>) -> Option<Within> {
+    let mut input = Match::new();
+    if let Some(Within::Layer(layer)) = outer {
+        let bound = input.bind(&Term::<Any>::var(LAYER), Value::Entity(layer.clone()));
+        debug_assert!(bound.is_ok(), "an empty row binds a variable");
+    }
+    Reads::of(query)?.asked(&input).within()
+}
+
 /// The layer a head's row evaluated within a layer lies in: the layer its
 /// members were read in ([`LAYER`]), whatever layer a member naming its
 /// own cites. `None` for a row of a rule not so evaluated, or one whose
@@ -3251,6 +3259,16 @@ struct Asked {
 }
 
 impl Asked {
+    /// The layer the rules are evaluated within for this read, `None` where
+    /// they are evaluated as they are.
+    fn within(&self) -> Option<Within> {
+        match &self.named {
+            Some(layer) => Some(Within::Layer(layer.clone())),
+            None if self.by_place => Some(Within::Places),
+            None => self.by_layer.then_some(Within::Each),
+        }
+    }
+
     /// What a read asking for no layer and no kind of fact asks: every
     /// candidate, elected by its cell alone.
     const NOTHING: Asked = Asked {
