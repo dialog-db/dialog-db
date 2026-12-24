@@ -1351,6 +1351,7 @@ mod tests {
             Error::Unlike(..) => "unlike",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
+            Error::ByName(..) => "by-name",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
             Error::StarredView(_) => "starred-view",
