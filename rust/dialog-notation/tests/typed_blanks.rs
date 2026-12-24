@@ -1,0 +1,170 @@
+//! A type written on `_` in the fact a select reports is that type on a
+//! variable the select does not name: the select answers as it does with
+//! the variable written, whether other premises follow or not (#1451).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMS: &str = "(claim (:m/a* any) :xyz.m/a)
+    (claim (:m/b* any) :xyz.m/b)
+    (claim (:m/one any) :xyz.m/one)
+    (claim (:m/s [:a :b]) :xyz.m/s)
+    (claim (:m/r* {:v any}) :xyz.m/r)
+    (claim (:m/e* {keyword any}) :xyz.m.e)";
+
+const FACTS: &str = "(assert (t:1 :m/a* \"x\")) (assert (t:1 :m/a* :a))
+    (assert (t:1 :m/a* 5)) (assert (t:2 :m/a* 7))
+    (assert (t:1 :m/b* 1)) (assert (t:2 :m/b* 2))
+    (assert (t:1 :m/one \"x\")) (assert (t:1 :m/s :a))
+    (assert (t:1 :m/r* {:v \"x\"})) (assert (t:2 :m/r* {:v 3}))
+    (assert (t:1 :m/e* {:k \"x\"})) (assert (t:2 :m/e* {:k 3}))";
+
+/// Facts with a type on a `_`, and the entities they hold of.
+const TYPED: [(&str, &[&str]); 16] = [
+    ("(?x :m/a* (text _))", &["t:1"]),
+    ("(?x :m/a* (keyword _))", &["t:1"]),
+    ("(?x :m/a* (integer _))", &["t:1", "t:2"]),
+    ("(?x :m/a* (any _))", &["t:1", "t:2"]),
+    ("(?x :m/a* (boolean _))", &[]),
+    ("(?x :m/a* ([:a] _))", &["t:1"]),
+    ("(?x :m/a* ([:b] _))", &[]),
+    ("(?x :m/one (text _))", &["t:1"]),
+    ("(?x :m/s ([:a] _))", &["t:1"]),
+    ("(?x :m/r* {:v (text _)})", &["t:1"]),
+    ("(?x :m/e* {:k (text _)})", &["t:1"]),
+    ("(?x :m/e* {_ (text _)})", &["t:1"]),
+    ("(?x :m/e* {?k (integer _)})", &["t:2"]),
+    ("(?x :m/a* (text _) :m/one (text _))", &["t:1"]),
+    ("(?x :m/a* (integer _) :m/e* {:k (integer _)})", &["t:2"]),
+    ("(?x :m/a* (integer _) :m/one ([:a] _))", &[]),
+];
+
+async fn notebook() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(FACTS).await?;
+    Ok(notebook)
+}
+
+/// The rows `text` answers.
+async fn rows(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    Ok(notebook.submit(text).await?.0)
+}
+
+/// The entity of each row, once.
+fn entities(rows: &[String]) -> Vec<&str> {
+    let mut found: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.trim_start_matches('(').split(' ').next())
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// `fact` with each `(word _)` in it holding a variable of its own.
+fn named(fact: &str) -> String {
+    let mut parts = fact.split(" _)");
+    let mut written = parts.next().unwrap_or_default().to_string();
+    for (at, part) in parts.enumerate() {
+        written.push_str(&format!(" ?w{at}){part}"));
+    }
+    written
+}
+
+/// Reported alone, before another premise and after it, a typed `_`
+/// holds of the entities it matches, and reported says the rows a
+/// variable there says.
+#[dialog_common::test]
+async fn it_answers_a_typed_blank_wherever_it_is_written() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for (fact, expected) in TYPED {
+        let variable = named(fact);
+        for after in ["", " (?x :m/b* ?v)"] {
+            let blank = rows(&mut notebook, &format!("(select {fact}{after})")).await?;
+            assert_eq!(entities(&blank), expected, "{fact}{after}");
+            let written = rows(&mut notebook, &format!("(select {variable}{after})")).await?;
+            assert_eq!(blank, written, "{fact}{after} beside {variable}{after}");
+        }
+        let second = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {fact})")).await?;
+        assert_eq!(entities(&second), expected, "{fact} second");
+    }
+    Ok(())
+}
+
+/// A listing types the value of any relation of a fact that says several,
+/// whichever is written first.
+#[dialog_common::test]
+async fn it_reads_a_listing_in_any_relation_of_a_fact() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for held in ["_", "?w"] {
+        for (fact, swapped) in [
+            (
+                format!("(?x :m/s ([:a] {held}) :m/b* ?v)"),
+                format!("(?x :m/b* ?v :m/s ([:a] {held}))"),
+            ),
+            (
+                format!("(?x :m/s (option ([:a] {held})) :m/b* ?v)"),
+                format!("(?x :m/b* ?v :m/s (option ([:a] {held})))"),
+            ),
+        ] {
+            let first = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {fact})")).await?;
+            let second = rows(&mut notebook, &format!("(select (?x :m/b* ?v) {swapped})")).await?;
+            assert!(!first.is_empty(), "{fact}");
+            assert_eq!(first, second, "{fact} beside {swapped}");
+        }
+    }
+    Ok(())
+}
+
+/// What `unless` leaves out of a typed `_` is what the select of it
+/// answers.
+#[dialog_common::test]
+async fn it_leaves_out_what_a_typed_blank_matches() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for (fact, expected) in TYPED {
+        // A key in `unless` is bound by another premise or written out,
+        // and a fact of several relations there is read as each of them.
+        if fact.contains("{?k") || fact.contains("{_") || fact.matches(" :m/").count() > 1 {
+            continue;
+        }
+        let text = format!("(select (?x :m/b* ?v) (unless {fact}))");
+        let left: Vec<&str> = ["t:1", "t:2"]
+            .into_iter()
+            .filter(|entity| !expected.contains(entity))
+            .collect();
+        let answered = rows(&mut notebook, &text).await?;
+        assert_eq!(entities(&answered), left, "{text}");
+    }
+    Ok(())
+}
+
+/// A `_` that may be missing, reported, is refused or answered as a
+/// variable there is, and no refusal says a name the author never wrote.
+#[dialog_common::test]
+async fn it_reads_a_blank_that_may_be_missing_as_a_variable_there() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for word in ["(option _)", "(option (text _))"] {
+        for (before, after) in [("", ""), ("", " (?x :m/b* ?v)"), (":m/a* ?a ", "")] {
+            let ask = |value: &str| format!("(select (?x {before}:m/one {value}){after})");
+            let blank = notebook.submitted(&ask(word)).await;
+            let variable = notebook.submitted(&ask(&word.replace('_', "?w"))).await;
+            match (blank, variable) {
+                (Ok(blank), Ok(variable)) => assert_eq!(blank.0, variable.0, "{}", ask(word)),
+                (Err(blank), Err(variable)) => {
+                    let blank = format!("{blank:#}");
+                    assert_eq!(blank, format!("{variable:#}"), "{}", ask(word));
+                    assert!(!blank.contains("dialog.n.report"), "{blank}");
+                }
+                (blank, variable) => panic!("{}: {blank:?} beside {variable:?}", ask(word)),
+            }
+        }
+    }
+    Ok(())
+}

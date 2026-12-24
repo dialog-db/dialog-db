@@ -299,22 +299,53 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
 /// it ([`crate::syntax::unwritten`]), `blanks` counting them. A `_`
 /// inside any other value, a list or a set, is part of that value.
 fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
+    let mut fresh = || {
+        *blanks += 1;
+        Syntax::Variable(format!("_[{blanks}]"))
+    };
+    if let Some(named) = named_blank(tree, &mut fresh) {
+        return named;
+    }
     match tree {
-        Syntax::Blank => {
-            *blanks += 1;
-            Syntax::Variable(format!("_[{blanks}]"))
-        }
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
                 .map(|(key, value)| match super::member(key) {
                     Some(_) => (key.clone(), unblanked(value, blanks)),
-                    None => (key.clone(), value.clone()),
+                    None => (
+                        key.clone(),
+                        named_blank(value, &mut || {
+                            *blanks += 1;
+                            Syntax::Variable(format!("_[{blanks}]"))
+                        })
+                        .unwrap_or_else(|| value.clone()),
+                    ),
                 })
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// `value` with its `_` named by `fresh`, where it is a `_`: written bare,
+/// typed, `(text _)` or `([:a] _)`, or one that may be missing,
+/// `(option _)`. `None` for any other value.
+fn named_blank(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Option<Syntax> {
+    if *value == Syntax::Blank {
+        return Some(fresh());
+    }
+    let inner = super::option(value).or(super::written_type(value).map(|(_, inner)| inner))?;
+    let named = named_blank(inner, fresh)?;
+    let Syntax::Application(operator, operand) = value else {
+        return None;
+    };
+    Some(Syntax::Application(
+        operator.clone(),
+        Parameters {
+            items: vec![named],
+            terms: operand.terms.clone(),
+        },
+    ))
 }
 
 /// The field a row of several relations says the relation at `at` of
@@ -628,7 +659,7 @@ impl Asking<'_> {
                     ));
                     whole
                 }
-                other => other.clone(),
+                other => named_blank(other, &mut fresh).unwrap_or_else(|| other.clone()),
             };
             let value = match (entry, value) {
                 // A keyed entry's map is its key and its value: the value
