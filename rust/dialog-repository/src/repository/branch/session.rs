@@ -129,7 +129,18 @@ pub struct QueryLayer<'a> {
     /// and the stream that holds it, is no larger than it was before
     /// layers.
     layers: Option<Box<StackLayers<'a>>>,
-    changes: Changes,
+    /// The changes laid over the read, with the store a query reads
+    /// them from once one has built it (see [`overlay`](Self::overlay)).
+    changes: LaidChanges,
+}
+
+impl fmt::Debug for QueryLayer<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("QueryLayer")
+            .field("lines", &self.lines.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The layers of a session a [`QueryLayer`] reads beside its lines.
@@ -291,11 +302,18 @@ impl<'a> QueryLayer<'a> {
     /// A deductive rule is a `Statement` too, so `.with(rule)` folds it
     /// into the overlay — the query resolves it as a transient rule
     /// without persisting it.
+    ///
+    /// A layer keeps the store its queries read these changes from (see
+    /// [`overlay`](Self::overlay)), so a caller asking many queries by
+    /// the same rules builds the layer of them once and
+    /// [`join`](Self::join)s a clone of it to each read. Folding more in
+    /// makes a layer with no store kept: no query of it reads what an
+    /// earlier layer held.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
         // Laid over the read and never committed: nothing in it is kept
         // apart as the engine's (R39), so a copy of it committed is the
         // application's write.
-        statement.assert(&mut Overlaid(&mut self.changes));
+        statement.assert(&mut Overlaid(self.changes.edit()));
         self
     }
 
@@ -320,6 +338,10 @@ impl<'a> QueryLayer<'a> {
     /// layer's changes via its `Statement` impl. Accepts anything
     /// convertible into a `QueryLayer` — a `&Branch`, a `&Snapshot`, or
     /// a `Changes`.
+    ///
+    /// A layer with no changes of its own that joins one built with
+    /// [`with`](Self::with) shares that layer's changes, and the store
+    /// kept of them, rather than copying them.
     pub fn join(mut self, other: impl Into<QueryLayer<'a>>) -> Self {
         let other = other.into();
         self.lines.extend(other.lines);
@@ -329,7 +351,9 @@ impl<'a> QueryLayer<'a> {
             ours.layout = ours.layout.or(theirs.layout);
             ours.kept = ours.kept.take().or(theirs.kept);
         }
-        other.changes.assert(&mut Overlaid(&mut self.changes));
+        self.changes.lay(other.changes, |theirs, ours| {
+            theirs.assert(&mut Overlaid(ours));
+        });
         self
     }
 
@@ -454,7 +478,7 @@ impl<'a> QueryLayer<'a> {
 
     /// The caller-supplied overlay changes (no auto-injected metadata).
     pub fn changes(&self) -> &Changes {
-        &self.changes
+        self.changes.changes()
     }
 
     /// The schema-metadata [`Changes`] for this layer: every branch's
@@ -492,6 +516,12 @@ impl<'a> QueryLayer<'a> {
     /// queries the metadata alone, which is then the branch's shared
     /// line rather than a new one built for every query.
     ///
+    /// A layer with changes of its own keeps the store built of them,
+    /// and it and its clones hand out the same one for as long as the
+    /// metadata is the same: the same profile and operator, and for a
+    /// read of lines the same heads. The store is this layer's to read:
+    /// one written to is built again for the next query.
+    ///
     /// The lines are pinned here; a query that has pinned them already
     /// takes the overlay for its views with
     /// [`overlay_at`](Self::overlay_at), so the revision facts name the
@@ -506,13 +536,29 @@ impl<'a> QueryLayer<'a> {
         views: &[View<'a>],
         operator: &Capability<Operator>,
     ) -> Ephemeral {
-        let metadata = shared_metadata(views, operator);
-        if self.changes.is_empty() {
-            return metadata;
+        if self.changes.changes().is_empty() {
+            return shared_metadata(views, operator);
         }
-        let mut overlay = self.changes.clone();
-        metadata.export().assert(&mut overlay);
-        Ephemeral::holding(overlay)
+        // A read of no line has the session's metadata, which the
+        // profile and the operator name, so a store kept under them is
+        // found without deriving it. A read of lines has its lines'
+        // too, which its line names as a revision.
+        let (under, metadata) = if views.is_empty() {
+            let under = Under::Session {
+                profile: operator.profile().clone(),
+                operator: operator.did(),
+            };
+            (under, None)
+        } else {
+            let metadata = shared_metadata(views, operator);
+            (Under::Metadata(metadata.revision()), Some(metadata))
+        };
+        self.changes.overlay(under, |changes| {
+            let metadata = metadata.unwrap_or_else(|| shared_metadata(views, operator));
+            let mut overlay = changes.clone();
+            metadata.export().assert(&mut overlay);
+            Ephemeral::holding(overlay)
+        })
     }
 
     /// Stage a query application. Call `.perform(&operator)` to execute.
@@ -653,7 +699,7 @@ impl<'a> From<&'a Snapshot> for QueryLayer<'a> {
 impl From<Changes> for QueryLayer<'_> {
     fn from(changes: Changes) -> Self {
         Self {
-            changes,
+            changes: LaidChanges::given(changes),
             ..Self::default()
         }
     }
@@ -871,8 +917,10 @@ pub(crate) struct QueryEnv<'a> {
     /// as the query runs: a branch keeps its rule sets in its own cache,
     /// and a read of memory layers alone has no branch, so without this
     /// it would assemble a concept's rule set again for every row that
-    /// reads the concept. `None` where there is a line.
-    own: Option<SharedRuleCache>,
+    /// reads the concept. `None` where there is a line. Made when the
+    /// read first keeps a rule, so a read handed the cache its caller
+    /// keeps ([`QueryLayer::keeping`]) makes none to throw away.
+    own: Option<Arc<OnceLock<SharedRuleCache>>>,
     /// The plans a read with no line keeps with the rule sets in `own`,
     /// where its caller keeps them between queries
     /// ([`QueryLayer::keeping`]). `None` otherwise: each rule set such a
@@ -996,7 +1044,7 @@ impl<'a> QueryEnv<'a> {
         shared: Report,
         reporting: bool,
     ) -> Self {
-        let own = sources.is_empty().then(SharedRuleCache::default);
+        let own = sources.is_empty().then(Arc::default);
         Self {
             sources,
             layered,
@@ -1022,7 +1070,7 @@ impl<'a> QueryEnv<'a> {
         if let Some(kept) = kept
             && self.sources.is_empty()
         {
-            self.own = Some(kept.rules);
+            self.own = Some(Arc::new(OnceLock::from(kept.rules)));
             self.plans = Some(kept.plans);
         }
         self
@@ -2623,7 +2671,10 @@ impl<'a> QueryEnv<'a> {
     fn kept_rules(&self) -> Option<SharedRuleCache> {
         match self.sources.first() {
             Some(source) => Some(source.as_view().rule_cache()),
-            None => self.own.clone(),
+            None => self
+                .own
+                .as_ref()
+                .map(|own| own.get_or_init(SharedRuleCache::default).clone()),
         }
     }
 
@@ -4409,10 +4460,12 @@ impl Branch {
 /// (committed, head-cached) and transient (overlay, fresh) layers must
 /// satisfy.
 mod keys;
+mod laid;
 pub(crate) use keys::KeysRequest;
 #[cfg(test)]
 pub(crate) use keys::rows_in_order;
 pub use keys::{CollectionKeys, KeysQuery};
+use laid::{LaidChanges, Under};
 
 #[cfg(test)]
 mod rule_tests {
