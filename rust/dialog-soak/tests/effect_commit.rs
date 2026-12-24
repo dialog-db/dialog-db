@@ -606,7 +606,8 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // second at the earliest. None is more than it took there, the first
     // alone or the two together: 5, 11 and 32 round trips for the first
     // with a head of any layer, by one, three and ten layers, and 6, 12 and
-    // 33 with a derived one.
+    // 33 with a derived one. Where a commit on the branch alone comes
+    // first, it takes one, and the next takes what the first would have.
     let pulled = Commit::KindsAfterLayerPull;
     let mut moved = Vec::new();
     for (at, layers) in [1, 3, 10].into_iter().enumerate() {
@@ -657,13 +658,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 "a head of any layer, the branch alone first",
                 any(stored),
                 Commit::AloneAfterLayerPull("doc/title"),
-                most([[99, 99], [99, 99], [99, 99]]),
+                most([[1, 5], [1, 7], [1, 14]]),
             ),
             (
                 "nothing reads it, the branch alone first",
                 any(stored),
                 Commit::AloneAfterLayerPull("doc/body"),
-                most([[99, 99], [99, 99], [99, 99]]),
+                most([[1, 4], [1, 6], [1, 13]]),
             ),
         ]);
     }
