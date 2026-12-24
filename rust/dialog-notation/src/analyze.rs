@@ -716,6 +716,10 @@ pub struct Analyzer {
     /// The words the macros of a host and the rules about syntax of the
     /// documents expand, beside the prelude's.
     words: std::collections::BTreeSet<String>,
+    /// The names macros wrote in what they made of each form of a document
+    /// being checked that is on the branch already.
+    #[cfg(feature = "repository")]
+    expands: Vec<BTreeSet<String>>,
     /// The rules the document being checked retracts by their entities,
     /// each with the form that does: empty but in a check's own copy.
     retracted: Vec<(usize, Entity)>,
@@ -760,6 +764,8 @@ impl Analyzer {
             ruled: Vec::new(),
             aside: None,
             words: std::collections::BTreeSet::new(),
+            #[cfg(feature = "repository")]
+            expands: Vec::new(),
             retracted: Vec::new(),
             edition: Edition::next(),
         })
@@ -1117,10 +1123,29 @@ impl Analyzer {
         self.state.relations.hide(hidden);
     }
 
-    /// The words macros beside the prelude's expand.
+    /// The names macros wrote in what they made of each form of the document
+    /// this checked, given once.
     #[cfg(feature = "repository")]
-    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().map(String::as_str)
+    pub(crate) fn expands(&mut self) -> Vec<BTreeSet<String>> {
+        std::mem::take(&mut self.expands)
+    }
+
+    /// Keep the names macros write in what they make of each of `trees`, a
+    /// form refused too, as far as it was expanded.
+    #[cfg(feature = "repository")]
+    fn expand_names(&mut self, trees: &[Syntax]) {
+        let defines = trees.iter().any(crate::phase::expand::Rule::is);
+        if self.aside.is_none() || (self.words.is_empty() && !defines) {
+            return;
+        }
+        let made = |tree: &Syntax| {
+            let (steps, _) = self.state.agreed.walk(tree);
+            let texts = steps.iter().map(|step| step.form.to_string());
+            texts
+                .flat_map(|text| crate::landed::written(&text))
+                .collect()
+        };
+        self.expands = trees.iter().map(made).collect();
     }
 
     /// Whether a view keeps handlers that send the command stored under
@@ -1626,6 +1651,8 @@ impl Analyzer {
                 .filter(|at| !skipping.contains_key(at))
                 .collect();
             if refused.is_empty() {
+                #[cfg(feature = "repository")]
+                self.expand_names(trees);
                 let mut diagnostics: Vec<Diagnostic> = diagnostics
                     .into_iter()
                     .filter(|diagnostic| at(diagnostic).is_none_or(|at| !said.contains_key(&at)))

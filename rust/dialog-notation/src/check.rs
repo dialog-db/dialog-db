@@ -58,6 +58,10 @@ pub struct Checked {
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
+    /// The names macros wrote in what they made of each form, of a document
+    /// read as one on a branch ([`landed`](crate::landed())).
+    #[cfg(feature = "repository")]
+    pub(crate) expands: Vec<BTreeSet<String>>,
     /// What was in force in the analyzer it was checked by
     /// ([`Analyzer::is_current`]).
     pub(crate) edition: Edition,
@@ -136,6 +140,8 @@ impl Checked {
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
                 landing: Landing::default(),
+                #[cfg(feature = "repository")]
+                expands: Vec::new(),
                 edition: analyzer.edition(),
             },
             parsed.trees,
@@ -1018,6 +1024,10 @@ fn check_forms_without(before: &Analyzer, text: &str, passed: BTreeSet<usize>) -
     let retracted = analyzer.retracts().then(|| analyzer.clone());
     analyzer.pass_over(passed.clone());
     let analysis = analyzer.analyze_forms(&trees);
+    #[cfg(feature = "repository")]
+    {
+        checked.expands = analyzer.expands();
+    }
     checked
         .diagnostics
         .extend(analysis.diagnostics.iter().cloned());
