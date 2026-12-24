@@ -1,13 +1,11 @@
 # Second read of the stored form: fidelity to what the maintainer decided
 
-Read: `design/macros/stored-definitions-design.md` at `e362962f`. I read
-it at `1bbf298f` (parts 1, 3, 4, 8, 12, 13, 14 and the head; the rest by
-search), then the one commit after it as a difference. The record:
-`design/macros/design-clauses.md` at `c6f960a1`, every entry dated
-2026-12-24, cited as "record" with its line. Line numbers of the design
-are at `e362962f`, which this branch holds. Its tests passed at
-`1bbf298f` (`stored_definitions_design`, 17; my five experiments); the
-commit after changes the document only.
+Read: `design/macros/stored-definitions-design.md` at `e362962f`, whose
+line numbers these are: at `1bbf298f` parts 1, 3, 4, 8, 12, 13, 14 and
+the head, the rest by search; then the one commit after, as a
+difference. The record: `design/macros/design-clauses.md` at `c6f960a1`,
+every entry dated 2026-12-24, cited as "record" with its line. The two
+test files passed at `1bbf298f` (17 and 5).
 
 ## Verdict
 
@@ -103,11 +101,10 @@ them" (record, line 987), which part 8 now carries, a rule may read
 them and so change what the form compiles to. *Settles it:* one
 sentence there: none writes them; one may read them.
 
-Resolved at `e362962f`, found at `1bbf298f`: choice 5 and part 8 showed
-as open what he decided after `bca8e968`. They now carry "Take as
-spelled", "Without each", `collection/apart` not taken with his
-question as choice 5, and "allow reading them". The text also corrects
-itself: no stored body holds `collection/apart`.
+Resolved at `e362962f`: choice 5 and part 8 showed as open what he
+decided after `bca8e968`. They now carry "Take as spelled", "Without
+each", `collection/apart` not taken with his question as choice 5, and
+"allow reading them".
 
 ## Part 14 against the document, my findings
 
@@ -136,22 +133,18 @@ findings 2 and 3.
 
 ## The thirteen readings
 
-None is stronger than his words bear once read as a reading: each says
-what he said it of. 10 is a departure and says so; it belongs in choice
-1 as well (finding 1). 12 stretches "On each definition" from two
-definitions an author meant to the one to four rules a compile gives;
-it is listed and fair. Missing from the list: the `form:` entity
-(finding 2) and "regular rules" filed apart (finding 5).
+None is stronger than his words bear: each says what he said it of. 10
+is a departure and says so; it belongs in choice 1 too (finding 1). 12
+stretches "On each definition" from two definitions an author meant to
+the one to four rules a compile gives; it is listed and fair. Missing:
+the `form:` entity (finding 2), "regular rules" filed apart (finding 5).
 
 ## What I did not verify
 
 - Parts 2, 5, 6, 7, 9, 10 and 11 were searched and not read through.
-- The sizes, times and fetch counts. I ran the two test files and read
-  none of their new output.
-- The text added at `e362962f` on the layout, on the stored key `each`
-  and on set patterns: read once, not checked against the code it cites.
-- The other three reviewers' rows of part 14.
-- Entries of the record dated before 2026-12-24 beyond those my first
-  review cites.
-- What a claim's content holds for a record, a list of choices and a
-  keyed collection (part 2.7, case 38), beyond that its test passes.
+- The sizes, times and fetch counts; I read none of the tests' output.
+- The text added at `e362962f` (layout, `each`, set patterns): read
+  once, not checked against the code it cites.
+- The other three reviewers' rows of part 14, and entries of the record
+  before 2026-12-24 beyond those my first review cites.
+- What a claim's content holds (part 2.7), beyond that its test passes.
