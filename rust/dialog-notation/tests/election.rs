@@ -19,6 +19,7 @@ use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
+use dialog_query::{ConceptConclusion, ConceptQuery};
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -94,20 +95,25 @@ impl Replica {
 
     /// The rows `select` answers, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        Ok(self.warned(select).await?.0)
+    }
+
+    /// The rows `select` answers, sorted, and what is said of what its
+    /// read left out.
+    async fn warned(&self, select: &str) -> Result<(Vec<String>, Vec<String>)> {
         let checked = check(&mut self.analyzer.clone(), select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
         let mut rows = Vec::new();
-        for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
-            .await
-            .forms
-        {
+        let answers = dialog_notation::answer(&self.stack, &checked, &self.operator).await;
+        for form in answers.forms {
             let answered = form.answered?;
             rows.extend(answered.iter().map(ToString::to_string));
         }
         rows.sort();
-        Ok(rows)
+        let warned = answers.diagnostics.into_iter();
+        Ok((rows, warned.map(|warning| warning.message).collect()))
     }
 
     /// `select`, a select of a shaped rule's value, subscribed.
@@ -1338,22 +1344,936 @@ async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result
     Ok(())
 }
 
-/// Whether `error`, or an error it was caused by, is the engine's
-/// refusal of a deduction citing two layers with no order between them.
-fn unordered(error: &anyhow::Error) -> bool {
+/// Whether `error`, or an error it was caused by, is a recursion's failure
+/// to end as it ran.
+fn diverged(error: &anyhow::Error) -> bool {
     use dialog_notation::live::LiveError;
     use dialog_query::error::EvaluationError;
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<LiveError>(),
             Some(LiveError::Evaluation(
-                EvaluationError::UnorderedLayers { .. }
+                EvaluationError::FixpointDivergence { .. }
             ))
         ) || matches!(
             cause.downcast_ref::<EvaluationError>(),
-            Some(EvaluationError::UnorderedLayers { .. })
+            Some(EvaluationError::FixpointDivergence { .. })
         )
     })
+}
+
+/// A deduction that lies in no one layer gives no row to a read asking
+/// for its layer, and costs that read no other row: `t:1`'s title is in
+/// `memory:a` and its tag in `memory:b`, which have no order, so a
+/// definition of members `:in _` read `:in ?l` answers `t:2` and warns
+/// that it left something out, whichever fact was written first. A read
+/// naming a layer evaluates the definition within it, and one `:in _`
+/// asks for no layer: both answer every row and warn of nothing. So too a
+/// body whose members name the two layers themselves.
+#[dialog_common::test]
+async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
+    let split = [
+        r#"(assert (t:1 :todo/title "split" :in memory:a))"#,
+        r#"(assert (t:1 :todo/tag* "s" :in memory:b))"#,
+    ];
+    let mut said = Vec::new();
+    for writes in [split, [split[1], split[0]]] {
+        let mut replica = Replica::open(
+            r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/tag* text) :app.todo/tag)
+(claim (:h/named* text) :app.h/named)
+(concept (?t :h/any* {:x ?x :y ?y}) (?t :todo/title ?x :in _) (?t :todo/tag* ?y :in _))
+(deduce (?t :h/named* ?x)
+  (?t :todo/title ?x :in memory:a) (?t :todo/tag* _ :in memory:b))
+(deduce (?t :h/named* ?x)
+  (?t :todo/title ?x :in :memory) (?t :todo/tag* _ :in :memory))"#,
+        )
+        .await?;
+        replica
+            .write(r#"(assert (t:2 :todo/title "fine")) (assert (t:2 :todo/tag* "ok"))"#)
+            .await?;
+        for write in writes {
+            replica.write(write).await?;
+        }
+        let one = r#"(t:1 :h/any* {:x "split" :y "s"})"#;
+        let two = r#"(t:2 :h/any* {:x "fine" :y "ok"})"#;
+        let (rows, warned) = replica
+            .warned("(select (?t :h/any* {:x ?x :y ?y} :in ?l))")
+            .await?;
+        assert_eq!(rows, [two]);
+        assert!(!warned.is_empty(), "what is left out is reported");
+        for warning in &warned {
+            assert!(
+                warning.contains("may answer differently")
+                    && warning.contains("that read memory:a and memory:b, which have no order"),
+                "{warning}"
+            );
+        }
+        said.push(warned);
+        for layer in ["", ":in _", ":in :memory", ":in memory:a", ":in :session"] {
+            let select = format!("(select (?t :h/any* {{:x ?x :y ?y}} {layer}))");
+            let (rows, warned) = replica.warned(&select).await?;
+            assert_eq!(rows, [one, two], "read {layer}");
+            assert_eq!(warned, Vec::<String>::new(), "read {layer}");
+        }
+        let (rows, warned) = replica.warned("(select (?t :h/named* ?x :in ?l))").await?;
+        assert_eq!(rows, [r#"(t:2 :h/named* "fine")"#]);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        let (rows, warned) = replica.warned("(select (?t :h/named* ?x :in _))").await?;
+        assert_eq!(
+            rows,
+            [r#"(t:1 :h/named* "split")"#, r#"(t:2 :h/named* "fine")"#]
+        );
+        assert_eq!(warned, Vec::<String>::new());
+    }
+    assert_eq!(said[0], said[1], "whichever fact was written first");
+    Ok(())
+}
+
+/// A select of facts or of a concept kept current, and the rows it holds.
+struct Kept {
+    select: String,
+    standing: dialog_notation::live::Standing,
+    held: Vec<String>,
+}
+
+impl Kept {
+    /// `select` kept on `replica`, polled once.
+    async fn open(replica: &Replica, select: &str) -> Result<Self> {
+        let query = check(&mut replica.analyzer.clone(), select)
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Query(query) => Some((**query).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{select} is kept"))?;
+        let mut kept = Kept {
+            select: select.to_string(),
+            standing: Live::over(replica.stack.clone()).standing(query)?,
+            held: Vec::new(),
+        };
+        kept.poll(replica).await?;
+        Ok(kept)
+    }
+
+    /// The rows held after a poll, sorted: a poll that moved nothing
+    /// answers as the one before it.
+    async fn poll(&mut self, replica: &Replica) -> Result<&[String]> {
+        if let Some(rows) = self.standing.poll(&replica.operator).await? {
+            self.held = rows.iter().map(ToString::to_string).collect();
+            self.held.sort();
+        }
+        Ok(&self.held)
+    }
+}
+
+/// A value two members bind stands as the newer of the two facts, whichever
+/// member that is and however they are written, so where one value is
+/// elected it wins over a value deduced between them. Here `1` stands on a
+/// `w` and a `v` of the primary, one written before and one after the other
+/// layer's `2`. Each is read as stored, through a rule, or as the one value a
+/// rule derives. The other layer deduces `1` too, and a read of each layer
+/// answers it in both.
+#[dialog_common::test]
+async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
+    const PROGRAM: &str = "(claim (:n/w* integer) :app.n/w)
+(claim (:n/v* integer) :app.n/v)
+(claim (:n/z* integer) :app.n/z)
+(claim (:o/w integer) :app.o/w)
+(claim (:o/v integer) :app.o/v)
+(claim (:m/w* integer) :demo.m/w)
+(claim (:m/v* integer) :demo.m/v)
+(claim (:k/w integer) :demo.k/w)
+(claim (:k/v integer) :demo.k/v)
+(claim (:h/r* integer) :demo.h/r)
+(claim (:h/d* integer) :demo.h/d)
+(deduce (?t :m/w* ?x) (?t :n/w* ?x))
+(deduce (?t :m/v* ?x) (?t :n/v* ?x))
+(deduce (?t :k/w ?x) (?t :o/w ?x))
+(deduce (?t :k/v ?x) (?t :o/v ?x))
+(deduce (?t :h/r* ?x) (?t :n/z* ?x :in _))
+(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
+    let mut wrong = Vec::new();
+    for (w, v) in [
+        (":n/w*", ":n/v*"),
+        (":m/w*", ":m/v*"),
+        (":k/w", ":k/v"),
+        (":n/w*", ":m/v*"),
+        (":k/w", ":n/v*"),
+    ] {
+        for body in [
+            format!("(?t {w} ?x :in _) (?t {v} ?x :in _)"),
+            format!("(?t {v} ?x :in _) (?t {w} ?x :in _)"),
+        ] {
+            for (early, late) in [("w", "v"), ("v", "w")] {
+                let mut replica =
+                    Replica::open(&format!("{PROGRAM}\n(deduce (?t :h/r* ?x) {body})")).await?;
+                let fact =
+                    |name: &str| format!("(assert (n:1 :n/{name}* 1)) (assert (n:1 :o/{name} 1))");
+                replica.write(&fact(early)).await?;
+                // The layer's edition is past the first write and not the last.
+                for at in 0..4 {
+                    replica
+                        .write(&format!("(assert (n:9 :n/z* {at} :in memory:b))"))
+                        .await?;
+                }
+                replica
+                    .write(
+                        "(assert (n:1 :n/z* 1 :in memory:b)) (assert (n:1 :n/z* 2 :in memory:b))",
+                    )
+                    .await?;
+                for at in 0..12 {
+                    replica.write(&format!("(assert (n:8 :n/w* {at}))")).await?;
+                }
+                replica.write(&fact(late)).await?;
+                let rows = replica.rows("(select (n:1 :c/d* {:x ?x :l ?l}))").await?;
+                let mut placed = vec!["(n:1 :c/d* {:l :memory :x 1})"];
+                placed.extend([
+                    "(n:1 :c/d* {:l memory:b :x 1})",
+                    "(n:1 :c/d* {:l memory:b :x 2})",
+                ]);
+                let one = electing(asked(&replica, "(select (n:1 :h/r* ?x))")?)?;
+                let mut elected = replica.stack.subscription(one);
+                elected.poll(&replica.operator).await?;
+                let elected: Vec<String> = elected
+                    .results()
+                    .iter()
+                    .map(|row| format!("{:?}", row.view("r")))
+                    .collect();
+                if rows != placed || elected.len() != 1 || !elected[0].contains('1') {
+                    wrong.push(format!(
+                        "{body}, {late} written last: {rows:?}, {elected:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The query `select` asks.
+fn asked(replica: &Replica, select: &str) -> Result<ConceptQuery> {
+    check(&mut replica.analyzer.clone(), select)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Query(query) => Some(query.select.clone()),
+            _ => None,
+        })
+        .context("a query")
+}
+
+/// `query` with its relation read as one value a subject. Notation refuses
+/// that beside a claim of many, and Rust can ask it.
+fn electing(mut query: ConceptQuery) -> Result<ConceptQuery> {
+    let mut shape = serde_json::to_value(&query.predicate)?;
+    for field in shape["with"]
+        .as_object_mut()
+        .context("fields")?
+        .values_mut()
+    {
+        field["cardinality"] = "one".into();
+    }
+    query.predicate = serde_json::from_value(shape)?;
+    Ok(query)
+}
+
+/// A kept recursion is carried on from what changed, though one of its rows
+/// is deduced from two sets of layers: what a poll reads does not grow with
+/// the recursion. In a program that reads every layer, a row witnessed in
+/// two; in one naming no layer, a chain a session's one edge opens a second
+/// path through. The change is a leaf of the chain, or a row beside it. So is
+/// one value elected of the recursion.
+#[dialog_common::test]
+async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<()> {
+    const CLAIMS: &str = "(claim (:n/w* text) :app.n/w)
+(claim (:n/z* integer) :app.n/z)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* text) :demo.h/r)";
+    const EVERY: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))";
+    const PLAIN: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u) (?u :h/r* ?x))";
+    const SELECT: &str = "(select (?t :h/r* ?x))";
+    for (rules, beside) in [
+        (EVERY, "(assert (n:0 :n/z* 2 :in :session))"),
+        (PLAIN, "(assert (n:20 :n/next* n:0 :in :session))"),
+    ] {
+        let mut reads = Vec::new();
+        for size in [40, 160] {
+            let mut replica = Replica::open(&format!("{CLAIMS}\n{rules}")).await?;
+            let mut text = format!("(assert (n:0 :n/w* \"v\")) (assert (n:0 :n/z* 1)) {beside}");
+            for at in 1..size {
+                text += &format!("(assert (n:{at} :n/next* n:{}))", at - 1);
+            }
+            replica.write(&text).await?;
+            let mut kept = Kept::open(&replica, SELECT).await?;
+            let query = asked(&replica, SELECT)?;
+            let mut counted = Vec::new();
+            for query in [query.clone(), electing(query)?] {
+                let mut subscription = replica.stack.subscription(query).counting();
+                subscription.poll(&replica.operator).await?;
+                counted.push(subscription);
+            }
+            let mut read = Vec::new();
+            for write in [
+                "(assert (n:9000 :n/next* n:0))",
+                "(retract (n:9000 :n/next* n:0))",
+                "(assert (n:9001 :n/w* \"u\")) (assert (n:9001 :n/z* 1))",
+                "(retract (n:9001 :n/w* \"u\"))",
+            ] {
+                replica.write(write).await?;
+                for counted in &mut counted {
+                    let before = counted.rows_read().context("it counts")?;
+                    let moved = counted.poll(&replica.operator).await?;
+                    assert!(moved.is_some(), "{size}: {write} moves a row");
+                    read.push(counted.rows_read().context("it counts")? - before);
+                }
+                kept.poll(&replica).await?;
+                assert_eq!(kept.held, replica.rows(SELECT).await?, "{size}: {write}");
+            }
+            reads.push(read);
+        }
+        // A retraction finds the row it takes in the table, and reads what
+        // else could derive it, which here is nothing.
+        for read in &reads {
+            assert!(
+                read[0] > 0 && read.iter().all(|read| *read <= 8),
+                "{rules}: {reads:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What a kept recursion's table can hold beyond a fresh one's shows in no
+/// answer: a fact asserted again in a second layer leaves the place of its
+/// older copy, and a session's fact stands past every commit, those after it
+/// too. Every read is asked after
+/// every write, kept and afresh: of the recursion, of the one value elected
+/// of it by standing, of the layer a definition over it is placed in, and of
+/// what each leaves out.
+#[dialog_common::test]
+async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> Result<()> {
+    const PROGRAM: &str = "(claim (:n/w* text) :app.n/w)
+(claim (:n/v* text) :app.n/v)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* text) :demo.h/r)
+(claim (:h/d* text) :demo.h/d)
+(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
+(deduce (?t :h/r* ?x) (?t :n/v* ?x :in _))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
+    const SELECTS: [&str; 4] = [
+        "(select (?t :h/r* ?x))",
+        "(select (?t :h/r* ?x :in ?l))",
+        "(select (?t :h/d* ?x :in ?l))",
+        "(select (?t :c/d* {:x ?x :l ?l}))",
+    ];
+    let mut replica = Replica::open(PROGRAM).await?;
+    replica
+        .write("(assert (n:2 :n/next* n:1)) (assert (n:3 :n/next* n:2))")
+        .await?;
+    let mut kept = Vec::new();
+    for select in SELECTS {
+        kept.push(Kept::open(&replica, select).await?);
+    }
+    let one = electing(asked(&replica, SELECTS[0])?)?;
+    let said = |rows: &[ConceptConclusion]| {
+        let mut said: Vec<String> = rows
+            .iter()
+            .map(|row| format!("{} {:?}", row.entity(), row.view("r")))
+            .collect();
+        said.sort();
+        said
+    };
+    let mut elected = replica.stack.subscription(one.clone());
+    elected.poll(&replica.operator).await?;
+    let mut wrong = Vec::new();
+    for write in [
+        // A session's fact, then newer commits of another value beside it,
+        // of the entity and of what it reaches.
+        "(assert (n:1 :n/w* \"v1\" :in :session))",
+        "(assert (n:1 :n/v* \"v2\"))",
+        "(assert (n:9 :n/w* \"v1\"))",
+        "(assert (n:9 :n/w* \"v2\"))",
+        "(assert (n:2 :n/v* \"v3\"))",
+        "(assert (n:9 :n/w* \"v3\"))",
+        "(assert (n:1 :n/v* \"v4\" :in :session))",
+        "(assert (n:3 :n/w* \"v5\"))",
+        "(retract (n:1 :n/v* \"v4\" :in :session))",
+        // One fact in a second layer, a third, and out of them again.
+        "(assert (n:4 :n/w* \"v1\" :in memory:b))",
+        "(assert (n:4 :n/w* \"v2\"))",
+        "(assert (n:4 :n/w* \"v1\"))",
+        "(assert (n:4 :n/w* \"v1\" :in :session))",
+        "(assert (n:5 :n/next* n:4 :in memory:b))",
+        "(retract (n:4 :n/w* \"v1\"))",
+        "(retract (n:4 :n/w* \"v1\" :in :session))",
+        "(retract (n:1 :n/w* \"v1\" :in :session))",
+    ] {
+        replica.write(write).await?;
+        elected.poll(&replica.operator).await?;
+        let mut fresh = replica.stack.subscription(one.clone());
+        fresh.poll(&replica.operator).await?;
+        if said(elected.results()) != said(fresh.results()) {
+            wrong.push(format!(
+                "{write}: elected of the kept {:?}, of a fresh one {:?}",
+                said(elected.results()),
+                said(fresh.results())
+            ));
+        }
+        for kept in &mut kept {
+            kept.poll(&replica).await?;
+            let (rows, warned) = replica.warned(&kept.select).await?;
+            let left = kept.standing.left_out();
+            if kept.held != rows || left.len() != warned.len() {
+                wrong.push(format!(
+                    "{write}: {}: kept {:?} without {left:?}, fresh {rows:?} without {warned:?}",
+                    kept.select, kept.held
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A member said to read every layer, `:in _`, beside one reading what a
+/// cycle of rules derives, which reads every layer too: the definition
+/// holds within whichever layer it is read in. `n:1` is named in one
+/// layer and has its edge in another, and `:n/far*` answers what it
+/// reaches wherever a read names a layer or none, asked once and kept
+/// current from before either fact was written. So the `unless` of
+/// `:n/alone*` finds it, and that answers nothing. A member said so under
+/// `unless` leaves the definition as it is where it holds nothing, and the
+/// recursive member said so itself is no different.
+///
+/// Read `:in ?l` the row is answered in the layer it lies in, and is left
+/// out and reported where the two layers have no order.
+#[dialog_common::test]
+async fn a_member_of_every_layer_beside_a_recursive_one_answers_in_every_layer() -> Result<()> {
+    const REACH: &str = r#"(claim (:n/name text) :app.n/name)
+(claim (:n/gone text) :app.n/gone)
+(claim (:n/next* entity) :app.n/next)
+(claim (:n/reach* entity) :demo.n/reach)
+(claim (:n/far* entity) :demo.n/far)
+(claim (:n/kept* entity) :demo.n/kept)
+(claim (:n/all* entity) :demo.n/all)
+(claim (:n/alone* text) :demo.n/alone)
+(deduce (?a :n/reach* ?b) (?a :n/next* ?b))
+(deduce (?a :n/reach* ?c) (?a :n/next* ?b) (?b :n/reach* ?c))
+(deduce (?a :n/far* ?c) (?a :n/name _ :in _) (?a :n/reach* ?c))
+(deduce (?a :n/kept* ?c) (?a :n/reach* ?c) (unless (?a :n/gone "yes" :in _)))
+(deduce (?a :n/all* ?c) (?a :n/reach* ?c :in _))
+(deduce (?a :n/alone* ?x) (?a :n/name ?x :in _) (unless (?a :n/far* _)))"#;
+    let layers = [":memory", ":session", "memory:a"];
+    for (named, edged) in layers
+        .iter()
+        .flat_map(|named| layers.iter().map(move |edged| (*named, *edged)))
+    {
+        let mut replica = Replica::open(REACH).await?;
+        let mut kept = Vec::new();
+        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+            for relation in ["far*", "kept*", "all*", "alone*"] {
+                let select = format!("(select (?a :n/{relation} ?c {read}))");
+                kept.push((relation, Kept::open(&replica, &select).await?));
+            }
+        }
+        for write in [
+            format!(r#"(assert (n:1 :n/name "one" :in {named}))"#),
+            format!("(assert (n:1 :n/next* n:2 :in {edged}))"),
+        ] {
+            replica.write(&write).await?;
+        }
+        for (relation, kept) in &mut kept {
+            let expected = match *relation {
+                "alone*" => Vec::new(),
+                relation => vec![format!("(n:1 :n/{relation} n:2)")],
+            };
+            let said = format!("{}, named {named}, edge {edged}", kept.select);
+            let (rows, warned) = replica.warned(&kept.select).await?;
+            assert_eq!(rows, expected, "{said}");
+            assert_eq!(warned, Vec::<String>::new(), "{said}");
+            assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
+        }
+        let (rows, warned) = replica.warned("(select (?a :n/far* ?c :in ?l))").await?;
+        let unordered = named != edged && named != ":memory" && edged != ":memory";
+        assert_eq!(rows.is_empty(), unordered, "named {named}, edge {edged}");
+        assert_eq!(warned.len(), usize::from(unordered), "{warned:?}");
+    }
+    Ok(())
+}
+
+/// A concept whose head folds by `count` or `distinct`, read by another's
+/// member `:in _`, folds across every layer whatever layer the other is
+/// read in, at one remove and at two, asked once and kept current. Read
+/// by a member naming no layer it folds the layer read.
+#[dialog_common::test]
+async fn a_member_of_every_layer_reads_a_heads_fold_across_every_layer() -> Result<()> {
+    for (fold, across, primary) in [
+        ("count", ["1", "2"], "1"),
+        (
+            "distinct",
+            [r##"#{"a"}"##, r##"#{"b" "c"}"##],
+            r##"#{"b"}"##,
+        ),
+    ] {
+        let mut replica = Replica::open(&format!(
+            r#"(claim (:p/name text) :app.p/name)
+(claim (:p/tag* text) :app.p/tag)
+(concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :p/name ?x) (?t :p/tag* ?n))
+(concept (?t :h/across {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}} :in _))
+(concept (?t :h/twice {{:x ?x :n ?n}}) (?t :h/across {{:x ?x :n ?n}}))
+(concept (?t :h/within {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}}))"#
+        ))
+        .await?;
+        let row = |concept: &str, of: &str, name: &str, folded: &str| {
+            format!(r#"({of} :h/{concept} {{:x "{name}" :n {folded}}})"#)
+        };
+        let mut watched = Vec::new();
+        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+            let select = format!("(select (t:2 :h/twice {{:x ?x :n ?n}} {read}))");
+            watched.push((read, replica.watch(&select)?));
+        }
+        for (_, watched) in &mut watched {
+            watched.poll(&replica).await?;
+        }
+        replica
+            .write(
+                r#"(assert (t:1 :p/name "s" :in :session)) (assert (t:1 :p/tag* "a" :in :session))
+(assert (t:2 :p/name "m")) (assert (t:2 :p/tag* "b")) (assert (t:2 :p/tag* "c" :in memory:a))"#,
+            )
+            .await?;
+        for (read, watched) in &mut watched {
+            for concept in ["across", "twice"] {
+                let select = format!("(select (?t :h/{concept} {{:x ?x :n ?n}} {read}))");
+                assert_eq!(
+                    replica.rows(&select).await?,
+                    [
+                        row(concept, "t:1", "s", across[0]),
+                        row(concept, "t:2", "m", across[1])
+                    ],
+                    "{fold}: {select}"
+                );
+            }
+            watched.poll(&replica).await?;
+            assert_eq!(
+                watched.value(),
+                format!(r#"{{:x "m" :n {}}}"#, across[1]),
+                "{fold}: kept, read {read}"
+            );
+        }
+        assert_eq!(
+            replica
+                .rows("(select (?t :h/within {:x ?x :n ?n}))")
+                .await?,
+            [row("within", "t:2", "m", primary)],
+            "{fold}"
+        );
+    }
+    Ok(())
+}
+
+/// A concept whose head folds by `min` or `max` and whose every member
+/// reads every layer, or one it names, read `:in ?l`: one row a subject, the one a read
+/// naming a layer answers, in the layer it lies in. A value the fold does
+/// not keep is no answer in its own layer. Kept current as each value is
+/// written, in either order, and as the winner is taken back.
+///
+/// Where the winner lies in no one layer it is left out and reported, and
+/// no other value answers in its place.
+#[dialog_common::test]
+async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_layer() -> Result<()> {
+    let ask = "(select (?t :h/f {:x ?x :n ?n} :in ?l))";
+    let row = |n: i32| format!(r#"(n:1 :h/f {{:n {n} :x "a"}})"#);
+    for (fold, winner, loser) in [("min", 1, 3), ("max", 3, 1)] {
+        let program = format!(
+            r#"(claim (:n/name text) :app.n/name)
+(claim (:n/v* integer) :app.n/v)
+(concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
+        );
+        let named = program.replace("?x :in _", "?x :in :memory");
+        for (program, won, lost) in [
+            (&program, ":session", ":memory"),
+            (&program, ":memory", ":session"),
+            (&named, ":session", ":memory"),
+            (&named, ":memory", ":session"),
+        ] {
+            let winning = format!("(n:1 :n/v* {winner} :in {won})");
+            let losing = format!("(n:1 :n/v* {loser} :in {lost})");
+            for writes in [[&winning, &losing], [&losing, &winning]] {
+                let mut replica = Replica::open(program).await?;
+                let mut kept = Kept::open(&replica, ask).await?;
+                replica.write(r#"(assert (n:1 :n/name "a"))"#).await?;
+                for write in writes {
+                    replica.write(&format!("(assert {write})")).await?;
+                    kept.poll(&replica).await?;
+                }
+                let said = format!("{fold}, {winning} and {losing}, first {}", writes[0]);
+                assert_eq!(
+                    replica.warned(ask).await?,
+                    (vec![row(winner)], vec![]),
+                    "{said}"
+                );
+                assert_eq!(kept.poll(&replica).await?, [row(winner)], "{said}, kept");
+                replica.write(&format!("(retract {winning})")).await?;
+                assert_eq!(replica.rows(ask).await?, [row(loser)], "{said}, taken back");
+                assert_eq!(
+                    kept.poll(&replica).await?,
+                    [row(loser)],
+                    "{said}, taken back"
+                );
+            }
+        }
+        let mut replica = Replica::open(&program).await?;
+        let mut kept = Kept::open(&replica, ask).await?;
+        for write in [
+            r#"(n:1 :n/name "a" :in memory:a)"#.to_string(),
+            format!("(n:1 :n/v* {loser})"),
+            format!("(n:1 :n/v* {winner} :in :session)"),
+        ] {
+            replica.write(&format!("(assert {write})")).await?;
+        }
+        let (rows, warned) = replica.warned(ask).await?;
+        assert_eq!(
+            rows,
+            Vec::<String>::new(),
+            "{fold}: {loser} is not the {fold}"
+        );
+        assert!(!warned.is_empty(), "{fold}: what is left out is reported");
+        for warning in &warned {
+            assert!(
+                warning.contains("that read memory:a and session:, which have no order"),
+                "{warning}"
+            );
+        }
+        assert_eq!(
+            kept.poll(&replica).await?,
+            Vec::<String>::new(),
+            "{fold}, kept"
+        );
+        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+            let select = format!("(select (?t :h/f {{:x ?x :n ?n}} {read}))");
+            let answered = replica.warned(&select).await?;
+            assert_eq!(answered, (vec![row(winner)], vec![]), "{fold}: {select}");
+        }
+    }
+    Ok(())
+}
+
+/// A relation of one value that two rules derive answers one and the same
+/// value a subject in every read, where every premise reads every layer.
+/// One commit writes both values, so they stand level, and one rule cites
+/// a second fact of another layer: the tie is broken by the value alone,
+/// as where every fact lies in the primary, and not by which came first or
+/// by what else a rule cited. So the order of the rules and the names of
+/// their variables change nothing, asked once and kept current.
+#[dialog_common::test]
+async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
+    const CLAIMS: &str = r#"(claim (:n/name text) :app.n/name)
+(claim (:n/alt text) :app.n/alt)
+(claim (:n/v integer) :app.n/v)
+(claim (:h/o text) :demo.h/o)"#;
+    let rules = |name: &str| {
+        [
+            format!("(deduce (?a :h/o ?{name}) (?a :n/name ?{name} :in _) (?a :n/v _ :in _))"),
+            "(deduce (?a :h/o ?x) (?a :n/alt ?x :in _))".to_string(),
+        ]
+    };
+    let mut answers: Vec<Vec<String>> = Vec::new();
+    for name in ["x", "zz", "a1"] {
+        for swapped in [false, true] {
+            for layer in [":memory", ":session", "memory:a"] {
+                let mut rules = rules(name);
+                if swapped {
+                    rules.reverse();
+                }
+                let mut replica = Replica::open(&format!("{CLAIMS}\n{}", rules.join("\n"))).await?;
+                let mut kept = Vec::new();
+                for read in [
+                    "",
+                    ":in :memory",
+                    ":in :session",
+                    ":in memory:a",
+                    ":in _",
+                    ":in ?l",
+                ] {
+                    let select = format!("(select (?a :h/o ?x {read}))");
+                    kept.push(Kept::open(&replica, &select).await?);
+                }
+                let written: Vec<String> = (1..=8)
+                    .map(|n| {
+                        format!(
+                            r#"(assert (n:{n} :n/name "N{n}")) (assert (n:{n} :n/alt "A{n}"))
+(assert (n:{n} :n/v {n} :in {layer}))"#
+                        )
+                    })
+                    .collect();
+                replica.write(&written.join("\n")).await?;
+                for kept in &mut kept {
+                    let said = format!("{}, ?{name}, {swapped}, {layer}", kept.select);
+                    let rows = replica.rows(&kept.select).await?;
+                    assert_eq!(kept.poll(&replica).await?, rows, "{said}, kept");
+                    assert_eq!(rows.len(), 8, "{said}");
+                    answers.push(rows);
+                }
+            }
+        }
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
+    let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
+    assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    Ok(())
+}
+
+/// A relation of one value two rules derive, each reading every layer or
+/// one it names, read `:in ?l`: one value a subject, the newest, which is
+/// what a read naming a layer answers. Where the newest lies in no one
+/// layer it is left out and reported, and the other does not answer.
+#[dialog_common::test]
+async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()> {
+    for memory in ["_", ":memory"] {
+        let mut replica = Replica::open(&format!(
+            r#"(claim (:n/name text) :app.n/name)
+(claim (:n/alt text) :app.n/alt)
+(claim (:n/flag text) :app.n/flag)
+(claim (:h/o text) :demo.h/o)
+(deduce (?a :h/o ?x) (?a :n/name ?x :in {memory}))
+(deduce (?a :h/o ?x) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
+        ))
+        .await?;
+        let ask = "(select (?a :h/o ?x :in ?l))";
+        let mut kept = Kept::open(&replica, ask).await?;
+        for (write, expected) in [
+            (r#"(n:1 :n/name "old")"#, vec![r#"(n:1 :h/o "old")"#]),
+            (r#"(n:1 :n/flag "yes")"#, vec![r#"(n:1 :h/o "old")"#]),
+            (
+                r#"(n:1 :n/alt "new" :in :session)"#,
+                vec![r#"(n:1 :h/o "new")"#],
+            ),
+            (r#"(n:1 :n/flag "yes" :in memory:a)"#, vec![]),
+        ] {
+            if expected.is_empty() {
+                replica.write(r#"(retract (n:1 :n/flag "yes"))"#).await?;
+            }
+            replica.write(&format!("(assert {write})")).await?;
+            let (rows, warned) = replica.warned(ask).await?;
+            assert_eq!(rows, expected, "{memory}: {write}");
+            assert_eq!(warned.len(), usize::from(expected.is_empty()), "{warned:?}");
+            assert_eq!(
+                kept.poll(&replica).await?,
+                expected,
+                "{memory}: {write}, kept"
+            );
+        }
+        for read in ["", ":in :session", ":in memory:a", ":in _"] {
+            let select = format!("(select (?a :h/o ?x {read}))");
+            assert_eq!(
+                replica.rows(&select).await?,
+                [r#"(n:1 :h/o "new")"#],
+                "{select}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A definition whose one member reads a relation or a concept `:in _` is
+/// placed as what it reads is, at one remove and at two: the same rows
+/// read `:in ?l`, asked once and kept current, and a report wherever the
+/// other has one. A row that lies in no one layer lies in none however
+/// many rules are between it and the read, whatever they name their
+/// variables, and a head folding by `max` or `min` is no different.
+#[dialog_common::test]
+async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()> {
+    let layers = [":memory", ":session", "memory:a"];
+    let placed = layers
+        .iter()
+        .flat_map(|one| layers.iter().map(move |two| (*one, *two)));
+    for (one, two) in placed {
+        for (value, other) in [("n", "m"), ("m", "n")] {
+            let mut replica = Replica::open(&format!(
+                r#"(claim (:n/w integer) :app.n/w)
+(claim (:n/v integer) :app.n/v)
+(claim (:n/z* integer) :app.n/z)
+(claim (:h/a integer) :demo.h/a)
+(claim (:h/b integer) :demo.h/b)
+(claim (:h/c integer) :demo.h/c)
+(claim (:h/d integer) :demo.h/d)
+(claim (:h/e integer) :demo.h/e)
+(deduce (?t :h/a ?{value}) (?t :n/w ?{value} :in _) (?t :n/z* _ :in _))
+(deduce (?t :h/b ?{other}) (?t :h/a ?{other} :in _))
+(deduce (?t :h/c ?{value}) (?t :h/b ?{value} :in _))
+(deduce (?t :h/d ?{value}) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
+(deduce (?t :h/e ?{other}) (?t :h/d ?{other} :in _))
+(concept (?t :k/a {{:n (max ?n)}}) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
+(concept (?t :k/b {{:n ?n}}) (?t :k/a {{:n ?n}} :in _))
+(concept (?t :k/c {{:n ?n}}) (?t :k/b {{:n ?n}} :in _))
+(concept (?t :k/d {{:n (min ?n)}}) (?t :h/b ?n :in _))
+(concept (?t :k/e {{:n ?n}}) (?t :k/d {{:n ?n}} :in _))"#
+            ))
+            .await?;
+            let read = |name: &str| match name.starts_with('k') {
+                true => format!("(select (?t :{name} {{:n ?n}} :in ?l))"),
+                false => format!("(select (?t :{name} ?n :in ?l))"),
+            };
+            let mut kept = Vec::new();
+            for name in [
+                "h/a", "h/b", "h/c", "h/d", "h/e", "k/a", "k/b", "k/c", "k/d", "k/e",
+            ] {
+                kept.push((name, Kept::open(&replica, &read(name)).await?));
+            }
+            for write in [
+                format!("(assert (n:1 :n/w 7 :in {one}))"),
+                format!("(assert (n:1 :n/v 5 :in {two}))"),
+                format!("(assert (n:1 :n/z* 1 :in {two}))"),
+            ] {
+                replica.write(&write).await?;
+                for (_, kept) in &mut kept {
+                    kept.poll(&replica).await?;
+                }
+            }
+            let lies = one == two || one == ":memory" || two == ":memory";
+            for (name, kept) in &mut kept {
+                let said = format!(":{name}, {one} and {two}, value ?{value}");
+                let folded = if name.starts_with("h/d") || name.starts_with("h/e") {
+                    5
+                } else {
+                    7
+                };
+                let expected = match (lies, name.starts_with('k')) {
+                    (false, _) => Vec::new(),
+                    (true, true) => vec![format!("(n:1 :{name} {{:n {folded}}})")],
+                    (true, false) => vec![format!("(n:1 :{name} {folded})")],
+                };
+                let (rows, warned) = replica.warned(&read(name)).await?;
+                assert_eq!(rows, expected, "{said}");
+                assert_eq!(warned.is_empty(), lies, "{said}: {warned:?}");
+                assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A row a recursion gives is placed by every hop it took: one that lies in
+/// no one layer lies in none for what reads the recursion, however many
+/// hops lie between, and is reported.
+#[dialog_common::test]
+async fn a_row_of_a_recursion_is_placed_by_every_hop() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:n/w* integer) :app.n/w)
+(claim (:n/z* integer) :app.n/z)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* integer) :demo.h/r)
+(claim (:h/d* integer) :demo.h/d)
+(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))"#,
+    )
+    .await?;
+    let read = "(select (?t :h/d* ?x :in ?l))";
+    let mut kept = Kept::open(&replica, read).await?;
+    for write in [
+        "(assert (n:1 :n/w* 7 :in memory:a))",
+        "(assert (n:1 :n/z* 1 :in memory:b))",
+        "(assert (n:2 :n/w* 5 :in memory:a))",
+        "(assert (n:2 :n/z* 1))",
+        "(assert (n:3 :n/next* n:2))",
+        "(assert (n:4 :n/next* n:3 :in memory:b))",
+        "(assert (n:5 :n/next* n:4))",
+        "(assert (n:6 :n/next* n:1))",
+    ] {
+        replica.write(write).await?;
+        kept.poll(&replica).await?;
+    }
+    // `n:1` rests on two layers at the start and `n:6` on it; `n:4` crosses
+    // into a second layer, and `n:5` after it.
+    let expected = vec!["(n:2 :h/d* 5)".to_string(), "(n:3 :h/d* 5)".to_string()];
+    let (rows, warned) = replica.warned(read).await?;
+    assert_eq!(rows, expected);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(kept.poll(&replica).await?, expected, "kept");
+    Ok(())
+}
+
+/// A value deduced in several ways is read `:in _` as one of them, chosen
+/// by standing and then by layers, a derivation that lies in a layer over
+/// one that lies in none: never by which rule, member or fact came first.
+#[dialog_common::test]
+async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Result<()> {
+    let rules = [
+        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/w* _ :in _))",
+        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/z* _ :in _))",
+    ];
+    let writes = [
+        "(assert (n:1 :n/u* 7 :in memory:a))",
+        "(assert (n:1 :n/w* 1 :in memory:b))",
+        "(assert (n:1 :n/z* 1 :in memory:a))",
+        "(assert (n:1 :n/w* 2 :in :session))",
+    ];
+    for turn in [false, true] {
+        for from in 0..writes.len() {
+            let (one, two) = match turn {
+                false => (rules[0], rules[1]),
+                true => (rules[1], rules[0]),
+            };
+            let mut replica = Replica::open(&format!(
+                r#"(claim (:n/u* integer) :app.n/u)
+(claim (:n/w* integer) :app.n/w)
+(claim (:n/z* integer) :app.n/z)
+(claim (:h/i* integer) :demo.h/i)
+(claim (:h/j* integer) :demo.h/j)
+{one}
+{two}
+(deduce (?t :h/j* ?x) (?t :h/i* ?x :in _))"#
+            ))
+            .await?;
+            let read = "(select (?t :h/j* ?x :in ?l))";
+            let mut kept = Kept::open(&replica, read).await?;
+            for at in 0..writes.len() {
+                replica.write(writes[(from + at) % writes.len()]).await?;
+                kept.poll(&replica).await?;
+            }
+            let expected = vec!["(n:1 :h/j* 7)".to_string()];
+            let said = format!("rules turned {turn}, writes from {from}");
+            assert_eq!(replica.warned(read).await?.0, expected, "{said}");
+            assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
+        }
+    }
+    Ok(())
+}
+
+/// What a read left out names the layers its rule read, one it names
+/// among them though it held no fact: a member `:in :session` of what
+/// holds in `memory:a` alone read the session.
+#[dialog_common::test]
+async fn a_report_names_the_layers_read_and_claims_no_fact_in_them() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:n/name text) :app.n/name)
+(concept (?t :h/f {:x ?x}) (?t :n/name ?x :in _))
+(concept (?t :h/g {:x ?x}) (?t :h/f {:x ?x} :in :session))"#,
+    )
+    .await?;
+    replica
+        .write(r#"(assert (n:1 :n/name "a" :in memory:a))"#)
+        .await?;
+    let (rows, warned) = replica.warned("(select (?t :h/g {:x ?x} :in ?l))").await?;
+    assert_eq!(rows, Vec::<String>::new());
+    assert!(!warned.is_empty(), "what is left out is reported");
+    for warning in &warned {
+        assert!(
+            warning.contains("that read memory:a and session:, which have no order"),
+            "{warning}"
+        );
+    }
+    Ok(())
 }
 
 /// A deduced relation whose premises read facts written in two layers no
@@ -1364,16 +2284,16 @@ fn unordered(error: &anyhow::Error) -> bool {
 /// deduced relation read `:in` a layer is evaluated within that layer,
 /// taken by agents 2026-12-19, to confirm): the rank is not there,
 /// so the select answers nothing and the view's subscription polls, where
-/// both failed with `EvaluationError::UnorderedLayers` before; with a rank
+/// both failed before; with a rank
 /// written in `memory:a` too, the select answers the card. The same
 /// relation read `:in _` answers the card across the layers (read naming
 /// no layer, it read so too until decision A' of 2026-12-20; it reads the
 /// primary now, which holds nothing of it).
 ///
 /// The same deduction with each premise naming its own layer, the two
-/// unordered, failed when it ran, with `EvaluationError::UnorderedLayers`
+/// unordered, lies in no one layer
 /// (`design/notation-integration.md` §5, "A deduction citing two
-/// unordered layers, read `:in ?l`"). Read in a named layer it is now
+/// unordered layers, read `:in ?l`"). Read in a named layer it is
 /// evaluated within that layer too, each member in the layer it names
 /// (decision A', taken by agents 2026-12-20, to confirm: a read naming no
 /// layer names the primary, so a body pinned to its own layers must answer
@@ -1457,35 +2377,26 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
 
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
-/// concept `:todo/placed*` read `:todo/card`, a deduction whose premises
-/// each name their own layer, the two unordered, in a layer `?l` that
-/// nothing binds, and so fail whenever they run, with the engine's
-/// `EvaluationError::UnorderedLayers`. The concept is selected `:in
-/// ?layer` for the tripwire: read in a named layer it would be evaluated
-/// within that layer, and answer (decision A' of 2026-12-20, as
-/// `a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it`
-/// pins). Beside them, in one document, a view of other markup over the
-/// same facts, `:todo/plain`, is subscribed alone. Commits that would
-/// make the tripwires fail land, the subscription's polls answer and fold
-/// to what a select answers, and nothing of either tripwire surfaces,
-/// while selecting each of them fails as it should.
+/// concept `:todo/placed*` read `:todo/climb*`, which a rule derives from
+/// itself plus one, and so fail whenever they run once it holds a number,
+/// with the engine's `EvaluationError::FixpointDivergence`. Beside them, in one document, a view of
+/// other markup over the same facts, `:todo/plain`, is subscribed alone.
+/// Commits that would make the tripwires fail land, the subscription's
+/// polls answer and fold to what a select answers, and nothing of either
+/// tripwire surfaces, while selecting each of them fails as it should.
 #[dialog_common::test]
 async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<()> {
     let mut replica = Replica::open(
         r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(claim (:todo/card {:title text :rank integer}) :app.todo/card)
-(claim (:app/layer entity) :app.app/layer)
+(claim (:todo/climb* integer) :app.todo/climb)
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
-(claim (:todo/placed* {:title text}) :app.todo/placed)
-(deduce (?t :todo/card {:title ?title :rank ?r})
-  (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
-(view/html (?t :todo/page [:ul ... #{[:li ?title]}])
+(claim (:todo/placed* {:at integer}) :app.todo/placed)
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
-  (?t :todo/card {:title ?title} :in ?l))
-(concept (?t :todo/placed* {:title ?title})
-  (?t :todo/card {:title ?title} :in ?l))
+  (?t :todo/climb* ?n))
+(concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))
 (view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
@@ -1495,15 +2406,12 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     replica
         .write(
             r#"(assert (t:1 :todo/title "A" :in memory:a))
-(assert (t:1 :todo/rank 1 :in memory:b))
-(assert (cfg:main :app/layer memory:a))"#,
+(assert (t:1 :todo/climb* 1))"#,
         )
         .await?;
     plain.poll(&replica).await?;
     assert_eq!(plain.value(), "{:html [:h1 \"A\"]}");
-    replica
-        .write(r#"(assert (t:1 :todo/rank 2 :in memory:b))"#)
-        .await?;
+    replica.write(r#"(assert (t:1 :todo/climb* 5000))"#).await?;
     plain.poll(&replica).await?;
     assert_eq!(
         replica.rows("(select (t:1 :todo/plain ?v))").await?,
@@ -1511,11 +2419,11 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
     );
     for tripwire in [
         "(select (?t :todo/page {:html ?h}))",
-        "(select (?t :todo/placed* {:title ?x} :in ?layer))",
+        "(select (?t :todo/placed* {:at ?x}))",
     ] {
         let selected = replica.rows(tripwire).await;
         assert!(
-            selected.as_ref().is_err_and(unordered),
+            selected.as_ref().is_err_and(diverged),
             "{tripwire} fails when it runs: {selected:?}"
         );
     }
@@ -2273,43 +3181,32 @@ async fn it_gathers_every_other_value_beside_a_peers_nan() -> Result<()> {
 
 /// Two definitions of one concept whose heads give one member two types,
 /// `{:v integer}` read of `:doc/n` and `{:v text}` read of `:doc/s`, are
-/// refused at the check, `Error::Unlike`, in one document and in a later
-/// one alike: the later one would replace the record the earlier
-/// definition's rows are read by. Nothing of the refused document is
-/// written, and the earlier rows answer as before. A peer's definition
-/// arrives already written and is not checked: the earlier rows still
-/// answer after it is pulled, beside the peer's (it is not set aside and
-/// reported yet: that is the rule quarantine of `dialog-repository`, which
-/// does not compare the types of two rules of one relation).
+/// both held, and each answers its rows: in one document, in two in either
+/// order, and where a peer wrote one of them (#1295).
 #[dialog_common::test]
-async fn it_refuses_a_definition_typing_a_member_otherwise_in_any_later_document() -> Result<()> {
+async fn it_holds_definitions_typing_a_member_otherwise_in_any_document() -> Result<()> {
     const BASE: &str = "(claim (:doc/n integer) :app.doc/n)
 (claim (:doc/s text) :app.doc/s)
 (assert (d:1 :doc/n 3))
 (assert (d:2 :doc/s \"x\"))";
     const ONE: &str = "(concept (?d :doc/card {:v ?v}) (?d :doc/n ?v))";
     const TWO: &str = "(concept (?d :doc/card {:v ?v}) (?d :doc/s ?v))";
-    let refused = refusal(&format!("{BASE}\n{ONE}\n{TWO}"))?;
-    assert!(
-        matches!(&refused, Some(Error::Unlike(_, _, name)) if name == ":doc/card"),
-        "{refused:?}"
-    );
+    const BOTH: [&str; 2] = ["(d:1 :doc/card {:v 3})", "(d:2 :doc/card {:v \"x\"})"];
+    let together = format!("{ONE}\n{TWO}");
+    for documents in [vec![together.as_str()], vec![ONE, TWO], vec![TWO, ONE]] {
+        let mut alone = Replica::open_many(&["a"], BASE).await?;
+        let replica = alone.first_mut().context("a")?;
+        for document in &documents {
+            replica.write(document).await?;
+        }
+        let rows = replica.rows("(select (?d :doc/card ?c))").await?;
+        assert_eq!(rows, BOTH, "{documents:?}");
+    }
 
     let mut replicas = Replica::open_many(&["a", "b"], BASE).await?;
     let mut peer = replicas.pop().context("b")?;
     let mut local = replicas.pop().context("a")?;
     local.write(ONE).await?;
-    let mut later = local.analyzer.clone();
-    let checked = check(&mut later, TWO);
-    let refused: Vec<_> = checked
-        .refusals()
-        .filter_map(|diagnostic| diagnostic.refusal.clone())
-        .collect();
-    assert!(
-        matches!(refused.as_slice(), [Error::Unlike(_, _, name)] if name == ":doc/card"),
-        "{refused:?}"
-    );
-    assert!(checked.steps().is_empty(), "{:?}", checked.steps());
     assert_eq!(
         local.rows("(select (?d :doc/card ?c))").await?,
         ["(d:1 :doc/card {:v 3})"]
@@ -2317,10 +3214,7 @@ async fn it_refuses_a_definition_typing_a_member_otherwise_in_any_later_document
 
     peer.write(TWO).await?;
     local.pull(&peer).await?;
-    assert_eq!(
-        local.rows("(select (?d :doc/card ?c))").await?,
-        ["(d:1 :doc/card {:v 3})", "(d:2 :doc/card {:v \"x\"})"]
-    );
+    assert_eq!(local.rows("(select (?d :doc/card ?c))").await?, BOTH);
     Ok(())
 }
 

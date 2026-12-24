@@ -223,7 +223,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
 /// [`checked`], of a document that lets go definitions of the concepts
 /// `leaving`. Which it lets go is known once its rules are compiled, so
 /// it is checked again where there are any: a write of what one of them
-/// binds is refused, not judged by the definition it retracts.
+/// binds is not warned of by the definition it retracts.
 fn checked_leaving(
     analyzer: &mut Analyzer,
     parsed: crate::parse::Parsed,
@@ -324,7 +324,7 @@ fn checked_leaving(
             }
             for rule in trial.retracting(step) {
                 // A rule the document defines again after retracting it
-                // stands, and so do the clauses it kept.
+                // stands.
                 if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
                     continue;
                 }
@@ -854,7 +854,7 @@ fn check_forms_leaving(
         })
         .collect();
     // In the document's order, as the branch applies it: a rule a later
-    // form defines again stands, and so do the clauses it kept.
+    // form defines again stands, and so do the definitions it gave.
     for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
@@ -1351,6 +1351,7 @@ mod tests {
             Error::Unlike(..) => "unlike",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
+            Error::ByName(..) => "by-name",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
             Error::StarredView(_) => "starred-view",

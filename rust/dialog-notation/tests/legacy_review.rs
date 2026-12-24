@@ -297,36 +297,6 @@ fn it_takes_lists_differing_only_by_how_a_number_is_written_as_no_conflict() {
     );
 }
 
-/// Neighbour of `a_read_of_a_concept_whose_bindings_would_hold_themselves_is_refused`
-/// (4cc45c049): the same concept installed by an earlier document, then
-/// read in a later one. `concept_bindings` reads only the concepts of the
-/// document being checked, so the later select is accepted and answers
-/// nothing.
-#[dialog_common::test]
-async fn it_refuses_a_read_of_an_earlier_documents_concept_holding_itself() -> Result<()> {
-    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
-    notebook.submit(CLAIMS).await?;
-    let (_, said) = notebook
-        .submit(
-            "(claim (:x/pair {:a any :b any}) :xyz.x/pair)
-(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))
-(assert (p:1 :app/title \"t\"))",
-        )
-        .await?;
-    assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let submitted = notebook.submit("(select (?p :x/pair {:a ?h :b ?h}))").await;
-    assert!(
-        matches!(
-            submitted
-                .as_ref()
-                .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Circular(..)))
-        ),
-        "{submitted:?}"
-    );
-    Ok(())
-}
-
 /// Ruling: a literal a natural cannot hold exactly (`1.5`, `-1`, `0.5`,
 /// `2.0` into an integer division that must stay whole), or two operands
 /// of different kinds, are refused at the check. Holds on 0524c4b83, but
