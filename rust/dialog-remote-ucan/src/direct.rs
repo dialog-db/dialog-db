@@ -11,6 +11,7 @@ use dialog_remote_s3::{S3Error, http_client};
 use dialog_remote_ucan_s3::UcanAuthorization;
 use dialog_ucan_core::{Container, ContainerError, InvocationChain, Tag};
 use dialog_varsig::AnySignature;
+use futures::channel::oneshot;
 
 use crate::address::UcanAddress;
 
@@ -51,7 +52,8 @@ pub(crate) fn deadline(answer: std::time::Duration, payload: usize) -> std::time
 
 /// How long a read waits for the service to begin answering before it
 /// is sent again, beside the one still waiting, and the most times it is
-/// sent.
+/// sent. The time does not run before the last copy is sent: one that a
+/// browser holds back until its reader waits is not late while it is held.
 ///
 /// A connection the network forgot (see [`deadline`]) looks, to the
 /// client, like any other idle one, and the client sends on it again.
@@ -85,13 +87,32 @@ pub(crate) async fn read(
     authorization: &UcanAuthorization,
 ) -> Result<Answer, S3Error> {
     use futures::StreamExt;
+    use futures::future::{Either, select};
     use futures::stream::FuturesUnordered;
+    use std::pin::pin;
 
     let mut copies = FuturesUnordered::new();
-    copies.push(ask(answer, address, authorization));
+    let copy = || {
+        let (leaving, left) = oneshot::channel();
+        (ask(answer, address, authorization, leaving), left)
+    };
+    let (first, mut left) = copy();
+    copies.push(first);
     let mut sent = 1;
     loop {
-        match crate::socket::within(RESEND_READ_AFTER, copies.next()).await {
+        let next = {
+            let late = pin!(async {
+                // A copy that failed before it was sent never says that it
+                // was, and its failure is here already.
+                let _ = (&mut left).await;
+                dialog_common::time::sleep(RESEND_READ_AFTER).await;
+            });
+            match select(copies.next(), late).await {
+                Either::Left((answered, _)) => Some(answered),
+                Either::Right(_) => None,
+            }
+        };
+        match next {
             // A copy that reached the service after another did is refused
             // as replayed, the same invocation presented twice; the one
             // that reached it first is answered. A refusal is taken only
@@ -102,14 +123,18 @@ pub(crate) async fn read(
                 if sent == MOST_READ_COPIES {
                     return Err(failed);
                 }
-                copies.push(ask(answer, address, authorization));
+                let again = copy();
+                copies.push(again.0);
+                left = again.1;
                 sent += 1;
             }
             // Another copy is still waiting for its answer.
             Some(Some(Err(_))) => {}
             Some(None) => unreachable!("a copy is always waiting while none was answered"),
             None if sent < MOST_READ_COPIES => {
-                copies.push(ask(answer, address, authorization));
+                let again = copy();
+                copies.push(again.0);
+                left = again.1;
                 sent += 1;
             }
             None => {}
@@ -276,19 +301,22 @@ pub(crate) async fn invoke(
     answered(address, status, &headers, Body::Response(response)).await
 }
 
-/// [`invoke`] a read, once. Its answer is an object, which its reader may
-/// leave for later.
+/// [`invoke`] a read, once, telling `leaving` when it is sent. Its answer
+/// is an object, which its reader may leave for later.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 async fn ask(
     answer: std::time::Duration,
     address: &UcanAddress,
     authorization: &UcanAuthorization,
+    leaving: oneshot::Sender<()>,
 ) -> Result<Answer, S3Error> {
+    // Nobody is left to tell where the read was dropped.
+    let _ = leaving.send(());
     invoke(answer, address, authorization, None).await
 }
 
-/// [`invoke`] a read, once. Its answer is an object, which its reader may
-/// leave for later, and in a browser a large body left unread holds its
+/// [`invoke`] a read, once, telling `leaving` when it is sent. Its answer
+/// is an object, which its reader may leave for later, and in a browser a large body left unread holds its
 /// connection: six of them stop every other request to the service. So the
 /// body is read on beside the reader (see [`dialog_remote_s3::open`]).
 ///
@@ -299,9 +327,15 @@ async fn ask(
     answer: std::time::Duration,
     address: &UcanAddress,
     authorization: &UcanAuthorization,
+    leaving: oneshot::Sender<()>,
 ) -> Result<Answer, S3Error> {
     let sending = sending(answer, address, authorization, None)?;
-    let opened = dialog_remote_s3::open(sending).await?;
+    let opened = dialog_remote_s3::open(async move {
+        // Nobody is left to tell where the read was dropped.
+        let _ = leaving.send(());
+        sending.await
+    })
+    .await?;
     let (status, headers) = (opened.status, opened.headers.clone());
     answered(address, status, &headers, Body::Opened(opened)).await
 }

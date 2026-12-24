@@ -915,11 +915,15 @@ async fn it_tells_a_reader_of_a_body_that_broke_off(
 ///
 /// The bound is a browser's: natively a read goes on only while it is
 /// polled, so there only what is sent in the end is checked.
+///
+/// The answers take 700 ms, longer than the readers are away and far less
+/// than the time a read is sent again after, over the two rounds a
+/// browser's six connections need for the first ten.
 #[dialog_common::test(
     fault = crate::helpers::Fault::Slow {
         from: 1,
         times: 1_000,
-        by: std::time::Duration::from_millis(1_500),
+        by: std::time::Duration::from_millis(700),
     }
 )]
 async fn it_bounds_what_both_remotes_ask_for_together(
@@ -966,7 +970,7 @@ async fn it_bounds_what_both_remotes_ask_for_together(
     for read in &mut others {
         assert!(read.as_mut().now_or_never().is_none());
     }
-    dialog_common::time::sleep(std::time::Duration::from_millis(500)).await;
+    dialog_common::time::sleep(std::time::Duration::from_millis(200)).await;
     #[cfg(target_arch = "wasm32")]
     assert_eq!(asked(&service).await? - before, 16, "sent for readers away");
 
@@ -985,6 +989,59 @@ async fn it_bounds_what_both_remotes_ask_for_together(
     // The service performs no request without an invocation.
     assert!(others.iter().all(|read| read.is_err()));
     assert_eq!(asked(&service).await? - before, 20, "each is sent once");
+    Ok(())
+}
+
+/// A read held back is late from when it is sent, not from when it was
+/// asked for: beside 17.5 MB unread, five whose readers are away for longer
+/// than [`RESEND_READ_AFTER`](crate::direct) are each sent once when their
+/// readers come.
+///
+/// Holding back is a browser's. Natively a read is under way from its first
+/// poll and late by the time its reader is back, so a copy of it may be
+/// sent, and only the answers are checked.
+#[dialog_common::test]
+async fn it_sends_a_read_held_back_once(service: UcanServiceAddress) -> anyhow::Result<()> {
+    use futures::FutureExt as _;
+
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 1).await?;
+    let mut unread = Vec::new();
+    for _ in 0..7 {
+        unread.push(in_time(opened(&service, &signer, &subject, &blobs[0])).await?);
+    }
+    dialog_common::time::sleep(std::time::Duration::from_millis(500)).await;
+    #[cfg(target_arch = "wasm32")]
+    let before = asked(&service).await?;
+    let site = UcanSite::default();
+    let mut reads = Vec::new();
+    for _ in 0..5 {
+        let blob = subject.clone().reader().archive().blob();
+        let read = blob.read(Blake3Hash::hash(&blobs[0]));
+        let authorization = issued(&signer, &read).await;
+        let address = UcanAddress::new(&service.endpoint);
+        reads.push(Box::pin(
+            Provider::<ForkInvocation<UcanSite, Read>>::execute(
+                &site,
+                ForkInvocation::new(read, address, authorization),
+            ),
+        ));
+    }
+    for read in &mut reads {
+        assert!(read.as_mut().now_or_never().is_none());
+    }
+    dialog_common::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await? - before, 0, "sent for readers away");
+
+    let answered =
+        in_time(async { Ok::<_, BlobError>(futures::future::join_all(reads).await) }).await?;
+    for reader in answered {
+        let (served, _) = in_time(drain(reader?)).await?;
+        assert!(served == blobs[0], "{} bytes", served.len());
+    }
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await? - before, 5, "each is sent once");
     Ok(())
 }
 
