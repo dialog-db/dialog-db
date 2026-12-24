@@ -62,6 +62,7 @@ pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod subject;
 pub(crate) mod view;
+pub(crate) mod whole;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile, compile_declared};
