@@ -2900,8 +2900,7 @@ fn posted(
 pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
     match bound {
         Bound::Typed(kind) => holds(field, kind),
-        Bound::All(kinds) => kinds.iter().all(|kind| holds(field, kind)),
-        Bound::Tied(each) => each.iter().all(|bound| fits(field, bound)),
+        Bound::All(_) | Bound::Tied(_) => unfit(field, bound).is_none(),
         Bound::Set => matches!(field, Type::Any),
         Bound::Number => matches!(field, Type::Any) || number(field).is_some(),
         Bound::Float => {
@@ -2918,15 +2917,38 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
 /// What a field of type `field` does not hold of `bound` ([`fits`]), as
 /// a refusal names it: of a value of several types, or that several
 /// premises bind, the first it does not hold; `None` where it holds it.
+///
+/// A number read as several number types is one number that each of them
+/// holds, so a field that holds any one of them holds it: a natural read as
+/// a `natural8` too fits a `natural8`, and one read as an `integer8` too
+/// fits a `natural` and an `integer8`. A whole number type among them makes
+/// it a whole number, which no float field holds ([`number_holds`]).
+///
+/// [`number_holds`]: super::claim::number_holds
 pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
-    match bound {
-        Bound::All(kinds) => kinds
-            .iter()
-            .find(|kind| !holds(field, kind))
-            .map(|kind| kind.form().to_string()),
-        Bound::Tied(each) => each.iter().find_map(|bound| unfit(field, bound)),
-        bound => (!fits(field, bound)).then(|| bound.said()),
-    }
+    let each: Vec<Bound> = match bound {
+        Bound::All(kinds) => kinds.iter().cloned().map(Bound::Typed).collect(),
+        Bound::Tied(each) => each.clone(),
+        bound => return (!fits(field, bound)).then(|| bound.said()),
+    };
+    let word = |bound: &Bound| match bound {
+        Bound::Typed(kind) => number(kind).map(number_kind),
+        Bound::Float => Some("float"),
+        _ => None,
+    };
+    let whole = each
+        .iter()
+        .any(|bound| word(bound).is_some_and(|kind| kind != "float"));
+    let (numbers, others): (Vec<&Bound>, Vec<&Bound>) = each
+        .iter()
+        .filter(|bound| !(whole && word(bound) == Some("float")))
+        .partition(|bound| matches!(bound, Bound::Typed(_)) && word(bound).is_some());
+    let held = numbers.iter().any(|bound| fits(field, bound));
+    numbers
+        .into_iter()
+        .filter(|_| !held)
+        .chain(others)
+        .find_map(|bound| unfit(field, bound))
 }
 
 /// The number type words `bound` is read as: its type's, or each of its

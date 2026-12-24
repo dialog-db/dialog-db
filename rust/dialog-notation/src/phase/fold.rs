@@ -1381,11 +1381,21 @@ fn folding(
         && let Some((read, word)) = another_number(out, identity, others, relations)
             .or_else(|| no_number(out, others, relations))
     {
+        // What a formula makes is of no claim to declare otherwise.
+        let made = others
+            .iter()
+            .any(|other| other.to_string() == read && super::formula_parts(other).is_some());
+        let (gives, cure) = match made {
+            true => ("gives", String::new()),
+            false => (
+                "reads",
+                format!("declare that claim's type `{identity}`, or "),
+            ),
+        };
         return Err(Error::Refused(format!(
             "Dialog-DB refuses the rule: ?{out} is a count, a {identity}, by {premise}, \
-             and {read} reads it as {word}: no {identity} is of type {word}, so it would match \
-             nothing; declare that claim's type `{identity}`, or read the count into a \
-             variable of its own"
+             and {read} {gives} it as {word}: no {identity} is of type {word}, so it would match \
+             nothing; {cure}read the count into a variable of its own"
         )));
     }
     // The key of an entry folded is the read's own: a key a premise

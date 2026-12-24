@@ -155,9 +155,9 @@ fn assert_accepted(analyzer: &Analyzer, form: &str, premises: &[&str]) -> Result
     Ok(())
 }
 
-/// A head fold of a variable tied to two values is refused for what its
-/// claim does not hold of either, naming the head, and accepted where the
-/// claim holds what both do.
+/// A head fold of a variable tied to two values is refused where its claim
+/// does not hold a value of both, naming the head and the type it does not
+/// hold, and accepted where it does.
 #[dialog_common::test]
 fn it_checks_a_head_fold_by_everything_its_variable_is_tied_to() -> Result<()> {
     let analyzer = analyzer()?;
@@ -173,7 +173,8 @@ fn it_checks_a_head_fold_by_everything_its_variable_is_tied_to() -> Result<()> {
         ("t", "b", "i", Some("boolean")),
         ("i", "b", "i", Some("boolean")),
         ("n", "f", "f", Some("natural")),
-        ("f", "g", "g", Some("float")),
+        // A number both hold is one a `float32` holds.
+        ("f", "g", "g", None),
         ("n", "i", "n", None),
         ("n", "i", "i", None),
         ("i", "f", "i", None),
@@ -700,6 +701,34 @@ fn it_refuses_a_tie_of_types_no_value_is_both_of() -> Result<()> {
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// A count tied to a value no count is says how to mend the premise it
+/// names: a read's claim may be declared another type, and what a formula or
+/// a value written out gives is of no claim.
+#[dialog_common::test]
+fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
+    let analyzer = analyzer()?;
+    for (gives, premise, declares) in [
+        ("(?c :c/t ?n)", "(?c :c/t ?n)", true),
+        (
+            "(?c :c/label ?p) ({:first ?p :second ?p} text/concatenate ?n)",
+            "text/concatenate ?n) gives it as text",
+            false,
+        ),
+        ("(?n = \"a\")", "(?n = \"a\") gives it as text", false),
+    ] {
+        let document = SELECT.replace('%', &format!("(?c :c/s* (count ?n)) {gives}"));
+        let found = refusal(&analyzer, &document)?;
+        assert!(
+            matches!(&found, Some((Error::Refused(why), _))
+                if why.contains(premise)
+                    && why.contains("declare that claim's type `natural`") == declares
+                    && why.contains("read the count into a variable of its own")),
+            "{gives}: {found:?}"
+        );
+    }
     Ok(())
 }
 

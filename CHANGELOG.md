@@ -2349,6 +2349,15 @@ What this changes for you:
   into an `integer`.
 - An integer read tied to a natural, `(?c :c/i ?n) (?c :c/n ?a) (?n = ?a)`,
   is a natural, so a select or a page may put it into one. It was refused.
+- A number read as several number types, by one variable or by a tie, goes
+  into a field of each of them, sized types included: one read as `natural`
+  and `natural8` goes into either, and one read as `natural` and `integer8`
+  into either or an `integer`. Read by one variable, `(?c :c/n ?n)
+  (?c :c/n8 ?n)`, it was refused by a sized field.
+- One of the types being a whole number type, no float field takes it. So a
+  `float` or a `float32` tied to a natural or an integer of any size, which
+  went into a `float` or a `float32`, is refused there, `Error::Mistyped`:
+  the number is whole, as in the first case above.
 - A count tied to a float, `(?c :c/s* (count ?a)) (?n = ?a) (?c :c/f ?b)
   (?n = ?b)`, holds a natural. A page that sends `?n` into a `float` is
   refused, and one that sends it into a `natural` is taken. A count tied to
