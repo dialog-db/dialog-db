@@ -34,7 +34,9 @@ Why: a definition that was taken stopped a command that worked.
 
 Compatibility: nothing stored is rewritten and no rule has another identity.
 A concept of such a name that a replica already holds goes on deriving; a
-document that defines it is refused when it is read again.
+document that defines it is refused when it is read again. An effect stored
+while the concept was there goes on firing for what the concept answers, and
+storing it again under its name does not replace it.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 

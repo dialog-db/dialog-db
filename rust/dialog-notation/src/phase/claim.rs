@@ -1445,8 +1445,8 @@ impl Relations {
 
     /// The claims declared under `name` itself, a concept's among them,
     /// with no `!` shorthand ([`channels`](Self::channels)): what a concept
-    /// of the name derives into. A concept named `:x/y!` takes the name
-    /// whatever was declared before it, so `(:x/y! …)` reads the concept in
+    /// of the name derives into. No concept is named `:x/y!`
+    /// ([`Error::Concluded`]), so `(:x/y! …)` is the claim in the channel in
     /// either order the two were declared.
     pub(crate) fn declared(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
