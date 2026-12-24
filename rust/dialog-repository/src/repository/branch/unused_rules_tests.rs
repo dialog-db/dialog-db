@@ -7,6 +7,11 @@
 //! env keeps the blocks it fetched, so a failure names the operation and
 //! the rules whose bodies it brought.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod zzp;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod zzr;
+mod zzw;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::iter::once;

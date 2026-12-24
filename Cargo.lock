@@ -2065,6 +2065,7 @@ dependencies = [
  "getrandom 0.2.16",
  "hashbrown 0.16.1",
  "ipld-core",
+ "js-sys",
  "parking_lot",
  "pin-project-lite",
  "reqwest 0.12.22",

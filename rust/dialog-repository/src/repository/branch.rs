@@ -256,7 +256,7 @@ mod unlike_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
 #[cfg(test)]
-mod unused_rules_tests;
+pub(crate) mod unused_rules_tests;
 #[cfg(test)]
 mod variable_relation_tests;
 

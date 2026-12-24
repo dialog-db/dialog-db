@@ -3377,6 +3377,7 @@ impl QueryEnv<'_> {
         // the lookup. A larger tree has them in many, and none is guessed.
         let bodies = Selector::new().of_starting_with("rule:");
         let ahead = self.foretell(bodies, Extent::Together).await;
+
         if ahead {
             let assembled = self.assemble(input, plan_cache, key, at);
             let foretold = async { Box::pin(self.foretell_rules(input)).await };

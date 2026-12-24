@@ -864,7 +864,11 @@ impl<P> Counting<P> {
         // the round: the reader may be gone by then, and the block has been
         // fetched and may have been read all the same.
         let answer = async {
-            let output = self.inner.execute(input).await;
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+        if name.contains("hydrate::Hydrate") || name.contains("fork::Fork") {
+            crate::repository::branch::unused_rules_tests::zzp::delay_for(wanted.as_ref()).await;
+        }
+        let output = self.inner.execute(input).await;
             if name == type_name::<crate::Hydrate>()
                 && let Some(Ok(Some(block))) =
                     (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
