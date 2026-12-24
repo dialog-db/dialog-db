@@ -55,6 +55,7 @@ use std::sync::{Arc, Mutex};
 
 use dialog_common::ConditionalSync;
 use dialog_search_tree::{Change, DialogSearchTreeError, Differential, Entry};
+use futures_util::future::try_join_all;
 
 use crate::Value;
 use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
@@ -238,8 +239,18 @@ pub fn covered_keys(key: &Key) -> Option<[Key; 3]> {
     Some([key.clone(), attribute, value])
 }
 
-/// The versions of the entry `(key, held)` that `record` takes out: those it
-/// names, less those it names for another value.
+/// An entry of the receiver a covering record takes writes out of.
+pub struct Covered {
+    /// Its entity-ordered key.
+    pub key: Key,
+    /// What it holds.
+    pub held: Datum,
+    /// The versions of it the record takes out.
+    pub taken: Vec<Version>,
+}
+
+/// The entries of `named` that `record` takes out, each with the versions of
+/// it that go: those the record names, less those it names for another value.
 ///
 /// A record names what it covers by version, and a version is a commit, which
 /// may have written several values of the cell. A retraction takes out the
@@ -253,13 +264,121 @@ pub fn covered_keys(key: &Key) -> Option<[Key; 3]> {
 /// A replacement does not say which value it succeeded, so it takes out
 /// every entry standing at a version it names (#1419).
 ///
-/// `tree` holds the history of every version `record` names and the entry
-/// stands at: the receiver's, which has seen what it holds, or that of the
-/// side the record comes from, whose author saw what they withdrew. It is
-/// read only for an entry of another value than the retracted one.
+/// `named` is every entry of the record's cell ([`coverage_range`]) the
+/// receiver holds that stands at a version the record names
+/// ([`Datum::names`]), by its entity-ordered key. An entry standing at a
+/// version was written by it, so where the retracted value still stands there
+/// this settles whether the version wrote it, and nothing is read. That is
+/// what a receiver which has not met the retraction holds.
+///
+/// `tree` answers for the rest from its history, which holds every version
+/// `record` names and an entry stands at: it is the receiver's, which has seen
+/// what it holds, or that of the side the record comes from, whose author saw
+/// what they withdrew.
 pub async fn taken<Backend>(
-    (record_key, record): (&Key, &Datum),
-    (key, held): (&Key, &Datum),
+    record: (&Key, &Datum),
+    named: Vec<(Key, Datum)>,
+    tree: &Corpus,
+    storage: &Backend,
+) -> Result<Vec<Covered>, DialogSearchTreeError>
+where
+    Backend: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Clone,
+{
+    let settled = Settled::from_entries(record, named);
+    if settled.unsettled.is_empty() {
+        return Ok(settled.covered);
+    }
+    settled.by_history(record.0, tree, storage).await
+}
+
+/// What the entries a record names say of what it takes out.
+struct Settled {
+    /// The entries of the retracted value, and those the record takes out
+    /// unless a version of `unsettled` wrote the retracted value.
+    covered: Vec<Covered>,
+    /// The versions named that stand on another value, and that the entries
+    /// do not show to have written the retracted one.
+    unsettled: Vec<Version>,
+}
+
+impl Settled {
+    fn from_entries((record_key, record): (&Key, &Datum), named: Vec<(Key, Datum)>) -> Self {
+        // The versions known to have written the retracted value.
+        let wrote: Vec<Version> = named
+            .iter()
+            .filter(|(key, _)| record.retraction && is_retracted(record_key, key))
+            .flat_map(|(_, held)| held.versions().copied())
+            .collect();
+        let mut settled = Self {
+            covered: Vec::new(),
+            unsettled: Vec::new(),
+        };
+        for (key, held) in named {
+            let mut taken: Vec<Version> = held
+                .versions()
+                .filter(|version| record.supersedes.contains(version))
+                .copied()
+                .collect();
+            if record.retraction && !is_retracted(record_key, &key) {
+                taken.retain(|version| !wrote.contains(version));
+                for version in &taken {
+                    if !settled.unsettled.contains(version) {
+                        settled.unsettled.push(*version);
+                    }
+                }
+            }
+            if !taken.is_empty() {
+                settled.covered.push(Covered { key, held, taken });
+            }
+        }
+        settled
+    }
+
+    /// Settles the rest by the history `tree` holds.
+    async fn by_history<Backend>(
+        self,
+        record_key: &Key,
+        tree: &Corpus,
+        storage: &Backend,
+    ) -> Result<Vec<Covered>, DialogSearchTreeError>
+    where
+        Backend: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Clone,
+    {
+        let wrote = wrote_retracted(record_key, self.unsettled, tree, storage).await?;
+        let mut covered = self.covered;
+        covered.retain_mut(|Covered { key, taken, .. }| {
+            if !is_retracted(record_key, key) {
+                taken.retain(|version| !wrote.contains(version));
+            }
+            !taken.is_empty()
+        });
+        Ok(covered)
+    }
+}
+
+/// Whether the entry at `key` holds the value the retraction at `record_key`
+/// retracts, for an entry of the cell the record is of.
+fn is_retracted(record_key: &Key, key: &Key) -> bool {
+    if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
+        key.as_ref().get(1..) == record_key.as_ref().get(RECORDED_CLAIM..)
+    } else {
+        // A coverage record holds the hash of the value alone.
+        value_reference(record_key).is_some_and(|value| value_reference(key) == Some(value))
+    }
+}
+
+/// The ones of `versions` that wrote the value the retraction at `record_key`
+/// retracts, by the history `tree` holds. The versions are asked for
+/// together, as none depends on another.
+async fn wrote_retracted<Backend>(
+    record_key: &Key,
+    versions: Vec<Version>,
     tree: &Corpus,
     storage: &Backend,
 ) -> Result<Vec<Version>, DialogSearchTreeError>
@@ -269,51 +388,26 @@ where
         + ConditionalSync
         + Clone,
 {
-    let mut named: Vec<Version> = held
-        .versions()
-        .filter(|version| record.supersedes.contains(version))
-        .copied()
-        .collect();
-    if named.is_empty() || !record.retraction {
-        return Ok(named);
-    }
-    let (Some(claim), Some(retracted)) = (
-        key.as_ref().get(1..),
-        record_key.as_ref().get(RECORDED_CLAIM..),
-    ) else {
-        return Ok(named);
-    };
-    let retracted = if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
-        vec![retracted.to_vec()]
-    } else {
-        // A coverage record holds the hash of the value alone. The record
-        // it mirrors, which holds the value, is read when the hash does not
-        // settle it.
-        if value_reference(record_key).is_some_and(|value| value_reference(key) == Some(value)) {
-            return Ok(named);
+    let retracted = match record_key.as_ref().get(RECORDED_CLAIM..) {
+        None => return Ok(Vec::new()),
+        Some(claim) if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) => {
+            vec![claim.to_vec()]
         }
-        retractions_beside(record_key, tree, storage).await?
+        // The record a coverage record mirrors holds the value.
+        Some(_) => retractions_beside(record_key, tree, storage).await?,
     };
-    if retracted.iter().any(|retracted| retracted == claim) {
-        return Ok(named);
-    }
-    let mut taken = Vec::new();
-    for version in named.drain(..) {
-        let mut wrote = false;
-        for retracted in &retracted {
+    let asked = versions.iter().flat_map(|version| {
+        retracted.iter().map(move |claim| async move {
             let mut written = vec![HISTORY_KEY_TAG];
-            written.extend_from_slice(&version_prefix(&version));
-            written.extend_from_slice(retracted);
-            wrote |= matches!(
-                tree.get(&Key::from(written), storage).await?,
-                Some(State::Added(record)) if !record.retraction
-            );
-        }
-        if !wrote {
-            taken.push(version);
-        }
-    }
-    Ok(taken)
+            written.extend_from_slice(&version_prefix(version));
+            written.extend_from_slice(claim);
+            let record = tree.get(&Key::from(written), storage).await?;
+            let wrote = matches!(record, Some(State::Added(record)) if !record.retraction);
+            Ok::<_, DialogSearchTreeError>(wrote.then_some(*version))
+        })
+    });
+    let wrote = try_join_all(asked).await?;
+    Ok(wrote.into_iter().flatten().collect())
 }
 
 /// Where the claim a history record's key speaks about starts in it, after
@@ -445,17 +539,16 @@ where
     // retraction's cause and a replace's superseded priors both land
     // there — see `Record::into_entry`). A genesis retraction covers
     // nothing and needs no scan. The slot a record covers is named by
-    // its KEY (entity and attribute live there now), so carry the key.
-    let covering = match &entry.value {
+    // its KEY (entity and attribute live there now).
+    let record = match &entry.value {
         State::Added(datum)
             if entry.key.as_ref().first() == Some(&HISTORY_KEY_TAG)
                 && !datum.supersedes.is_empty() =>
         {
-            Some((entry.key.clone(), datum.clone()))
+            Some(datum)
         }
         _ => None,
     };
-    let mut screened = Screened::plain(Change::Add(entry));
 
     // R3: the record covers claims — retire any still live locally in
     // the record's (entity, attribute) slot. Covered claims are matched
@@ -465,42 +558,42 @@ where
     // emitted removes are guarded (byte-exact), so a claim the record
     // never observed (e.g. a later re-assert standing at the same key)
     // is untouched.
-    if let Some((record_key, record)) = covering {
+    let mut covering = Vec::new();
+    if let Some(record) = record {
         // A record that names no cell this release can read is carried,
         // and retires nothing.
-        let Some(range) = coverage_range(&record_key) else {
+        if let Some(range) = coverage_range(&entry.key) {
+            let mut named = Vec::new();
+            let candidates = local.stream_range(range, storage);
+            futures_util::pin_mut!(candidates);
+            while let Some(candidate) = futures_util::StreamExt::next(&mut candidates).await {
+                let candidate = candidate?;
+                let State::Added(datum) = &candidate.value else {
+                    continue;
+                };
+                if record.names(datum) {
+                    named.push((candidate.key, datum.clone()));
+                }
+            }
+            let settled = Settled::from_entries((&entry.key, record), named);
+            covering = if settled.unsettled.is_empty() {
+                settled.covered
+            } else {
+                // Boxed, since few records come here: what this future
+                // holds, it holds for every record a merge screens.
+                Box::pin(settled.by_history(&entry.key, local, storage)).await?
+            };
+        } else {
             crate::pass_over(
-                Some(record_key.as_ref()),
+                Some(entry.key.as_ref()),
                 "a covering record's cell does not read".to_string(),
             );
-            return Ok(screened);
-        };
-        let mut covered = Vec::new();
-        let candidates = local.stream_range(range, storage);
-        futures_util::pin_mut!(candidates);
-        while let Some(candidate) = futures_util::StreamExt::next(&mut candidates).await {
-            let candidate = candidate?;
-            let State::Added(datum) = &candidate.value else {
-                continue;
-            };
-            let taken = taken(
-                (&record_key, &record),
-                (&candidate.key, datum),
-                local,
-                storage,
-            )
-            .await?;
-            if !taken.is_empty() {
-                covered.push(Covered {
-                    key: candidate.key,
-                    held: datum.clone(),
-                    taken,
-                });
-            }
         }
-        screened.covering = covered.into();
     }
-    Ok(screened)
+    Ok(Screened {
+        changes: vec![Change::Add(entry)],
+        covering: covering.into(),
+    })
 }
 
 /// One change of the history region, with what it covers. Small on purpose:
@@ -510,16 +603,6 @@ struct Screened {
     changes: Vec<Change<Key, State<Datum>>>,
     /// What it covers of the receiver's snapshot, when it covers any.
     covering: Box<[Covered]>,
-}
-
-/// An entry of the receiver's snapshot a record covers.
-struct Covered {
-    /// Its entity-ordered key.
-    key: Key,
-    /// What it holds.
-    held: Datum,
-    /// The versions of it the record takes out.
-    taken: Vec<Version>,
 }
 
 impl Screened {
