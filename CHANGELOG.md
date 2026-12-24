@@ -6060,6 +6060,33 @@ call on his behalf the same day, so that no phase keeps the old prefix.
   data: applied again, it is refused as naming no concept, and is fixed
   by writing `syntax/read`.
 
+### A read of one value that names one variable twice answers where the two agree
+
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), which fixes
+[#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+
+A premise of cardinality one whose terms name one variable twice, such as
+`p/b` of `?this` is `?this`, failed on the first fact whose terms differ.
+One such fact, a peer's included, failed every read of the rule. Now it is
+no row, as it is for a premise of cardinality many.
+
+What this changes for you:
+
+- Such a read answers the rows whose terms agree, where it failed with
+  `Cannot assign variable`. This holds for the subject, the value, the layer
+  and the cause, in a select, a rule, under a subscription and in each layer.
+- The value elected is the one compared: a subject whose agreeing value was
+  superseded answers nothing.
+- An effect with such a premise concludes of the subjects that agree. Where
+  one differed, the effect was set aside for the whole commit, and reported.
+
+Why: data must not break a working replica.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An effect that concluded nothing in an earlier
+  commit is not run again for it.
+
 ### A deduced field of no declared type that may be missing is read back where it is absent
 
 [#993](https://github.com/dialog-db/dialog-db/pull/993)
@@ -8537,6 +8564,10 @@ What this changes for you:
   again counts from then, a rule waiting for a relation from when a rule
   deriving it is installed, and one not committed yet as last. Every other
   rule and fact answers as before.
+- An effect whose head is derived by rules of which one is set aside fires
+  on the rows of the others, and on none of that one's. Where a pull
+  retracts what set it aside, or makes another rule the newest, its rows
+  come to hold, and the effect fires on them at the first commit after.
 - The relation a refusal or a quarantine names is the least such
   relation by name. The two types a quarantine names (`expected`,
   `found`) are the two least the cycle gives it, by the fixed order of

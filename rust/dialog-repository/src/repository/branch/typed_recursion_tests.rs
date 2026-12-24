@@ -41,6 +41,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, Download, Entry, RuleError};
 
 mod caused;
+mod effects;
 mod graph;
 mod installs;
 mod left_out;

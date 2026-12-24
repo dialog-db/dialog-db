@@ -80,6 +80,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
+use dialog_query::selection::Standing;
 use dialog_query::session::Quarantine;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
@@ -549,10 +550,47 @@ pub(crate) struct TriggerFootprint {
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
 
-/// Rules read as if they were not stored, each with the layer it is
-/// stored in; `None` for none, as in every read but one of the state
-/// before a pull.
-pub(crate) type Without = Option<Arc<Vec<(Entity, Entity)>>>;
+/// The rules as they stood before what arrived, in a read of the state
+/// before it: the ones that arrived, and when the others were installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    /// The rules read as if they were not stored, each with the layer it
+    /// is stored in.
+    pub(crate) without: Vec<(Entity, Entity)>,
+    /// The install of each rule whose index row left or was dated anew:
+    /// the layer, the rule, the `on:` entity it was indexed at, and the
+    /// standing it had there. Rules are set aside by their installs, so a
+    /// rule put back with none would be the newest, and another set aside
+    /// than was.
+    pub(crate) dated: Vec<(Entity, Entity, Entity, Standing)>,
+}
+
+impl Earlier {
+    /// Whether `rule`, stored in `layer`, had not arrived.
+    pub(crate) fn lacks(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.without
+            .iter()
+            .any(|(holds, out)| holds == layer && out == rule)
+    }
+
+    /// When `rule`, indexed at `key` of `layer`, was installed, where that
+    /// is not what the layer says now.
+    pub(crate) fn installed(
+        &self,
+        layer: &Entity,
+        rule: &Entity,
+        key: &Entity,
+    ) -> Option<Installed> {
+        self.dated
+            .iter()
+            .find(|(holds, of, at, _)| holds == layer && of == rule && at == key)
+            .map(|(.., standing)| Installed::Committed(standing.clone()))
+    }
+}
+
+/// What a read of the state before a pull reads otherwise; `None` in every
+/// other read.
+pub(crate) type Before = Option<Arc<Earlier>>;
 
 /// The rule facts of the layers a rule set was assembled over: what the
 /// set is a function of, so a later read whose layers hold the same rule
@@ -573,9 +611,8 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
-    /// The rules of the lines read as if they were not stored, each with
-    /// the layer it is stored in.
-    pub(crate) without: Without,
+    /// The rules of the lines read as they stood before what arrived.
+    pub(crate) earlier: Before,
 }
 
 /// How many heads a rule cache holds the trigger footprint of
@@ -1698,7 +1735,7 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
-            without: None,
+            earlier: None,
         }
     }
 

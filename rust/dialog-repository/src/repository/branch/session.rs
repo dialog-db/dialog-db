@@ -67,8 +67,8 @@ use crate::rules::is_rule_attribute;
 use crate::rules::reads_attr;
 use crate::rules::source;
 use crate::rules::{
-    Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    SharedRuleCache, Without, assemble, builtin, builtin_derived, builtin_derives,
+    Before, Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver,
+    Selecting, SharedRuleCache, assemble, builtin, builtin_derived, builtin_derives,
     builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
     derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, quarantined_attr,
     rule_entities, source_attr, source_bytes, source_selector,
@@ -191,10 +191,9 @@ pub(crate) struct Composite {
     /// its commit settles it, so a settlement reads these in place of the
     /// layers `memories` holds, and the first line's session overlay live.
     pub(crate) unshared: Vec<(Entity, Ephemeral)>,
-    /// The deductive rules of `sources` read as if they were not stored,
-    /// each with the layer it is stored in: the ones that arrived, in a
-    /// read of the state before they did.
-    pub(crate) without: Without,
+    /// The deductive rules of `sources` as they stood before what arrived,
+    /// in a read of the state before it did.
+    pub(crate) earlier: Before,
 }
 
 impl Composite {
@@ -422,7 +421,7 @@ impl<'a> QueryLayer<'a> {
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
-            without: None,
+            earlier: None,
         }
     }
 
@@ -886,8 +885,8 @@ struct SessionLayers {
     session: Option<Ephemeral>,
     /// See [`Composite::unshared`].
     unshared: Vec<(Entity, Ephemeral)>,
-    /// See [`Composite::without`].
-    without: Without,
+    /// See [`Composite::earlier`].
+    earlier: Before,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -1026,12 +1025,12 @@ impl<'a> QueryEnv<'a> {
             channels,
             session,
             unshared,
-            without,
+            earlier,
         } = composite;
         let layered = (!(memories.is_empty()
             && names.is_empty()
             && channels.is_empty()
-            && without.is_none()
+            && earlier.is_none()
             && session.is_none()))
         .then(|| {
             Arc::new(SessionLayers {
@@ -1040,7 +1039,7 @@ impl<'a> QueryEnv<'a> {
                 channels,
                 session,
                 unshared,
-                without,
+                earlier,
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
@@ -1063,10 +1062,10 @@ impl<'a> QueryEnv<'a> {
             .map_or(&[], |layered| &layered.names)
     }
 
-    /// The stored rules read as if they were not (see
-    /// [`Composite::without`]).
-    fn without(&self) -> Without {
-        self.layered.as_deref()?.without.clone()
+    /// The stored rules as they stood before what arrived (see
+    /// [`Composite::earlier`]).
+    fn earlier(&self) -> Before {
+        self.layered.as_deref()?.earlier.clone()
     }
 
     /// The channels of the stack read through (see [`Composite::channels`]).
@@ -1346,7 +1345,7 @@ impl<'a> QueryEnv<'a> {
                 channels: self.channels().to_vec(),
                 session: None,
                 unshared: Vec::new(),
-                without: self.without(),
+                earlier: self.earlier(),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await
@@ -2853,14 +2852,22 @@ impl<'a> QueryEnv<'a> {
         let conclusions = index.selector(key);
         self.read_rules(&conclusions, manifest);
         let entities = rule_entities(layer.scan(&conclusions));
+        // A rule put back as it stood before it left was installed when it
+        // was; any other here is not committed yet.
+        let earlier = self.earlier();
+        let holds = layer.layer().cloned().unwrap_or_else(memory_layer);
         let mut rules = Vec::with_capacity(entities.len());
         for rule_entity in entities {
             let sources = source_selector(&rule_entity);
             self.read_rules(&sources, manifest);
+            let installed = earlier
+                .as_ref()
+                .and_then(|earlier| earlier.installed(&holds, &rule_entity, key))
+                .unwrap_or(Installed::Pending);
             if let Some(bytes) = source_bytes(layer.scan(&sources))
                 && let Some(found) = self.stored_body(rule_entity, &bytes)
             {
-                rules.push(found.map(|rule| (rule, Installed::Pending)));
+                rules.push(found.map(|rule| (rule, installed)));
             }
         }
         rules
@@ -2998,20 +3005,23 @@ impl<'a> QueryEnv<'a> {
         Ok(entities)
     }
 
-    /// `entities`, rules the line at `line` stores, without the ones read
-    /// as if they were not stored (see [`Composite::without`]).
+    /// `entities`, the rules the line at `line` indexes at `key`, as they
+    /// stood before what arrived where that is what is read (see
+    /// [`Composite::earlier`]).
     fn standing_rules(
         &self,
         line: usize,
+        key: &Entity,
         mut entities: Vec<(Entity, Installed)>,
     ) -> Vec<(Entity, Installed)> {
-        if let Some(without) = self.without() {
+        if let Some(earlier) = self.earlier() {
             let layer = self.line_layer(line);
-            entities.retain(|(rule, _)| {
-                !without
-                    .iter()
-                    .any(|(holds, out)| *holds == layer && out == rule)
-            });
+            entities.retain(|(rule, _)| !earlier.lacks(&layer, rule));
+            for (rule, installed) in &mut entities {
+                if let Some(then) = earlier.installed(&layer, rule, key) {
+                    *installed = then;
+                }
+            }
         }
         entities
     }
@@ -3024,7 +3034,7 @@ impl<'a> QueryEnv<'a> {
         key: &Entity,
     ) -> Result<Vec<Resolved>, EvaluationError> {
         let rule_entities = self.durable_rule_entities(source, index, key).await?;
-        let rule_entities = self.standing_rules(line, rule_entities);
+        let rule_entities = self.standing_rules(line, key, rule_entities);
 
         // Each rule's `dialog.rule/source` is read from this line, which
         // is what says the rule is there; only decoding those bytes is
@@ -3925,7 +3935,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
-            without: self.without(),
+            earlier: self.earlier(),
         }
     }
 
@@ -4882,7 +4892,7 @@ impl<'a> QueryEnv<'a> {
         let manifest = &self.format().await?.manifest;
         for (index, source) in self.sources.iter().enumerate() {
             let stored = self.durable_rule_entities(source, Index::Deriving, &on);
-            if !self.standing_rules(index, stored.await?).is_empty() {
+            if !self.standing_rules(index, &on, stored.await?).is_empty() {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);
