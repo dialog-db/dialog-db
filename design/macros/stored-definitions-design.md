@@ -1571,6 +1571,14 @@ The reviewer's case again: after the third evaluation the unnamed
 definition still lists F and M, both stored, and is in force. The
 definition named `:n` before the edit has no name and is out of force.
 
+The cases with two replicas below are read against how a pull merges
+(`rust/dialog-corpus/src/merge.rs:1-45`, its own account): a
+retraction removes the versions of a fact that its side had seen, and
+a fact the other side asserted meanwhile, which the first had not
+seen, passes through. So a name taken on one side is gone after the
+merge, and a name given on the other side stays. No merge was run for
+them.
+
 - *An edit.* `app/overdue` is changed and evaluated again under its
   name. The new definition has the name; the old one has none and is
   out of force. Rules the two share stay stored.
@@ -3645,9 +3653,10 @@ definition (choice 8).
   fact of it was written, and the fetch with it was not measured; 3
   requests where 2 were measured is reasoned. The sizes of its facts
   are reckoned from like facts. Being in force by name, and a
-  displacement that moves a name, are not built, and how facts merge
-  when one side retracts a fact the other does not touch was not
-  looked at.
+  displacement that moves a name, are not built. How a pull merges a
+  retraction on one side with an assertion on the other was read in
+  the merge module's own account
+  (`rust/dialog-corpus/src/merge.rs:1-45`); no merge was run.
 - **The index of a body as a function**, the check of index against
   bodies both ways, the `reserved` and `partial` verdicts, and the
   envelope in bytes: not built. The reviewer's cases for them are
