@@ -787,7 +787,26 @@ The short name is not in the content. It is a fact,
 `(claim:<h> dialog.claim/name "chat/say")`, as R67 says of every name.
 Today's `Claim::refers` takes its reference of a form that holds the
 name, so a claim renamed is another claim. The name is the one a use
-writes, star and all: `badge/tag*`.
+writes, star and all: `badge/tag*`. The star then repeats what the
+content's `cardinality` says, and a peer can write the two so that they
+disagree. **Proposed**: such a name fact is not used and is reported, as
+an index fact that its body does not bear out is. What exactly a star
+has to agree with is the notation's rule of today
+(`claim.rs:960-991`), which was not read closely.
+
+**One wart the content inherits.** The notation writes a record's member
+as a word, and as a keyword where the member's name is a type word, so
+that the record `{:text text}` is told from the collection keyed by
+text, `{text entity}` (`claim.rs:122-128`). So in the content above the
+member `at` is `{"word": "at"}` and the member `text` is
+`{"entity:": "text:"}`. The alternative is a spelling of types of its
+own, with a kind for each (`record`, `keyed`, `among`, `option`), which
+needs no such rule and is a second vocabulary to keep and to version.
+**Proposed**: the form, since it exists, reads back with the reader that
+exists, and is what a claim is named by today. What would make that
+wrong: if a claim's type is to be read by anything that does not have
+the notation's reader of types, such as a query over a definition
+(part 2.6).
 
 The content shares the format number of a rule's body, since it is
 spelled in the same nodes. A type the notation gains later (`(list
