@@ -6,11 +6,12 @@ use dialog_corpus::Changes;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
+use futures_util::future::join;
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
 use crate::repository::branch::transaction::probe_lines;
-use crate::stack::durable::merge;
+use crate::stack::durable::{Durables, Pinned, merge};
 
 use crate::{
     CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError, Stack,
@@ -184,7 +185,6 @@ impl SyncStack<'_> {
                 return Err(error.into());
             }
         }
-        let mut merged = Changes::new();
         // Where the primary points the layers now. A layer its claims
         // contest is merged whether or not this pull moved the primary:
         // a plain pull, or a sync that failed after its pull, leaves the
@@ -213,41 +213,31 @@ impl SyncStack<'_> {
         // them anyway, or a tree was held as not reading through when
         // the sync began: a sync that pulls nothing, of a stack that
         // doubted no tree, reads nothing for this.
-        if (moved || doubted)
-            && Box::pin(probe_lines(&durables, &durables.lines(&after), env)).await?
-        {
-            after = durables.resolve(primary.revision().as_ref(), env).await?;
-            if durables.adopt(&after) {
-                stack.schedule_poll();
+        //
+        // The layers are merged beside it, as both only read what the pull
+        // brought and neither waits for the other. A merge writes blocks
+        // that nothing names until the dispatch below points at them, so
+        // one made of a tree that turns out not to read is dropped, with
+        // whatever it failed with, and made again without that tree.
+        let merging = Box::pin(merge_layers(&durables, &before, &after, env));
+        let merged = if moved || doubted {
+            let lines = durables.lines(&after);
+            let probing = Box::pin(probe_lines(&durables, &lines, env));
+            let (faulted, merged) = join(probing, merging).await;
+            (!faulted?).then_some(merged).transpose()?
+        } else {
+            Some(merging.await?)
+        };
+        let merged = match merged {
+            Some(merged) => merged,
+            None => {
+                after = durables.resolve(primary.revision().as_ref(), env).await?;
+                if durables.adopt(&after) {
+                    stack.schedule_poll();
+                }
+                Box::pin(merge_layers(&durables, &before, &after, env)).await?
             }
-        }
-        for (at, layer) in layers.iter().enumerate() {
-            let claims = after
-                .contested
-                .get(at)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let unread = after.unread.get(at).map(Vec::as_slice).unwrap_or_default();
-            // Where this replica read the layer before the pull, unless
-            // that tree is one found not to read through.
-            let ours = before
-                .revisions
-                .get(at)
-                .cloned()
-                .flatten()
-                .filter(|ours| durables.faulted(&ours.tree).is_none());
-            // A layer with one claim, which reads, has nothing to merge.
-            // One whose newest claim does not read stands at that claim,
-            // and nothing is pointed beside it: a merge of the older
-            // claims, or this replica's own earlier revision pointed at
-            // again, would stand above it, a fallback to an older claim.
-            let blocked = after.blocked.get(at).is_some_and(Option::is_some);
-            if claims.is_empty() || blocked {
-                continue;
-            }
-            let merging = merge(&durables, layer, claims, unread, ours.as_ref(), env);
-            merged.merge(Box::pin(merging).await?);
-        }
+        };
         stack.repoint(env).await?;
         // One dispatch writes the merged pointers and records, in
         // `session:`, the revisions the pull moved; with no pointer to
@@ -265,4 +255,44 @@ impl SyncStack<'_> {
         }
         Ok(())
     }
+}
+
+/// Merge the claims that contest each layer where `after` places it, onto
+/// the revision `before` had it at, and answer the pointers that leave the
+/// primary naming the merged revisions ([`merge`]).
+async fn merge_layers<Env: SyncEnv>(
+    durables: &Durables,
+    before: &Pinned,
+    after: &Pinned,
+    env: &Env,
+) -> Result<Changes, CommitError> {
+    let mut merged = Changes::new();
+    for (at, layer) in durables.layers().iter().enumerate() {
+        let claims = after
+            .contested
+            .get(at)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let unread = after.unread.get(at).map(Vec::as_slice).unwrap_or_default();
+        // Where this replica read the layer before the pull, unless
+        // that tree is one found not to read through.
+        let ours = before
+            .revisions
+            .get(at)
+            .cloned()
+            .flatten()
+            .filter(|ours| durables.faulted(&ours.tree).is_none());
+        // A layer with one claim, which reads, has nothing to merge.
+        // One whose newest claim does not read stands at that claim,
+        // and nothing is pointed beside it: a merge of the older
+        // claims, or this replica's own earlier revision pointed at
+        // again, would stand above it, a fallback to an older claim.
+        let blocked = after.blocked.get(at).is_some_and(Option::is_some);
+        if claims.is_empty() || blocked {
+            continue;
+        }
+        let merging = merge(durables, layer, claims, unread, ours.as_ref(), env);
+        merged.merge(Box::pin(merging).await?);
+    }
+    Ok(merged)
 }
