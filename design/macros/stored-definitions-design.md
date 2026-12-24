@@ -899,6 +899,24 @@ by no compile on any replica, so all replicas agree. (A source text's
 own rules are in force for that text whatever the branch holds, as
 specification 001 says.)
 
+**What else a compile needs.** Specification 001: "A replica fetches the
+rules of the operators that a source text applies, and the rules of the
+relations those rules read." The second half is a premise beside a
+pattern that reads a derived relation. Those rules are found as any
+rule's are, by `derives` for the relation (below). A claim in force is
+found by the short name a form writes: `dialog.attribute/name` read by
+its value is one range, as a rule's word is.
+
+**A range is read whole or the compile fails.** The specification leaves
+open "a compile on a replica that cannot reach the rules it has not
+fetched", and proposes: "the compile fails, and never goes on with the
+rules that the replica happens to hold". This design needs that and gets
+it from how the index is read: the facts of one word are one range of
+keys, and a block of that range that is neither held nor reachable is an
+error of the read, never a shorter answer. A compile that cannot read
+the whole range of a word, or a body the range names, is refused and
+names the word. Not tested here (part 11, case 41).
+
 **What ordinary queries pay for stored rules about syntax.** A rule
 about syntax has `derives` and `reads` facts like any rule, so that the
 engine's analysis of rules sees it (a premise beside its pattern may
@@ -992,7 +1010,8 @@ happens:
 | 10 | A forged index fact: `takes` on a rule whose body has no such word, or on an entity with no body | the fact | not used, reported. Every replica reads the same facts and decides the same. It costs each cold compile of that word one wasted read |
 | 11 | A real rule with no index fact | the body | found by no compile on any replica; reported when the rule is read some other way |
 | 12 | A map that does not decode, or one of two replicas does not hold the map yet | the map | the definition means the same. It prints with stored names where the map is not used |
-| 13 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
+| 13 | A replica that cannot reach the rules of a word it has not fetched | nothing differs | the compile is refused and names the word (part 5). It never goes on with the rules it happens to hold |
+| 14 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
 
 One more case is not about what is stored: **a rule whose expansion
 does not end** ("Macros as data", criterion 3: "A peer's macro that does
@@ -1414,6 +1433,14 @@ Versions and migration:
     that reads a relation a format 7 rule derives is refused when
     planned, with a specific variant; a rule with a form pattern over a
     relation that is not one of syntax is refused at the check.
+40. A rule whose template has variables of its own is one entity under
+    other names for them, and the name a use derives for each is the
+    same from every spelling of the rule.
+41. A compile of a word on a replica that holds part of that word's
+    index range and cannot reach the rest is refused, names the word,
+    and writes nothing.
+42. A claim defined on one replica is found on a second by the short
+    name a form writes, with no other claim fetched from another block.
 
 ## 12. For the maintainer
 
@@ -1488,6 +1515,16 @@ Versions and migration:
     compiled under** (specification 001, open). This design makes it
     cheap: a set of entities. It matters most if choice 5 goes to "set
     aside only".
+13. **A compile that cannot reach the rules of a word.** Chosen: it is
+    refused and names the word, as specification 001 proposes (part 5).
+    The alternative: go on with the rules held. What changes: whether a
+    replica that is offline can compile a word whose rules it has only in
+    part, and give something another replica would not.
+14. **The name a use derives for a template's own variable.** Chosen:
+    from the variable's stored name, the same in every spelling of the
+    rule (part 2.5). The alternative: from the written name, as the
+    specification says today. What changes: whether renaming a variable
+    in a rule about syntax changes what each use of the rule gives.
 
 ### Where this departs from what he has said, or reads it in a way he may not have meant
 
