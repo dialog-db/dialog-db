@@ -1061,6 +1061,19 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // about syntax is a template.
     let mut claimed: Option<Relations> = None;
     for (at, tree) in trees.iter_mut().enumerate() {
+        if tree.applies() == Some(EFFECT)
+            && !refused.iter().any(|(held, _)| *held == at)
+            && tree
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .is_some_and(is_fact)
+        {
+            match super::closure::closed_effect(tree) {
+                Ok(closed) => *tree = closed,
+                Err(error) => refused.push((at, (Vec::new(), error))),
+            }
+            continue;
+        }
         let defines =
             matches!(tree.applies(), Some("concept" | "deduce" | "induce")) && !Rule::is(tree);
         if !defines || refused.iter().any(|(held, _)| *held == at) {
@@ -1069,6 +1082,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         match crate::view::shape::spread::collapsed(tree) {
             Ok(read) => *tree = read,
             Err(error) => refused.push((at, (Vec::new(), error.into()))),
+        }
+        // A rule written as a map is closed over its `:when` as one with
+        // its premises in a row is below.
+        if matches!(tree.applies(), Some("deduce" | "induce"))
+            && !refused.iter().any(|(held, _)| *held == at)
+        {
+            match super::closure::closed_core(tree) {
+                Ok(closed) => *tree = closed,
+                Err(error) => refused.push((at, (Vec::new(), error))),
+            }
         }
         // A head term a chain of the body's equalities ties to a constant
         // is that constant, `{:display ?d}` with `(?d = :tui)` is

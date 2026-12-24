@@ -182,6 +182,8 @@ mod notation;
 mod number_meet;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "one_rule.rs"]
+mod one_rule;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]

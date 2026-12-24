@@ -1113,17 +1113,33 @@ async fn it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of() -> Re
 /// 1).
 #[dialog_common::test]
 fn it_types_what_a_primitive_deduce_sends_against_the_commands_field() -> Result<()> {
-    for (binds, sent) in [("", "?t"), (r#"(?n = "x")"#, "?n")] {
-        let refusals = refusals_of(&format!(
+    let refusals = |binds: &str, sent: &str| {
+        refusals_of(&format!(
             "(deduce {{:when #{{(?p :app/title ?t) {binds}}}
                       :assert #{{(?p :app/page {{:html [:h1 {{:on/click (app/open! page: \
              {sent})}} ?t]}})}}}})"
-        ))?;
-        assert!(
-            matches!(refusals.as_slice(), [(Error::Mistyped(mistyped), _)]
-                if mistyped.variable == sent && mistyped.declared == "entity"
-                    && mistyped.bound == "text"),
-            "{binds}: {refusals:?}"
+        ))
+    };
+    let read = refusals("", "?t")?;
+    assert!(
+        matches!(read.as_slice(), [(Error::Mistyped(mistyped), _)]
+            if mistyped.variable == "?t" && mistyped.declared == "entity"
+                && mistyped.bound == "text"),
+        "{read:?}"
+    );
+    // A variable tied to a constant is the constant, so it is refused as
+    // one written in the handler is.
+    let written = refusals("", r#""x""#)?;
+    assert!(
+        matches!(written.as_slice(), [(Error::EventType(_, sent, declared), _)]
+            if sent == "text" && declared == "entity"),
+        "{written:?}"
+    );
+    for tied in [r#"(?n = "x")"#, r#"("x" = ?n)"#] {
+        assert_eq!(
+            format!("{:?}", refusals(tied, "?n")?),
+            format!("{written:?}"),
+            "{tied}"
         );
     }
     Ok(())

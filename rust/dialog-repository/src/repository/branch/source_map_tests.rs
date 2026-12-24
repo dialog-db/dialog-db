@@ -13,7 +13,7 @@
 //!   smallest's names.
 //! - A rule with no map (decoded from its body, as an earlier release or
 //!   a Rust caller holding only the body installs it) is said in its
-//!   stored names, `?~1`. A rule naming no head layer variable writes no
+//!   stored names, `?1`. A rule naming no head layer variable writes no
 //!   map.
 //! - A map that does not decode, or names a variable the body lacks,
 //!   arriving as a peer's data does, leaves the replica opening, the
@@ -323,7 +323,7 @@ async fn reported_by<S: PeerSpace>(
 /// refused naming its layer as written, `?layer`, from the map the commit
 /// would write beside it, and stores no map; laid over a query, the map
 /// is an ordinary fact of the overlay; the same rule with no map names
-/// its layer as stored, `?~1`.
+/// its layer as stored, `?1`.
 async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let branch = seeded(operator, peer).await?;
     let placed = placed("layer", "text")?;
@@ -383,7 +383,7 @@ async fn written_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         matches!(
             &committed,
             Err(CommitError::InvalidRule { reason: RuleError::Placed { layer }, .. })
-                if layer == "?~1"
+                if layer == "?1"
         ),
         "a rule with no map is said in its stored names: {committed:?}"
     );
@@ -424,7 +424,7 @@ async fn two_spellings_scenario<S: PeerSpace>(
             .map(|rule| rule.source_map().expect("a map"))
             .min_by(|a, b| order(&a.encode(), &b.encode()))
             .expect("two maps");
-        let said = format!("?{}", smallest.written("~1").expect("the layer is ~1"));
+        let said = format!("?{}", smallest.written("1").expect("the layer is 1"));
         // A commit refuses a placed deduction: each arrives as a peer's.
         for rule in &rules {
             arrive(&branch, operator, facts_of(rule)).await?;
@@ -494,9 +494,9 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     // Names that are no map, on the rule that derives `doc/tag`, as a peer
     // may write them.
     let undecodable = Value::String("layer".into());
-    // A map naming `~9`, which the rule does not hold.
+    // A map naming `9`, which the rule does not hold.
     let unknown = SourceMap::new([Name {
-        stored: "~9".into(),
+        stored: "9".into(),
         written: "ghost".into(),
     }])?;
     let mut foreign = Changes::new();
@@ -542,7 +542,7 @@ async fn corrupt_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         assert!(
             invalid.iter().any(|(of, why)| *of == entity
                 && why.starts_with("unknown:")
-                && why.contains("?~9")),
+                && why.contains("?9")),
             "{invalid:?}"
         );
         assert!(
@@ -1091,12 +1091,12 @@ async fn it_reports_a_map_beside_no_body_on_a_filesystem_branch() -> Result<()> 
 /// writing about two entities, and two maps, each reading against one of
 /// the bodies alone. A head about one entity names it `this` in its
 /// stored body, and a head about two names every variable `~N`, so a map
-/// naming `this` reads against the first alone, and one naming `~2`
+/// naming `this` reads against the first alone, and one naming `2`
 /// against the second. Whichever body is held first, one of the maps
 /// does not read against it, and neither is reported under
 /// `dialog.source/invalid`.
 ///
-/// Both maps name the variable the deduction's refusal names, `~1`, and
+/// Both maps name the variable the deduction's refusal names, `1`, and
 /// the other body's comes first in their order. A refusal of the
 /// deduction, laid over the branch with no map of its own, is said by the
 /// map that reads against the body refused, `?layer`, never the other
@@ -1117,12 +1117,13 @@ async fn two_bodies_scenario<S: PeerSpace>(
         written: "document".into(),
     });
     let of_placed = SourceMap::new(names)?;
-    let of_other = SourceMap::new(
-        [("~1", "linked"), ("~2", "title")].map(|(stored, written)| Name {
-            stored: stored.into(),
-            written: written.into(),
-        }),
-    )?;
+    let of_other =
+        SourceMap::new(
+            [("1", "linked"), ("2", "title")].map(|(stored, written)| Name {
+                stored: stored.into(),
+                written: written.into(),
+            }),
+        )?;
     assert!(order(&of_other.encode(), &of_placed.encode()).is_lt());
     for (map, fits, not) in [
         (&of_placed, &placed_variables, &other_variables),
@@ -1400,10 +1401,10 @@ async fn followed_scenario<S: PeerSpace>(
         subscriptions.push(branch.subscribe(report_of(the)?));
     }
     let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
-    assert!(says(&rows, &entity, "?~1"), "no map yet: {rows:?}");
+    assert!(says(&rows, &entity, "?1"), "no map yet: {rows:?}");
     assert_eq!(rows[2], vec![]);
 
-    let held = [map_of(&[("~1", "layer")])?, Value::String("junk".into())];
+    let held = [map_of(&[("1", "layer")])?, Value::String("junk".into())];
     arrive(&branch, operator, mapped(&entity, &held)).await?;
     branch.refresh(operator).await?;
     let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
@@ -1416,12 +1417,12 @@ async fn followed_scenario<S: PeerSpace>(
     arrive(&branch, operator, unmapping(&entity, &held)).await?;
     branch.refresh(operator).await?;
     let rows = followed(&mut subscriptions, || branch.query(), operator).await?;
-    assert!(says(&rows, &entity, "?~1"), "the maps went: {rows:?}");
+    assert!(says(&rows, &entity, "?1"), "the maps went: {rows:?}");
     assert_eq!(rows[2], vec![]);
 
     // A map whose body comes and goes after it.
     let described = tag("heading")?;
-    let of_body = map_of(&[("~0", "heading")])?;
+    let of_body = map_of(&[("0", "heading")])?;
     arrive(&branch, operator, mapped(&described.this(), &[of_body])).await?;
     let body = |assert: bool| {
         let mut changes = Changes::new();
@@ -1482,7 +1483,7 @@ async fn durable_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     arrive(&donor, operator, facts_of(&unmapped(&rule)?)).await?;
     donor.refresh(operator).await?;
     let bare = donor.revision().expect("the donor's revision");
-    let held = [map_of(&[("~1", "layer")])?, Value::String("junk".into())];
+    let held = [map_of(&[("1", "layer")])?, Value::String("junk".into())];
     arrive(&donor, operator, mapped(&entity, &held)).await?;
     donor.refresh(operator).await?;
     let with_maps = donor.revision().expect("the donor's revision");
@@ -1522,12 +1523,12 @@ async fn durable_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
         subscriptions.push(stack.subscription(report_of(the)?));
     }
     let rows = followed(&mut subscriptions, || stack.query(), operator).await?;
-    assert!(says(&rows, &entity, "?~1"), "no map yet: {rows:?}");
+    assert!(says(&rows, &entity, "?1"), "no map yet: {rows:?}");
     assert_eq!(rows[2], vec![]);
 
     for (from, to, said, unread) in [
         (&bare, &with_maps, "?layer", 1),
-        (&with_maps, &bare, "?~1", 0),
+        (&with_maps, &bare, "?1", 0),
     ] {
         arrive(&branch, operator, point(Some(from), to)).await?;
         branch.refresh(operator).await?;
@@ -1626,11 +1627,11 @@ async fn left_out_scenario<S: PeerSpace>(
         .await?;
     assert_eq!(
         read_leaving_out(branch.query(), operator).await?,
-        vec!["?~1"],
+        vec!["?1"],
         "the map is retracted"
     );
     subscription.poll(operator).await?;
-    assert_eq!(left_out(subscription.report()), vec!["?~1"]);
+    assert_eq!(left_out(subscription.report()), vec!["?1"]);
     assert_eq!(
         branch.rule_cache().assembled(),
         assembled,
@@ -1649,7 +1650,7 @@ async fn left_out_scenario<S: PeerSpace>(
                         .with(mapped(&rule.this(), slice::from_ref(&map))),
                     "?layer",
                 ),
-                false => (branch.query(), "?~1"),
+                false => (branch.query(), "?1"),
             };
             assert_eq!(
                 read_leaving_out(query, operator).await?,
@@ -2082,7 +2083,7 @@ async fn unhelpful_scenario<S: PeerSpace>(
     let entity = rule.this();
     // A map naming nothing, as no release writes one: `{ "names": [] }`.
     let empty = Value::Bytes(b"\xa1\x65names\x80".to_vec());
-    let elsewhere = map_of(&[("~0", "title")])?;
+    let elsewhere = map_of(&[("0", "title")])?;
     let good = rule.source_map().expect("a map").encode();
     let held = [empty, elsewhere, good];
     assert!(held.is_sorted_by(|a, b| order(a, b).is_lt()), "{held:?}");

@@ -1008,6 +1008,137 @@ fn closed_definition_keeping(definition: &Syntax, keep_numbers: bool) -> Result<
     ))
 }
 
+/// `(deduce {:when #{…} :assert #{…}})` or an `induce` of that shape,
+/// closed over the equalities among the members of its `:when` as
+/// [`closed_deduce`] closes one with its premises in a row: a rule is
+/// one rule in either shape (#1541). What is not its `:when`, what it
+/// writes and its attributes, is its head. The map is its first part, or,
+/// as the reader gives it, its named parts. A form with no such map, or
+/// with a `:when` that is no set, is given back as it is, and so is one
+/// whose equalities are all it holds: they are what must hold.
+pub(crate) fn closed_core(definition: &Syntax) -> Result<Syntax, Error> {
+    let Syntax::Application(operator, operand) = definition else {
+        return Ok(definition.clone());
+    };
+    let (when, head) = match (operand.items.as_slice(), operand.terms.get("when")) {
+        ([], Some(when)) => {
+            let mut terms = operand.terms.clone();
+            terms.remove("when");
+            // The named parts as one tree, to be rewritten together.
+            let parts = Parameters {
+                items: Vec::new(),
+                terms,
+            };
+            (when, Syntax::Application(operator.clone(), parts))
+        }
+        ([Syntax::Map(entries)], None) => {
+            let is_when = |key: &Syntax| key.as_label() == Some("when");
+            let Some((_, when)) = entries.iter().find(|(key, _)| is_when(key)) else {
+                return Ok(definition.clone());
+            };
+            let rest = entries.iter().filter(|(key, _)| !is_when(key)).cloned();
+            (when, Syntax::Map(rest.collect()))
+        }
+        _ => return Ok(definition.clone()),
+    };
+    let Syntax::Map(members) = when else {
+        return Ok(definition.clone());
+    };
+    if !crate::select::is_set(when) {
+        return Ok(definition.clone());
+    }
+    let premises: Vec<Syntax> = members.iter().map(|(_, member)| member.clone()).collect();
+    let (head, closed) = closed_deduction(&head, &premises)?;
+    if premises.iter().any(must_hold) && !closed.iter().any(must_hold) {
+        return Ok(definition.clone());
+    }
+    // A set holds a member once: two reads the closure makes one are one.
+    let mut members: Vec<Syntax> = Vec::with_capacity(closed.len());
+    for premise in closed {
+        if !members.contains(&premise) {
+            members.push(premise);
+        }
+    }
+    let when = crate::view::shape::set_of(members.into_iter());
+    Ok(match head {
+        Syntax::Application(operator, mut parts) => {
+            parts.terms.insert("when".to_string(), when);
+            Syntax::Application(operator, parts)
+        }
+        Syntax::Map(mut entries) => {
+            entries.push((super::keyword("when"), when));
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: vec![Syntax::Map(entries)],
+                    terms: operand.terms.clone(),
+                },
+            )
+        }
+        _ => definition.clone(),
+    })
+}
+
+/// `(effect trigger :name name premise… (assert fact)… (retract fact)…)`
+/// closed over the equalities among its premises, its trigger one of
+/// them, as [`closed_core`] closes the `induce` it stands for.
+pub(crate) fn closed_effect(effect: &Syntax) -> Result<Syntax, Error> {
+    let Syntax::Application(operator, operand) = effect else {
+        return Ok(effect.clone());
+    };
+    let Some((trigger, mut rest)) = operand.items.split_first() else {
+        return Ok(effect.clone());
+    };
+    let mut attributes = Vec::new();
+    while let [key, value, after @ ..] = rest
+        && key.as_label().is_some()
+    {
+        attributes.extend([key.clone(), value.clone()]);
+        rest = after;
+    }
+    let (writes, premises): (Vec<Syntax>, Vec<Syntax>) = rest
+        .iter()
+        .cloned()
+        .partition(|part| matches!(part.applies(), Some("assert" | "retract")));
+    let mut body = vec![trigger.clone()];
+    body.extend(premises);
+    let named = attributes.len();
+    let head = Syntax::Tuple(attributes.into_iter().chain(writes).collect());
+    let (head, body) = closed_deduction(&head, &body)?;
+    // The trigger is a read and no equality, so it is still the first.
+    let (Syntax::Tuple(mut attributes), Some((trigger, premises))) = (head, body.split_first())
+    else {
+        return Ok(effect.clone());
+    };
+    let writes = attributes.split_off(named);
+    let mut items = vec![trigger.clone()];
+    items.extend(attributes);
+    items.extend(premises.iter().cloned());
+    items.extend(writes);
+    Ok(Syntax::Application(
+        operator.clone(),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    ))
+}
+
+/// `head` and `body` closed as a `deduce`'s are: a tie to a number stays.
+fn closed_deduction(head: &Syntax, body: &[Syntax]) -> Result<(Syntax, Vec<Syntax>), Error> {
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let optional = optional_only(body, &found);
+    closed_keeping(head, body, &optional, Keep::Numbers)
+}
+
+/// Whether `premise` is one that must hold, and no `unless`.
+fn must_hold(premise: &Syntax) -> bool {
+    premise.applies() != Some("unless")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
