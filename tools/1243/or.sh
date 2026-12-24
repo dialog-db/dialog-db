@@ -1,0 +1,1 @@
+for f in ov.txt Lcyc.txt.0 Lcyc.txt.1 Lcycx.txt.0 Lcycx.txt.1; do ZZ_IN=$f ZZ_OUT=/dev/null timeout 200 $1 zz_raw --nocapture >or.$f.log 2>&1 & done; wait; for f in or.*.log; do echo $f same $(grep -c "ZZT same" $f) differs $(grep -c "ZZT DIFF" $f); done; grep -h -A6 "ZZT DIFF" or.*.log | cut -c1-420 | head -${2:-24}

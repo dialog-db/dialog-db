@@ -1,0 +1,108 @@
+basewt ROWS 9301
+basewt MS title-end-withdrawn 504.9 rows 8701
+basewt MS title-end-added 387.7 rows 9301
+basewt MS middle-hidden 335.2 rows 9001
+basewt MS middle-shown 358.8 rows 9301
+basewt MS last-hidden 417.7 rows 8701
+basewt MS last-shown 455.5 rows 9301
+basewt MS title-start-added 468.7 rows 9302
+basewt MS last-link-withdrawn 385.4 rows 8703
+soakwt ROWS 9301
+soakwt MS title-end-withdrawn 288.8 rows 8701
+soakwt MS title-end-added 131.9 rows 9301
+soakwt MS middle-hidden 305.1 rows 9001
+soakwt MS middle-shown 348.5 rows 9301
+soakwt MS last-hidden 366.1 rows 8701
+soakwt MS last-shown 322.3 rows 9301
+soakwt MS title-start-added 71.9 rows 9302
+soakwt MS last-link-withdrawn 430.9 rows 8703
+basewt ROWS 9301
+basewt MS title-end-withdrawn 263.9 rows 8701
+basewt MS title-end-added 302.7 rows 9301
+basewt MS middle-hidden 329.3 rows 9001
+basewt MS middle-shown 330.2 rows 9301
+basewt MS last-hidden 406.0 rows 8701
+basewt MS last-shown 335.5 rows 9301
+basewt MS title-start-added 356.1 rows 9302
+basewt MS last-link-withdrawn 638.2 rows 8703
+soakwt ROWS 9301
+soakwt MS title-end-withdrawn 358.6 rows 8701
+soakwt MS title-end-added 143.7 rows 9301
+soakwt MS middle-hidden 365.0 rows 9001
+soakwt MS middle-shown 394.5 rows 9301
+soakwt MS last-hidden 404.6 rows 8701
+soakwt MS last-shown 348.8 rows 9301
+soakwt MS title-start-added 81.6 rows 9302
+soakwt MS last-link-withdrawn 574.4 rows 8703
+basewt ROWS 9301
+basewt MS title-end-withdrawn 486.9 rows 8701
+basewt MS title-end-added 508.8 rows 9301
+basewt MS middle-hidden 524.8 rows 9001
+basewt MS middle-shown 531.1 rows 9301
+basewt MS last-hidden 371.7 rows 8701
+basewt MS last-shown 342.5 rows 9301
+basewt MS title-start-added 353.5 rows 9302
+basewt MS last-link-withdrawn 368.1 rows 8703
+soakwt ROWS 9301
+soakwt MS title-end-withdrawn 456.8 rows 8701
+soakwt MS title-end-added 131.1 rows 9301
+soakwt MS middle-hidden 356.0 rows 9001
+soakwt MS middle-shown 357.8 rows 9301
+soakwt MS last-hidden 400.5 rows 8701
+soakwt MS last-shown 333.0 rows 9301
+soakwt MS title-start-added 74.4 rows 9302
+soakwt MS last-link-withdrawn 412.4 rows 8703
+basewt ROWS 9301
+basewt MS title-end-withdrawn 347.7 rows 8701
+basewt MS title-end-added 274.5 rows 9301
+basewt MS middle-hidden 300.9 rows 9001
+basewt MS middle-shown 441.8 rows 9301
+basewt MS last-hidden 371.8 rows 8701
+basewt MS last-shown 319.8 rows 9301
+basewt MS title-start-added 400.9 rows 9302
+basewt MS last-link-withdrawn 533.6 rows 8703
+soakwt ROWS 9301
+soakwt MS title-end-withdrawn 295.6 rows 8701
+soakwt MS title-end-added 131.5 rows 9301
+soakwt MS middle-hidden 334.2 rows 9001
+soakwt MS middle-shown 399.4 rows 9301
+soakwt MS last-hidden 545.4 rows 8701
+soakwt MS last-shown 363.0 rows 9301
+soakwt MS title-start-added 67.2 rows 9302
+soakwt MS last-link-withdrawn 520.9 rows 8703
+basewt ROWS 9301
+basewt MS title-end-withdrawn 476.4 rows 8701
+basewt MS title-end-added 459.1 rows 9301
+basewt MS middle-hidden 482.7 rows 9001
+basewt MS middle-shown 473.6 rows 9301
+basewt MS last-hidden 495.7 rows 8701
+basewt MS last-shown 340.0 rows 9301
+basewt MS title-start-added 417.7 rows 9302
+basewt MS last-link-withdrawn 430.4 rows 8703
+soakwt ROWS 9301
+soakwt MS title-end-withdrawn 306.9 rows 8701
+soakwt MS title-end-added 143.4 rows 9301
+soakwt MS middle-hidden 322.8 rows 9001
+soakwt MS middle-shown 334.3 rows 9301
+soakwt MS last-hidden 369.6 rows 8701
+soakwt MS last-shown 459.5 rows 9301
+soakwt MS title-start-added 66.1 rows 9302
+soakwt MS last-link-withdrawn 381.8 rows 8703
+basewt ROWS 9301
+basewt MS title-end-withdrawn 346.8 rows 8701
+basewt MS title-end-added 311.5 rows 9301
+basewt MS middle-hidden 327.2 rows 9001
+basewt MS middle-shown 305.1 rows 9301
+basewt MS last-hidden 393.6 rows 8701
+basewt MS last-shown 343.5 rows 9301
+basewt MS title-start-added 344.7 rows 9302
+basewt MS last-link-withdrawn 430.2 rows 8703
+soakwt ROWS 9301
+soakwt MS title-end-withdrawn 311.7 rows 8701
+soakwt MS title-end-added 157.5 rows 9301
+soakwt MS middle-hidden 395.8 rows 9001
+soakwt MS middle-shown 338.8 rows 9301
+soakwt MS last-hidden 390.6 rows 8701
+soakwt MS last-shown 341.4 rows 9301
+soakwt MS title-start-added 78.6 rows 9302
+soakwt MS last-link-withdrawn 414.3 rows 8703

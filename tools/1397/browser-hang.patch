@@ -1,0 +1,115 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d9411dc6e..c7c087633 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1423,6 +1423,7 @@ dependencies = [
+  "dialog-corpus",
+  "dialog-effects",
+  "dialog-number",
++ "dialog-remote-s3",
+  "dialog-search-tree",
+  "ed25519-dalek 2.2.0",
+  "futures-util",
+diff --git a/rust/dialog-corpus/Cargo.toml b/rust/dialog-corpus/Cargo.toml
+index 66a13950f..5a2940e19 100644
+--- a/rust/dialog-corpus/Cargo.toml
++++ b/rust/dialog-corpus/Cargo.toml
+@@ -66,6 +66,7 @@ getrandom = { workspace = true, features = ["js"] }
+ 
+ [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+ wasm-bindgen-test = { workspace = true }
++dialog-remote-s3 = { workspace = true }
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+ reqwest = { workspace = true }
+diff --git a/rust/dialog-corpus/src/helpers/counting.rs b/rust/dialog-corpus/src/helpers/counting.rs
+index 45c51ad7b..10c9d5348 100644
+--- a/rust/dialog-corpus/src/helpers/counting.rs
++++ b/rust/dialog-corpus/src/helpers/counting.rs
+@@ -109,6 +109,8 @@ dialog_search_tree::reads_nodes_through_blocks!(CountingBlocks);
+ #[dialog_capability::provider]
+ impl Provider<blob::Load> for CountingBlocks {
+     async fn execute(&self, load: blob::Load) -> Result<Option<Buffer>, ArchiveError> {
++        #[cfg(all(test, target_arch = "wasm32"))]
++        crate::tree::parked_scan::over_the_wire().await;
+         Ok(self.load(&load.digest).await)
+     }
+ }
+diff --git a/rust/dialog-corpus/src/tree.rs b/rust/dialog-corpus/src/tree.rs
+index 2ce4343df..ea104e2f5 100644
+--- a/rust/dialog-corpus/src/tree.rs
++++ b/rust/dialog-corpus/src/tree.rs
+@@ -3469,3 +3469,73 @@ mod corrupt_row_tests {
+         Ok(())
+     }
+ }
++
++#[cfg(all(test, target_arch = "wasm32"))]
++pub(crate) mod parked_scan {
++    use super::{Corpus, CorpusExt, spill_cache};
++    use crate::helpers::CountingBlocks;
++    use crate::{ArchiveDelta, Fact, Instruction, Selector, Value};
++    use dialog_capability::{Provider, Subject, did};
++    use dialog_effects::archive::Get;
++    use dialog_effects::prelude::*;
++    use dialog_remote_s3::s3::{Permit, S3, S3Invocation};
++    use dialog_search_tree::helpers::test_subject;
++    use futures_util::{StreamExt as _, future::Either, future::select, stream};
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::time::Duration;
++    use wasm_bindgen_test::*;
++
++    static SIZE: AtomicUsize = AtomicUsize::new(0);
++    static CALLS: AtomicUsize = AtomicUsize::new(0);
++
++    async fn get(name: String) {
++        let permit = Permit {
++            url: format!("http://127.0.0.1:8977/{}/{name}", SIZE.load(Ordering::SeqCst)).parse().unwrap(),
++            method: "GET".into(),
++            headers: vec![],
++        };
++        let capability = Subject::from(did!("key:zParked")).reader().archive().catalog("index").get([4u8; 32]);
++        Provider::<S3Invocation<Get>>::execute(&S3::default(), S3Invocation::new(permit, capability)).await.unwrap();
++    }
++
++    /// The first value answers quickly, the rest a moment later.
++    pub(crate) async fn over_the_wire() {
++        let at = CALLS.fetch_add(1, Ordering::SeqCst);
++        get(format!("{}-{at}-{}", if at == 0 { "fast" } else { "slow" }, SIZE.load(Ordering::SeqCst))).await;
++    }
++
++    async fn first_row_then_read(size: usize, values: usize) -> anyhow::Result<bool> {
++        let inline_n = dialog_search_tree::Manifest::default().inline_n as usize;
++        let store = CountingBlocks::new();
++        let mut delta = ArchiveDelta::zero();
++        let mut tree = Corpus::empty_in(test_subject());
++        let facts: Vec<_> = (0..values).map(|at| Instruction::Assert(Fact {
++            the: "doc/body".parse().unwrap(),
++            of: format!("doc:{at}").parse().unwrap(),
++            is: Value::String(format!("{at}:").repeat(inline_n + 1)),
++        }, crate::Cardinality::Many)).collect();
++        tree.apply(&store, &mut delta, stream::iter(facts)).await?;
++        store.flush(&mut delta);
++        SIZE.store(size, Ordering::SeqCst);
++        CALLS.store(0, Ordering::SeqCst);
++        let cold = Corpus::at(test_subject(), tree.root().clone());
++        let selector = Selector::new().the("doc/body".parse()?);
++        let mut rows = Box::pin(cold.scan(store.clone(), spill_cache(), selector));
++        rows.next().await.unwrap()?;
++        let next = Box::pin(get(format!("next-{size}-{values}")));
++        let answered = matches!(select(next, Box::pin(dialog_common::time::sleep(Duration::from_secs(8)))).await, Either::Left(_));
++        drop(rows);
++        dialog_common::time::sleep(Duration::from_millis(500)).await;
++        Ok(answered)
++    }
++
++    #[wasm_bindgen_test]
++    async fn it_reads_between_rows() {
++        let mut said = String::new();
++        for (size, values) in [(100_000, 16), (1_000_000, 16), (3_000_000, 5), (3_000_000, 16), (3_000_000, 7), (3_000_000, 16)] {
++            let answered = first_row_then_read(size, values).await.unwrap();
++            said += &format!("scan of {values} values of {size}: {}\n", if answered { "answered" } else { "HUNG" });
++        }
++        panic!("RESULT\n{said}");
++    }
++}

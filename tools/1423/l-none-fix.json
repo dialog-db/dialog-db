@@ -1,0 +1,446 @@
+{
+  "scenario": "join",
+  "network": "none",
+  "latency_ms": 0.0,
+  "auth_ms": 0.0,
+  "bandwidth_mbps": 0.0,
+  "connections": null,
+  "fanout_n": 8,
+  "max_segment": 65536,
+  "entities": 300,
+  "facts": 1811,
+  "commits": 5,
+  "vault_files": 34,
+  "vault_bytes": 1462679,
+  "seed": 6840353898566254593,
+  "seeded_root": "22cbc0996a2d6c2902a7df34b9adbc5ad656f403fcbe06eeb81f356fc8aaa34b",
+  "phases": [
+    {
+      "name": "facts",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 12,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            12,
+            500976
+          ]
+        ],
+        "requests": 12,
+        "bytes": 500976
+      }
+    },
+    {
+      "name": "factsall",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 12,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            12,
+            500976
+          ]
+        ],
+        "requests": 12,
+        "bytes": 500976
+      }
+    },
+    {
+      "name": "open",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 12,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            12,
+            500976
+          ]
+        ],
+        "requests": 12,
+        "bytes": 500976
+      }
+    },
+    {
+      "name": "openall",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 12,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            12,
+            500976
+          ]
+        ],
+        "requests": 12,
+        "bytes": 500976
+      }
+    },
+    {
+      "name": "pull",
+      "virtual_ms": 1,
+      "rounds": 0.0,
+      "round_trips": 1,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "memory.resolve",
+            1,
+            299
+          ]
+        ],
+        "requests": 1,
+        "bytes": 299
+      }
+    },
+    {
+      "name": "probe",
+      "virtual_ms": 3,
+      "rounds": 0.0,
+      "round_trips": 3,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 3,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            3,
+            69848
+          ]
+        ],
+        "requests": 3,
+        "bytes": 69848
+      }
+    },
+    {
+      "name": "roster",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 0,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "claim",
+      "virtual_ms": 6,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 3,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            3,
+            31832
+          ],
+          [
+            "archive.put",
+            1,
+            3936
+          ],
+          [
+            "memory.resolve",
+            1,
+            299
+          ],
+          [
+            "memory.publish",
+            1,
+            299
+          ]
+        ],
+        "requests": 6,
+        "bytes": 36366
+      }
+    },
+    {
+      "name": "render",
+      "virtual_ms": 1,
+      "rounds": 0.0,
+      "round_trips": 1,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 1,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            1,
+            26120
+          ]
+        ],
+        "requests": 1,
+        "bytes": 26120
+      }
+    },
+    {
+      "name": "entity",
+      "virtual_ms": 1,
+      "rounds": 0.0,
+      "round_trips": 1,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 1,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            1,
+            112088
+          ]
+        ],
+        "requests": 1,
+        "bytes": 112088
+      }
+    },
+    {
+      "name": "requery",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 0,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "concept",
+      "virtual_ms": 7,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 7,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            7,
+            259608
+          ]
+        ],
+        "requests": 7,
+        "bytes": 259608
+      }
+    },
+    {
+      "name": "filtered",
+      "virtual_ms": 18,
+      "rounds": 0.0,
+      "round_trips": 18,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 18,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            18,
+            788648
+          ]
+        ],
+        "requests": 18,
+        "bytes": 788648
+      }
+    },
+    {
+      "name": "subscribe",
+      "virtual_ms": 7,
+      "rounds": 0.0,
+      "round_trips": 7,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 7,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            7,
+            259608
+          ]
+        ],
+        "requests": 7,
+        "bytes": 259608
+      }
+    },
+    {
+      "name": "overlap",
+      "virtual_ms": 5,
+      "rounds": 0.0,
+      "round_trips": 5,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 7,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            7,
+            259608
+          ]
+        ],
+        "requests": 7,
+        "bytes": 259608
+      }
+    },
+    {
+      "name": "rule",
+      "virtual_ms": 17,
+      "rounds": 0.0,
+      "round_trips": 17,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 17,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            17,
+            639656
+          ]
+        ],
+        "requests": 17,
+        "bytes": 639656
+      }
+    },
+    {
+      "name": "download",
+      "virtual_ms": 4,
+      "rounds": 0.0,
+      "round_trips": 4,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 32,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            32,
+            1466096
+          ],
+          [
+            "memory.resolve",
+            1,
+            299
+          ]
+        ],
+        "requests": 33,
+        "bytes": 1466395
+      }
+    },
+    {
+      "name": "seeded",
+      "virtual_ms": 8,
+      "rounds": 0.0,
+      "round_trips": 8,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 17,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            17,
+            868864
+          ],
+          [
+            "memory.resolve",
+            1,
+            299
+          ]
+        ],
+        "requests": 18,
+        "bytes": 869163
+      }
+    }
+  ]
+}

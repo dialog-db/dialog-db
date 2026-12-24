@@ -1,0 +1,3 @@
+K=/SCRATCH; cd $K/gen; B=$K/win/$(grep -o "target/debug/[^)]*zz_raw[^)]*" $K/out/raw.log | tail -1); export RUST_MIN_STACK=33554432
+ZZ_IN=ov.txt ZZ_OUT=ov.raw $B zz_raw >/dev/null 2>&1; echo "ov stale $(grep -c STALE ov.raw)"; grep POLLS ov.raw; grep SAMPLE ov.raw | cut -c1-400; grep STALE ov.raw | cut -c1-900 | head -${1:-2}
+for f in cyc cycx; do for i in 0 1 2 3; do ZZ_IN=L$f.txt.$i ZZ_OUT=L$f.raw.$i timeout 270 $B zz_raw --nocapture >$K/gen/q$i.log 2>&1 & done; wait; cat L$f.raw.[0-3] > L$f.raw; echo "$f stale lines $(grep -c STALE L$f.raw) programs $(grep STALE L$f.raw | cut -d'|' -f1 | sort -u | wc -l)"; grep POLLS L$f.raw; grep STALE L$f.raw | cut -c1-900 | head -${1:-2}; done
