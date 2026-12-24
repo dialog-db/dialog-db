@@ -2803,7 +2803,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            entry = Some(self::entry(&domain, keyed, key)?);
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =
