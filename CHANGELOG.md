@@ -166,7 +166,8 @@ What this changes for you:
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
   where its source is of the type. A case that a listing does not list is
-  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
+  refused by a change of its own
+  ([#1564](https://github.com/dialog-db/dialog-db/pull/1564)).
 
 Why: what a definition binds is a fact about that definition, and a peer
 may add another at any time. A type taken from it made a reader's identity
@@ -3975,6 +3976,56 @@ What this changes for you:
 - Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
+### Breaking: what a `coalesce` gives is held to the claim it is written into
+
+[#1564](https://github.com/dialog-db/dialog-db/pull/1564), for
+[#1316](https://github.com/dialog-db/dialog-db/issues/1316).
+
+A `coalesce` gives its source or its fallback. The check of a write looked at
+the source alone, and not at whether it is a listed case. So a rule could store
+`:huge` under a claim that lists `[:done :todo]`.
+
+What this changes for you:
+
+- A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
+  into a claim of `[:done :todo]` is refused at the check, with
+  `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
+  fallback that is a variable, a member of a record, written in place or by an
+  equality, an entry of a keyed collection, a retraction and a command a page
+  sends.
+- A record given whole is held to the members its claim declares: `"none"` or
+  `{:b 2}` as the fallback of a `{:a text}` is refused with `Error::Mistyped`.
+  So is a record with a member read as `any`, and a value read as `any`: the
+  engine does not narrow a record given whole to the claim's members. Read the
+  members by name, with their types. A member written by its name is taken and
+  narrowed, but for one a pattern takes out of a plain `any`
+  ([#1580](https://github.com/dialog-db/dialog-db/issues/1580)).
+- A key that names no member of the record, `{:a "s" "k" 1}`, and a set are
+  refused there too.
+- Where `coalesce`s give each other in a ring, what else gives any of them is
+  held to the claim.
+- A source read as `any` or `keyword` is refused there too, as it is when it is
+  written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
+  ?u))`.
+- A fallback of another type, `"none"` where the claim is a `natural`, is
+  refused with `Error::Mistyped`.
+- A fallback that does not fit is refused also where the source is always there,
+  so that it is never given. Such a rule ran before. One that a peer stored
+  still does.
+- The error names the source or the fallback that does not fit, and what to
+  write. It is in the new field `given` of `Unlisted` and `Mistyped`.
+- The error for an unlisted value says to type the variable where it is read,
+  `([:done :todo] ?v)`. That is now taken in a premise of a view and of an
+  `(induce {:when …})` too, where it was refused as not built.
+
+Why: what a claim lists is all it holds, whichever way a value comes in.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity moves and there is nothing to run. A
+  rule stored before is not checked again, and answers what it answered. Its
+  text is refused where it is submitted anew.
 
 ### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
 

@@ -80,6 +80,8 @@ mod engine_rules;
 mod equalities;
 #[path = "every_place.rs"]
 mod every_place;
+#[path = "fallback_types.rs"]
+mod fallback_types;
 #[path = "float32_boundaries.rs"]
 mod float32_boundaries;
 #[path = "float32_class.rs"]
