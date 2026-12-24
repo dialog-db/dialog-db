@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a concept or a view is not named by a `!` name
 
-For [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
+[#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
 
 `(:x/y! …)` is the claim `:x/y` in the channel, and a deduction is in no
 channel. A definition of such a name is refused at the check, as a `deduce`
