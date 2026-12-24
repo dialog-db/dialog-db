@@ -25,10 +25,10 @@ const CLAIMS: &str = r#"
 (claim (:x/pair {:a any :b any}) :xyz.x/pair)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
-    let mut analyzer = Analyzer::new()
+    let analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
