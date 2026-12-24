@@ -5,6 +5,7 @@ use dialog_capability::Command;
 
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
+use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::rule::statement::Reach;
 use crate::session::Quarantine;
@@ -30,10 +31,10 @@ impl Command for SelectRules {
 /// domain its name's shape is in); a domain half, the entries of a
 /// collection, by a rule concluding entries of it.
 ///
-/// An environment answers from what it keeps beside its rules: the
-/// relations and collections its rules derive, gathered when its rule
-/// set is and kept as long as that set stands, so asking touches no
-/// storage while the rules are unchanged. `true` sends the read to
+/// An environment looks up the keys the reach is filed under, and no
+/// other, so what an answer costs does not grow with the rules it holds;
+/// it keeps the answer, yes or no, while its rules are unchanged, so
+/// asking again touches no storage. `true` sends the read to
 /// [`SelectRules`], which may still find no rule (one that does not
 /// compile, say).
 pub struct DerivesRelation;
@@ -91,6 +92,38 @@ pub struct Unsettled {
     pub component: Vec<crate::Entity>,
     /// The rules left out of it, in the order they were installed.
     pub rules: Vec<Quarantine>,
+    /// What the environment answered to [`Settled`] before the evaluation
+    /// began: over which facts it was.
+    pub over: Option<u64>,
+    /// The relations the recursion and all it rests on read, where rules
+    /// were left out and that can be named in full. While no fact of one
+    /// changes, the same rules are left out.
+    pub reads: Option<BTreeSet<CorpusRelation>>,
+}
+
+/// Command asking the environment which rules it was last told a recursion
+/// is evaluated without ([`Unsettled`]), where the rules and facts it reads are
+/// still those. Which they are follows from those alone, so an evaluation need not
+/// find out again. An environment that keeps nothing, or that has to know all
+/// that a rule reads, answers the default. One that fails ends the evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+}
+
+/// What an environment kept of a recursion ([`Settled`]).
+#[derive(Debug, Clone, Default)]
+pub struct Verdict {
+    /// Names the rules and facts read now, to hand back with what is found.
+    pub over: Option<u64>,
+    /// The rules left out, where that is known.
+    pub rules: Option<Vec<Quarantine>>,
+}
+
+impl Command for Settled {
+    type Input = Settled;
+    type Output = Result<Verdict, EvaluationError>;
 }
 
 impl Command for Unsettled {
@@ -308,6 +341,13 @@ pub(crate) mod test {
     impl Provider<SetAside> for TestEnv<'_> {
         async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
             Ok(false)
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<Settled> for TestEnv<'_> {
+        async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+            Ok(Verdict::default())
         }
     }
 

@@ -83,6 +83,7 @@ use dialog_query::{
 use dialog_search_tree::{Cache, KeyRanges, Manifest};
 use parking_lot::{Mutex, RwLock};
 
+use crate::EphemeralRevision;
 use crate::{Revision, schema};
 use dialog_common::Blake3Hash;
 
@@ -95,6 +96,9 @@ pub(crate) use dialog_query::rule::statement::{
     quarantined_attr, reads_attr, source_attr,
 };
 
+/// What every `dialog.rule/*` attribute starts with.
+pub(crate) const RULE_FACTS: &str = "dialog.rule/";
+
 /// Whether facts of `the` are rule facts: every `dialog.rule/*` attribute
 /// and the `dialog.concept/transient` marker. Rule resolution reads
 /// nothing else, so a layer's rule facts name every rule set assembled
@@ -102,7 +106,7 @@ pub(crate) use dialog_query::rule::statement::{
 /// they were.
 pub(crate) fn is_rule_attribute(the: &Relation) -> bool {
     let name = the.as_str();
-    name.starts_with("dialog.rule/") || name == "dialog.concept/transient"
+    name.starts_with(RULE_FACTS) || name == "dialog.concept/transient"
 }
 
 /// The `dialog.concept/transient` marker attribute. A concept carrying it
@@ -296,17 +300,8 @@ pub(crate) fn builtin_rules() -> &'static [DeductiveRule] {
 /// The built-in rules deriving the attribute concept `attribute`, each
 /// re-headed onto it: how a query over one attribute of a built-in
 /// concept sees the built-in derivation.
-/// Whether a built-in rule derives the relation whose trigger key is
-/// `on`: the key alone decides, so a caller formed it from the
-/// attribute without describing or hashing a concept.
-pub(crate) fn builtin_derives(on: &Entity) -> bool {
-    static KEYS: OnceLock<HashSet<Entity>> = OnceLock::new();
-    KEYS.get_or_init(|| builtin_rules().iter().flat_map(derives_entities).collect())
-        .contains(on)
-}
-
-/// The relations a built-in rule derives, by name: what every set of
-/// [`Derivations`] holds whatever the layers hold.
+/// The names of the `derives` keys a built-in rule is filed under,
+/// whatever the layers hold.
 pub(crate) fn builtin_derived() -> &'static HashSet<String> {
     static RELATIONS: OnceLock<HashSet<String>> = OnceLock::new();
     RELATIONS.get_or_init(|| {
@@ -318,9 +313,8 @@ pub(crate) fn builtin_derived() -> &'static HashSet<String> {
     })
 }
 
-/// The name of the relation a `derives` key names: the key is
-/// `on:<relation>`. `None` for a key naming no relation (a domain's
-/// cover key, which an attribute read never asks by).
+/// The name a `derives` key holds after its `on:`: a relation's, or a
+/// keyed collection's half of its domain (`l/_symbol`).
 pub(crate) fn derived_relation(on: &Entity) -> Option<&str> {
     on.as_str().strip_prefix("on:")
 }
@@ -496,9 +490,9 @@ pub struct RuleCache {
     /// tell a read that asked for rules from one that asked for none.
     #[cfg(test)]
     assembled: AtomicUsize,
-    /// How many sets of derived relations were gathered and recorded.
+    /// How many `derives` keys were looked up and recorded.
     #[cfg(test)]
-    gathered: AtomicUsize,
+    looked_up: AtomicUsize,
     /// How many reads of a stored rule's bodies or maps were made to say
     /// a refusal in written names, so a test can tell what a report costs.
     #[cfg(test)]
@@ -552,6 +546,40 @@ pub(crate) struct RuleKey {
     /// the layer it is stored in.
     pub(crate) without: Without,
 }
+
+impl RuleKey {
+    /// Whether the overlays and staged writes hold the rule facts those of
+    /// `other` do. The lines may hold others.
+    fn lays_what(&self, other: &Self) -> bool {
+        self.overlays == other.overlays
+            && self.staged == other.staged
+            && self.without == other.without
+    }
+}
+
+/// All that a query of lines alone reads: their rules, the root of each
+/// line's tree, and what each overlay holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FactsKey {
+    pub(crate) rules: RuleKey,
+    pub(crate) lines: Vec<Root>,
+    pub(crate) overlays: Vec<EphemeralRevision>,
+}
+
+/// The rules a recursion is evaluated without, kept.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    pub(crate) rules: Vec<Quarantine>,
+    /// The relations whose facts alone decide it, where some rule is left
+    /// out and they can be named.
+    pub(crate) reads: Option<BTreeSet<Relation>>,
+    /// Whether the query it was found by laid nothing over the branch that
+    /// `reads` names: then it is the branch's, for any such query.
+    pub(crate) plain: bool,
+}
+
+/// The rules each recursion is evaluated without, by its concepts.
+type Verdicts = BTreeMap<Vec<Entity>, Vec<Quarantine>>;
 
 /// How many heads a rule cache holds the trigger footprint of
 /// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
@@ -632,7 +660,19 @@ struct RuleCacheInner {
     /// not end, and only reported: the next evaluation judges anew, over
     /// the facts it reads. In memory only, as `learned` is, and kept for the
     /// newest few keys.
-    unsettled: Vec<(RuleKey, BTreeMap<Vec<Entity>, Vec<Quarantine>>)>,
+    unsettled: Vec<(RuleKey, Verdicts)>,
+    /// The same, by all the rules and facts read, so a query over them again
+    /// need not judge again. Any commit, pull or write to an overlay gives
+    /// another key, under which a verdict is kept on while no fact its
+    /// recursion reads changed. The newest few keys are kept, each under a
+    /// number that names it.
+    settled: VecDeque<(FactsKey, u64, BTreeMap<Vec<Entity>, Arc<Kept>>)>,
+    /// The number of the next key of `settled`.
+    settled_next: u64,
+    /// How many times a recursion was judged, for a test to tell a verdict
+    /// kept from one found again.
+    #[cfg(test)]
+    times_judged: usize,
     /// The relations, by their `on:` entities, whose rules this branch's
     /// program analysis is not shown: a test's stand-in for a cycle the
     /// analysis does not see (see [`hide_from_analysis`]).
@@ -640,14 +680,21 @@ struct RuleCacheInner {
     /// [`hide_from_analysis`]: crate::helpers::hide_from_analysis
     #[cfg(any(test, feature = "helpers"))]
     hidden: Vec<Entity>,
-    /// The relations some rule derives over layers holding these rule
-    /// facts, kept beside the rule sets assembled over them and keyed
+    /// The relations, by their `on:` entities, a recursion through which
+    /// fails here, for a test (see
+    /// [`fail_recursion`](crate::helpers::fail_recursion)).
+    #[cfg(any(test, feature = "helpers"))]
+    failing: Vec<Entity>,
+    /// Whether some rule derives into the relation or the keyed
+    /// collection a `derives` key names, by the key's name, for the keys
+    /// asked about over layers holding these rule facts: a no is kept as
+    /// a yes is. Kept beside the rule sets assembled over them and keyed
     /// alike, so it stands exactly as long as they do: a write of a rule
     /// fact on any layer, a pull or a merge gives a new key, under which
-    /// the set is gathered afresh. The newest few keys are kept, so a
-    /// branch's reads and a transaction's, whose staged rules key a set
+    /// each is looked up afresh. The newest few keys are kept, so a
+    /// branch's reads and a transaction's, whose staged rules key answers
     /// of their own, do not evict each other's.
-    derivations: Vec<(RuleKey, Derivations)>,
+    derives: Vec<(RuleKey, HashMap<String, bool>)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
     /// commit that changes none, as the head it minted; any other head
@@ -739,11 +786,10 @@ pub(crate) enum Learned {
     Known,
 }
 
-/// The relations some rule derives, by name: every relation a stored or
-/// staged `dialog.rule/derives` claim names, on any layer, and every
-/// relation a built-in rule derives. A relation outside it is read as
-/// written, with no rule asked for.
-pub(crate) type Derivations = Arc<HashSet<String>>;
+/// How many answers a [`RuleKey`] keeps of which keys rules derive. Past
+/// it they are dropped and looked up again: the names asked about come
+/// from queries and rule bodies, which nothing bounds.
+const ANSWERS: usize = 4096;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
@@ -1018,6 +1064,89 @@ impl RuleCache {
         self.inner.write().rules_root = Some((root, rules));
     }
 
+    /// Has every recursion through `node` fail here, for a test.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn fail(&self, node: Entity) {
+        self.inner.write().failing.push(node);
+    }
+
+    /// Whether a recursion through `component` fails here, for a test.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn fails(&self, component: &[Entity]) -> bool {
+        let inner = self.inner.read();
+        inner.failing.iter().any(|node| component.contains(node))
+    }
+
+    /// What was found of the recursion through `component` over `facts`, with
+    /// the number that names them. Where nothing was, what was last found over
+    /// other lines under the same rules laid over them, with what those were:
+    /// it holds here too if no rule and none of its [`Kept::reads`] changed
+    /// since.
+    pub(crate) fn settled(
+        &self,
+        facts: &FactsKey,
+        component: &[Entity],
+    ) -> (u64, Option<Arc<Kept>>, Option<(FactsKey, Arc<Kept>)>) {
+        let mut inner = self.inner.write();
+        let found = inner.settled.iter().find(|(at, ..)| at == facts);
+        let (over, kept) = match found {
+            Some((_, over, verdicts)) => (Some(*over), verdicts.get(component).cloned()),
+            None => (None, None),
+        };
+        let before = kept.is_none().then(|| {
+            let mut newest = inner.settled.iter().rev();
+            newest.find_map(|(at, _, verdicts)| {
+                let kept = verdicts.get(component)?;
+                (at.rules.lays_what(&facts.rules) && kept.reads.is_some())
+                    .then(|| (at.clone(), kept.clone()))
+            })
+        });
+        let over = over.unwrap_or_else(|| {
+            let over = inner.settled_next;
+            inner.settled_next += 1;
+            if inner.settled.len() == SPELLINGS {
+                inner.settled.pop_front();
+            }
+            let new = (facts.clone(), over, BTreeMap::new());
+            inner.settled.push_back(new);
+            over
+        });
+        (over, kept, before.flatten())
+    }
+
+    /// Keeps what was found of the recursion through `component` over `facts`,
+    /// if those are still the ones `over` named when the evaluation began.
+    /// `true` where nothing was kept of it there yet.
+    pub(crate) fn settle(
+        &self,
+        facts: &FactsKey,
+        over: u64,
+        component: Vec<Entity>,
+        kept: Arc<Kept>,
+    ) -> bool {
+        let mut inner = self.inner.write();
+        let mut keys = inner.settled.iter_mut();
+        match keys.find(|(at, named, _)| *named == over && at == facts) {
+            Some((_, _, verdicts)) if !verdicts.contains_key(&component) => {
+                verdicts.insert(component, kept);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Counts that a recursion was judged.
+    #[cfg(test)]
+    pub(crate) fn note_judged(&self) {
+        self.inner.write().times_judged += 1;
+    }
+
+    /// How many times a recursion was judged.
+    #[cfg(test)]
+    pub(crate) fn times_judged(&self) -> usize {
+        self.inner.read().times_judged
+    }
+
     /// Every rule a recursion over layers holding the rule facts `key` names
     /// was last evaluated without, as it does not end with it.
     pub(crate) fn unsettled(&self, key: &RuleKey) -> Vec<Quarantine> {
@@ -1221,29 +1350,40 @@ impl RuleCache {
         self.inner.write().quarantined = Some((key, quarantined, RuleDemand::new(reads)));
     }
 
-    /// The relations some rule derives over layers holding the rule
-    /// facts `key` names, if gathered for exactly those.
-    pub(crate) fn derivations(&self, key: &RuleKey) -> Option<Derivations> {
+    /// Whether some rule is filed under the `derives` key `name` over
+    /// layers holding the rule facts `key` names, if that was looked up
+    /// over exactly those.
+    pub(crate) fn derives(&self, key: &RuleKey, name: &str) -> Option<bool> {
         self.inner
             .read()
-            .derivations
+            .derives
             .iter()
             .find(|(at, _)| at == key)
-            .map(|(_, derivations)| derivations.clone())
+            .and_then(|(_, answers)| answers.get(name).copied())
     }
 
-    /// Record the relations some rule derives over layers holding the
-    /// rule facts `key` names, dropping the oldest key's past
-    /// [`SPELLINGS`].
-    pub(crate) fn record_derivations(&self, key: RuleKey, derivations: Derivations) {
+    /// Record whether some rule is filed under the `derives` key `name`
+    /// over layers holding the rule facts `key` names, dropping the
+    /// oldest key's answers past [`SPELLINGS`].
+    pub(crate) fn record_derives(&self, key: RuleKey, name: &str, derived: bool) {
         #[cfg(test)]
-        self.gathered.fetch_add(1, Ordering::Relaxed);
+        self.looked_up.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.inner.write();
-        inner.derivations.retain(|(at, _)| *at != key);
-        if inner.derivations.len() == SPELLINGS {
-            inner.derivations.remove(0);
+        let at = match inner.derives.iter().position(|(at, _)| *at == key) {
+            Some(at) => at,
+            None => {
+                if inner.derives.len() == SPELLINGS {
+                    inner.derives.remove(0);
+                }
+                inner.derives.push((key, HashMap::new()));
+                inner.derives.len() - 1
+            }
+        };
+        let answers = &mut inner.derives[at].1;
+        if answers.len() == ANSWERS {
+            answers.clear();
         }
-        inner.derivations.push((key, derivations));
+        answers.insert(name.to_string(), derived);
     }
 
     /// The rule set assembled for `descriptor` over layers holding the
@@ -1297,11 +1437,11 @@ impl RuleCache {
         self.assembled.load(Ordering::Relaxed)
     }
 
-    /// How many sets of derived relations
-    /// [`record_derivations`](Self::record_derivations) recorded.
+    /// How many keys [`record_derives`](Self::record_derives) recorded an
+    /// answer for.
     #[cfg(test)]
-    pub(crate) fn gathered(&self) -> usize {
-        self.gathered.load(Ordering::Relaxed)
+    pub(crate) fn looked_up(&self) -> usize {
+        self.looked_up.load(Ordering::Relaxed)
     }
 
     /// Record the rule set assembled for `descriptor` over layers holding
