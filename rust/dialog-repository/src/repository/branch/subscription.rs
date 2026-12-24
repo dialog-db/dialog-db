@@ -979,6 +979,20 @@ where
     Q: Application + Clone + ConditionalSync,
     Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
 {
+    /// Report each of several equal rows, from now.
+    ///
+    /// A query may answer one row more than once: an entity a collection
+    /// holds under two keys, read without its key. The first poll reports
+    /// every row. After that a [`Delta`] says by default which rows are
+    /// answered at all, for a reader that keeps a set: of two equal rows,
+    /// one that goes is not reported, and the second is. A reader that
+    /// keeps every row, or counts them, needs each one that comes or goes,
+    /// which is what this reports. Ask for it before the first poll.
+    pub fn reporting_each(mut self) -> Self {
+        self.results.count();
+        self
+    }
+
     /// The retained result of the last evaluation.
     pub fn results(&self) -> &[Q::Conclusion] {
         self.results.rows()
