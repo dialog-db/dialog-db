@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined};
@@ -479,6 +480,45 @@ impl Landing {
     }
 }
 
+impl Landing {
+    /// Whether it changes nothing a check reads: the document only writes
+    /// facts and asks.
+    fn is_empty(&self) -> bool {
+        let Landing {
+            syntax,
+            declared,
+            shapes,
+            handled,
+            definitions,
+            rules,
+            // What the document looks like, not what it puts in force.
+            forms: _,
+            refused: _,
+            uncompiled: _,
+        } = self;
+        syntax.is_empty()
+            && declared.is_empty()
+            && shapes.is_empty()
+            && handled.is_empty()
+            && definitions.is_empty()
+            && rules.is_empty()
+    }
+}
+
+/// What an [`Analyzer`] had in force at a moment, by a number no other
+/// state of any analyzer of this process has. Never a count: two copies of
+/// one analyzer told different documents would count alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Edition(u64);
+
+impl Edition {
+    /// An edition nothing else has.
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Edition(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// One thing a document does to the rules kept on a branch.
 #[derive(Clone, Debug)]
 enum Ruled {
@@ -575,6 +615,9 @@ pub struct Analyzer {
     /// Whether a macro of a host's or a document's is in force, beside the
     /// prelude's.
     expands: bool,
+    /// What is in force now: another once a document that defines or
+    /// retracts something has landed ([`is_current`](Self::is_current)).
+    edition: Edition,
 }
 
 impl Analyzer {
@@ -613,7 +656,38 @@ impl Analyzer {
             ruling: BTreeSet::new(),
             aside: None,
             expands: false,
+            edition: Edition::next(),
         })
+    }
+
+    pub(crate) fn edition(&self) -> Edition {
+        self.edition
+    }
+
+    /// Whether `checked` was checked by what is in force now: nothing that
+    /// defines or retracts has landed since ([`applied`](Self::applied)).
+    ///
+    /// Ask it right before applying a document, and check the document
+    /// again where it is false. What landed meanwhile may be what the
+    /// document is refused with: two documents checked by the same
+    /// definitions are each accepted, and where one keeps a relation as a
+    /// shape that a rule of the other reads as stored, the one applied
+    /// second would leave a rule that answers nothing. A document that only
+    /// writes facts and asks makes no other out of date.
+    ///
+    /// ```
+    /// # use dialog_notation::{Analyzer, check};
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let mut analyzer = Analyzer::new()?;
+    /// let one = check(&analyzer, "(claim (:todo/title text) :app.todo/title)");
+    /// let other = check(&analyzer, "(claim (:todo/done boolean) :app.todo/done)");
+    /// analyzer.applied(&one);
+    /// assert!(!analyzer.is_current(&other));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn is_current(&self, checked: &crate::Checked) -> bool {
+        checked.edition == self.edition
     }
 
     /// This analyzer, for a host that serves the commands `attributes`
@@ -628,6 +702,7 @@ impl Analyzer {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        self.edition = Edition::next();
         self.served.extend(
             attributes
                 .into_iter()
@@ -646,6 +721,7 @@ impl Analyzer {
     /// display's renderer's. For HTML, `dialog_html::policies()`.
     pub fn with_policies(mut self, policies: crate::view::policy::Policies) -> Self {
         self.state.policies = policies;
+        self.edition = Edition::next();
         self
     }
 
@@ -849,9 +925,15 @@ impl Analyzer {
     /// nothing, and of one checked form by form the forms refused define
     /// nothing.
     ///
+    /// Tell it of documents in the order they landed. Told of a retraction
+    /// before the definition it retracts, it would hold the definition in
+    /// force, and the branch would not.
+    ///
     /// It cannot fail, and adds to what is in force, whatever has landed
-    /// since the check. Documents checked apart, neither knowing the
-    /// other, are both in force once both land, in either order. Where
+    /// since the check: the document is on the branch, so it is too late to
+    /// refuse it. Ask [`is_current`](Self::is_current) before applying it.
+    /// Documents checked apart, neither knowing the other, are both in
+    /// force once both land. Where
     /// both define one name: both definitions of a concept stand, as both
     /// rules do on the branch, and a use of the name both claims fit is
     /// refused as ambiguous; of a word of the notation, or a relation's
@@ -866,7 +948,11 @@ impl Analyzer {
     /// #     env: &E,
     /// #     document: &str,
     /// # ) -> Result<(), ApplyError> {
-    /// let checked = check(analyzer, document);
+    /// let mut checked = check(analyzer, document);
+    /// // Where another document may have landed since the check:
+    /// if !analyzer.is_current(&checked) {
+    ///     checked = check(analyzer, document);
+    /// }
     /// apply(branch, &checked, env).await?;
     /// analyzer.applied(&checked);
     /// # Ok(())
@@ -927,6 +1013,9 @@ impl Analyzer {
 
     /// Put the rules about syntax and the views of `landing` in force.
     fn put_words(&mut self, landing: &Landing) {
+        if !landing.is_empty() {
+            self.edition = Edition::next();
+        }
         self.expands |= !landing.syntax.is_empty();
         // What was accepted at the check is no refusal here: a word is
         // refused by the prelude's words and the host's macros alone.

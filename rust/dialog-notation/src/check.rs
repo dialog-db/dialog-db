@@ -5,7 +5,7 @@
 //! analyzed trees. It gives what the document compiles to, and every
 //! diagnostic of every phase with where in the text it is.
 
-use crate::analyze::{Analyzer, Landing};
+use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,6 +57,9 @@ pub struct Checked {
     /// What the document defines and retracts, which
     /// [`Analyzer::applied`] puts in force.
     pub(crate) landing: Landing,
+    /// What was in force in the analyzer it was checked by
+    /// ([`Analyzer::is_current`]).
+    pub(crate) edition: Edition,
 }
 
 impl Checked {
@@ -118,7 +121,7 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    fn of(parsed: crate::parse::Parsed) -> (Checked, Vec<Syntax>) {
+    fn of(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> (Checked, Vec<Syntax>) {
         (
             Checked {
                 analyzed: Vec::new(),
@@ -131,6 +134,7 @@ impl Checked {
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
                 landing: Landing::default(),
+                edition: analyzer.edition(),
             },
             parsed.trees,
         )
@@ -235,7 +239,7 @@ fn checked_leaving(
     leaving: BTreeSet<Concept>,
 ) -> Checked {
     let again = parsed.clone();
-    let (mut checked, trees) = Checked::of(parsed);
+    let (mut checked, trees) = Checked::of(analyzer, parsed);
     if checked.refusals().next().is_some() {
         return checked;
     }
@@ -769,7 +773,7 @@ fn check_forms_leaving(
     if left {
         analyzer.leave(leaving);
     }
-    let (mut checked, trees) = Checked::of(parse_document(text));
+    let (mut checked, trees) = Checked::of(before, parse_document(text));
     checked.whole = false;
     let analysis = analyzer.analyze_forms(&trees);
     checked

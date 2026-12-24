@@ -25,6 +25,7 @@ const FIRST: &str = "(claim (:task/both text) :app.first/both)
 (concept (?t :task/one ?n) (?t :task/both ?n))";
 const SECOND: &str = "(claim (:task/both text) :app.second/both)
 (concept (?t :task/two ?n) (?t :task/both ?n))";
+const USER_OF_NAME: &str = "(concept (?t :task/four ?n) (?t :task/name ?n))";
 const USER: &str = "(concept (?t :task/three ?n) (?t :task/both ?n))
 (concept (?t :task/four ?n) (?t :task/name ?n))";
 
@@ -511,5 +512,26 @@ async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
             page.steps()
         );
     }
+    Ok(())
+}
+
+/// A document checked before a host told what the branch holds is out of
+/// date where that defines something, and is not where the branch holds
+/// facts alone.
+#[dialog_common::test]
+async fn it_puts_a_check_out_of_date_by_what_it_tells() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let facts = r#"(assert (task:1 :task/name "Write"))"#;
+    land(&branch, &[&[CLAIMS, FIRST, facts]], &env).await?;
+
+    let mut analyzer = Analyzer::new()?;
+    analyzer.applied(&taken(check(&analyzer, CLAIMS))?);
+    let waiting = taken(check(&analyzer, USER_OF_NAME))?;
+    landed(&mut analyzer, &branch, &[facts], &env).await?;
+    assert!(analyzer.is_current(&waiting), "facts define nothing");
+    landed(&mut analyzer, &branch, &[FIRST], &env).await?;
+    assert!(!analyzer.is_current(&waiting), "the branch defines more");
     Ok(())
 }
