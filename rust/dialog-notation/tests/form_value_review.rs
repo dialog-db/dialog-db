@@ -1,4 +1,5 @@
-//! A review of `design/macros/form-value-design.md`: the cases its
+//! A review of `design/macros/form-value-design.md` and
+//! `design/macros/claim-stored-form.md`, at `b86868e7`: the cases their
 //! prototype (`tests/form_value.rs`) does not run, or prints and does not
 //! assert. The findings are in `design/macros/reviews/form-value-review.md`;
 //! each names its test here.
@@ -1765,5 +1766,64 @@ fn the_types_a_claim_can_write_as_proposed_values() -> Result<()> {
         valued("(claim (:app.list.item {:text entity}))")?
     );
     valued("(claim (:xyz.t/a {:b? integer}))")?;
+    Ok(())
+}
+
+/// Part 7's caveat, that naming the variables is a search with a bound
+/// of 1,024 spellings: a rule of ten alike parts of three premises, a
+/// case with ten factorial ways to exchange them, is labelled by the
+/// engine and from the form alone. No legal rule the bound refuses was
+/// found; that there is none is not shown.
+#[test]
+fn ten_alike_parts_are_labelled_by_the_engine_and_from_the_form_alone() -> Result<()> {
+    let when: String = (0..10)
+        .map(|at| {
+            format!(
+                "(?x :thing/other ?a{at}) (?a{at} :thing/other ?b{at}) (?b{at} :thing/other ?a{at}) "
+            )
+        })
+        .collect();
+    entity(&core(&when))?;
+    canonical_core(&core(&when))?;
+    Ok(())
+}
+
+/// Choice 2's third answer, a form told by its value and what is
+/// written on it, where the form is a set. A tagged form and its bare
+/// twin are one member of the set's value, so the set holds one where
+/// two were written; and the prototype places a member by where it was
+/// written, so the two orders of writing one set are two forms. By the
+/// document's own rule for a path through a set, the member's value,
+/// the tag would instead be on the one member and the bare twin tagged.
+/// The pair is the prototype's (`a_form_told_by_its_value_and_what_is_written_on_it`).
+#[test]
+fn a_tagged_form_and_its_bare_twin_in_a_set_are_one_member_told_apart_by_the_order_written()
+-> Result<()> {
+    let told = |text: &str| -> Result<(Value, String)> {
+        let (node, relations) = form(text)?;
+        let value = plain(&node, Layout::Proposed)?;
+        let written = relations
+            .iter()
+            .map(|(at, key, value)| {
+                composite(Composite::list([
+                    Value::String(at.clone()),
+                    Value::String(key.clone()),
+                    plain(value, Layout::Proposed)?,
+                ]))
+            })
+            .collect::<Result<Vec<Value>>>()?;
+        let pair = composite(Composite::list([
+            value.clone(),
+            composite(Composite::set(written))?,
+        ]))?;
+        Ok((value, Syntax::entity_of(&pair)?.to_string()))
+    };
+    let first = told(r#"#{(note "x" @doc/tag :draft) (note "x")}"#)?;
+    let second = told(r#"#{(note "x") (note "x" @doc/tag :draft)}"#)?;
+    let alone = told(r#"#{(note "x" @doc/tag :draft)}"#)?;
+    assert_eq!(first.0, second.0);
+    assert_eq!(first.0, alone.0, "the set's value holds one member");
+    assert_eq!(first.1, alone.1, "the bare twin is not told from no twin");
+    assert_ne!(first.1, second.1, "the order a set was written in tells");
     Ok(())
 }
