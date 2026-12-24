@@ -1000,7 +1000,9 @@ async fn cost(count: usize, rules: &Rules) -> Result<()> {
                 .len();
         }
         expand.push(started.elapsed());
-        assert_eq!(steps, count * 3, "three steps a form");
+        // One step parts the effects by their kind and one comes to the
+        // `induce`.
+        assert_eq!(steps, count * 2, "two steps a form");
     }
     println!(
         "SPIKE C N={count} (not timed on either side) reading the text to trees: ms={}; warm-up run ms={}",
@@ -1067,7 +1069,7 @@ async fn cost(count: usize, rules: &Rules) -> Result<()> {
         spread(&mut total)
     );
     println!(
-        "SPIKE C N={count} expander steps() over all N (3 steps a form, to `induce`): {}",
+        "SPIKE C N={count} expander steps() over all N (2 steps a form, to `induce`): {}",
         spread(&mut expand)
     );
     let (total, expand) = (median(&mut total), median(&mut expand));

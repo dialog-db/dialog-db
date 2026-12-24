@@ -328,3 +328,114 @@ async fn a_conflict_names_each_rule_by_its_entity() -> Result<()> {
     }
     Ok(())
 }
+
+/// Every order of `parts`, each order the parts joined by a space.
+fn orders(parts: &[&str]) -> Vec<String> {
+    fn go(left: &mut Vec<usize>, taken: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if left.is_empty() {
+            out.push(taken.clone());
+            return;
+        }
+        for at in 0..left.len() {
+            let part = left.remove(at);
+            taken.push(part);
+            go(left, taken, out);
+            taken.pop();
+            left.insert(at, part);
+        }
+    }
+    let mut out = Vec::new();
+    go(&mut (0..parts.len()).collect(), &mut Vec::new(), &mut out);
+    out.into_iter()
+        .map(|order| {
+            order
+                .into_iter()
+                .map(|at| parts[at])
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// A set pattern parts a set whatever order its parts are written in,
+/// so a rule whose set pattern is written in every order of its parts is
+/// one rule under one entity, in both ways of evaluating: a part
+/// written alone, two runs of a pattern and a run of every other
+/// member, in each of their twenty-four orders, and in each with other
+/// names for its variables. A rule one of whose parts names another
+/// kind of member is another rule.
+#[dialog_common::test]
+fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
+    let rule = |name: &str, set: &str| {
+        format!(
+            "(deduce (?f :syntax/expansion `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
+             :name {name}\n  (?f :syntax/form `(app/part #{{{set}}})))"
+        )
+    };
+    let respelled = |set: &str| {
+        format!(
+            "(deduce (?form :syntax/expansion `(app/parted ?first [... ?asserted] [... ?retracted] \
+             #{{... ?others}}))\n  (?form :syntax/form `(app/part #{{{set}}})))"
+        )
+    };
+    let mut spellings: Vec<String> = orders(&[
+        "(first ?m)",
+        "... (assert ?a)",
+        "... (retract ?r)",
+        "... ?other",
+    ])
+    .iter()
+    .map(|set| rule(":app/part", set))
+    .collect();
+    assert_eq!(spellings.len(), 24);
+    spellings.extend(
+        orders(&[
+            "(first ?first)",
+            "... (assert ?asserted)",
+            "... (retract ?retracted)",
+            "... ?others",
+        ])
+        .iter()
+        .map(|set| respelled(set)),
+    );
+    let spellings: Vec<&str> = spellings.iter().map(String::as_str).collect();
+    let other = rule(
+        ":app/part",
+        "(first ?m) ... (assert ?a) ... (derive ?r) ... ?other",
+    );
+    one_entity("", &spellings, &other)?;
+    Ok(())
+}
+
+/// The rule of every order takes a form the same: the members of a set
+/// in the parts they fit, whichever part is written first.
+#[dialog_common::test]
+async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Result<()> {
+    for eval in WAYS {
+        for set in orders(&[
+            "(first ?m)",
+            "... (assert ?a)",
+            "... (retract ?r)",
+            "... ?other",
+        ]) {
+            let rule = format!(
+                "(deduce (?f :syntax/expansion `(app/parted ?m [... ?a] [... ?r] #{{... ?other}})) \
+                 :name :app/part\n  (?f :syntax/form `(app/part #{{{set}}})))"
+            );
+            let taken = expanded(
+                &rule,
+                "(app/part #{(retract 4) 5 (assert 1) (first 0) (assert 3) :six})",
+                eval,
+            )
+            .await?
+            .map_err(|error| anyhow::anyhow!("{eval:?}: {set}: {error}"))?;
+            let forms: Vec<String> = taken.forms.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                forms,
+                ["(app/parted 0 [1 3] [4] #{5 :six})"],
+                "{eval:?}: {set}"
+            );
+        }
+    }
+    Ok(())
+}
