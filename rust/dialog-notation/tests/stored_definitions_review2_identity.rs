@@ -1,5 +1,5 @@
 //! Experiments for the second review of
-//! `design/macros/stored-definitions-design.md` (at `1bbf298f`) under the
+//! `design/macros/stored-definitions-design.md` (at `e362962f`) under the
 //! lens of the engine and identity
 //! (`design/macros/stored-definitions/review2-identity.md`).
 //!
@@ -310,6 +310,43 @@ fn the_order_a_value_keeps_a_set_in() -> Result<()> {
         let value = syntax.value().map_err(|error| anyhow!("{error}"))?;
         let back = Syntax::try_from(&value).map_err(|error| anyhow!("{error}"))?;
         println!("REVIEW2 order {text} is kept as {back}");
+    }
+    Ok(())
+}
+
+/// Which of the engine's formulas a set pattern compiles to today, by
+/// what its members are. The maintainer has not taken
+/// `collection/apart`; this says which patterns that leaves with no
+/// compiled form.
+#[test]
+fn what_a_set_pattern_compiles_with() -> Result<()> {
+    for pattern in [
+        "#{... ?all}",
+        "#{?m}",
+        "#{?first ... ?rest}",
+        "#{?a ?b}",
+        "#{(item ?a)}",
+        "#{(item ?a) ... ?rest}",
+        "#{(item ?a) (other ?b)}",
+    ] {
+        let text = rule("(app/seen true)", &format!("(app/x {pattern})"));
+        match Rules::read_by(&text, Eval::Engine) {
+            Ok(rules) => {
+                let written: String = rules
+                    .lowered()
+                    .iter()
+                    .flat_map(|lowered| lowered.rules.iter().map(|rule| rule.to_string()))
+                    .collect();
+                println!(
+                    "REVIEW2 formula {pattern}: {} rule(s); collection/member: {}; \
+                     collection/apart: {}",
+                    rules.compiled().count(),
+                    written.contains("collection/member"),
+                    written.contains("collection/apart")
+                );
+            }
+            Err(error) => println!("REVIEW2 formula {pattern}: not compiled: {error}"),
+        }
     }
     Ok(())
 }
