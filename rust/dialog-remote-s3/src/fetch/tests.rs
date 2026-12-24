@@ -319,17 +319,18 @@ impl Provider<blob::Load> for RemoteValues {
 }
 
 /// Takes one row of `rows`, reads something else, then takes the rest.
-async fn read_between_rows<Row, Error: std::error::Error + Send + Sync + 'static>(
+async fn read_between_rows<Row, Error: std::fmt::Display>(
     client: &Client,
     values: usize,
     rows: impl futures_util::Stream<Item = Result<Row, Error>> + ConditionalSend,
 ) -> anyhow::Result<()> {
     let mut rows = Box::pin(rows);
-    assert!(rows.next().await.transpose()?.is_some());
+    let first = rows.next().await;
+    assert!(first.is_some_and(|row| row.is_ok()));
     assert_eq!(in_time(client.blob(LARGE, "between".into())).await?, LARGE);
     let mut taken = 1;
     while let Some(row) = in_time(async { Ok(rows.next().await) }).await? {
-        row?;
+        row.map_err(|error| anyhow::anyhow!("{error}"))?;
         taken += 1;
     }
     assert_eq!(taken, values);
