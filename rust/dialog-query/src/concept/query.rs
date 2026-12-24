@@ -1895,10 +1895,38 @@ impl ConceptQuery {
                         candidate.entity = cell(&candidate.entity, &apart);
                     }
                 }
-                let survivors = match &ranking {
+                let mut survivors = match &ranking {
                     Some(ranking) => pick(candidates, ranking),
                     None => elect(candidates, &election)?,
                 };
+                // An attribute premise is an input of a merge on the
+                // variable its scan would be sorted on (see
+                // `Conjunction::merge_variable` and `sort_order_of`): the
+                // entity where the read leaves it free, and the value
+                // where the entity is a constant. So the rows leave in
+                // that order, by the encoding a scan is ordered by. The
+                // candidates are in the order of their sources: the
+                // written ones as scanned, each head's as its body yields
+                // them, and a fold's by its groups' keys, which put a
+                // shorter entity before a longer one.
+                if survivors.len() > 1 {
+                    if entity.is_none() {
+                        if asked.elects_apart() {
+                            // Each candidate's cell is no longer its
+                            // entity's encoding alone.
+                            survivors.sort_by_cached_key(|candidate| encode_value_owned(&candidate.this));
+                        } else {
+                            survivors.sort_by(|left, right| left.entity.cmp(&right.entity));
+                        }
+                    } else if matches!(this_term, Some(Term::Constant(_)))
+                        && app
+                            .terms
+                            .get(ConceptDescriptor::VALUE)
+                            .is_some_and(|value| value.name().is_some() && !input.contains(value))
+                    {
+                        survivors.sort_by_cached_key(|candidate| encode_value_owned(&candidate.value));
+                    }
+                }
                 if independent {
                     unconditional = Some(survivors.clone());
                 }

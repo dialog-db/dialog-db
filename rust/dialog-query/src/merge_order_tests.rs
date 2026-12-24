@@ -394,3 +394,97 @@ async fn it_joins_concept_reads_of_a_derived_relation_in_every_order() -> anyhow
     assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }
+
+/// Two attribute premises of one entity, named by a constant, sharing
+/// their value are merged on the value. The second reads a relation
+/// written with many values and derived by a rule whose body yields its
+/// rows in the order of another entity: each value both hold is found,
+/// in each order the derived values sort in.
+#[dialog_common::test]
+async fn it_joins_scans_of_one_entity_on_a_derived_value_in_every_order() -> anyhow::Result<()> {
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [
+            {
+                "assert": { "with": { "alias": { "the": "org/alias", "as": "text:" } } },
+                "where": { "this": variable("source"), "alias": variable("alias") }
+            },
+            {
+                "assert": { "with": { "owner": { "the": "org/owner", "as": "entity:" } } },
+                "where": { "this": variable("source"), "owner": variable("owner") }
+            }
+        ],
+        "deduce": [{
+            "attribute": { "the": "org/label", "as": "text:", "cardinality": "many" },
+            "of": variable("owner"),
+            "is": variable("alias")
+        }]
+    }))?;
+    let owner: Entity = "org:owner".parse()?;
+    let mut wrong = Vec::new();
+    for aliases in [["z1", "z2"], ["z2", "z1"], ["zz", "zaa"], ["zaa", "zz"]] {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        let text = |the: Relation, of: &Entity, is: &str| AttributeStatement {
+            the,
+            of: of.clone(),
+            is: Value::String(is.into()),
+            cardinality: Some(Cardinality::Many),
+        };
+        for at in 0..FILLER {
+            let value = format!("filler-{at:04}");
+            transaction = transaction
+                .assert(text(the!("org/tag"), &owner, &value))
+                .assert(text(the!("org/label"), &owner, &value));
+        }
+        // The first source's alias is the first row of the rule's body.
+        for (source, alias) in ["org:a", "org:b"].into_iter().zip(aliases) {
+            let source: Entity = source.parse()?;
+            transaction = transaction
+                .assert(text(the!("org/tag"), &owner, alias))
+                .assert(text(the!("org/alias"), &source, alias))
+                .assert(AttributeStatement {
+                    the: the!("org/owner"),
+                    of: source,
+                    is: Value::Entity(owner.clone()),
+                    cardinality: None,
+                });
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let mut registry = RuleRegistry::new();
+        registry.register(rule.clone().compile()?)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        let scan = |the: Relation| {
+            Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
+                Term::from(the),
+                Term::from(owner.clone()),
+                Term::<Any>::var("what"),
+                Term::blank(),
+                Some(Cardinality::Many),
+            ))))
+        };
+        let rows = Planner::from(vec![scan(the!("org/tag")), scan(the!("org/label"))])
+            .plan(&Environment::new())?
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let mut found: Vec<String> = rows
+            .iter()
+            .map(|row| Ok(format!("{:?}", row.lookup(&Term::var("what"))?.content()?)))
+            .collect::<anyhow::Result<_>>()?;
+        found.retain(|value| !value.contains("filler"));
+        found.sort();
+        let mut expected: Vec<String> = aliases
+            .iter()
+            .map(|alias| format!("{:?}", Value::String((*alias).into())))
+            .collect();
+        expected.sort();
+        if found != expected || rows.len() != FILLER + 2 {
+            wrong.push(format!("{aliases:?}: {} rows, {found:?}", rows.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
