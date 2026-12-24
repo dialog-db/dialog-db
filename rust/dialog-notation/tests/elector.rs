@@ -17,7 +17,7 @@ use dialog_notation::{Analyzer, Error as Refused, Step, check};
 use dialog_query::query::Output as _;
 use dialog_query::{Composite, ConceptQuery, DeductiveRule, Parameters, Term, Value};
 use dialog_repository::helpers::arrive;
-use dialog_repository::{Branch, CommitError, Download, RuleError, Transaction};
+use dialog_repository::{CommitError, Download, RuleError};
 
 #[path = "support/session.rs"]
 mod session;
@@ -282,17 +282,6 @@ async fn ranks(notebook: &Notebook) -> Result<Vec<Composite>> {
         .collect())
 }
 
-/// Lands `transaction` on the notebook's branch, which it alone writes.
-#[allow(deprecated)]
-async fn land(transaction: Transaction<&Branch>, notebook: &Notebook) -> Result<()> {
-    transaction
-        .commit()
-        .publish()
-        .perform(&notebook.operator)
-        .await?;
-    Ok(())
-}
-
 /// The two rules a build before 0.6 stored for an electing concept are not
 /// carried over: a commit of them is refused, and where they are held
 /// already the one that gathers the candidates is set aside and reported.
@@ -314,11 +303,15 @@ async fn it_sets_aside_the_rules_an_unreleased_build_stored() -> Result<()> {
     let before = notebook.branch.revision();
     let refused = notebook
         .branch
-        .transaction()
-        .assert(older[0].clone())
-        .assert(older[1].clone())
-        .commit()
-        .publish()
+        .transact(|transaction| {
+            let older = older.clone();
+            async move {
+                let transaction = older
+                    .into_iter()
+                    .fold(transaction, |held, rule| held.assert(rule));
+                Ok::<_, CommitError>(transaction)
+            }
+        })
         .perform(&notebook.operator)
         .await;
     assert!(
