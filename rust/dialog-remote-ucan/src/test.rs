@@ -2352,3 +2352,41 @@ mod layer {
         );
     }
 }
+
+#[dialog_common::test]
+async fn zz_reader_back_after_the_resend(service: UcanServiceAddress) -> anyhow::Result<()> {
+    use futures::FutureExt as _;
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 1).await?;
+    let mut told = Vec::new();
+    for away_ms in [500u64, 3_500] {
+        let mut unread = Vec::new();
+        for _ in 0..7 {
+            unread.push(in_time(opened(&service, &signer, &subject, &blobs[0])).await?);
+        }
+        dialog_common::time::sleep(std::time::Duration::from_millis(500)).await;
+        let before = asked(&service).await?;
+        let site = UcanSite::default();
+        let mut reads = Vec::new();
+        for _ in 0..5 {
+            let read = subject.clone().reader().archive().blob().read(Blake3Hash::hash(&blobs[0]));
+            let authorization = issued(&signer, &read).await;
+            reads.push(Box::pin(Provider::<ForkInvocation<UcanSite, Read>>::execute(
+                &site,
+                ForkInvocation::new(read, UcanAddress::new(&service.endpoint), authorization),
+            )));
+        }
+        for read in &mut reads {
+            assert!(read.as_mut().now_or_never().is_none());
+        }
+        dialog_common::time::sleep(std::time::Duration::from_millis(away_ms)).await;
+        let held_back = asked(&service).await? - before;
+        let answered = in_time(async { Ok::<_, BlobError>(futures::future::join_all(reads).await) }).await?;
+        let right = answered.iter().filter(|read| read.is_ok()).count();
+        drop(answered);
+        dialog_common::time::sleep(std::time::Duration::from_millis(1_000)).await;
+        told.push(format!("away {away_ms} ms: {held_back} sent while away, {} sent in all for 5 reads, {right} answered", asked(&service).await? - before));
+        drop(unread);
+    }
+    panic!("TOLD {told:#?}");
+}
