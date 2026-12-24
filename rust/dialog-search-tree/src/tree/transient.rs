@@ -4205,7 +4205,8 @@ where
                             replacement,
                             height,
                             manifest,
-                            &reuse,
+                            reuse,
+                            &carried,
                         )?,
                         None => splice_and_regroup::<Key, Value, D>(
                             children,
@@ -4546,8 +4547,10 @@ where
 /// leftmost node, matching how routing clamps. Within the chosen node the op is
 /// then routed to its link, keeping the per-link grouping fresh.
 ///
-/// A run of segments cannot hold ops at all, so those are wrapped in an index
-/// that can. Dropping them instead would lose pending writes.
+/// Every node of a run replaces an index, so it is one, and one that is to
+/// take ops is in memory (see [`splice_and_regroup_reusing`]). Any other node
+/// is refused: wrapped in an index of its own it would stand one level higher
+/// than its siblings, and the next edit to join them would fail (#1454).
 fn carry_novelty<Key, Value>(
     mut run: Vec<Node<Key, Value>>,
     novelty: Vec<NoveltyEntry<Value>>,
@@ -4590,21 +4593,10 @@ where
                 let bounds = link_bounds(&index.children)?;
                 index.novelty.route::<Key>(&bounds, bucket)?;
             }
-            // Leaves and persistent links cannot carry a buffer, so wrap the
-            // node in an index that can. The wrapper keeps the same key range,
-            // so routing is unchanged; its single link takes every op.
-            other => {
-                let placeholder = Node::Transient(TransientNode::Segment(TransientSegment::new(
-                    Vec::new(),
-                    Vec::new(),
-                )));
-                let wrapped = std::mem::replace(other, placeholder);
-                let mut novelty = Novelty::new();
-                novelty.route::<Key>(&[], bucket)?;
-                *other = Node::Transient(TransientNode::Index(TransientIndex {
-                    children: vec![wrapped],
-                    novelty,
-                }));
+            _ => {
+                return Err(DialogSearchTreeError::Node(
+                    "Buffered ops fell to a node that holds no buffer".into(),
+                ));
             }
         }
     }
@@ -5008,13 +5000,19 @@ where
 /// [`splice_and_regroup`] that also carries index-piece provenance, so a
 /// re-cut group reproducing an untouched frame piece is passed through as its
 /// original persistent link rather than rebuilt (see [`IndexPieceOrigin`]).
+///
+/// `pending` is the buffered ops the caller seats on the run afterwards
+/// ([`carry_novelty`]). A link holds no buffer, so a piece one of them falls
+/// to is rebuilt, untouched as it is. That is the piece before a leaf a
+/// delete emptied: it takes over the leaf's range, and the ops with it.
 fn splice_and_regroup_reusing<Key, Value, D>(
     children: &mut Vec<Node<Key, Value>>,
     range: std::ops::Range<usize>,
     replacement: Vec<Node<Key, Value>>,
     height: Rank,
     manifest: &Manifest,
-    origins: &[IndexPieceOrigin],
+    mut origins: Vec<IndexPieceOrigin>,
+    pending: &[NoveltyEntry<Value>],
 ) -> Result<Vec<Node<Key, Value>>, DialogSearchTreeError>
 where
     Key: self::Key,
@@ -5028,7 +5026,17 @@ where
     if children.is_empty() {
         return Ok(vec![]);
     }
-    regroup_children_reusing::<Key, Value, D>(std::mem::take(children), height, manifest, origins)
+    if !origins.is_empty() && !pending.is_empty() {
+        let bounds = link_bounds(children)?;
+        for entry in pending {
+            // The child covering the key, by the rule `carry_novelty` seats
+            // it by: the last whose separator is at or below it, or the
+            // first.
+            let at = bounds.partition_point(|bound| *bound <= entry.key.as_slice());
+            origins.retain(|origin| at < origin.start || origin.end <= at);
+        }
+    }
+    regroup_children_reusing::<Key, Value, D>(std::mem::take(children), height, manifest, &origins)
 }
 
 /// Adjusts index-piece origins to the child indices they occupy after the
@@ -14150,5 +14158,7 @@ mod stitch_frame_tests;
 
 #[cfg(test)]
 mod emptied_node_tests;
+#[cfg(test)]
+mod lifted_index_tests;
 #[cfg(test)]
 mod stitch_buffer_tests;
