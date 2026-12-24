@@ -156,6 +156,8 @@ mod mixed_arithmetic_tests;
 #[cfg(test)]
 mod value_pattern_tests;
 #[cfg(test)]
+mod whole_cycle_tests;
+#[cfg(test)]
 mod written_number_tests;
 
 /// A rule's read of a keyed collection by key, over entries another rule

@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept a rule concludes whole from itself answers one value for a field of one value
+
+For [#1292](https://github.com/dialog-db/dialog-db/issues/1292).
+
+A rule may conclude a concept of several fields from the same concept of
+another entity: `{mark, value}` of `?x` from `{mark, value}` of the `?y` next
+to it. Each field of one value now answers the value its relation answers, as
+it does where no rule goes round.
+
+What this changes for you:
+
+- Where a value was stored and a second derived, such a concept answered a row
+  for each, and with two such fields a row for each pairing. It answers one.
+- A value passed on through the concept is as new as it was where it came
+  from. It was taken to be as new as the newest field beside it, so a mark
+  written later could bring an older value back.
+
+Why: how a concept is derived says nothing of how many values its field
+holds.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
