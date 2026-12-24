@@ -168,6 +168,49 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             wrong.push(format!("concept {body}: {rows:?}"));
         }
     }
+    // Two reads of different optional values in one layer, in every order:
+    // each document is kept, with what its own layer holds of either.
+    notebook
+        .submit(r#"(assert (doc:2 :doc/aside "margin" :in :session))"#)
+        .await?;
+    for body in orders([
+        "(?d :doc/shared* ?l)",
+        "(?d :doc/note (option ?n) :in ?l)",
+        "(?d :doc/aside (option ?a) :in ?l)",
+    ]) {
+        at += 1;
+        notebook
+            .submit(&format!(
+                "(concept (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
+            ))
+            .await?;
+        let expected: Vec<String> = [
+            ("doc:1", "{:l :session :n \"hello\"}"),
+            ("doc:2", "{:a \"margin\" :l :session}"),
+            ("doc:3", "{:l memory:none}"),
+            ("doc:4", "{:l :memory}"),
+            ("doc:5", "{:l :memory :n \"there\"}"),
+        ]
+        .map(|(doc, row)| format!("({doc} :row/r{at}* {row})"))
+        .into();
+        // Of every document, and of each alone.
+        let mut asked = vec![("?d".to_string(), expected.clone())];
+        for (doc, row) in (1..).zip(expected) {
+            asked.push((format!("doc:{doc}"), vec![row]));
+        }
+        for (subject, expected) in asked {
+            let rows = match notebook
+                .submit(&format!("(select ({subject} :row/r{at}* ?r))"))
+                .await
+            {
+                Ok((rows, _)) => rows,
+                Err(error) => vec![format!("{error:#}")],
+            };
+            if rows != expected {
+                wrong.push(format!("concept {body} of {subject}: {rows:?}"));
+            }
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
