@@ -2724,6 +2724,10 @@ What this changes for you:
   so. A form whose rules the branch does not hold defines nothing,
   `Error::Unheld`, which is new. Rules an earlier release stored are held
   under other identities: run `Branch::upgrade_rules` first.
+- `landed` asks the branch only whether it holds the rules the documents
+  come to, all at once. Where a form fits several claims it asks once more,
+  for the rules of the other readings. On a replica that fetches on demand
+  this fetches what those rules lie in, and nothing where no form does.
 - An author who writes a second claim knowing the first is refused as before.
 
 Why: a document accepted on one replica has to be usable on every one that

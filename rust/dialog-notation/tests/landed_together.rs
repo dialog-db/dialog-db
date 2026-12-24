@@ -776,6 +776,9 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     let together = counting.peak_block_reads_in_flight();
     assert!(together >= rules, "{together} at once, of {rules} rules");
     let reads = counting.block_reads();
-    assert!(reads <= 2 * rules as u64, "{reads} blocks for {rules} rules");
+    assert!(
+        reads <= 2 * rules as u64,
+        "{reads} blocks for {rules} rules"
+    );
     Ok(())
 }

@@ -46,12 +46,13 @@ const ANEW: usize = 4;
 /// own claim says. A form that only uses such a name is read by each claim
 /// its author may have known, and the branch says which one that was: the
 /// one under which the form comes to a rule the branch holds, and one held
-/// for no other form given. Where there is none, or several, the form is set aside, reported and never
-/// guessed, and the rest of its document is in force. So is a form that reads what no document
-/// given defines, or what a form set aside does, which names the form it
-/// began with ([`Error::Unfounded`]). A rule the branch holds answers whether or not
-/// the form it came of is set aside: what is lost is what the form defines
-/// for documents to come.
+/// for no other form given. Where there is none, or several, the form is set
+/// aside, reported and never guessed, and the rest of its document is in
+/// force. So is a form that reads what no document given defines, or what a
+/// form set aside does, which names the form it began with
+/// ([`Error::Unfounded`]). A rule the branch holds answers whether or not the
+/// form it came of is set aside: what is lost is what the form defines for
+/// documents to come.
 ///
 /// What a document says of a rule is not taken from its text: a rule may
 /// have been retracted since, or retracted and written again. A form whose
@@ -63,10 +64,11 @@ const ANEW: usize = 4;
 /// wrote is on the branch, however its text would read now.
 ///
 /// Of the branch it asks only whether it holds the rules the documents come
-/// to, all together. Where a form is not in force as first read, it asks the
-/// same, in one round more, of the rules that form comes to when read by the
-/// other claims of the names it writes, at most 64 ways a document, and of
-/// the forms that read what it defines.
+/// to, all together. Where forms are not in force as first read, it asks the
+/// same, in one round more, of the rules that each comes to when read by the
+/// other claims of the names it writes, at most 64 ways a document, whether
+/// or not one reads what another defines. A few rounds may follow, where what
+/// is found changes how others read.
 ///
 /// The documents are read together, whatever their order. It decides one
 /// thing alone: of a word of the notation, or of a view's shape, that two
