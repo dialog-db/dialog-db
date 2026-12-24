@@ -14,29 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
-### A view that shows an entity spreads all that the entity holds
+### What a view's row shows does not change which rows there are
 
-[#1362](https://github.com/dialog-db/dialog-db/issues/1362).
+[#1362](https://github.com/dialog-db/dialog-db/issues/1362),
+[#1393](https://github.com/dialog-db/dialog-db/issues/1393).
 
-In `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
-?x)`, the message `?m` belongs to the item, not to the list that shows `?c`.
-A keyed spread's row holds the key it names and what stands at it, and the
-view's root holds only what its subject determines.
+A variable that nothing in a view shows belongs to the outermost row that
+cannot be had without it. In `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c
+:c/log {?k ?m}) (?m :m/text ?x)`, the message `?m` is the item's, whether or
+not the list shows `?c`. Before, it went to the row it was fewest premises
+from, so showing an entity could move it. The rule is in
+`design/views/differential-subscriptions.md`, §2.
 
 What this changes for you:
 
 - The view above is accepted. It was refused with a message that said `?k`
   is not the key of an entry, which it is.
-- **A set draws every row.** `... #{[:li ?x]}` over `(?c :c/has* ?m) (?m
-  :m/text ?x)`, with `?c` shown outside the set, was accepted and drew one
+- **Results differ: a set draws every row.** `... #{[:li ?x]}` over `(?c
+  :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set, drew one
   item, whatever the entity held.
-- A row of a keyed spread that shows its entity and spreads a set of what
-  the entity holds is drawn once, with all of them, and is drawn with none.
-  It was drawn once for each, and left out where there were none.
+- **Results differ: a set or a keyed spread inside a row** that shows its
+  entity is drawn in that row, which is drawn once, and with nothing inside
+  too. The row was drawn once for each thing inside, and left out where
+  there was none.
+- **Results differ: a set draws each item once**, however many ways lead to
+  it. Over `(?p :p/tag* ?t) (?i :i/tag* ?t) (?i :i/name ?x)` an item that
+  shares two tags with the page was drawn twice where the page showed
+  nothing of itself. A text that several entities hold is still drawn for
+  each of them.
+- Two repeats beside each other that read one entity each range over their
+  own rows alone.
+- A repeat that only the premises of a repeat inside it name is refused as
+  before, `ShapeError::Unread`, with a message that says so.
 
-Why: a variable that nothing shows went to the part of the view it was
-fewest premises from, and to the outer part in a tie, also where that part
-has a single row and could hold one value of many.
+Why: whether a view was right depended on what its rows happened to show,
+and one that was wrong was accepted.
 
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 

@@ -162,20 +162,36 @@ written.
    variable is the one above's, and where two rows beside each other
    show it, it is of both. What a keyed spread's entry introduces, the
    key `?k` and the `?m` of `(?c :c/log {?k ?m})` for `... {?k ROW}`,
-   counts as shown by that row, whether or not the row writes it (#1362).
-2. Any other variable is of the part whose shown variables it is fewest
-   premises from, never going through a variable of another part. Where
-   two parts on one line are as near, it is the outer one's: the outer
-   row reads it once, and the inner rows take it fixed (so the chat page
-   keeps its channel `?c` at the root, though the lines read it too).
-   Where parts beside each other are as near, it is of each. One nothing
-   reaches is the root's.
-   A row known to be of one thing takes none that the thing leaves open
-   where a repeat inside it reaches the variable, however near (#1362):
-   the root's row is of its subject, and a keyed spread's of its entry.
-   So `[:ul {:of ?c} ... #{[:li ?x]}]` over `(?c :c/has* ?m) (?m :m/text
-   ?x)` gives `?m` to the items; at the root, one row a subject, it would
-   show one of them alone.
+   counts as shown by that row, whether or not the row writes it, and so
+   does a value it orders its rows by (#1362).
+2. **A variable that no row shows is of the outermost row that cannot be
+   had without it** (#1362, #1393). Read from the root down: a row stands
+   under what the rows above it hold, and shows something. A variable that
+   every way through the premises from the one to the other goes through is
+   one the row needs, and is that row's. Showing an entity in a row, or how
+   many premises away it is, changes nothing about it. So over `(?p :p/has*
+   ?c) (?c :c/name ?n) (?c :c/has* ?m) (?m :m/text ?x)`, in `... #{[:p ?n
+   ... #{[:li ?x]}]}`, `?c` is the outer row's, which shows `?n` of it, and
+   `?m` the inner's, with `{:of ?c}` on the outer row and without. What
+   follows from it for each arrangement:
+   - *A list in a list*: what only the inner row needs is the inner's.
+   - *Lists beside each other*: each has a variable that each needs, and
+     ranges over it alone. One that a row above them determines (one value
+     of what that row holds, §3.1) is one thing for both, and is that
+     row's.
+   - *One list alone needs what a row above it determines*: it makes no
+     difference to which rows there are, only to whether the outer row is
+     drawn where the value is missing. It is of the nearer in premises to
+     what they show, and in a tie the outer's (so the chat page keeps its
+     channel `?c` at the root).
+   - *No row needs it*, a condition (`(?m :m/pin ?z)`) or one of two ways to
+     what is shown: it is of the row it is fewest premises from, counting
+     from all that is the row's, the outer in a tie; but never of a row that
+     leaves it open where a repeat inside reaches it.
+   - *Nothing above leads to what a row shows*: its row has what gives the
+     values it shows, where that is nearer to it than to a repeat inside, and
+     no nearer to one beside it.
+     One nothing reaches is the root's.
 3. A premise is read by the innermost part of its variables, and so
    stands in that part's level query and every level below it. Where its
    variables are of several parts beside each other it is read by each,
@@ -465,6 +481,15 @@ the order its premises first name them. So over `(?t :todo/title
 `(?m :membership/user ?u) (?m :membership/group ?g)` read from `?g`
 fixed, it is `?m` (the user is fixed by the membership). Nothing is
 annotated.
+
+**A set draws each item once** (#1362). A variable that only led to the item
+is no part of its identity: over `(?p :p/tag* ?t) (?i :i/tag* ?t) (?i
+:i/name ?x)`, a row that shows `?x` is one of `?i`, however many tags `?i`
+shares with `?p`. So a variable is left out where the others still determine
+all that the row shows, unless the row or a repeat in it reads it. A value
+that is no entity has no identity of its own, and is told apart by what
+holds it: over `(?c :card/tag* ?tag)` the row that shows `?tag` stays `?c
+?tag`.
 
 The root is one per subject: its identity is the subject. A root hole
 that is not determined by the subject, a cardinality-many value shown

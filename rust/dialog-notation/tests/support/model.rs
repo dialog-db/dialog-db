@@ -1,0 +1,562 @@
+//! Random views against a model that works their rows out from the facts
+//! alone, with no engine: which rows a view has, whatever its rows show.
+//!
+//! A view is a root that shows a title, an entity or its name, each or
+//! none, and one or two spreads nested up to three deep. A spread is a set
+//! over a relation, over its inverse or over the entries of a keyed
+//! collection, or a keyed spread of that collection, and may stand one
+//! entity further from its parent than what it shows. A set promises no
+//! order, so its rows are compared in the order of their text; sets are
+//! drawn as `p`, keyed rows as `li`.
+//!
+//! What the model does not say: what a row is where one value a subject is
+//! missing on the way to a repeat, so `:s/one` and `:s/by` are never
+//! retracted.
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the model and the tests beside it read.
+pub const DOC: &str = r#"
+    (claim (:s/title text) {:the :xyz.s/title :cardinality :one})
+    (claim (:s/one entity) {:the :xyz.s/one :cardinality :one})
+    (claim (:s/by entity) {:the :xyz.s/by :cardinality :one})
+    (claim (:s/inside entity) {:the :xyz.s/inside :cardinality :one})
+    (claim (:s/name text) {:the :xyz.s/name :cardinality :one})
+    (claim (:s/at text) {:the :xyz.s/at :cardinality :one})
+    (claim (:s/has* entity) :xyz.s/has)
+    (claim (:s/tag* text) :xyz.s/tag)
+    (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
+    (claim (:s/label {text text}) {:the :xyz.s.label :cardinality :one})
+    (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
+
+/// The view of the one page there is.
+const ASK: &str = "(select (page:1 :s/view {:html ?view}))";
+
+/// A generator of numbers, the same ones for a seed.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (seed + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
+        for _ in 0..5 {
+            rng.below(2);
+        }
+        rng
+    }
+
+    /// A number less than `n`.
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % n as u64) as usize
+    }
+
+    pub fn shuffled(&mut self, of: &[String]) -> Vec<String> {
+        let mut of = of.to_vec();
+        for at in (1..of.len()).rev() {
+            of.swap(at, self.below(at + 1));
+        }
+        of
+    }
+}
+
+/// The facts, as the model holds them.
+#[derive(Default, Clone)]
+struct Facts {
+    has: BTreeSet<(String, String)>,
+    log: BTreeMap<(String, String), String>,
+    one: BTreeMap<String, String>,
+    by: BTreeMap<String, String>,
+    inside: BTreeMap<String, String>,
+    name: BTreeMap<String, String>,
+}
+
+/// How a spread's rows are found from the row they stand in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Link {
+    Has,
+    Inside,
+    Log,
+    Keyed,
+}
+
+/// What a row writes about itself.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shows {
+    entity: bool,
+    name: bool,
+    between: bool,
+    key: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Spread {
+    id: usize,
+    link: Link,
+    /// Whether an entity stands between the parent and what is shown.
+    hop: bool,
+    shows: Shows,
+    inside: Vec<Spread>,
+    /// Whether it is found from the page, and not from the page's entity.
+    of_page: bool,
+}
+
+/// A random view, and what it draws.
+#[derive(Clone)]
+pub struct View {
+    title: bool,
+    entity: bool,
+    name: bool,
+    spreads: Vec<Spread>,
+}
+
+impl Spread {
+    fn random(rng: &mut Rng, id: &mut usize, depth: usize) -> Spread {
+        *id += 1;
+        let own = *id;
+        let link = [
+            Link::Has,
+            Link::Inside,
+            Link::Log,
+            Link::Keyed,
+            Link::Keyed,
+            Link::Has,
+        ][rng.below(6)];
+        let hop = rng.below(3) == 0;
+        let mut inside = Vec::new();
+        if depth < 3 {
+            for _ in 0..[0, 1, 1, 2][rng.below(4)] {
+                inside.push(Spread::random(rng, id, depth + 1));
+            }
+        }
+        let mut show = rng.below(4);
+        let between = rng.below(4) == 0 && hop;
+        let key = rng.below(4) == 0 && link == Link::Keyed;
+        if show == 0 && !between && !key && (inside.is_empty() || link != Link::Keyed || hop) {
+            show = 1 + rng.below(3);
+        }
+        Spread {
+            id: own,
+            link,
+            hop,
+            shows: Shows {
+                entity: show & 1 > 0,
+                name: show & 2 > 0,
+                between,
+                key,
+            },
+            inside,
+            of_page: rng.below(4) == 0,
+        }
+    }
+
+    /// Whether a set stands directly in a set.
+    fn set_in_set(&self) -> bool {
+        self.inside.iter().any(|inner| {
+            self.link != Link::Keyed && inner.link != Link::Keyed || inner.set_in_set()
+        })
+    }
+
+    fn tag(&self) -> &'static str {
+        match self.link {
+            Link::Keyed => "li",
+            _ => "p",
+        }
+    }
+
+    /// Its spelling, its premises added to `body`.
+    fn write(&self, from: &str, body: &mut Vec<String>) -> String {
+        let id = self.id;
+        let shown = format!("?v{id}");
+        let found = match self.hop {
+            true => format!("?w{id}"),
+            false => shown.clone(),
+        };
+        body.push(match self.link {
+            Link::Has => format!("({from} :s/has* {found})"),
+            Link::Inside => format!("({found} :s/inside {from})"),
+            Link::Log | Link::Keyed => format!("({from} :s/log {{?k{id} {found}}})"),
+        });
+        if self.hop {
+            body.push(format!("({found} :s/by {shown})"));
+        }
+        if self.shows.name {
+            body.push(format!("({shown} :s/name ?n{id})"));
+        }
+        let mut attributes = Vec::new();
+        if self.shows.entity {
+            attributes.push(format!(":of {shown}"));
+        }
+        if self.shows.between {
+            attributes.push(format!(":via {found}"));
+        }
+        if self.shows.key {
+            attributes.push(format!(":at ?k{id}"));
+        }
+        let mut row = format!("[:{}", self.tag());
+        if !attributes.is_empty() {
+            row += &format!(" {{{}}}", attributes.join(" "));
+        }
+        if self.shows.name {
+            row += &format!(" [:b ?n{id}]");
+        }
+        for inner in &self.inside {
+            row += &format!(" [:div {}]", inner.write(&shown, body));
+        }
+        row += "]";
+        match self.link {
+            Link::Keyed => format!("... {{?k{id} {row}}}"),
+            _ => format!("... #{{{row}}}"),
+        }
+    }
+
+    /// Its rows under `from`.
+    fn draw(&self, facts: &Facts, from: &str) -> String {
+        let mut found: Vec<(String, String)> = match self.link {
+            Link::Has => facts
+                .has
+                .iter()
+                .filter(|(of, _)| of == from)
+                .map(|(_, is)| (String::new(), is.clone()))
+                .collect(),
+            Link::Inside => facts
+                .inside
+                .iter()
+                .filter(|(_, is)| *is == from)
+                .map(|(of, _)| (String::new(), of.clone()))
+                .collect(),
+            Link::Log | Link::Keyed => facts
+                .log
+                .iter()
+                .filter(|((of, _), _)| of == from)
+                .map(|((_, key), is)| (key.clone(), is.clone()))
+                .collect(),
+        };
+        // A member under two keys is one row, at its least key.
+        found.sort();
+        let mut seen = BTreeSet::new();
+        found.retain(|(_, found)| seen.insert(found.clone()));
+        let tag = self.tag();
+        let mut rows = Vec::new();
+        for (key, found) in found {
+            let shown = match self.hop {
+                true => match facts.by.get(&found) {
+                    Some(by) => by.clone(),
+                    None => continue,
+                },
+                false => found.clone(),
+            };
+            let mut row = format!("<{tag}");
+            if self.shows.entity {
+                row += &format!(" of=\"{shown}\"");
+            }
+            if self.shows.between {
+                row += &format!(" via=\"{found}\"");
+            }
+            if self.shows.key {
+                row += &format!(" at=\"{key}\"");
+            }
+            row += ">";
+            if self.shows.name {
+                match facts.name.get(&shown) {
+                    Some(name) => row += &format!("<b>{name}</b>"),
+                    None => continue,
+                }
+            }
+            for inner in &self.inside {
+                row += &format!("<div>{}</div>", inner.draw(facts, &shown));
+            }
+            rows.push(format!("{row}</{tag}>"));
+        }
+        if self.link != Link::Keyed {
+            rows.sort();
+        }
+        rows.concat()
+    }
+}
+
+impl View {
+    fn random(rng: &mut Rng) -> View {
+        let mut id = 0;
+        let spreads = 1 + rng.below(2);
+        let shows = rng.below(8);
+        View {
+            title: shows & 1 > 0,
+            entity: shows & 2 > 0,
+            name: shows & 4 > 0,
+            spreads: (0..spreads)
+                .map(|_| Spread::random(rng, &mut id, 1))
+                .collect(),
+        }
+    }
+
+    /// Whether a set stands directly in a set somewhere in it.
+    pub fn set_in_set(&self) -> bool {
+        self.spreads.iter().any(Spread::set_in_set)
+    }
+
+    /// The premises of its rule.
+    fn body(&self) -> Vec<String> {
+        let title = if self.title { "?h" } else { "_" };
+        let mut body = vec![format!("(?p :s/title {title})")];
+        if self.entity || self.name || self.spreads.iter().any(|spread| !spread.of_page) {
+            body.push("(?p :s/one ?c)".into());
+        }
+        if self.name {
+            body.push("(?c :s/name ?n)".into());
+        }
+        let mut view = "[:main".to_string();
+        if self.entity {
+            view += " {:of ?c}";
+        }
+        if self.title {
+            view += " [:h1 ?h]";
+        }
+        if self.name {
+            view += " [:b ?n]";
+        }
+        for spread in &self.spreads {
+            let from = if spread.of_page { "?p" } else { "?c" };
+            view += &format!(" [:div {}]", spread.write(from, &mut body));
+        }
+        body.push(format!("(?view = {view}])"));
+        body
+    }
+
+    fn draw(&self, facts: &Facts) -> String {
+        let one = &facts.one["page:1"];
+        let mut drawn = "<main".to_string();
+        if self.entity {
+            drawn += &format!(" of=\"{one}\"");
+        }
+        drawn += ">";
+        if self.title {
+            drawn += "<h1>Home</h1>";
+        }
+        if self.name {
+            match facts.name.get(one) {
+                Some(name) => drawn += &format!("<b>{name}</b>"),
+                None => return String::new(),
+            }
+        }
+        for spread in &self.spreads {
+            let from = if spread.of_page { "page:1" } else { one };
+            drawn += &format!("<div>{}</div>", spread.draw(facts, from));
+        }
+        drawn + "</main>"
+    }
+}
+
+/// `html` with the rows of each set in the order of their text.
+pub fn canon(html: &str) -> String {
+    fn node(html: &str, at: &mut usize) -> String {
+        let end = *at + html[*at..].find('>').expect("a tag that closes");
+        let open = &html[*at..=end];
+        let name: String = open[1..]
+            .chars()
+            .take_while(|char| char.is_alphanumeric())
+            .collect();
+        *at = end + 1;
+        let mut children = Vec::new();
+        loop {
+            let rest = &html[*at..];
+            if rest.starts_with("</") {
+                *at += rest.find('>').expect("a tag that closes") + 1;
+                break;
+            }
+            if rest.starts_with('<') {
+                children.push(node(html, at));
+            } else {
+                let text = rest.find('<').expect("an element that closes");
+                children.push(rest[..text].to_string());
+                *at += text;
+            }
+        }
+        if children.iter().all(|child| child.starts_with("<p")) {
+            children.sort();
+        }
+        format!("{open}{}</{name}>", children.concat())
+    }
+    let mut at = 0;
+    let mut out = String::new();
+    while at < html.len() {
+        out += &node(html, &mut at);
+    }
+    out
+}
+
+/// The page of the view whose rule has the premises `body`, or why it is
+/// refused.
+pub fn page(notebook: &Notebook, body: &[String]) -> Result<Page, String> {
+    let view = format!("(view/html (?p :s/view ?view) {})", body.join(" "));
+    let mut analyzer = analyzer().map_err(|error| error.to_string())?;
+    let checked = check(&mut analyzer, &format!("{DOC}\n{view}"));
+    if let Some(refused) = checked.refusals().next() {
+        return Err(refused.message.clone());
+    }
+    Ok(Page::new(notebook, &[DOC, &view], ASK).expect("what is accepted is kept"))
+}
+
+/// One random write, made in `facts` too: its document.
+fn random_write(rng: &mut Rng, facts: &mut Facts) -> String {
+    let entity = |rng: &mut Rng| format!("e:{}", rng.below(6));
+    let holder = |rng: &mut Rng| match rng.below(5) {
+        0 => "page:1".to_string(),
+        _ => format!("e:{}", rng.below(6)),
+    };
+    match rng.below(9) {
+        0 | 1 => {
+            let (of, is) = (holder(rng), entity(rng));
+            facts.has.insert((of.clone(), is.clone()));
+            format!("(assert ({of} :s/has* {is}))")
+        }
+        2 if !facts.has.is_empty() => {
+            let at = rng.below(facts.has.len());
+            let (of, is) = facts.has.iter().nth(at).expect("a fact").clone();
+            facts.has.remove(&(of.clone(), is.clone()));
+            format!("(retract ({of} :s/has* {is}))")
+        }
+        3 | 4 => {
+            let of = holder(rng);
+            let key = ["a", "b", "c", "d"][rng.below(4)];
+            let is = entity(rng);
+            facts.log.insert((of.clone(), key.into()), is.clone());
+            format!("(assert ({of} :s/log {{\"{key}\" {is}}}))")
+        }
+        5 if !facts.log.is_empty() => {
+            let at = rng.below(facts.log.len());
+            let (entry, is) = facts.log.iter().nth(at).expect("an entry");
+            let ((of, key), is) = (entry.clone(), is.clone());
+            facts.log.remove(&(of.clone(), key.clone()));
+            format!("(retract ({of} :s/log {{\"{key}\" {is}}}))")
+        }
+        6 => {
+            let of = entity(rng);
+            match facts.name.remove(&of) {
+                Some(name) => format!("(retract ({of} :s/name \"{name}\"))"),
+                None => {
+                    let name = ["x", "y", "z"][rng.below(3)];
+                    facts.name.insert(of.clone(), name.into());
+                    format!("(assert ({of} :s/name \"{name}\"))")
+                }
+            }
+        }
+        7 => {
+            let (of, is) = (entity(rng), holder(rng));
+            facts.inside.insert(of.clone(), is.clone());
+            format!("(assert ({of} :s/inside {is}))")
+        }
+        _ => {
+            let is = entity(rng);
+            if rng.below(2) == 0 {
+                facts.one.insert("page:1".into(), is.clone());
+                format!("(assert (page:1 :s/one {is}))")
+            } else {
+                let of = entity(rng);
+                facts.by.insert(of.clone(), is.clone());
+                format!("(assert ({of} :s/by {is}))")
+            }
+        }
+    }
+}
+
+/// A branch with random facts, and the facts.
+async fn seeded(rng: &mut Rng) -> Result<(Notebook, Facts)> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, DOC).await?;
+    let mut facts = Facts::default();
+    facts.one.insert("page:1".into(), "e:0".into());
+    let mut text = "(assert (page:1 :s/title \"Home\"))\n(assert (page:1 :s/one e:0))".to_string();
+    for at in 0..6 {
+        let of = format!("e:{at}");
+        let by = format!("e:{}", rng.below(6));
+        let inside = match rng.below(4) {
+            0 => "page:1".to_string(),
+            _ => format!("e:{}", rng.below(6)),
+        };
+        let name = ["x", "y", "z"][rng.below(3)];
+        text += &format!("\n(assert ({of} :s/by {by}))\n(assert ({of} :s/inside {inside}))");
+        facts.by.insert(of.clone(), by);
+        facts.inside.insert(of.clone(), inside);
+        // One has no name.
+        if at != 4 {
+            text += &format!("\n(assert ({of} :s/name \"{name}\"))");
+            facts.name.insert(of, name.into());
+        }
+    }
+    write(&mut notebook, &text).await?;
+    for _ in 0..14 {
+        let text = random_write(rng, &mut facts);
+        write(&mut notebook, &text).await?;
+    }
+    Ok((notebook, facts))
+}
+
+/// How the views of some seeds came out.
+#[derive(Default, Debug)]
+pub struct Outcome {
+    /// How many were drawn as the model draws them.
+    pub right: usize,
+    /// Those drawn otherwise, each with what was drawn and expected.
+    pub wrong: Vec<String>,
+    /// Those refused, each with why.
+    pub refused: Vec<String>,
+}
+
+/// Draw `views` views of `seed`, each in `orders` orders of its premises,
+/// then keep them through `steps` writes, against the model at each step.
+pub async fn compare(seed: u64, views: usize, orders: usize, steps: usize) -> Result<Outcome> {
+    let mut rng = Rng::new(seed);
+    let (mut notebook, mut facts) = seeded(&mut rng).await?;
+    let mut outcome = Outcome::default();
+    let mut kept: Vec<(usize, View, Page)> = Vec::new();
+    for nth in 0..views {
+        let view = View::random(&mut rng);
+        let body = view.body();
+        let expected = view.draw(&facts);
+        for order in 0..orders {
+            let body = match order {
+                0 => body.clone(),
+                _ => rng.shuffled(&body),
+            };
+            match page(&notebook, &body) {
+                Err(why) => outcome
+                    .refused
+                    .push(format!("{seed}/{nth}: {why}\n  {}", body.join(" "))),
+                Ok(mut page) => {
+                    page.step(&notebook).await?;
+                    let drawn = canon(&page.html());
+                    if drawn == expected {
+                        outcome.right += 1;
+                        if order == 0 {
+                            kept.push((nth, view.clone(), page));
+                        }
+                    } else {
+                        let set = view.set_in_set();
+                        outcome.wrong.push(format!(
+                            "{seed}/{nth} (set in set: {set}): {drawn}\n  expected {expected}\n  {}",
+                            body.join(" ")
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for _ in 0..steps {
+        let text = random_write(&mut rng, &mut facts);
+        write(&mut notebook, &text).await?;
+        for (nth, view, page) in &mut kept {
+            page.step(&notebook).await?;
+            let (drawn, expected) = (canon(&page.html()), view.draw(&facts));
+            if drawn != expected {
+                outcome.wrong.push(format!(
+                    "{seed}/{nth} live, after {text}: {drawn}\n  expected {expected}\n  {}",
+                    view.body().join(" ")
+                ));
+            }
+        }
+    }
+    Ok(outcome)
+}

@@ -2212,3 +2212,240 @@ fn it_refuses_a_spread_under_an_entity_it_shows_where_it_is_wrong() {
         "{error:?}"
     );
 }
+
+#[path = "support/model.rs"]
+mod model;
+
+/// The facts the views below are drawn over.
+const HELD: &str = r#"
+    (assert (page:1 :s/title "Home"))
+    (assert (page:1 :s/one c:1))
+    (assert (page:1 :s/tag* "red"))
+    (assert (page:1 :s/tag* "blue"))
+    (assert (page:1 :s/has* c:1))
+    (assert (page:1 :s/has* c:2))
+    (assert (c:1 :s/name "C"))
+    (assert (c:2 :s/name "D"))
+    (assert (c:1 :s/has* m:1))
+    (assert (c:1 :s/has* m:2))
+    (assert (c:1 :s/log {"b" m:1}))
+    (assert (c:1 :s/log {"a" m:2}))
+    (assert (c:1 :s/label {"b" "second"}))
+    (assert (c:1 :s/label {"a" "first"}))
+    (assert (m:1 :s/name "one"))
+    (assert (m:2 :s/name "two"))
+    (assert (m:1 :s/at "1"))
+    (assert (m:2 :s/at "2"))
+    (assert (m:1 :s/by c:1))
+    (assert (m:2 :s/by c:2))
+    (assert (m:1 :s/tag* "red"))
+    (assert (m:1 :s/tag* "blue"))
+    (assert (m:2 :s/tag* "red"))"#;
+
+/// What the view with the premises `body` draws over [`HELD`], in every
+/// order of them a few shuffles give.
+async fn draws(body: &[&str], expected: &str) -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, HELD).await?;
+    let body: Vec<String> = body.iter().map(ToString::to_string).collect();
+    let mut rng = model::Rng::new(1);
+    for _ in 0..6 {
+        let body = rng.shuffled(&body);
+        let mut page = model::page(&notebook, &body)
+            .map_err(|why| anyhow::anyhow!("{why}: {}", body.join(" ")))?;
+        page.step(&notebook).await?;
+        assert_eq!(
+            model::canon(&page.html()),
+            model::canon(expected),
+            "{}",
+            body.join(" ")
+        );
+    }
+    Ok(())
+}
+
+/// An entity that two repeats beside each other read, and that a row above
+/// them determines, is that row's: neither ranges over the other's rows.
+#[dialog_common::test]
+async fn it_keeps_two_repeats_of_one_entity_apart() -> Result<()> {
+    draws(
+        &[
+            "(?p :s/title _)",
+            "(?p :s/one ?c)",
+            "(?c :s/name ?n)",
+            "(?c :s/log {?k ?a})",
+            "(?a :s/tag* ?t)",
+            "(?c :s/has* ?b)",
+            "(?b :s/name ?x)",
+            "(?view = [:main ?n [:div ... #{[:p ?t]}] [:div ... #{[:p {:of ?b} ?x]}]])",
+        ],
+        "<main>C<div><p>blue</p><p>red</p><p>red</p></div>\
+         <div><p of=\"m:1\">one</p><p of=\"m:2\">two</p></div></main>",
+    )
+    .await?;
+    draws(
+        &[
+            "(?p :s/title ?h)",
+            "(?p :s/one ?c)",
+            "(?c :s/has* ?m)",
+            "(?m :s/name ?x)",
+            "(?c :s/log {?k ?q})",
+            "(?q :s/name ?y)",
+            "(?view = [:div ?h [:section ... #{[:p ?x]}] [:ol ... {?k [:li ?y]}]])",
+        ],
+        "<div>Home<section><p>one</p><p>two</p></section>\
+         <ol><li>two</li><li>one</li></ol></div>",
+    )
+    .await
+}
+
+/// What two collections hold under one key is one row, in its order.
+#[dialog_common::test]
+async fn it_spreads_two_collections_under_one_key() -> Result<()> {
+    draws(
+        &[
+            "(?p :s/one ?c)",
+            "(?c :s/log {?k ?m})",
+            "(?c :s/label {?k ?l})",
+            "(?m :s/name ?x)",
+            "(?view = [:ul {:of ?c} ... {?k [:li ?l ?x]}])",
+        ],
+        "<ul of=\"c:1\"><li>firsttwo</li><li>secondone</li></ul>",
+    )
+    .await
+}
+
+/// A set draws each item once, however many ways lead to it, whether or
+/// not the row shows the item's entity or the page its title.
+#[dialog_common::test]
+async fn it_draws_an_item_found_twice_once() -> Result<()> {
+    for (title, home) in [("?h", "Home"), ("_", "")] {
+        for (of, drawn) in [
+            ("", ["", ""]),
+            ("{:of ?i} ", [" of=\"m:1\"", " of=\"m:2\""]),
+        ] {
+            let shown = if title == "_" { "" } else { title };
+            draws(
+                &[
+                    &format!("(?p :s/title {title})"),
+                    "(?p :s/tag* ?t)",
+                    "(?i :s/tag* ?t)",
+                    "(?i :s/name ?x)",
+                    &format!("(?view = [:div {shown} [:section ... #{{[:p {of}?x]}}]])"),
+                ],
+                &format!(
+                    "<div>{home}<section><p{}>one</p><p{}>two</p></section></div>",
+                    drawn[0], drawn[1]
+                ),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// A row of a keyed spread ordered by a value its entity holds is one of
+/// the entity, and spreads what that holds.
+#[dialog_common::test]
+async fn it_spreads_inside_a_row_ordered_by_a_value() -> Result<()> {
+    draws(
+        &[
+            "(?p :s/one ?c)",
+            "(?c :s/has* ?m)",
+            "(?m :s/at ?at)",
+            "(?m :s/tag* ?t)",
+            "(?view = [:ul {:of ?c} ... {?at [:li {:of ?m} ... #{[:p ?t]}]}])",
+        ],
+        "<ul of=\"c:1\"><li of=\"m:1\"><p>blue</p><p>red</p></li>\
+         <li of=\"m:2\"><p>red</p></li></ul>",
+    )
+    .await
+}
+
+/// A repeat whose rows only a premise of the repeat inside it names is
+/// refused, and what the author is told is true of what they wrote.
+#[dialog_common::test]
+fn it_refuses_a_repeat_only_the_one_inside_it_reads() {
+    let refused = refusal(
+        &[model::DOC],
+        "(view/html (?p :s/view ?view)
+           (?p :s/label {?r ?k}) (?p :s/one ?c) (?c :s/log {?k ?m}) (?m :s/name ?x)
+           (?view = [:table {:of ?c} ... {?r [:tr ... {?k [:td ?x]}]}]))",
+    );
+    assert!(
+        matches!(&refused, Error::Shape(ShapeError::Unread(_))),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("also names what a repeat inside it holds"),
+        "{refused}"
+    );
+}
+
+/// Showing its entity in a row of a set changes no row, nor does how far
+/// what a set inside it shows is from it, and a row with nothing inside is
+/// drawn (#1393).
+#[dialog_common::test]
+async fn it_draws_a_row_of_a_set_once_with_the_set_inside_it() -> Result<()> {
+    for (of, drawn) in [
+        ("", ["", ""]),
+        ("{:of ?c} ", [" of=\"c:1\"", " of=\"c:2\""]),
+    ] {
+        draws(
+            &[
+                "(?p :s/title _)",
+                "(?p :s/has* ?c)",
+                "(?c :s/name ?n)",
+                "(?c :s/has* ?m)",
+                "(?m :s/by ?a)",
+                "(?a :s/name ?x)",
+                &format!("(?view = [:main ... #{{[:p {of}?n [:div ... #{{[:p ?x]}}]]}}])"),
+            ],
+            &format!(
+                "<main><p{}>C<div><p>C</p><p>D</p></div></p><p{}>D<div></div></p></main>",
+                drawn[0], drawn[1]
+            ),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Random views draw the rows the facts give, whatever their rows show and
+/// in whatever order their premises stand, and stay so while the facts
+/// change.
+#[dialog_common::test]
+async fn it_draws_the_rows_the_facts_give() -> Result<()> {
+    for seed in [16, 46, 50] {
+        let outcome = model::compare(seed, 6, 2, 4).await?;
+        assert!(outcome.wrong.is_empty(), "{}", outcome.wrong.join("\n"));
+        assert!(outcome.refused.is_empty(), "{}", outcome.refused.join("\n"));
+    }
+    Ok(())
+}
+
+/// The same over many more, to run by hand after a change to how a view's
+/// premises are given out: `--ignored --nocapture`.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "takes minutes"]
+async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
+    let (mut right, mut wrong, mut refused) = (0, Vec::new(), Vec::new());
+    for seed in 0..60 {
+        let outcome = model::compare(seed, 12, 2, 4).await?;
+        right += outcome.right;
+        wrong.extend(outcome.wrong);
+        refused.extend(outcome.refused);
+    }
+    println!("{}\n{}", wrong.join("\n"), refused.join("\n"));
+    println!(
+        "{right} right, {} wrong, {} refused",
+        wrong.len(),
+        refused.len()
+    );
+    assert!(wrong.is_empty() && refused.is_empty());
+    Ok(())
+}
