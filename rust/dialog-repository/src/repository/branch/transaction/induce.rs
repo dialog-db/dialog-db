@@ -118,8 +118,8 @@ use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
-    TriggerFootprint, on_attr, own_body, reads_attr, source_attr, source_bodies, source_selector,
-    transient_attr,
+    TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
+    source_selector, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
@@ -254,6 +254,7 @@ where
         rows,
         beside,
         rules,
+        dated,
     } = arrivals(view, reads, changes, env).await?;
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
@@ -452,6 +453,7 @@ where
         // until the commit has landed, so what it concludes would fire.
         let on = on_attr();
         let reads = reads_attr();
+        let derives = derives_attr();
         let mut installed: BTreeSet<Entity> = BTreeSet::new();
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
         let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
@@ -463,6 +465,11 @@ where
                     installed.insert(a.of.clone());
                 }
                 Instruction::Assert(a, _) if a.the == reads => {
+                    installed_deductive.insert(a.of.clone());
+                }
+                // A rule whose index row alone arrived is dated anew, and
+                // another may be set aside for it.
+                Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
                     installed_deductive.insert(a.of.clone());
                 }
                 Instruction::Retract(Fact {
@@ -703,7 +710,9 @@ where
                 (true, Some(trigger)) => {
                     let before = trigger.derived(&expanded).then(|| match &previous {
                         Some((view, landing)) => before(view, *landing),
-                        None => arrivals_undone(&view, composite, stimulus.placed(&arrived)),
+                        None => {
+                            arrivals_undone(&view, composite, stimulus.placed(&arrived), &dated)
+                        }
                     });
                     // Boxed, so a commit that fires none does not carry it.
                     Box::pin(fire_triggered(
@@ -1180,6 +1189,13 @@ static ON: LazyLock<Relation> = LazyLock::new(on_attr);
 static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
+
+/// Read the rule triggers `view` holds, as its next induction does
+/// ([`Dispatch::resolve`]), which then finds them held by the head. What
+/// fails here is left to that one to fail.
+pub(super) async fn read_triggers<Env: RuleEnv>(view: View<'_>, env: &Env) {
+    let _ = Dispatch::resolve(view, env).await;
+}
 
 /// An index a rule is found by.
 #[derive(Clone, Copy)]

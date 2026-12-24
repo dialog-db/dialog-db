@@ -94,9 +94,10 @@ fn analyzer() -> Result<Analyzer> {
 /// The inductive rules `text` compiles to, checked after `CLAIMS`.
 fn induced(text: &str) -> Result<Vec<dialog_query::InductiveRule>> {
     let mut analyzer = analyzer()?;
-    let claims = check(&mut analyzer, CLAIMS);
+    let claims = check(&analyzer, CLAIMS);
+    analyzer.applied(&claims);
     assert!(claims.refusals().next().is_none());
-    let checked = check(&mut analyzer, text);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text} is refused: {}", refused.message);
     }
@@ -121,8 +122,8 @@ fn one_induced(text: &str) -> Result<dialog_query::InductiveRule> {
 /// What the check refuses `text` with, after `CLAIMS`.
 fn refusal(text: &str) -> Result<Error> {
     let mut analyzer = analyzer()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    let checked = check(&analyzer, text);
     let refused = checked
         .refusals()
         .next()
@@ -300,9 +301,9 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
 #[dialog_common::test]
 fn a_deductions_name_is_still_taken() -> Result<()> {
     let mut analyzer = analyzer()?;
-    check(&mut analyzer, CLAIMS);
+    analyzer.applied(&check(&analyzer, CLAIMS));
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         "(deduce {:when #{(?todo :todo/status ?s)} :assert #{(?todo :todo/seen ?s)}
                   :name :app.todo/seen})",
     );
@@ -371,11 +372,12 @@ where
 
     /// `text` applied: what each form did, and the rows it answered.
     async fn apply(&mut self, text: &str) -> Result<(Vec<Did>, Vec<String>)> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} is refused: {}", refused.message);
         }
-        let applied = match apply(&self.branch, &checked, &self.operator).await {
+        let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
+        {
             Ok(applied) => applied,
             Err(ApplyError::Refused(refused)) => anyhow::bail!("{}", refused.message),
             Err(error) => return Err(error.into()),
@@ -874,7 +876,7 @@ async fn a_name_without_a_trigger_is_warned_and_its_revoke_reports_nothing_taken
     let (operator, branch) = volatile().await?;
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
-    let checked = check(&mut desk.analyzer.clone(), UNLABELED);
+    let checked = check(&desk.analyzer, UNLABELED);
     assert!(checked.refusals().next().is_none());
     let warnings: Vec<&str> = checked
         .diagnostics()
@@ -1104,7 +1106,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
     let before = desk.branch.revision();
     let text = "(assert (todo:1 :todo/status false))
                 (assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
-    let checked = check(&mut desk.analyzer.clone(), text);
+    let checked = check(&desk.analyzer, text);
     assert!(
         checked.steps().is_empty(),
         "a refused document keeps nothing"
