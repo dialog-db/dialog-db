@@ -1,8 +1,8 @@
 //! A read that picks one value of a relation derived on a cycle of rules
 //! picks what the same read picks where the relation is derived without the
 //! cycle (#1378): `max`, `min`, `top` and `last`, asked anew and by a
-//! subscription, as facts come and go, the rules committed here and arriving
-//! from a peer. Run on the volatile and the filesystem providers.
+//! subscription, as facts come and go, stored under it too, the rules
+//! committed here and arriving from a peer. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -63,7 +63,9 @@ fn picks() -> Vec<(&'static str, Json)> {
 }
 
 /// `k/r` of an entity is its `c/n` and its parent's `k/r`, on a cycle, and
-/// itself again; `j/r` is the same of a tree two deep, on none. Each pick of
+/// itself again; `j/r` is the same of a tree two deep, on none. What is
+/// stored under `k/r` is stored as `c/x` for `j/r`, which nothing is stored
+/// under, so that a stored value lost to a pick shows. Each pick of
 /// each is a relation of its own, `out/k-max` and `out/j-max`.
 fn rules() -> Result<Vec<DeductiveRule>> {
     let mut rules = vec![
@@ -71,6 +73,7 @@ fn rules() -> Result<Vec<DeductiveRule>> {
         rule("k/r", &[read("c/up", "e", "y"), read("k/r", "y", "v")])?,
         rule("k/r", &[read("k/r", "e", "v"), read("c/n", "e", "v")])?,
         rule("j/r", &[read("c/n", "e", "v")])?,
+        rule("j/r", &[read("c/x", "e", "v")])?,
         rule("j/r", &[read("c/up", "e", "y"), read("c/n", "y", "v")])?,
         rule(
             "j/r",
@@ -118,12 +121,27 @@ type Step = (Vec<AttributeStatement>, Vec<AttributeStatement>);
 fn steps() -> Result<Vec<Step>> {
     let up = |of: &str, to: &str| fact("c/up", of, Value::Entity(to.parse()?));
     let n = |of: &str, is: &str| fact("c/n", of, Value::String(is.into()));
+    let stored = |is: &str| {
+        ["k/r", "c/x"]
+            .map(|the| fact(the, "p:3", Value::String(is.into())))
+            .into_iter()
+            .collect::<Result<Vec<_>>>()
+    };
     Ok(vec![
         (vec![n("p:1", "b")?, up("p:2", "p:1")?], vec![]),
         (vec![n("p:1", "d")?, n("p:2", "c")?], vec![]),
         (vec![up("p:3", "p:2")?], vec![]),
         (vec![n("p:1", "a")?], vec![]),
         (vec![n("p:3", "c")?], vec![]),
+        // Stored under the relation itself, one commit after another, the
+        // greatest and the least of all before one between them: of a leaf,
+        // so that no rule carries it to another entity.
+        (stored("e")?, vec![]),
+        (stored("0")?, vec![]),
+        (stored("bb")?, vec![]),
+        (vec![], stored("e")?),
+        (stored("e")?, vec![]),
+        (vec![], stored("0")?),
         (vec![], vec![n("p:1", "d")?]),
         (vec![], vec![up("p:2", "p:1")?]),
         (vec![], vec![n("p:1", "a")?, n("p:2", "c")?]),

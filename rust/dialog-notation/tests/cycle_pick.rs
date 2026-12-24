@@ -78,6 +78,56 @@ async fn it_picks_of_a_concept_that_reads_itself_in_any_order() -> Result<()> {
     Ok(())
 }
 
+/// Values stored under the relation itself are ranked with those derived, in
+/// whichever order they were written: by a rule, a concept and in a head.
+#[dialog_common::test]
+async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
+    for (recursive, _) in DEFINITIONS {
+        for order in ORDERS {
+            for (pick, expected) in [("max", 9), ("min", 0)] {
+                let mut notebook = Notebook::open().await?;
+                notebook
+                    .submit(&format!(
+                        "{CLAIMS}
+                         (concept (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
+                         (deduce (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
+                         (concept (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
+                         (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"
+                    ))
+                    .await?;
+                for value in order.map(|at| [0, 9, 3][at]) {
+                    notebook
+                        .submit(&format!("(assert (p:1 :k/r* {value}))"))
+                        .await?;
+                }
+                for (relation, value, row) in [
+                    ("out/any*", "?v", expected.to_string()),
+                    ("out/head", "{:at ?v}", format!("{{:at {expected}}}")),
+                ] {
+                    let rows = notebook
+                        .submit(&format!("(select (?x :{relation} {value}))"))
+                        .await?
+                        .0;
+                    let parent = format!("(p:1 :{relation} {row})");
+                    assert!(
+                        rows.contains(&parent),
+                        "{pick}, {recursive}, {order:?}: {rows:?}"
+                    );
+                    // The parent's values, those stored among them, are the
+                    // child's where the concept reads the parent's.
+                    let child = format!("(p:2 :{relation} {row})");
+                    assert_eq!(
+                        rows.contains(&child),
+                        recursive.contains(":c/up"),
+                        "{pick}, {recursive}, {order:?}: {rows:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Kept live, the rule answers what it answers anew after each write.
 async fn picks_live<E: Writer>(mut notebook: Notebook<E>, select: &str) -> Result<()> {
     let query = {
