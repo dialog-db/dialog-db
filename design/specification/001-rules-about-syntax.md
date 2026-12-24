@@ -631,6 +631,12 @@ to confirm; a key with one names that relation. Labels, `name:`, are dropped.
 A keyword among a call's parts is a part in order: `(app/call 1 :k 3)` has
 three parts, and `:in` in a fact stays as it is.
 
+A relation that holds several values is starred, and each `@key* value` is one
+fact. `@doc/tag* :greeting, :lobby` is the short way to write `@doc/tag*
+:greeting` and `@doc/tag* :lobby`, decided on 2026-12-24. To confirm: a comma
+is refused anywhere else, where today it reads as part of a word; a key with
+no star given two values is refused.
+
 Open: who takes `@key value` out of a form's parts, the reader or the core
 before a rule reads the form, and whether a rule can read it as a fact about
 the form. Open: which entity it is about when a form ends at more than one

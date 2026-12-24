@@ -944,6 +944,13 @@ Several values of a relation on a form, his second proposal (2026-12-24), open. 
 - Read on the reader as it is (a scratch test, not kept): a comma is neither a blank nor a mark of its own, it is part of a word. `:greeting,` reads as the keyword named `greeting,`; in `{:k 1, :j 2}` the value of `k` reads as the word `1,`; `[1, 2]` holds the word `1,`; a comma between blanks reads as the word `,`. Nothing is refused. No fixture writes a comma outside a text or a comment, and neither the decisions index nor the reader says what a comma is. In EDN and Clojure a comma is a blank.
 - Prior art the session names: Turtle, RDF's notation, writes several values of one relation of one subject so, `:tag :greeting, :lobby`.
 
+Several values of a relation on a form, decided, Irakli (2026-12-24). His words: "Take the comma".
+- Decided: `@doc/tag* :greeting, :lobby` is the short way to write `@doc/tag* :greeting` and `@doc/tag* :lobby`, as he proposed it ("comma would imply same label and basically be sugar for"). A relation that holds several values is starred, his correction of the same night.
+- The question put to him: "Take the comma as the short way to give a starred relation on a form several values?" The session recommended it with a condition, which he did not comment on, so to confirm: a comma is a mark of its own and is refused anywhere but after `@key* value`, which also ends today's silent reading of `{:k 1, :j 2}` as holding the word `1,`.
+- The session's proposals, to confirm: `@name :a, :b` with no star is refused, and so is `@name` said twice; the line said again and the comma give the same facts.
+- Not chosen: a group in parentheses, `@doc/tag* (:greeting :lobby)`, his proposal before it; a list that stands for several facts.
+- Nothing is built.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
