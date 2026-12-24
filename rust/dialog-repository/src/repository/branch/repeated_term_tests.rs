@@ -46,6 +46,14 @@ fn read(cardinality: &str, terms: &Json) -> Json {
     read
 }
 
+/// A read of the greatest `p/b` of `?this`, the value and the subject one
+/// variable.
+fn read_greatest() -> Json {
+    let mut greatest = read("one", &json!({ "is": var("this") }));
+    greatest["assert"]["pick"] = json!({ "aggregate": "max", "listed": [] });
+    greatest
+}
+
 /// A read of the concept whose one field is `p/b`, an entity, the field
 /// and the subject one variable.
 fn read_concept(cardinality: &str) -> Json {
@@ -152,10 +160,10 @@ fn rules(cardinality: &str) -> Result<Vec<(String, DeductiveRule)>> {
     reads.push(("a concept", read_concept(cardinality), "this"));
     // The greatest of many values is elected as the one of a single-valued
     // relation is.
-    let mut greatest = read(cardinality, &json!({ "is": var("this") }));
-    if cardinality == "one" {
-        greatest["assert"]["pick"] = json!({ "aggregate": "max", "listed": [] });
-    }
+    let greatest = match cardinality {
+        "one" => read_greatest(),
+        many => read(many, &json!({ "is": var("this") })),
+    };
     reads.push(("the greatest", greatest, "this"));
     let mut rules = Vec::new();
     for (name, read, is) in reads {
@@ -335,7 +343,8 @@ async fn selected_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 }
 
 /// The value elected is the one compared: a subject whose own name was
-/// superseded answers nothing, and one that names itself last answers.
+/// superseded answers nothing, and one that names itself last answers. So
+/// is the greatest, where the read picks that.
 async fn elected_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = concluding(
         "this",
@@ -353,6 +362,27 @@ async fn elected_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         rows(&branch, session, asking("z/u")?).await?,
         ["t:9 Entity(t:9)"]
     );
+    // The greatest of several is, whichever was written last: of `t:8` and
+    // `t:9`, which each hold both, only `t:9` is its own greatest.
+    let greatest = concluding("this", vec![read_greatest()], vec![]);
+    let none = concluding("n", vec![number()], vec![read_greatest()]);
+    for order in [["t:8", "t:9"], ["t:9", "t:8"]] {
+        for (rule, expected) in [(&greatest, "t:9 Entity(t:9)"), (&none, "t:8 SignedInt(1)")] {
+            let branch = holding(session, peer, Some(compile(rule.clone())?)).await?;
+            for is in order {
+                let mut changes = Changes::new();
+                for of in ["t:8", "t:9"] {
+                    about(&mut changes, of, Value::Entity(is.parse()?))?;
+                }
+                commit(&branch, session, changes).await?;
+            }
+            assert_eq!(
+                rows(&branch, session, asking("z/u")?).await?,
+                [expected],
+                "{order:?}"
+            );
+        }
+    }
     Ok(())
 }
 
