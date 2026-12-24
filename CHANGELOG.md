@@ -61,8 +61,9 @@ What this changes for you:
 
 - A deletion inside the tree moves the writes buffered over what it empties
   to where they still belong, so a pull loses none of them.
-- Upgrade every replica of a space. An older one can still lose facts in such
-  a pull, and the loss reaches the replicas that pull it.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still loses facts
+  when it pulls, also when it pulls from an upgraded one, and a replica that
+  then pulls from it takes the loss over, upgraded or not.
 - Facts already lost do not come back, nor by pulling a replica that still
   has them: the damaged replica counts them as seen. Assert them again.
 
@@ -95,8 +96,9 @@ What this changes for you:
 
 - Neither fault happens from now on, in whichever order replicas pull. No API
   changes.
-- Upgrade every replica of a space. An older one can still lose a fact, or
-  bring a retracted one back, and the others take that over.
+- **Upgrade every replica of a space.** A replica on 0.5.0 can still lose a
+  fact, or bring a retracted one back, when it pulls, and the replicas that
+  then pull from it take that over, upgraded or not.
 - Facts already lost do not come back: assert them again. A retracted fact
   that stayed is there until it is retracted again.
 
