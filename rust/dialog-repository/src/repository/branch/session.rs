@@ -38,10 +38,11 @@ use dialog_query::source::{
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::try_join_all;
+use futures_util::future::{Either, select, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -3112,18 +3113,77 @@ impl QueryEnv<'_> {
     /// - A domain half: a rule filed under the collection's key.
     ///
     /// Asks [`derives_key`](Self::derives_key) of those keys alone, so
-    /// what it fetches does not grow with the rules held. It records no
-    /// demand: a caller whose answer depends on it records the keys.
+    /// what it fetches does not grow with the rules held. Two keys are
+    /// asked at once, so that they share the round trips where they lie in
+    /// two leaves, and the first yes answers: a relation with a rule of its
+    /// own never waits for its collection's key. It records no demand: a
+    /// caller whose answer depends on it records the keys.
     pub(crate) async fn derives(&self, reach: &Reach) -> Result<bool, EvaluationError> {
-        if let Reach::Relation(relation) = reach
-            && self.derives_key(relation.as_str()).await?
-        {
-            return Ok(true);
+        let cover = collection_name(reach);
+        let Reach::Relation(relation) = reach else {
+            return match cover {
+                Some(name) => self.derives_key(&name).await,
+                None => Ok(false),
+            };
+        };
+        let Some(cover) = cover else {
+            return self.derives_key(relation.as_str()).await;
+        };
+        self.approach_derives(relation.as_str(), &cover).await?;
+        // The relation's own key is polled first, so a yes known in memory
+        // asks nothing of the other.
+        let own = pin!(self.derives_key(relation.as_str()));
+        let cover = pin!(self.derives_key(&cover));
+        match select(own, cover).await {
+            Either::Left((first, rest)) => Ok(first? || rest.await?),
+            Either::Right((first, rest)) => Ok(first? || rest.await?),
         }
-        match collection_name(reach) {
-            Some(name) => self.derives_key(&name).await,
-            None => Ok(false),
+    }
+
+    /// Read what the lookups of `own` and `cover` have in common, before
+    /// they are made at once: the nodes of the first line's tree above
+    /// where the two keys part. Each lookup would otherwise read them for
+    /// itself, a read of local storage a node. The lookups go on from there,
+    /// so this adds no round trip. Nothing is read where memory answers one
+    /// of the two.
+    async fn approach_derives(&self, own: &str, cover: &str) -> Result<(), EvaluationError> {
+        let Some(source) = self.sources.first() else {
+            return Ok(());
+        };
+        let key = self.rule_key();
+        let cache = source.as_view().rule_cache();
+        let mut selectors = Vec::with_capacity(2);
+        for name in [own, cover] {
+            if builtin_derived().contains(name) || cache.derives(&key, name).is_some() {
+                return Ok(());
+            }
+            let Ok(on) = format!("on:{name}").parse::<Entity>() else {
+                return Ok(());
+            };
+            let selector = derives_selector(&on);
+            if self.held_in_memory(&selector) {
+                return Ok(());
+            }
+            selectors.push(selector);
         }
+        let (Some(cover), Some(own)) = (selectors.pop(), selectors.pop()) else {
+            return Ok(());
+        };
+        let reads: &dyn TreeEnv = self.env;
+        crate::Select::from_view(source.as_view(), own)
+            .read_shared_route(cover, reads)
+            .await
+            .map_err(|error| EvaluationError::Store(format!("derives index lookup: {error:?}")))
+    }
+
+    /// Whether a layer rules are read from that is held in memory has a
+    /// claim `selector` matches.
+    fn held_in_memory(&self, selector: &Selector<Constrained>) -> bool {
+        self.overlays()
+            .any(|overlay| !overlay.scan(selector).is_empty())
+            || self
+                .rule_layers()
+                .any(|layer| !layer.scan(selector).is_empty())
     }
 
     /// Whether a `dialog.rule/derives` claim on any layer rules are read
@@ -3173,13 +3233,7 @@ impl QueryEnv<'_> {
             return Ok(false);
         };
         let selector = derives_selector(&on);
-        if self
-            .overlays()
-            .any(|overlay| !overlay.scan(&selector).is_empty())
-            || self
-                .rule_layers()
-                .any(|layer| !layer.scan(&selector).is_empty())
-        {
+        if self.held_in_memory(&selector) {
             return Ok(true);
         }
         let failed = |error: DialogCorpusError| {

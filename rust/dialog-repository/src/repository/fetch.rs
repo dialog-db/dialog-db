@@ -345,6 +345,8 @@ mod tests {
     use dialog_varsig::did;
     use futures_util::future::poll_fn;
     use futures_util::{TryStreamExt as _, stream};
+    use std::pin::pin;
+    use std::task::Poll;
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -1248,6 +1250,54 @@ mod tests {
             ),
             (0, 0, 0, 0),
             "the second read costs nothing"
+        );
+        Ok(())
+    }
+
+    /// A read dropped while it looks up a relation's rules leaves nothing
+    /// kept that is not so: however far it got, the next read answers in
+    /// full. Both keys are looked up at once and the first yes answers, so
+    /// a lookup is dropped underway in the ordinary course too.
+    #[dialog_common::test]
+    async fn it_answers_after_a_read_dropped_at_any_point_of_its_lookups() -> Result<()> {
+        let origin = Origin::publish(None, &[naming_rule()?]).await?;
+        let (env, replica) = origin.replica().await?;
+        let whole = cost_of(&env, &replica, attribute_query("c/name")).await?;
+        assert_eq!(whole.rows, 4 * 40, "every row is a rule's");
+
+        let mut dropped = 0;
+        loop {
+            let (env, replica) = origin.replica().await?;
+            let mut left = dropped + 1;
+            let finished = {
+                let mut read = pin!(cost_of(&env, &replica, attribute_query("c/name")));
+                poll_fn(|context| match read.as_mut().poll(context) {
+                    Poll::Ready(read) => Poll::Ready(Some(read)),
+                    Poll::Pending => {
+                        left -= 1;
+                        if left == 0 {
+                            Poll::Ready(None)
+                        } else {
+                            Poll::Pending
+                        }
+                    }
+                })
+                .await
+            };
+            if let Some(read) = finished {
+                assert_eq!(read?.rows, whole.rows);
+                break;
+            }
+            dropped += 1;
+            let after = cost_of(&env, &replica, attribute_query("c/name")).await?;
+            assert_eq!(
+                after.rows, whole.rows,
+                "after a read dropped at poll {dropped}"
+            );
+        }
+        assert!(
+            dropped > 1,
+            "a cold read waits, so there is a point to drop it at"
         );
         Ok(())
     }
