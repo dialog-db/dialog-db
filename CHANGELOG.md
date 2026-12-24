@@ -14,91 +14,118 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: an effect fires on the relation in its head alone
+### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
-[#1361](https://github.com/dialog-db/dialog-db/pull/1361), for [#1339](https://github.com/dialog-db/dialog-db/issues/1339).
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
 
-An effect names what it fires on in its head, `(effect (?x :c/done ?v) …)`,
-and is stored with it (`dialog.rule/trigger`). It fired on every relation
-its body reads. It now fires on the one in its head. The other premises are
-read when it fires, and none of them fires it.
+A concept with no written claim says only the shape of its value to the
+rules that read it. The types its body gives stay on what its own body
+reads. Before, a reader took the types of whichever definition was read
+first, so one rule had several identities, and lost rows, depending on the
+order the definitions arrived in.
 
 What this changes for you:
 
-- A premise that comes to hold after the head's fact fires nothing, whether
-  it is asserted, derived, written by another effect, or an `unless` whose
-  fact is retracted. Written in one commit with the head's fact, in any
-  order, it is read.
-- An effect writes for the facts of its head that are new, and no longer
-  again for every older one that holds.
-- A head that is a concept fires when the concept comes to hold for an
-  entity and when any field of it changes. It may come to hold by a
-  retraction, where an `unless` of it clears. A retraction of the head's own
-  fact fires nothing.
-- A head whose value is optional, `(?x :t/one (option ?k))`, fires when a
-  value is asserted. It also fired for an entity with no value, when
-  another premise came.
-- A fact a pull brings in a durable layer fires the effects on it, at the
-  first commit through the stack after the pull, as one in the primary does.
-  It fired nothing itself, and was read when another premise came. An
-  `induce` fires on it too. Two cases still lose it
-  ([#1370](https://github.com/dialog-db/dialog-db/issues/1370)): a commit on
-  the branch alone made between the pull and that commit, and a layer whose
-  tree does not read then, as on a replica that is offline. The commit
-  lands, and the layer is logged. Where both replicas wrote the layer, that
-  first commit reads both sides; one after it reads one side alone until the
-  two are merged, and an effect that needed the other loses its firing, as
-  before.
-- A derived row that comes to hold as a pull installs or retracts a rule
-  fires at the first commit after the pull. A rule retracted by the
-  commit itself still answers within it
-  ([#1356](https://github.com/dialog-db/dialog-db/issues/1356)), so a row
-  that holds without it fires nothing. Editing a rule, which retracts one
-  and installs another, loses such a row, and fires on what the rule as it
-  was derives from the facts of that commit, as it did before.
-- **Rewrite** an effect that needs two stored facts which may come in either
-  order. This one also shipped when the address came last, and no longer
-  does:
+- Two definitions of one concept may bind a member to different types.
+  Both are held and both answer; the second was refused, `Error::Unlike`.
+  Heads with different members are refused as before.
+- **Write the type** where a rule computes from what a concept binds:
+  `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
+  refused. A type written on a value nothing else types counts now.
+- A constant is asked as it is spelled: `{:m "t"}` of a concept of naturals
+  answers nothing, where it was refused, and `{:m 0.1}` of one that reads
+  a `float32` is not found; read it with `(float32 ?v)`. A number asked
+  of a member that its definition reads as two number types was refused,
+  `Error::Unsupported`, and is compared as it is spelled too.
+- `(option ?v)` of a concept's member with no type is a value or absent.
+- A concept whose claim is written takes the claim's type for a value its
+  body leaves open, as a `deduce` does. Where several claims of the name
+  would fit, it is refused: write the type.
+- A member that is always there fits a written claim that lets it be
+  missing, `{:s (option text)}`. It was refused, "no claim of … with its
+  record is declared".
+- A member read by several premises is typed alike in any order of them,
+  and is optional only where every one of them reads it as optional.
+- **A write is judged by written claims only.** A concept with no written
+  claim is read as `any` by a rule that writes what it binds, and by a
+  view's handler that sends it. What its definitions bind refuses nothing.
+  Where the ones known can never give the type written, the rule is taken
+  with a warning that names the type they give. A number of a wider type is
+  read as one of the type written, as from a claim of `any`: a `float` 0.1
+  into a `float32` is stored as the nearest `float32`, with that warning.
+- **A concept with no written claim cannot be written into a listing.** A
+  write of its value into `[:open :done]` is refused, `Error::Unlisted`,
+  even where every definition reads a listing: `any` need not be a case. It
+  is refused alike where it is asserted, retracted, written under a key or
+  sent by a view. For example:
 
   ```clj
-  (effect (?x :order/paid true) :name :app/ship
-    (?x :order/address ?a)
-    (assert (?x :order/shipping ?a)))
+  (claim (:todo/state [:open :done]) :xyz.todo/state)
+  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
   ```
 
-  Name the two as a concept and make it the head. It fires once, at the
-  second of the two:
+  The refusal says the claim to write before the concept,
+  `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
+  domain of your own; `Unlisted::claim` holds it. A session that has read
+  the concept already refuses that claim, `Error::Supplants`
+  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+- A definition that reads some of the cases a written claim lists derives
+  into that claim. It was refused, "no claim of … with its record is
+  declared".
+- A claim can be written for a concept of a plain value, `(claim (:k/w*
+  text) :app.k/w)` beside `(concept (?x :k/w* ?v) …)`. It was refused,
+  "no claim of … with its record is declared".
+- A type written on a member read out of a value typed `any`,
+  `(?t :c/any {:m (natural ?v)})`, is held against the claim the member is
+  written into: into a `text` it is refused, `Error::Mistyped`, where it
+  was taken.
+- A definition that reads its own concept says by its own text whether a
+  member may be missing. Beside a definition that always gives the member,
+  one that reads it through `(option …)` is refused, `Error::Unlike`,
+  whichever is written first.
+- A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
+  written into a listing is refused, `Error::Unlisted`, as the value is.
+- A value computed by `coalesce` and written into a type is stored only
+  where its source is of the type. A case that a listing does not list is
+  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
 
-  ```clj
-  (concept (?x :order/ready {:address ?a})
-    (?x :order/paid true)
-    (?x :order/address ?a))
-  (effect (?x :order/ready {:address ?a}) :name :app/ship
-    (assert (?x :order/shipping ?a)))
-  ```
-
-- An `induce` with no `:on` fires on every premise, as before.
-- Installing an effect still fires it on the facts that hold already, and so
-  does the first commit after a pull that brought it.
-- A commit that installs an effect was refused, `InductionDivergence`, where
-  the effect fed itself through a premise that is not its head. It lands
-  now. One that feeds itself through its head is refused as before.
-- `InductiveRule::trigger_premises`, `DynamicAttributeQuery::reading` and
-  `OptionalAttributeQuery::reading` are new.
-
-Why: the head says what an effect answers to. An effect that ran whenever
-anything it reads changed wrote at times its author did not name.
+Why: what a definition binds is a fact about that definition, and a peer
+may add another at any time. A type taken from it made a reader's identity
+and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
-- Nothing a replica stores or syncs changes form, nothing is rewritten, no
-  rule moves its identity, and there is nothing to run. An effect an older
-  release stored, or a peer's, fires on its head alone from the first
-  commit on this release. What it wrote before stays.
-- An older release reads what this one writes, and goes on firing an effect
-  on every premise. While replicas of both releases share a space, what the
-  older one writes that way syncs to the others. Upgrade them together
-  where that matters.
+- Nothing stored is rewritten and there is nothing to run. No release
+  stores a rule this changes. A branch written by an unreleased build may
+  hold the earlier form of a reader beside the new one: both answer, and
+  the earlier one keeps to the type it was given. Retract it by its
+  identity if it is not wanted.
+
+### A premise that reads a member of a record holds only where the record has it
+
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+
+A premise such as `(?t :todo/raw {:y ?y})` read a record without `:y` as well
+where another premise read the same variable as one that may be missing,
+`(?t :todo/flag (option ?y))`, and `:y` was written with no type. The rule
+then answered for a subject whose record does not hold what the premise asks.
+Now only a record a rule builds leaves out a member that is missing; one it
+reads has to hold the member, in whichever order the premises stand.
+
+What this changes for you:
+
+- **Results differ**: a rule with such a pair of premises no longer answers
+  for a subject whose record lacks the member. With `(text ?y)` in the record
+  it left the subject out before as well.
+- A record that is built, the head's or one a variable is set equal to, still
+  leaves out a member that is missing. For a rule that means "the record, with
+  or without the member", read the member as one that may be missing:
+  `{:y (option ?y)}`.
+
+Why: the two spellings of the member, with a type and without, answered
+differently, and the one without dropped a condition the author wrote.
 
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
@@ -882,263 +909,6 @@ cannot fold is refused, never read another way.
   name, and a read never answers a stored one. An older release reads
   what this one writes as before.
 
-### Breaking: a rule is found by the identifier and the type it concludes, and only a cycle typing a relation twice sets a rule aside
-
-[#1229](https://github.com/dialog-db/dialog-db/pull/1229) (fixes #1212;
-milestone 1.2, C5-2a; R54 in `design/notation-requirements.md`; decision
-D3 in `design/notation-handoff/2026-12-19-c5/plan.md`).
-
-A rule was found by the relation it concludes alone
-(`dialog.rule/derives` is `on:<domain>/<name>`), so two rules that
-conclude one identifier under two types, a `{:v integer}` head and a
-`{:v text}` head, were read as one attribute, and the later of them was
-set aside as `unlike` to keep them apart. They are two attributes. A read
-now keeps, of the rules the `derives` index finds for the relation, only
-those whose head type its own type reads, from each rule's own head (no
-declaration is read, so a rule installed before C5-1 is found the same
-way): a read under `integer` finds the integer rule, a read under `text`
-the text rule, and both answer. A read declaring no type finds every
-rule of the relation, as it reads stored facts of every type. Numbers
-are one band, as a number read already sees them: a read under any
-number type (`integer`, `natural`, `float` or a sized one) finds a rule
-under any other, and reads its values through its own type. A head
-declaring no type is found by every read, as before.
-
-One shape keeps a rule aside, narrower than `unlike`: a relation on a
-cycle of rules concluded or read there under two types. A cycle's rules
-are evaluated together, one table a relation, so two types there would
-drop one type's rules from the cycle, miss a cycle through them, or join
-one type's rows where a read of the other expects its own. The program
-analysis draws its graph over the rules of every type of each relation,
-as a read declaring no type finds them, and within each cycle counts the
-types the cycle's rules conclude each relation under and the types their
-premises read it under (heads and reads declaring no type count none;
-integer and float count as two). A relation given two is in the refused
-shape. Every rule concluding into a relation on a cycle counts, so a rule
-of another type that concludes into a cycle's relation is refused even
-when it reads nothing on the cycle: `x/v` as text from `x/s` beside a
-cycle concluding `x/v` as an integer is refused. That is an engine
-limit, enforced at the check: the cycle's fixpoint joins a relation's
-rows without checking their type, so the text rows would reach the
-integer reads unconverted. Issue
-[#1200](https://github.com/dialog-db/dialog-db/issues/1200), which
-type-checks that join, lifts it. A relation on no cycle takes any
-number of types, and so does a read of a cycle's relation from a rule
-outside the cycle.
-
-What this changes for you:
-
-- `QuarantineReason::Unlike` and `RuleError::Unlike` are gone, with the
-  `unlike: …` diagnostic under `dialog.rule/error`. In their place,
-  `QuarantineReason::TypedRecursion { relation, cycle, expected, found }`
-  and `RuleError::TypedRecursion { concept, relation, cycle, expected,
-  found, beside }`, spelled `typed-recursion: …` under `dialog.rule/error`.
-- A commit is refused, `CommitError::InvalidRule` with
-  `RuleError::TypedRecursion`, and writes nothing, where the rules it
-  writes cause that shape: among the rules in force after it, a relation
-  on a cycle has two types, and one of them is a type no cycle gave it
-  before. The commit's own retractions are applied first, so replacing a
-  cycle by the same cycle under another type is one commit. A cycle read
-  through a field that conforms to a concept counts, however deep. Rules
-  that are written and none withdrawn are refused as one commit where
-  they are refused as several, in whatever order: some commit of the
-  several is refused.
-- A rule held that reads leave out of a cycle typed twice counts for
-  nothing in that verdict: it answers nothing, so a peer's rule left out
-  stops no sound commit, whatever type the commit adds.
-- Two kinds of rule count though they answer nothing here: one waiting
-  for a relation it needs, once the commit derives the relation, and one
-  set aside for a cycle through an absence test, since which rule of such
-  a cycle is set aside depends on when each was installed and a verdict
-  does not. The error of a commit refused for one names it (`beside`, and
-  in the message). Once it is retracted, in a commit before or in the
-  same, the commit lands.
-- A commit is judged by the rules this replica can read. One holding part
-  of a branch fetches the rules it lacks; where it cannot fetch one now,
-  its remote out of reach, the commit is not refused for that. A
-  recursion it causes through a rule not held is then let through, and
-  set aside by reads as a peer's is. A commit handed a `Report`
-  (`Transaction::reporting`, and `StackTransaction::reporting`) says so
-  there: `Entry::RecursionUnchecked` names the rules that were not
-  checked whole. Handed none, it keeps nothing.
-- A commit writing a rule waits for the rules it has to read, so on a
-  replica that fetches on demand it may take more round trips than before,
-  about one for each rule of the chain it reads from. What it fetched is
-  kept, so the first read of what the rule concludes takes fewer by as
-  many. A commit writing no rule takes no more.
-- A rule whose concept does not resolve reads nothing for this check, so
-  it stops no commit that has nothing to do with it.
-- A cycle typed twice already, by a peer's rules or an older release's,
-  refuses no commit for being there: one reading the relation, adding a
-  rule of the type that answers, retracting, saving again a rule held
-  already, upgrading or migrating is accepted, and a rule stays set aside.
-  The rules added count as installed last, so such a commit switches off
-  none that answered before it.
-- A commit bringing a rule that reads would leave out of such a cycle for
-  any relation it concludes is refused too, with the same error naming
-  that rule, and writes nothing. So is one concluding two relations that
-  would answer for the other: a peer's does, and half of a rule its
-  author can still correct is not written. A retraction can bring back a
-  rule that was set aside, and with it leave out one installed after
-  that. `dialog.rule/quarantined` names the rules left out.
-- A rule laid over a query or a subscription (`QueryLayer::with`) never
-  fails it for that shape, though a commit of it is refused: it counts as
-  installed last, so it is left out and the rest answers. So is one that
-  needs a relation it does not read. The answer's report names it
-  (`Entry::RuleSkipped`, with the reason), as does `dialog.rule/error`,
-  and for a typed recursion `dialog.rule/quarantined`, read with it laid.
-  So trying a rule by laying it over a query gives a report and no error.
-  Refusing the query would let a peer's rule, arriving later, fail one
-  that answered.
-- A peer's rule in that shape, which arrives already written, is set
-  aside and listed under `dialog.rule/quarantined`: the rule set aside is
-  the one whose install gave the cycle its second type. The rules are
-  taken in the order they were installed, those of one revision in the
-  order of their identities, and each that would type a cycle twice beside
-  the ones kept before it is left out. So a rule that worked stays when a
-  later one conflicts with it, and a rule installed after the conflict
-  that agrees with those kept is kept. Every replica holding the rules sets
-  aside the same ones, whatever order they arrived in. A rule asserted
-  again counts from then, a rule waiting for a relation from when a rule
-  deriving it is installed, and one not committed yet as last. Every other
-  rule and fact answers as before.
-- The relation a refusal or a quarantine names is the least such
-  relation by name. The two types a quarantine names (`expected`,
-  `found`) are the two least the cycle gives it, by the fixed order of
-  types; those a refusal names are the least type the commit adds and the
-  least other, in that order of types. The rule a refusal names is one
-  the commit writes: taking its rules in the order of their identities,
-  the first that causes the shape beside those before it.
-- `dialog.rule/error` and `dialog.rule/quarantined` name a rule by the
-  identity it is stored under. One concluding two attributes was reported
-  under the identity of its head for one of them, which no replica holds.
-  A rule is reported only where the reads of the relation it concludes
-  leave it out.
-- A concept read of the relation `k.d/c` runs none of the rules
-  concluding entries of the collection `k.d`, so a cycle closed only by
-  taking it for one is no recursion: no rule of it is refused or set
-  aside for its types. That such a read misses the collection's rules is
-  a fault, [#1082](https://github.com/dialog-db/dialog-db/issues/1082),
-  and its fix makes such a cycle count. A cycle through an absence test
-  between the two is set aside as before. An attribute premise naming
-  `k.d/c` does run them where no rule concluding the relation is in
-  force, so it counts as a read of both whenever some rule concludes the
-  relation, in force or not. That refuses some programs whose cycle
-  would never be evaluated, until #1200.
-- Two rules concluding one relation under two types off any cycle, from
-  peers, from a commit or laid over a query, both answer, each to the
-  reads of its type. A select, a subscription and a pull of such rules
-  carry both.
-- A read of a relation on a cycle evaluates the cycle's rules whatever
-  type it reads under (they are of one type and of none) and reads the
-  answers through its own type, so a rule of the cycle declaring no type
-  answers it.
-- A cardinality-one read declaring no type elects one value among the
-  rules of every type, as it elects one among stored facts of every
-  type (until C5-3 makes the cell per type).
-- New: `dialog_query::type_system::reads_concluded(read, concluded)` and
-  `DeductiveRule::concludes_for(read)`, the test a lookup applies;
-  `ProgramAnalysis::typed_cycles` and `TypedCycle`, the types each cycle
-  of a program gives its relations and what a commit causes
-  (`TypedCycle::caused`); and `Quarantine::held`, the identities a rule
-  set aside is stored under, beside `Quarantine::rule`, the head of it
-  that is left out.
-- A commit writing a rule reads the held rules it can reach: those
-  concluding what it concludes or reads, those concluding what they read,
-  and so on, each found by a key of the rule indexes. A replica that
-  fetches on demand fetches those and no other rule's body, however many
-  the branch holds. What was found is kept in memory from commit to
-  commit as a graph of names, about 1 KB for each rule the commits
-  reached, at most two of a branch and two of the layers over it. It is
-  dropped with the branch's other rule caches, and is found again after a
-  pull or a merge that brings a rule.
-  Only a commit that may close a cycle, or concludes into one, has the
-  program analysed, over the same rules.
-- A premise reading a relation it names by a variable closes no cycle: a
-  relation typed twice only through one is neither refused nor set aside.
-- New: `RuleError::NeedsUnread { relation }`. A commit of a deductive rule
-  that needs a relation derived (`DeductiveRule::needing`) and does not
-  read it by name in its body is refused, `CommitError::InvalidRule`, and
-  writes nothing: a rule is brought into force by what derives its need,
-  and is found then by what it reads. The rules the notation stores read
-  what they need already.
-- A rule a peer wrote that needs a relation it does not read is left out
-  of every read for that, before any cycle is judged, and reported under
-  `dialog.rule/error` as `needs-unread: …`. So is one written without the
-  index fact saying it reads what it needs, as `needs-unlisted: …` (new:
-  `RuleError::NeedsUnlisted { relation }`). No commit is judged for either,
-  and neither switches another rule off. Whether a peer or this replica
-  wrote it makes no difference.
-- No rule is found under a relation it concludes and is not indexed under,
-  by a read or by this check: a cycle through one is not refused, and is
-  not reported.
-- New: `ProgramAnalysis::names(rule, list, share)` and `RuleNames`, the
-  names a rule concludes, reads and waits for, with the types it gives
-  them.
-- `RuleRegistry` (the in-memory registry) finds rules the same way and
-  sets aside the same rules; it refuses nothing at `register`.
-
-Why: under R54 an attribute is an identifier and a type, and two types
-under one identifier are two attributes. Setting one rule aside made a
-replica answer only one of two attributes its peers wrote, and chose
-between them by when each arrived. Lookup by type alone would let a
-cycle's evaluation, which identifies a relation by its identifier, drop
-or mix the rules of two types; until the analysis tells a cycle's types
-apart (C5-2b), a cycle takes one.
-
-#### Compatibility and migration
-
-- Nothing stored changes, and nothing is rewritten: the `derives`
-  index, rule bodies and rule identities stay as they are (D6). The type
-  is read from each rule's own head and premises.
-- `dialog.rule/quarantined` and `dialog.rule/error` are never stored,
-  only computed from the rules a branch holds, so no replica holds an
-  `unlike` report to read. A replica holding rules that `Unlike` set
-  aside answers them once it opens under this release, unless they are
-  in the refused shape, which it sets aside and reports as
-  `typed-recursion`. `Unlike` was added after the last release and never
-  shipped.
-- A replica that already stores rules putting a relation on a cycle
-  under two types (an older release accepted them at the commit, or a
-  peer synced them) opens under this release as before. The analysis
-  sets aside each rule whose install gave the cycle a second type beside
-  the rules installed before it, and reports each under
-  `dialog.rule/quarantined` and `dialog.rule/error` as
-  `typed-recursion: …`; every other rule and fact answers as before.
-  The rules stay stored: nothing is retracted or rewritten, and a rule
-  set aside answers again once the rules beside it no longer put the
-  relation in the refused shape (or once C5-2b lifts the refusal).
-- A merge by an older release may have lost the last write of a rule's
-  index row, or the row. The rule then counts as installed when the rows
-  left say, or is not found, so another rule of its cycle may be the one
-  set aside. No read or save fails for it, and replicas holding the same
-  facts answer alike. Asserting the rule again counts it from then.
-- `Branch::upgrade_rules` and `Branch::migrate` run on such a replica as
-  on any other, and move every rule. Run one of them where an older
-  release stored the rules under another identity, as after any such
-  change: until then those rules are inert, and count toward no cycle.
-  After it they are in force, and one is set aside and reported. The
-  upgrade is never refused for the shape, which was there before it. It
-  writes every rule it moves in one revision, so the order they were
-  installed in is lost, and which rule of a cycle typed twice is set aside
-  goes by identity: it may be one that answered under the older release.
-  Retract the rules of the type not wanted to have the other answer. A
-  program with no cycle typed twice is not affected.
-- A rule stored already that needs a relation it does not read stays
-  stored, and reads leave it out. An upgrade writes it again; only a new
-  commit of one is refused. No tagged release writes a rule's needs, so
-  only a replica of a build between releases holds one.
-- An older release reading what this one writes finds rules by
-  relation alone, as it always did: it mixes two typed rules of one
-  relation in one read, a typed read dropping the values its type does
-  not read.
-- Embedders: this change adds nothing to run beside the upgrade above.
-  Match no longer on
-  `QuarantineReason::Unlike` or `RuleError::Unlike`; match
-  `TypedRecursion` where a quarantine reason or a rule error is matched
-  exhaustively, and `RuleError::NeedsUnread` and
-  `RuleError::NeedsUnlisted` where a rule error is.
-
 ### A test can hold a remote-fs GET after its read, behind the `helpers` feature
 
 [#1164](https://github.com/dialog-db/dialog-db/pull/1164), replacing
@@ -1558,6 +1328,92 @@ What this changes for you:
 Why: a rule stored under 0.6 cannot be told what its author meant after
 the fact, so the stored form has to say it before the release.
 
+### Breaking: an effect fires on the relation in its head alone
+
+[#1361](https://github.com/dialog-db/dialog-db/pull/1361), for [#1339](https://github.com/dialog-db/dialog-db/issues/1339).
+
+An effect names what it fires on in its head, `(effect (?x :c/done ?v) …)`,
+and is stored with it (`dialog.rule/trigger`). It fired on every relation
+its body reads. It now fires on the one in its head. The other premises are
+read when it fires, and none of them fires it.
+
+What this changes for you:
+
+- A premise that comes to hold after the head's fact fires nothing, whether
+  it is asserted, derived, written by another effect, or an `unless` whose
+  fact is retracted. Written in one commit with the head's fact, in any
+  order, it is read.
+- An effect writes for the facts of its head that are new, and no longer
+  again for every older one that holds.
+- A head that is a concept fires when the concept comes to hold for an
+  entity and when any field of it changes. It may come to hold by a
+  retraction, where an `unless` of it clears. A retraction of the head's own
+  fact fires nothing.
+- A head whose value is optional, `(?x :t/one (option ?k))`, fires when a
+  value is asserted. It also fired for an entity with no value, when
+  another premise came.
+- A fact a pull brings in a durable layer fires the effects on it, at the
+  first commit through the stack after the pull, as one in the primary does.
+  It fired nothing itself, and was read when another premise came. An
+  `induce` fires on it too. Two cases still lose it
+  ([#1370](https://github.com/dialog-db/dialog-db/issues/1370)): a commit on
+  the branch alone made between the pull and that commit, and a layer whose
+  tree does not read then, as on a replica that is offline. The commit
+  lands, and the layer is logged. Where both replicas wrote the layer, that
+  first commit reads both sides; one after it reads one side alone until the
+  two are merged, and an effect that needed the other loses its firing, as
+  before.
+- A derived row that comes to hold as a pull installs or retracts a rule
+  fires at the first commit after the pull. A rule retracted by the
+  commit itself still answers within it
+  ([#1356](https://github.com/dialog-db/dialog-db/issues/1356)), so a row
+  that holds without it fires nothing. Editing a rule, which retracts one
+  and installs another, loses such a row, and fires on what the rule as it
+  was derives from the facts of that commit, as it did before.
+- **Rewrite** an effect that needs two stored facts which may come in either
+  order. This one also shipped when the address came last, and no longer
+  does:
+
+  ```clj
+  (effect (?x :order/paid true) :name :app/ship
+    (?x :order/address ?a)
+    (assert (?x :order/shipping ?a)))
+  ```
+
+  Name the two as a concept and make it the head. It fires once, at the
+  second of the two:
+
+  ```clj
+  (concept (?x :order/ready {:address ?a})
+    (?x :order/paid true)
+    (?x :order/address ?a))
+  (effect (?x :order/ready {:address ?a}) :name :app/ship
+    (assert (?x :order/shipping ?a)))
+  ```
+
+- An `induce` with no `:on` fires on every premise, as before.
+- Installing an effect still fires it on the facts that hold already, and so
+  does the first commit after a pull that brought it.
+- A commit that installs an effect was refused, `InductionDivergence`, where
+  the effect fed itself through a premise that is not its head. It lands
+  now. One that feeds itself through its head is refused as before.
+- `InductiveRule::trigger_premises`, `DynamicAttributeQuery::reading` and
+  `OptionalAttributeQuery::reading` are new.
+
+Why: the head says what an effect answers to. An effect that ran whenever
+anything it reads changed wrote at times its author did not name.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes form, nothing is rewritten, no
+  rule moves its identity, and there is nothing to run. An effect an older
+  release stored, or a peer's, fires on its head alone from the first
+  commit on this release. What it wrote before stays.
+- An older release reads what this one writes, and goes on firing an effect
+  on every premise. While replicas of both releases share a space, what the
+  older one writes that way syncs to the others. Upgrade them together
+  where that matters.
+
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
@@ -1969,8 +1825,7 @@ the primary, since a layer is written inside the fact. It is now refused
 at the check. Retracting a rule the branch does not hold failed when the
 document was applied; it now takes nothing and says so. A rule that
 writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
-as mistyped, the value taken for a record, `{}`; it is now checked by the
-type the concept's body gives the value.
+as mistyped, the value taken for a record, `{}`; it is now taken.
 
 What this changes for you:
 
@@ -1989,9 +1844,9 @@ What this changes for you:
 - A rule may write, and a view's handler may send, what a concept's read
   binds, whole or as a record's member, whatever binds it in the
   concept's body: a claim, a fold, a formula or another concept. A value
-  the claim takes none of is refused as before, `Error::Mistyped`, which
-  now names the value's type. So is a value computed from a concept's,
-  `({:source ?u :fallback "none"} coalesce ?v)`.
+  the concept's written claim types as what the claim written into takes
+  none of is refused, `Error::Mistyped`; with no written claim it is
+  warned of (#1344).
 - Such a rule matches only the values of the type it writes, as one that
   reads a claim of `any` does, whichever definition gave them and whether
   it came before the rule, after it or from a peer: no value of another
@@ -1999,22 +1854,9 @@ What this changes for you:
   but an entity under a listing. A claim of a record is not among them: a
   write of a concept's plain value into one is accepted, as before, and
   puts the value there (#1280).
-- Such a write is checked by the concept's definitions held when it is
-  checked, whatever order they came in; one retracted has no part. A
-  document that retracts a definition, does not give it again, and holds
-  such a write is refused, as before. Where the definitions give the
-  value several types it is not refused, and each value is concluded
-  where it fits. Where they read it as cases of listings it is
-  a case of any of them, and is refused, `Error::Unlisted`, by a listing
-  without one of those cases. A definition that comes later, from a
-  document or a peer, is not checked against the writes already
-  installed, so a listing can come to hold a case it does not list, or
-  another entity (#1257).
-- Such a check knows a type of up to 1,000 members, those of records
+- The warning knows a type of up to 1,000 members, those of records
   within records counted. Of a larger one it knows the outer levels that
-  come to no more, and always the outermost: a record below them is
-  told as `{}`. A claim of text or a listing refuses it, as it would the
-  record, and a claim of a record takes it.
+  come to no more; a record below them is told as `{}`.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out
@@ -2695,15 +2537,16 @@ What this changes for you:
   refused, `Error::Disjoint`, as it would hold nothing.
 - A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
-  narrower type, where it was of none. So what is written from it is
-  checked as it is without the concept, and writes that were accepted
-  are refused, `Error::Mistyped`: any write into a claim of `text` or of a
-  number; and a retraction, an assertion under a key and a view's send
-  into a listing without one of the cases. The retraction did work for a
-  case the claim lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]`
-  from a `[:done]` for `:done`. To keep that, claim the narrower listing
-  over the attribute that is read, `(claim (:c/done [:done]) :xyz.c/a)`,
-  and add `(?x :c/done ?v)` to the concept or to the effect.
+  narrower type, where it was of none: that is the type of the claim to
+  write for it ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
+- Writes from such a concept that were accepted are refused: a retraction,
+  an assertion under a key and a view's send into a listing without one of
+  the cases. The retraction did work for a case the claim lists,
+  `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]` for
+  `:done`. To keep that, claim the narrower listing over the attribute that
+  is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add `(?x :c/done ?v)`
+  to the effect; or add it to the concept, and write the concept's claim,
+  `(claim (:k/w* [:done]) :app.k/w)`.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
   names the cases the claim does not list, and says how to read the others.
@@ -4178,7 +4021,7 @@ Why: keeping a select standing is a kept capability, and `Selection` goes with `
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025), `design/notation-integration.md` §6 (calls table, 2026-12-13, coordinator, to confirm).
 
-Superseded before release by "a rule is found by the identifier and the type it concludes" above: no rule is set aside for this, and `QuarantineReason::Unlike` and `RuleError::Unlike` are gone.
+Superseded before release by "a rule is found by the identifier and the type it concludes, and only a cycle typing a relation twice sets a rule aside": no rule is set aside for this, and `QuarantineReason::Unlike` and `RuleError::Unlike` are gone.
 
 Two rules deriving one relation and typing it differently (a `{:v integer}` head and a `{:v text}` head, say) could both reach a replica from peers, where the notation's check, which refuses a local author with `Error::Unlike`, never ran. Both were installed and a read of the relation met values of two types. The program analysis now keeps the rule standing first, by when it was installed (lower edition, then lower version hash) and then by rule id, and sets aside each later one that types the relation otherwise. Every replica holding both keeps the same one.
 
@@ -8464,6 +8307,262 @@ take it for the causal history that `dialog_corpus::history` keeps.
   and binds no query `cause` term. Only whether it is filled is looked
   at, to size the entry (`payload_weight`) and in `inspect`.
 - There is nothing for an embedder to run.
+
+### Breaking: a rule is found by the identifier and the type it concludes, and only a cycle typing a relation twice sets a rule aside
+
+[#1229](https://github.com/dialog-db/dialog-db/pull/1229) (fixes #1212;
+milestone 1.2, C5-2a; R54 in `design/notation-requirements.md`; decision
+D3 in `design/notation-handoff/2026-12-19-c5/plan.md`).
+
+A rule was found by the relation it concludes alone
+(`dialog.rule/derives` is `on:<domain>/<name>`), so two rules that
+conclude one identifier under two types, a `{:v integer}` head and a
+`{:v text}` head, were read as one attribute, and the later of them was
+set aside as `unlike` to keep them apart. They are two attributes. A read
+now keeps, of the rules the `derives` index finds for the relation, only
+those whose head type its own type reads, from each rule's own head (no
+declaration is read, so a rule installed before C5-1 is found the same
+way): a read under `integer` finds the integer rule, a read under `text`
+the text rule, and both answer. A read declaring no type finds every
+rule of the relation, as it reads stored facts of every type. Numbers
+are one band, as a number read already sees them: a read under any
+number type (`integer`, `natural`, `float` or a sized one) finds a rule
+under any other, and reads its values through its own type. A head
+declaring no type is found by every read, as before.
+
+One shape keeps a rule aside, narrower than `unlike`: a relation on a
+cycle of rules concluded or read there under two types. A cycle's rules
+are evaluated together, one table a relation, so two types there would
+drop one type's rules from the cycle, miss a cycle through them, or join
+one type's rows where a read of the other expects its own. The program
+analysis draws its graph over the rules of every type of each relation,
+as a read declaring no type finds them, and within each cycle counts the
+types the cycle's rules conclude each relation under and the types their
+premises read it under (heads and reads declaring no type count none;
+integer and float count as two). A relation given two is in the refused
+shape. Every rule concluding into a relation on a cycle counts, so a rule
+of another type that concludes into a cycle's relation is refused even
+when it reads nothing on the cycle: `x/v` as text from `x/s` beside a
+cycle concluding `x/v` as an integer is refused. That is an engine
+limit, enforced at the check: the cycle's fixpoint joins a relation's
+rows without checking their type, so the text rows would reach the
+integer reads unconverted. Issue
+[#1200](https://github.com/dialog-db/dialog-db/issues/1200), which
+type-checks that join, lifts it. A relation on no cycle takes any
+number of types, and so does a read of a cycle's relation from a rule
+outside the cycle.
+
+What this changes for you:
+
+- `QuarantineReason::Unlike` and `RuleError::Unlike` are gone, with the
+  `unlike: …` diagnostic under `dialog.rule/error`. In their place,
+  `QuarantineReason::TypedRecursion { relation, cycle, expected, found }`
+  and `RuleError::TypedRecursion { concept, relation, cycle, expected,
+  found, beside }`, spelled `typed-recursion: …` under `dialog.rule/error`.
+- A commit is refused, `CommitError::InvalidRule` with
+  `RuleError::TypedRecursion`, and writes nothing, where the rules it
+  writes cause that shape: among the rules in force after it, a relation
+  on a cycle has two types, and one of them is a type no cycle gave it
+  before. The commit's own retractions are applied first, so replacing a
+  cycle by the same cycle under another type is one commit. A cycle read
+  through a field that conforms to a concept counts, however deep. Rules
+  that are written and none withdrawn are refused as one commit where
+  they are refused as several, in whatever order: some commit of the
+  several is refused.
+- A rule held that reads leave out of a cycle typed twice counts for
+  nothing in that verdict: it answers nothing, so a peer's rule left out
+  stops no sound commit, whatever type the commit adds.
+- Two kinds of rule count though they answer nothing here: one waiting
+  for a relation it needs, once the commit derives the relation, and one
+  set aside for a cycle through an absence test, since which rule of such
+  a cycle is set aside depends on when each was installed and a verdict
+  does not. The error of a commit refused for one names it (`beside`, and
+  in the message). Once it is retracted, in a commit before or in the
+  same, the commit lands.
+- A commit is judged by the rules this replica can read. One holding part
+  of a branch fetches the rules it lacks; where it cannot fetch one now,
+  its remote out of reach, the commit is not refused for that. A
+  recursion it causes through a rule not held is then let through, and
+  set aside by reads as a peer's is. A commit handed a `Report`
+  (`Transaction::reporting`, and `StackTransaction::reporting`) says so
+  there: `Entry::RecursionUnchecked` names the rules that were not
+  checked whole. Handed none, it keeps nothing.
+- A commit writing a rule waits for the rules it has to read, so on a
+  replica that fetches on demand it may take more round trips than before,
+  about one for each rule of the chain it reads from. What it fetched is
+  kept, so the first read of what the rule concludes takes fewer by as
+  many. A commit writing no rule takes no more.
+- A rule whose concept does not resolve reads nothing for this check, so
+  it stops no commit that has nothing to do with it.
+- A cycle typed twice already, by a peer's rules or an older release's,
+  refuses no commit for being there: one reading the relation, adding a
+  rule of the type that answers, retracting, saving again a rule held
+  already, upgrading or migrating is accepted, and a rule stays set aside.
+  The rules added count as installed last, so such a commit switches off
+  none that answered before it.
+- A commit bringing a rule that reads would leave out of such a cycle for
+  any relation it concludes is refused too, with the same error naming
+  that rule, and writes nothing. So is one concluding two relations that
+  would answer for the other: a peer's does, and half of a rule its
+  author can still correct is not written. A retraction can bring back a
+  rule that was set aside, and with it leave out one installed after
+  that. `dialog.rule/quarantined` names the rules left out.
+- A rule laid over a query or a subscription (`QueryLayer::with`) never
+  fails it for that shape, though a commit of it is refused: it counts as
+  installed last, so it is left out and the rest answers. So is one that
+  needs a relation it does not read. The answer's report names it
+  (`Entry::RuleSkipped`, with the reason), as does `dialog.rule/error`,
+  and for a typed recursion `dialog.rule/quarantined`, read with it laid.
+  So trying a rule by laying it over a query gives a report and no error.
+  Refusing the query would let a peer's rule, arriving later, fail one
+  that answered.
+- A peer's rule in that shape, which arrives already written, is set
+  aside and listed under `dialog.rule/quarantined`: the rule set aside is
+  the one whose install gave the cycle its second type. The rules are
+  taken in the order they were installed, those of one revision in the
+  order of their identities, and each that would type a cycle twice beside
+  the ones kept before it is left out. So a rule that worked stays when a
+  later one conflicts with it, and a rule installed after the conflict
+  that agrees with those kept is kept. Every replica holding the rules sets
+  aside the same ones, whatever order they arrived in. A rule asserted
+  again counts from then, a rule waiting for a relation from when a rule
+  deriving it is installed, and one not committed yet as last. Every other
+  rule and fact answers as before.
+- The relation a refusal or a quarantine names is the least such
+  relation by name. The two types a quarantine names (`expected`,
+  `found`) are the two least the cycle gives it, by the fixed order of
+  types; those a refusal names are the least type the commit adds and the
+  least other, in that order of types. The rule a refusal names is one
+  the commit writes: taking its rules in the order of their identities,
+  the first that causes the shape beside those before it.
+- `dialog.rule/error` and `dialog.rule/quarantined` name a rule by the
+  identity it is stored under. One concluding two attributes was reported
+  under the identity of its head for one of them, which no replica holds.
+  A rule is reported only where the reads of the relation it concludes
+  leave it out.
+- A concept read of the relation `k.d/c` runs none of the rules
+  concluding entries of the collection `k.d`, so a cycle closed only by
+  taking it for one is no recursion: no rule of it is refused or set
+  aside for its types. That such a read misses the collection's rules is
+  a fault, [#1082](https://github.com/dialog-db/dialog-db/issues/1082),
+  and its fix makes such a cycle count. A cycle through an absence test
+  between the two is set aside as before. An attribute premise naming
+  `k.d/c` does run them where no rule concluding the relation is in
+  force, so it counts as a read of both whenever some rule concludes the
+  relation, in force or not. That refuses some programs whose cycle
+  would never be evaluated, until #1200.
+- Two rules concluding one relation under two types off any cycle, from
+  peers, from a commit or laid over a query, both answer, each to the
+  reads of its type. A select, a subscription and a pull of such rules
+  carry both.
+- A read of a relation on a cycle evaluates the cycle's rules whatever
+  type it reads under (they are of one type and of none) and reads the
+  answers through its own type, so a rule of the cycle declaring no type
+  answers it.
+- A cardinality-one read declaring no type elects one value among the
+  rules of every type, as it elects one among stored facts of every
+  type (until C5-3 makes the cell per type).
+- New: `dialog_query::type_system::reads_concluded(read, concluded)` and
+  `DeductiveRule::concludes_for(read)`, the test a lookup applies;
+  `ProgramAnalysis::typed_cycles` and `TypedCycle`, the types each cycle
+  of a program gives its relations and what a commit causes
+  (`TypedCycle::caused`); and `Quarantine::held`, the identities a rule
+  set aside is stored under, beside `Quarantine::rule`, the head of it
+  that is left out.
+- A commit writing a rule reads the held rules it can reach: those
+  concluding what it concludes or reads, those concluding what they read,
+  and so on, each found by a key of the rule indexes. A replica that
+  fetches on demand fetches those and no other rule's body, however many
+  the branch holds. What was found is kept in memory from commit to
+  commit as a graph of names, about 1 KB for each rule the commits
+  reached, at most two of a branch and two of the layers over it. It is
+  dropped with the branch's other rule caches, and is found again after a
+  pull or a merge that brings a rule.
+  Only a commit that may close a cycle, or concludes into one, has the
+  program analysed, over the same rules.
+- A premise reading a relation it names by a variable closes no cycle: a
+  relation typed twice only through one is neither refused nor set aside.
+- New: `RuleError::NeedsUnread { relation }`. A commit of a deductive rule
+  that needs a relation derived (`DeductiveRule::needing`) and does not
+  read it by name in its body is refused, `CommitError::InvalidRule`, and
+  writes nothing: a rule is brought into force by what derives its need,
+  and is found then by what it reads. The rules the notation stores read
+  what they need already.
+- A rule a peer wrote that needs a relation it does not read is left out
+  of every read for that, before any cycle is judged, and reported under
+  `dialog.rule/error` as `needs-unread: …`. So is one written without the
+  index fact saying it reads what it needs, as `needs-unlisted: …` (new:
+  `RuleError::NeedsUnlisted { relation }`). No commit is judged for either,
+  and neither switches another rule off. Whether a peer or this replica
+  wrote it makes no difference.
+- No rule is found under a relation it concludes and is not indexed under,
+  by a read or by this check: a cycle through one is not refused, and is
+  not reported.
+- New: `ProgramAnalysis::names(rule, list, share)` and `RuleNames`, the
+  names a rule concludes, reads and waits for, with the types it gives
+  them.
+- `RuleRegistry` (the in-memory registry) finds rules the same way and
+  sets aside the same rules; it refuses nothing at `register`.
+
+Why: under R54 an attribute is an identifier and a type, and two types
+under one identifier are two attributes. Setting one rule aside made a
+replica answer only one of two attributes its peers wrote, and chose
+between them by when each arrived. Lookup by type alone would let a
+cycle's evaluation, which identifies a relation by its identifier, drop
+or mix the rules of two types; until the analysis tells a cycle's types
+apart (C5-2b), a cycle takes one.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and nothing is rewritten: the `derives`
+  index, rule bodies and rule identities stay as they are (D6). The type
+  is read from each rule's own head and premises.
+- `dialog.rule/quarantined` and `dialog.rule/error` are never stored,
+  only computed from the rules a branch holds, so no replica holds an
+  `unlike` report to read. A replica holding rules that `Unlike` set
+  aside answers them once it opens under this release, unless they are
+  in the refused shape, which it sets aside and reports as
+  `typed-recursion`. `Unlike` was added after the last release and never
+  shipped.
+- A replica that already stores rules putting a relation on a cycle
+  under two types (an older release accepted them at the commit, or a
+  peer synced them) opens under this release as before. The analysis
+  sets aside each rule whose install gave the cycle a second type beside
+  the rules installed before it, and reports each under
+  `dialog.rule/quarantined` and `dialog.rule/error` as
+  `typed-recursion: …`; every other rule and fact answers as before.
+  The rules stay stored: nothing is retracted or rewritten, and a rule
+  set aside answers again once the rules beside it no longer put the
+  relation in the refused shape (or once C5-2b lifts the refusal).
+- A merge by an older release may have lost the last write of a rule's
+  index row, or the row. The rule then counts as installed when the rows
+  left say, or is not found, so another rule of its cycle may be the one
+  set aside. No read or save fails for it, and replicas holding the same
+  facts answer alike. Asserting the rule again counts it from then.
+- `Branch::upgrade_rules` and `Branch::migrate` run on such a replica as
+  on any other, and move every rule. Run one of them where an older
+  release stored the rules under another identity, as after any such
+  change: until then those rules are inert, and count toward no cycle.
+  After it they are in force, and one is set aside and reported. The
+  upgrade is never refused for the shape, which was there before it. It
+  writes every rule it moves in one revision, so the order they were
+  installed in is lost, and which rule of a cycle typed twice is set aside
+  goes by identity: it may be one that answered under the older release.
+  Retract the rules of the type not wanted to have the other answer. A
+  program with no cycle typed twice is not affected.
+- A rule stored already that needs a relation it does not read stays
+  stored, and reads leave it out. An upgrade writes it again; only a new
+  commit of one is refused. No tagged release writes a rule's needs, so
+  only a replica of a build between releases holds one.
+- An older release reading what this one writes finds rules by
+  relation alone, as it always did: it mixes two typed rules of one
+  relation in one read, a typed read dropping the values its type does
+  not read.
+- Embedders: this change adds nothing to run beside
+  `Branch::upgrade_rules`. Match no longer on `QuarantineReason::Unlike` or `RuleError::Unlike`; match
+  `TypedRecursion` where a quarantine reason or a rule error is matched
+  exhaustively, and `RuleError::NeedsUnread` and
+  `RuleError::NeedsUnlisted` where a rule error is.
 
 ### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
 
