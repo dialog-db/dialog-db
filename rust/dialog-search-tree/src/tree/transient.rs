@@ -14496,6 +14496,25 @@ mod replay_tests {
         Ok(())
     }
 
+    /// Opening the nodes of a batch asks for a node once, however many of its
+    /// changes land in one run: each of them needs every piece of the run.
+    #[dialog_common::test]
+    async fn it_asks_once_for_the_pieces_of_a_run_many_changes_land_in() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let (tree, [run, _]) = two_runs(&storage).await?;
+        let changes: Vec<_> = (0..600)
+            .step_by(7)
+            .map(|at| add(key(1, 1, at * 2 + 1)))
+            .collect();
+
+        tree.edit().open_pending(changes.iter(), &storage).await;
+        let read = storage.read_log();
+        let distinct: HashSet<_> = read.iter().collect();
+        assert_eq!(read.len(), distinct.len(), "a node was asked for again");
+        assert!(run.iter().all(|piece| distinct.contains(piece)));
+        Ok(())
+    }
+
     /// A key that is there already changes no cut, so a batch that writes
     /// one of a run reads the piece it is in and no other.
     #[dialog_common::test]
