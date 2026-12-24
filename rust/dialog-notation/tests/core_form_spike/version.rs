@@ -421,6 +421,16 @@ fn a_replica_keeps_a_definition_of_a_version_it_does_not_know_and_does_not_read_
         Err(Refusal::Unversioned)
     ));
     assert!(matches!(named("rule:001.abc"), Err(Refusal::Unreadable)));
+    // An identifier that says another kind than its form opens with.
+    let another_kind = match name.strip_prefix("deduce:") {
+        Some(rest) => format!("induce:{rest}"),
+        None => name.replacen("induce:", "deduce:", 1),
+    };
+    assert_ne!(another_kind, name);
+    assert!(matches!(
+        checked(layout, &another_kind, &later, 2),
+        Err(Refusal::Misnamed)
+    ));
     // No definition is of a version below the first.
     let zero = stamped(layout, value, 0)?;
     assert!(matches!(

@@ -95,13 +95,24 @@ async fn the_versions_of_a_kind_are_ranges_of_the_entity_index() -> Result<()> {
             stored.extend((0..3).map(|nth| identifier(kind, version, nth)));
         }
     }
-    let mut transaction = branch.transaction();
+    let mut facts = Vec::new();
     for name in &stored {
         let entity: Entity = name.parse()?;
         assert_eq!(&entity.to_string(), name, "an entity keeps its text");
-        transaction = transaction.assert(the!("demo/name").of(entity).is(name.clone()));
+        facts.push((entity, name.clone()));
     }
-    transaction.commit().publish().perform(&session).await?;
+    branch
+        .transact(|mut transaction| {
+            let facts = facts.clone();
+            async move {
+                for (entity, name) in facts {
+                    transaction = transaction.assert(the!("demo/name").of(entity).is(name));
+                }
+                Ok::<_, dialog_repository::CommitError>(transaction)
+            }
+        })
+        .perform(&session)
+        .await?;
 
     let head = branch.revision().context("the branch has a head")?;
     let tree = Index::at(branch.subject(), NodeHash::from(*head.tree.hash()));

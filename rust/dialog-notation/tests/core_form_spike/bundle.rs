@@ -136,30 +136,36 @@ async fn seeded() -> Result<(Operator, Branch)> {
     let (a, b, c, d) = (entity("a")?, entity("b")?, entity("c")?, entity("d")?);
     let (s1, s2) = (entity("s1")?, entity("s2")?);
     branch
-        .transaction()
-        // `a` holds every field, `b` no age, `c` an age that is text.
-        .assert(the!("p/name").of(a.clone()).is("A".to_string()))
-        .assert(the!("p/name").of(b.clone()).is("B".to_string()))
-        .assert(the!("p/name").of(c.clone()).is("C".to_string()))
-        .assert(the!("p/age").of(a.clone()).is(30u64))
-        .assert(the!("p/age").of(c.clone()).is("old".to_string()))
-        .assert(the!("p/tag").of(a.clone()).is("x".to_string()))
-        .assert(the!("p/tag").of(a.clone()).is("y".to_string()))
-        .assert(the!("p/score").of(a.clone()).is(1u64))
-        .assert(the!("p/score").of(a.clone()).is(5u64))
-        // `a`'s peer has the inner concept's field, `c`'s has not.
-        .assert(the!("p/peer").of(a.clone()).is(b.clone()))
-        .assert(the!("p/peer").of(c.clone()).is(d.clone()))
-        .assert(the!("inner/name").of(b.clone()).is("Bee".to_string()))
-        // Two sources that name `a`, each with its own pair.
-        .assert(the!("s/owner").of(s1.clone()).is(a.clone()))
-        .assert(the!("s/x").of(s1.clone()).is(1u64))
-        .assert(the!("s/y").of(s1.clone()).is(10u64))
-        .assert(the!("s/owner").of(s2.clone()).is(a.clone()))
-        .assert(the!("s/x").of(s2.clone()).is(2u64))
-        .assert(the!("s/y").of(s2.clone()).is(20u64))
-        .commit()
-        .publish()
+        .transact(|transaction| {
+            let (a, b, c, d) = (a.clone(), b.clone(), c.clone(), d.clone());
+            let (s1, s2) = (s1.clone(), s2.clone());
+            async move {
+                Ok::<_, dialog_repository::CommitError>(
+                    transaction
+                        // `a` holds every field, `b` no age, `c` an age that is text.
+                        .assert(the!("p/name").of(a.clone()).is("A".to_string()))
+                        .assert(the!("p/name").of(b.clone()).is("B".to_string()))
+                        .assert(the!("p/name").of(c.clone()).is("C".to_string()))
+                        .assert(the!("p/age").of(a.clone()).is(30u64))
+                        .assert(the!("p/age").of(c.clone()).is("old".to_string()))
+                        .assert(the!("p/tag").of(a.clone()).is("x".to_string()))
+                        .assert(the!("p/tag").of(a.clone()).is("y".to_string()))
+                        .assert(the!("p/score").of(a.clone()).is(1u64))
+                        .assert(the!("p/score").of(a.clone()).is(5u64))
+                        // `a`'s peer has the inner concept's field, `c`'s has not.
+                        .assert(the!("p/peer").of(a.clone()).is(b.clone()))
+                        .assert(the!("p/peer").of(c.clone()).is(d.clone()))
+                        .assert(the!("inner/name").of(b.clone()).is("Bee".to_string()))
+                        // Two sources that name `a`, each with its own pair.
+                        .assert(the!("s/owner").of(s1.clone()).is(a.clone()))
+                        .assert(the!("s/x").of(s1.clone()).is(1u64))
+                        .assert(the!("s/y").of(s1.clone()).is(10u64))
+                        .assert(the!("s/owner").of(s2.clone()).is(a.clone()))
+                        .assert(the!("s/x").of(s2.clone()).is(2u64))
+                        .assert(the!("s/y").of(s2.clone()).is(20u64)),
+                )
+            }
+        })
         .perform(&session)
         .await?;
     Ok((session, branch))
