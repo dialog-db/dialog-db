@@ -24,6 +24,8 @@ mod answer_places;
 mod answer_shapes;
 #[path = "answers.rs"]
 mod answers;
+#[path = "answers_kept.rs"]
+mod answers_kept;
 #[path = "apply.rs"]
 mod apply;
 #[path = "bound_field.rs"]
@@ -268,6 +270,8 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "tied_number_types.rs"]
+mod tied_number_types;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
