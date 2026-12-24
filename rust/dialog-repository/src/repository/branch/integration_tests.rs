@@ -8734,3 +8734,78 @@ mod lost_blocks;
 mod push_costs;
 mod races;
 mod undecodable;
+
+/// #685
+#[dialog_common::test]
+async fn zz_t685(s3: S3Address) -> Result<()> {
+    for how in ["pulled", "reset", "reset unchecked"] {
+        let (operator, profile) = test_session_with_peer().await;
+        let (alice_repo, alice) =
+            setup_repo_with_s3_remote(&operator, &profile, &s3, "alice").await?;
+        let fact = |of: &str| {
+            Instruction::Assert(
+                Fact {
+                    the: "user/name".parse().expect("attribute parses"),
+                    of: of.parse().expect("entity parses"),
+                    is: Value::String("x".into()),
+                },
+                dialog_corpus::Cardinality::Many,
+            )
+        };
+        let side = alice_repo.branch("side").open().perform(&operator).await?;
+        side.commit(stream::iter(vec![fact("user:s")]))
+            .perform(&operator)
+            .await?;
+        let s = side.revision().context("S")?;
+        alice
+            .pull(crate::Download::MinimalRanges)
+            .from(&side)
+            .perform(&operator)
+            .await?;
+        alice
+            .commit(stream::iter(vec![fact("user:h")]))
+            .perform(&operator)
+            .await?;
+        let h = alice.revision().context("H")?;
+        alice.push().perform(&operator).await?;
+
+        let bob_repo = profile
+            .space(unique_name("bob"))
+            .open()
+            .perform(&operator)
+            .await?;
+        let origin = connect("origin", s3_site_address(&s3), alice_repo.did(), &operator).await?;
+        let bob = bob_repo.branch("main").open().perform(&operator).await?;
+        let remote_branch = origin.branch("main").open().perform(&operator).await?;
+        bob.set_upstream(remote_branch).perform(&operator).await?;
+        let staging = bob_repo.branch("staging").open().perform(&operator).await?;
+        staging.reset(s.clone()).perform(&operator).await?;
+        if how == "pulled" {
+            bob.pull(crate::Download::MinimalRanges)
+                .perform(&operator)
+                .await?;
+        } else {
+            bob.pull(crate::Download::MinimalRanges)
+                .from(&staging)
+                .perform(&operator)
+                .await?;
+            let reset = bob.reset(h.clone());
+            if how == "reset" {
+                reset.perform(&operator).await?;
+            } else {
+                reset.perform_unchecked(&operator).await?;
+            }
+        }
+        let pulled = bob
+            .pull(crate::Download::MinimalRanges)
+            .from(&staging)
+            .perform(&operator)
+            .await;
+        println!(
+            "#685 {how}: {:?}, keeps H {}",
+            pulled.map(|_| ()),
+            bob.revision() == Some(h)
+        );
+    }
+    Ok(())
+}

@@ -5639,3 +5639,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod inner_name_tests;
