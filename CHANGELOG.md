@@ -14,39 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### In a browser, a read of a large object goes on when nobody waits for it
-
-For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
-
-A response whose body nobody reads keeps its connection once it is above
-about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
-over large values asks for sixteen ahead, so a query that read something else
-between two of its rows could wait for ever. A request to S3 now runs in a
-task of its own there, which reads the body and frees the connection.
-
-What this changes for you:
-
-- A cold read over large values finishes in a browser. Nothing
-  changes natively, where a client opens the connections it needs.
-- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
-  requests have no answer yet, another is sent only once its reader waits for
-  it.
-- Bodies are held in memory until they are read, in each thread. What that
-  takes grows with the size of the objects and with how many are asked for at
-  once and then left: at most those, and 16 MB and sixteen objects more. With
-  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
-  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
-  are 2 MB. The browser held about 2 MB of each open response before.
-- A block read that is dropped ends its request, in a browser and natively,
-  and the same block read later is asked for afresh. The site kept the first
-  request, and with it a connection.
-- In a browser, `dialog_effects::blob::Read` answers once the whole body is
-  there, not with its headers. Its reader gave the body as one chunk before
-  as well.
-
-Why: a value of any size may arrive from a peer, and no value may stop a
-replica from reading.
-
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
@@ -2345,6 +2312,39 @@ name a rule what it is not.
   before. So does this release a body a peer wrote whose label no rule
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
+
+### In a browser, a read of a large object goes on when nobody waits for it
+
+For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
 
 ### A write takes a listing within the claim's, whatever order its cases are written in
 
