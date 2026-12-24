@@ -7,7 +7,7 @@ use dialog_search_tree::nodes;
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, poll_fn};
+use std::future::{Future, pending, poll_fn};
 use std::mem::take;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -960,6 +960,9 @@ pub enum Fault {
     /// The local archive does not hold the block and the remote answers
     /// bytes that are not it.
     Tampered,
+    /// The read is never answered: a remote that took the request and says
+    /// nothing.
+    Silent,
 }
 
 /// A [`Provider`] wrapper whose storage does not read some tree nodes:
@@ -978,6 +981,7 @@ pub struct Failing<P> {
     nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+    slow: Arc<AtomicBool>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -996,6 +1000,7 @@ impl<P: Clone> Clone for Failing<P> {
             nodes: Arc::clone(&self.nodes),
             failed: Arc::clone(&self.failed),
             asked: Arc::clone(&self.asked),
+            slow: Arc::clone(&self.slow),
         }
     }
 }
@@ -1009,12 +1014,20 @@ impl<P> Failing<P> {
             nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
+            slow: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// The env this one wraps.
     pub fn inner(&self) -> &P {
         &self.inner
+    }
+
+    /// Answer every read of a tree node no sooner than the second time it is
+    /// polled, from now: what reads one beside other work lets that go on, as
+    /// a read of a remote does.
+    pub fn slowly(&self) {
+        self.slow.store(true, Ordering::SeqCst);
     }
 
     /// Fail every read of the tree node `node` from now.
@@ -1045,6 +1058,20 @@ impl<P> Failing<P> {
     }
 }
 
+/// Lets the work polled beside this one go on once.
+async fn yield_once() {
+    let mut yielded = false;
+    poll_fn(|context| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
+}
+
 impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
         self.inner.held(key)
@@ -1067,6 +1094,7 @@ where
     P: Provider<C> + ConditionalSync,
 {
     fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let read = (&input as &dyn Any).is::<nodes::Read<CorpusNode>>();
         let hit = (&input as &dyn Any)
             .downcast_ref::<nodes::Read<CorpusNode>>()
             .and_then(|read| {
@@ -1078,6 +1106,10 @@ where
             });
         if let Some((fault, local)) = hit {
             use dialog_storage::DialogStorageError;
+            if fault == Fault::Silent {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::later(pending());
+            }
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
             let unverified = || {
                 DialogStorageError::Verification(
@@ -1087,7 +1119,9 @@ where
             let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
-                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Absent | Fault::Silent, _) | (Fault::Away | Fault::Tampered, true) => {
+                    Ok(None)
+                }
                 (Fault::Away, false) => storage(DialogStorageError::Storage(
                     "the remote did not answer".into(),
                 )),
@@ -1097,6 +1131,12 @@ where
                 self.failed.fetch_add(1, Ordering::SeqCst);
                 return Resume::now(*output);
             }
+        }
+        if read && self.slow.load(Ordering::SeqCst) {
+            return Resume::later(async move {
+                yield_once().await;
+                self.inner.execute(input).await
+            });
         }
         self.inner.execute(input)
     }

@@ -7,6 +7,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_common::Blake3Hash;
 use dialog_corpus::{Changes, Entity, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -23,7 +24,7 @@ use std::result::Result as StdResult;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Failing, test_repo};
+use crate::helpers::{Counting, Failing, Fault, reachable_blocks, test_repo};
 use crate::{
     Branch, CommitError, Download, HeldCaches, LayerDeclaration, LayerType, Stack, session_layer,
 };
@@ -1993,6 +1994,175 @@ async fn it_asks_once_a_commit_whether_a_rule_settles() -> Result<()> {
                 1,
                 "{context}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// An effect that writes `to` as whatever `from` is.
+fn copies(from: &str, to: &str) -> Result<InductiveRule> {
+    let field = |the: &str| json!({ "the": the, "as": "Text", "cardinality": "one" });
+    let mut head = field(to);
+    head["in"] = json!("memory:");
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "to": head } },
+        "when": [{
+            "assert": { "with": { "from": field(from) } },
+            "where": { "this": var("this"), "from": var("to") }
+        }]
+    }))?)
+}
+
+/// A rule that concludes `the` as what `from` is.
+fn concludes(the: &str, from: &str) -> Result<DeductiveRule> {
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": the, "cardinality": "one" },
+            "of": var("this"),
+            "is": var("is")
+        }],
+        "when": [{
+            "assert": { "the": { "symbol:": from }, "cardinality": "one" },
+            "where": { "of": var("this"), "is": var("is") }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// Replicas come to rest. Two that sync through an upstream hold an effect
+/// that writes back what it read of a relation a rule concludes, or two that
+/// copy two such relations into each other. Once nobody writes, both rest
+/// after two syncs: a value written again that changes nothing makes no
+/// revision, so the one's sync gives the other nothing to answer.
+async fn comes_to_rest<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    for (mirrored, theirs) in [(false, "w"), (false, "v"), (true, "w"), (true, "v")] {
+        let context = format!("mirrored {mirrored}, w and {theirs}");
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let upstream = repo.branch("upstream").open().perform(env).await?;
+        upstream
+            .transaction()
+            .assert(one("doc/first", "1")?)
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        let mut replicas = Vec::new();
+        for name in ["ours", "theirs"] {
+            let branch = repo.branch(name).open().perform(env).await?;
+            branch.set_upstream(&upstream).perform(env).await?;
+            replicas.push(branch.stack().perform(env).await?);
+        }
+        let mut rules = Changes::new();
+        concludes("doc/tag", "doc/label")?.assert(&mut rules);
+        if mirrored {
+            concludes("doc/copy", "doc/title")?.assert(&mut rules);
+            copies("doc/tag", "doc/copy")?.assert(&mut rules);
+            copies("doc/copy", "doc/tag")?.assert(&mut rules);
+        } else {
+            copies("doc/tag", "doc/tag")?.assert(&mut rules);
+        }
+        replicas[0].assert(rules).perform(env).await?;
+        for stack in &replicas {
+            stack.sync(Download::MinimalRanges).perform(env).await?;
+        }
+        for (stack, is) in replicas.iter().zip(["w", theirs]) {
+            stack.assert(one("doc/tag", is)?).perform(env).await?;
+        }
+        for round in 0..6 {
+            for stack in &replicas {
+                let before = stack.primary().revision();
+                stack.sync(Download::MinimalRanges).perform(env).await?;
+                assert!(
+                    round < 2 || before == stack.primary().revision(),
+                    "{context}: moved at sync {round}"
+                );
+            }
+        }
+        let mut read = Vec::new();
+        for stack in &replicas {
+            let line = Line::Stack(stack.clone());
+            read.push(line.read(env, Cell::Attribute).await?);
+        }
+        assert_eq!(read[0], read[1], "{context}");
+        assert!(
+            read[0] == text("w") || read[0] == text(theirs),
+            "{context}: {read:?}"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_comes_to_rest() -> Result<()> {
+    comes_to_rest(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_comes_to_rest_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    comes_to_rest(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// What a commit reads ahead and turns out not to need neither fails it nor
+/// holds it up. A write of a new value needs no rule's answer; the read ahead
+/// asks for one, of a store that fails or that never answers.
+#[dialog_common::test]
+async fn it_waits_for_no_block_it_only_read_ahead() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for cell in Cell::ALL {
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let branch = repo.branch("main").open().perform(env).await?;
+        let line = Line::Branch(Box::new(branch.clone()));
+        let the = cell.relation()?.to_string();
+        let mut rules = unrelated_rules(1_000)?;
+        cell.deriving()?.assert(&mut rules);
+        line.commit(env, rules).await?;
+        line.commit(env, one("doc/key", cell.key().unwrap_or("a"))?)
+            .await?;
+        line.commit(env, one(&the, "held")?).await?;
+        line.commit(env, one("doc/label", "concluded")?).await?;
+
+        // Where no read waits nothing is read ahead: what this commit asks
+        // for is what it needs. It is staged on a branch of its own.
+        let cold = async |name: &str| -> Result<Branch> {
+            let head = branch.revision().expect("a head");
+            let other = repo.branch(name).open().perform(env).await?;
+            other.reset(head).perform(env).await?;
+            HeldCaches::of(env).release(&repo.did());
+            Ok(repo.branch(name).load().perform(env).await?)
+        };
+        let write = async |branch: &Branch, env: &Failing<_>| -> Result<()> {
+            branch
+                .transaction()
+                .assert(one(&the, "new")?)
+                .commit()
+                .publish()
+                .perform(env)
+                .await?;
+            Ok(())
+        };
+        let alone = Failing::new(env.clone());
+        write(&cold("alone").await?, &alone).await?;
+        let needed = alone.asked();
+
+        let head = branch.revision().expect("a head");
+        let all = reachable_blocks(env, branch.of(), [Blake3Hash::from(*head.tree.hash())]).await?;
+        for fault in [Fault::Fails, Fault::Away, Fault::Silent] {
+            let context = format!("{cell:?}, {fault:?}");
+            let failing = Failing::new(env.clone());
+            failing.slowly();
+            for block in all.iter().filter(|block| !needed.contains(*block)) {
+                failing.fault(block.clone(), fault);
+            }
+            let other = cold(&format!("{fault:?}")).await?;
+            write(&other, &failing).await?;
+            assert!(failing.failed() > 0, "{context}: nothing was read ahead");
+            other.refresh(env).await?;
+            let other = Line::Branch(Box::new(other));
+            assert_eq!(other.stored(env, cell).await?, text("new"), "{context}");
         }
     }
     Ok(())
