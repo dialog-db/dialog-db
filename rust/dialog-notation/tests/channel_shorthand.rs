@@ -265,23 +265,60 @@ async fn it_posts_a_bang_send_from_a_handler() -> Result<()> {
     Ok(())
 }
 
-/// A concept named as a claim's `!` name takes the name, whichever was
-/// declared first: `(:demo/ping! …)` reads the concept in both orders,
-/// and neither document is refused.
+/// A concept, and a view, named by a `!` name is refused at the check,
+/// `Error::Concluded`, as a `deduce` into it is: `!` is the channel, and a
+/// deduction is in none. It is refused whether the claim of the plain name
+/// is declared before it, after it or not at all; nothing of its document is
+/// written, and the claim's command is still sent and heard.
 #[dialog_common::test]
-async fn it_lets_a_concept_of_the_bang_name_take_it_in_either_order() -> Result<()> {
+async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> {
+    const HEARD: &str = "(claim (:demo/heard* text) :demo.ping/heard)
+        (induce {:when   #{(?t :demo/ping! {:n ?n})}
+                 :assert #{(?t :demo/heard* ?n)}})";
     const CLAIM: &str = "(claim (:demo/ping {:n text}) :demo.ping/ping)";
-    const CONCEPT: &str = "(claim (:demo/m text) :demo.m/m)
-        (concept (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))";
-    for order in [[CLAIM, CONCEPT], [CONCEPT, CLAIM]] {
-        let mut notebook = Notebook::open().await?;
-        for document in order {
-            let (_, said) = notebook.submit(document).await?;
-            assert!(said.is_empty(), "{order:?}: {said:?}");
+    const M: &str = "(claim (:demo/m text) :demo.m/m)";
+    for definition in [
+        "(concept (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(concept (?t :demo/ping! ?n) (?t :demo/m ?n))",
+        "(concept (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
+        "(concept (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
+        "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
+        "(deduce (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+    ] {
+        let mut documents = vec![
+            format!("{CLAIM} {M} {definition}"),
+            format!("{definition} {M} {CLAIM}"),
+        ];
+        if !definition.starts_with("(deduce") {
+            documents.push(format!("{M} {definition}"));
         }
-        notebook.submit(r#"(assert (t:1 :demo/m "a"))"#).await?;
-        let read = rows(&mut notebook, "(select (?t :demo/ping! {:n ?n}))").await?;
-        assert_eq!(read, [r#"(t:1 :demo/ping! {:n "a"})"#], "{order:?}");
+        for document in documents {
+            let checked = check(&mut Analyzer::new()?, &document);
+            let errors: Vec<Error> = checked
+                .refusals()
+                .filter_map(|said| said.refusal.clone())
+                .collect();
+            assert!(
+                matches!(errors.as_slice(), [Error::Concluded(_)]),
+                "{document}: {errors:?}"
+            );
+        }
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{CLAIM} {M} {HEARD}")).await?;
+        let refused = notebook
+            .submit(&format!(r#"(assert (t:1 :demo/m "beside")) {definition}"#))
+            .await
+            .map_err(|error| error.downcast::<Error>());
+        assert!(
+            matches!(refused, Err(Ok(Error::Concluded(_)))),
+            "{definition}: {refused:?}"
+        );
+        let written = rows(&mut notebook, "(select (?t :demo/m ?n))").await?;
+        assert!(written.is_empty(), "{definition}: {written:?}");
+        notebook.submit(r#"(:demo/ping! {:n "a"})"#).await?;
+        let heard = rows(&mut notebook, r#"(select (?t :demo/heard* "a"))"#).await?;
+        assert_eq!(heard.len(), 1, "{definition}: {heard:?}");
     }
     Ok(())
 }
