@@ -17,7 +17,7 @@
 //! [`print`](crate::print()) takes a tree and its mapping back to the
 //! text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A place in a text: a line and a column in it, both from zero, the
 /// column counted in characters.
@@ -123,6 +123,9 @@ pub enum Segment {
     Key(usize),
     /// The value of an entry of a struct.
     Value(usize),
+    /// A value of a relation said of an application: which relation, and
+    /// which of its values.
+    Said(usize, usize),
 }
 
 /// The way from a document to a node in it.
@@ -181,6 +184,8 @@ pub struct Note {
     pub closing: Vec<Comment>,
     /// The layout of the record when one record supplied the arguments.
     pub record: Option<Box<RecordArgument>>,
+    /// Where each `@key` said of an application is, in the order written.
+    pub said: Vec<Point>,
 }
 
 /// What the trees of a document left out of the text they were parsed
@@ -193,6 +198,8 @@ pub struct Written {
     pub trailing: Vec<Comment>,
     /// Where the text ends.
     pub end: Point,
+    /// Where each comma is: none is part of a tree.
+    pub commas: BTreeSet<Point>,
     /// Where the form being made a tree was refused, while it is.
     pub(crate) refused: Option<Span>,
 }

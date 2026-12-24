@@ -49,11 +49,11 @@ impl<E: Writer> Replica<E> {
     /// `text` checked and applied: the rows each form answers, a list a
     /// form, each sorted.
     async fn write(&mut self, text: &str) -> Result<Vec<Vec<String>>> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
         let mut forms = Vec::new();
         for form in applied.answers.forms {
             let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
@@ -66,11 +66,11 @@ impl<E: Writer> Replica<E> {
     /// The rows `select` answers, sorted; nothing of it is kept.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
         let mut analyzer = self.analyzer.clone();
-        let checked = check(&mut analyzer, select);
+        let checked = check(&analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             rows.extend(form.answered?.iter().map(ToString::to_string));
@@ -213,10 +213,10 @@ fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
     };
     for whole in [true, false] {
         let checking = |text: &str| -> Result<Checked> {
-            let mut analyzer = Analyzer::new()?;
+            let analyzer = Analyzer::new()?;
             let checked = match whole {
-                true => check(&mut analyzer, text),
-                false => check_forms(&mut analyzer, text),
+                true => check(&analyzer, text),
+                false => check_forms(&analyzer, text),
             };
             if let Some(refused) = checked.refusals().next() {
                 bail!("{text}: {}", refused.message);
@@ -343,7 +343,7 @@ async fn it_keeps_folds_of_two_claims_apart_on_a_filesystem_branch() -> Result<(
 /// The entity of the rule the notation stores for the fold `text`, a
 /// definition reading one, derives by: the first rule it installs.
 fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
-    let checked = check(&mut analyzer.clone(), text);
+    let checked = check(analyzer, text);
     checked
         .steps()
         .iter()
@@ -357,7 +357,7 @@ fn fold_rule(analyzer: &Analyzer, text: &str) -> Result<dialog_corpus::Entity> {
 /// The rule the notation stores for the definition `text`, beside the
 /// rule of its fold, and the relation of the fold it needs derived.
 fn needing_rule(analyzer: &Analyzer, text: &str) -> Result<(dialog_corpus::Entity, String)> {
-    let checked = check(&mut analyzer.clone(), text);
+    let checked = check(analyzer, text);
     checked
         .steps()
         .iter()
@@ -372,7 +372,7 @@ fn needing_rule(analyzer: &Analyzer, text: &str) -> Result<(dialog_corpus::Entit
 
 /// The query `select` compiles to, to keep standing.
 fn kept(analyzer: &Analyzer, select: &str) -> Result<dialog_notation::Query> {
-    check(&mut analyzer.clone(), select)
+    check(analyzer, select)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -408,7 +408,7 @@ where
     for<'a> &'a S: Into<dialog_notation::live::Live>,
     E: dialog_notation::live::Reader,
 {
-    let checked = check(&mut analyzer.clone(), select);
+    let checked = check(analyzer, select);
     let answers = dialog_notation::apply::answer(store, &checked, operator).await;
     let mut rows = Vec::new();
     let mut left = Vec::new();
@@ -503,8 +503,8 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let rule = fold_rule(&here.analyzer, tally)?;
     here.write(tally).await?;
     let retract = format!("(retract {rule})");
-    let checked = check(&mut here.analyzer.clone(), &retract);
-    let refused = apply(&here.branch, &checked, &here.operator).await;
+    let checked = check(&here.analyzer, &retract);
+    let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
         matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == rule),
         "{refused:?}"
@@ -705,7 +705,8 @@ async fn it_keeps_a_view_reading_a_fold_a_peer_took_away_on_a_filesystem_branch(
 #[dialog_common::test]
 async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let scores = check(&mut analyzer, SCORES);
+    let scores = check(&analyzer, SCORES);
+    analyzer.applied(&scores);
     anyhow::ensure!(scores.refusals().next().is_none(), "the scores check");
     let view = "(claim (:p/page {:html any}) :app.p/page)
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (count ?n))
@@ -717,7 +718,7 @@ async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result
         format!("{view}\n(select (?b :p/page ?v))"),
         format!("{tally}\n{view}"),
     ] {
-        let checked = check(&mut analyzer.clone(), &text);
+        let checked = check(&analyzer, &text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -836,8 +837,8 @@ async fn joins_a_count_only_with_a_natural<E: Writer>(operator: E, branch: Branc
         "(select (?b :board/name ?m) (?b :board/limit ?l) (?b :board/score* (count ?n)) (?n = ?l))",
         "(concept (?b :p/full {:n ?n}) (?b :board/limit ?n) (?b :board/score* (count ?n)))",
     ] {
-        let mut analyzer = replica.analyzer.clone();
-        let checked = check(&mut analyzer, text);
+        let analyzer = replica.analyzer.clone();
+        let checked = check(&analyzer, text);
         let refused = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -1089,7 +1090,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     let rule = fold_rule(&here.analyzer, flag)?;
-    let (induced, needed) = check(&mut here.analyzer.clone(), flag)
+    let (induced, needed) = check(&here.analyzer, flag)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -1408,11 +1409,12 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     ];
     for (select, expected) in cases {
         let mut analyzer = Analyzer::new()?;
-        let declared = check(&mut analyzer, &base);
+        let declared = check(&analyzer, &base);
+        analyzer.applied(&declared);
         if let Some(refused) = declared.refusals().next() {
             bail!("{}", refused.message);
         }
-        let checked = check(&mut analyzer, select);
+        let checked = check(&analyzer, select);
         let refused = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -1694,9 +1696,9 @@ async fn it_sets_aside_a_malformed_fold_rule_on_a_filesystem_branch() -> Result<
 /// borrowed, not copied.
 #[dialog_common::test]
 fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{SCORES}\n(select (?b :board/name ?m) (?b :board/score* ?s))"),
     );
     if let Some(refused) = checked.refusals().next() {

@@ -69,10 +69,7 @@ async fn it_draws_the_list_under_the_page_policy() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_view_the_page_policy_refuses() -> Result<()> {
     let text = format!("{TODOS}\n{}", list("line"));
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(session::renderers()),
-        &text,
-    );
+    let checked = check(&Analyzer::new()?.with_policies(session::renderers()), &text);
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())

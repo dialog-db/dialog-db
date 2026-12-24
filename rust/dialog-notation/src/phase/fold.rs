@@ -186,7 +186,8 @@ fn redomained(tree: Syntax, from: &str, to: &str) -> Syntax {
                 .map(|item| redomained(item, from, to))
                 .collect(),
         ),
-        Syntax::Variable(_) | Syntax::Blank => tree,
+        // What is said of a form is taken off it before a fold is read.
+        Syntax::Variable(_) | Syntax::Blank | Syntax::Said(..) => tree,
     }
 }
 
@@ -1002,6 +1003,7 @@ fn lift_head(
             declared: claim.value.form().to_string(),
             bound: unfit,
             folds: true,
+            given: None,
         }))));
     }
     // Arithmetic making `out` of another kind than the head's claim is
@@ -1593,7 +1595,9 @@ pub(super) fn unnamed(tree: &Syntax) -> Syntax {
             Syntax::Map(entries)
         }
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(unnamed).collect()),
-        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => tree.clone(),
+        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) | Syntax::Said(..) => {
+            tree.clone()
+        }
     }
 }
 
@@ -1648,9 +1652,10 @@ mod tests {
         const TIES: usize = 40;
         let mut analyzer = Analyzer::new().unwrap();
         let checked = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:c/v* integer) :xyz.c/v) (claim (:out/m integer) :xyz.out/m)",
         );
+        analyzer.applied(&checked);
         assert_eq!(checked.refusals().count(), 0);
         let ties: String = (0..TIES).map(|at| format!(" (?a = ?b{at})")).collect();
         let select = format!("(select (?h :out/m (max ?n)) (?h :c/v* ?n){ties})");
