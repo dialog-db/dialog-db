@@ -6347,7 +6347,8 @@ What this changes for you:
   `Cannot assign variable`. This holds for the subject, the value, the layer
   and the cause, in a select, a rule, under a subscription and in each layer.
 - The value elected is the one compared: a subject whose agreeing value was
-  superseded answers nothing.
+  superseded answers nothing. A read that picks the greatest of many values
+  compares the greatest alike.
 - An effect with such a premise concludes of the subjects that agree. Where
   one differed, the effect was set aside for the whole commit, and reported.
 
