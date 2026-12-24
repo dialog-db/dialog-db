@@ -48,11 +48,16 @@ const MERGE_COST_BALANCE: usize = 3;
 /// several times the faster from [`MERGE_COST_BALANCE`] on.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
-/// How many rows of the narrow scan are looked at, spread over it, to say
-/// whether what the loop reads is at hand. A replica may hold the leaves of
-/// some rows alone: those another number shares, or those a reader that
-/// stopped early got to.
-const LOOKED_AT: u64 = 32;
+/// The ratio up to which a number is merged where the narrow scan has more
+/// rows than [`LOOKED_AT`], so that what the loop reads is not known to be at
+/// hand: a merge of so few facts more costs little where it is.
+const MERGE_UNKNOWN_BALANCE: usize = 20;
+
+/// The most rows of the narrow scan that are looked at to say whether what
+/// the loop reads is at hand. Each is looked at, for one leaf that is not held
+/// costs the loop a round trip that the merge does not take. A look costs
+/// about as much as the look-up itself does.
+const LOOKED_AT: usize = 1024;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality
@@ -594,9 +599,10 @@ impl Conjunction {
         }
         if !within(MERGE_COST_BALANCE) {
             let fetching = match narrow {
-                Some(narrow) if within(MERGE_FETCHING_BALANCE) => {
-                    !self.probes_at_hand(narrow, min_size, base, env).await
-                }
+                Some(narrow) if within(MERGE_FETCHING_BALANCE) => !self
+                    .probes_at_hand(narrow, base, env)
+                    .await
+                    .unwrap_or(!within(MERGE_UNKNOWN_BALANCE)),
                 _ => false,
             };
             if !fetching {
@@ -612,37 +618,31 @@ impl Conjunction {
     }
 
     /// Whether what the loop would look up for the rows of `narrow`, the scan
-    /// it drives from, is held locally, by [`LOOKED_AT`] of its `size` rows.
-    /// The first that is not ends the look, so where little is held it costs
-    /// next to nothing: the leaves `narrow` begins and ends on were read to
-    /// estimate it, and either plan reads the rest.
+    /// it drives from, is all held locally; `None` where there are more rows
+    /// than [`LOOKED_AT`] and those looked at are held. The first that is not
+    /// ends the look, so where little is held it costs next to nothing: either
+    /// plan reads the rows of `narrow`.
     async fn probes_at_hand<'a, Env>(
         &self,
         narrow: &DynamicAttributeQuery,
-        size: u64,
         base: &Match,
         env: &'a Env,
-    ) -> bool
+    ) -> Option<bool>
     where
         Env: crate::Scope<'a>,
     {
-        let Ok(selector) = narrow.resolved_selector(base) else {
-            return true;
-        };
         // The plan that is chosen meets an error again, and reports it.
-        let Ok(mut rows) = Provider::<Select>::execute(env, selector).await else {
-            return true;
-        };
-        let every = size.div_ceil(LOOKED_AT).max(1);
+        let selector = narrow.resolved_selector(base).ok()?;
+        let mut rows = Provider::<Select>::execute(env, selector).await.ok()?;
         let entity = Term::<Any>::from(narrow.of());
-        let mut at = 0;
-        while let Some(Ok(row)) = rows.next().await {
-            at += 1;
-            if at % every != 1 % every {
-                continue;
+        let mut looked = 0;
+        while let Some(row) = rows.next().await {
+            if looked == LOOKED_AT {
+                return None;
             }
+            looked += 1;
             let mut found = base.clone();
-            let Ok(of) = row.entity() else { continue };
+            let of = row.ok()?.entity().ok()?;
             if found.bind(&entity, Value::Entity(of)).is_err() {
                 continue;
             }
@@ -654,11 +654,11 @@ impl Conjunction {
                 if let Ok(selector) = query.resolved_selector(&found)
                     && !Provider::<AtHand>::execute(env, selector).await
                 {
-                    return false;
+                    return Some(false);
                 }
             }
         }
-        true
+        Some(true)
     }
 
     /// Evaluate a structurally merge-eligible conjunction, choosing per query
