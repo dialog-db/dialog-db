@@ -337,10 +337,13 @@ per target. No step is built yet.
   - the unit of application is a frame, every broadcast of one poll
     across chains, so the move rule is read across the frame.
 
-  A row that moves from one sibling repeat to the other in one commit
-  stays one node. Tests in `rust/dialog-notation/tests/mount.rs`:
+  A row that goes from one sibling repeat to the other in one commit is
+  removed and drawn anew: each repeat has markup of its own, and the node
+  of the first would keep its tag, attributes, listeners and lists
+  ([#1453](https://github.com/dialog-db/dialog-db/issues/1453); it stayed
+  one node before). Within one repeat it is a move. Tests in `rust/dialog-notation/tests/mount.rs`:
   `it_hangs_a_sibling_chain_under_its_parent_and_holds_a_generation_each`
-  and `it_moves_a_row_from_one_sibling_repeat_to_the_other_in_one_frame`.
+  and `it_draws_a_row_anew_that_goes_from_one_sibling_repeat_to_the_other`.
   (A)'s lowering opens one nested fold per chain.
 - **The slack is temporary, 2026-12-01.** The maintainer: "I'm ok with
   some slack but it should be temporary not permanent."
