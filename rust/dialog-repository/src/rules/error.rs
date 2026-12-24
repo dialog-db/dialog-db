@@ -23,7 +23,7 @@ use dialog_corpus::{
     Value,
 };
 use dialog_query::attribute::The;
-use dialog_query::concept::query::growth::MAX_REVISITS;
+use dialog_query::concept::query::growth::{MAX_MADE, MAX_MADE_OF_ONE};
 use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Quarantine, QuarantineReason};
@@ -126,16 +126,19 @@ pub enum RuleError {
         /// The concepts the read went round, sorted.
         cycle: Vec<Entity>,
     },
-    /// The rule compiles, and makes new values about the same things more
-    /// often than a recursion may (`MAX_REVISITS`), which one without end
-    /// does, and a long count about one thing: the last read of the recursion it is part of left it
-    /// out, and answered what the other rules derive. It lifts once the
-    /// facts let the recursion end, and a read finds that.
+    /// The rule compiles, and the last read of the recursion it is part of
+    /// left it out, and answered what the other rules derive: with it the
+    /// recursion made more rows than a read may (`MAX_MADE` in all,
+    /// `MAX_MADE_OF_ONE` about one thing), as one without end does, or it
+    /// was not judged, as the rules installed before it cost too much to
+    /// judge. It lifts once a read finds that the recursion ends with it.
     Unsettled {
         /// The concept the rule concludes.
         concept: Entity,
         /// The concepts of the recursion, sorted.
         cycle: Vec<Entity>,
+        /// Whether the rule was found to be at fault.
+        judged: bool,
     },
     /// The rule compiles, and types a relation another rule the branch
     /// holds derives otherwise than that rule, which stands before it:
@@ -259,9 +262,10 @@ impl From<&Quarantine> for RuleError {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
             },
-            QuarantineReason::Unsettled { cycle } => RuleError::Unsettled {
+            QuarantineReason::Unsettled { cycle, judged } => RuleError::Unsettled {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
+                judged: *judged,
             },
             QuarantineReason::Unlike {
                 relation,
@@ -331,16 +335,31 @@ impl Display for RuleError {
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
                 )
             }
-            RuleError::Unsettled { concept, cycle } => {
+            RuleError::Unsettled {
+                concept,
+                cycle,
+                judged,
+            } => {
                 write!(f, "a recursion through")?;
                 for concept in cycle {
                     write!(f, " {concept}")?;
                 }
                 write!(
                     f,
-                    " came back to the same place more than {MAX_REVISITS} times, each time with \
-                     a new value the rule concluding {concept} makes, so the rule is left out"
-                )
+                    " makes more than {MAX_MADE} values in all, or more than {MAX_MADE_OF_ONE} \
+                     about one thing, "
+                )?;
+                match judged {
+                    true => write!(
+                        f,
+                        "with the rule concluding {concept}, so the rule is left out"
+                    ),
+                    false => write!(
+                        f,
+                        "with rules installed before the rule concluding {concept}; finding them \
+                         took all a read may spend, so the rule was not judged and is left out"
+                    ),
+                }
             }
             RuleError::Unlike {
                 concept,

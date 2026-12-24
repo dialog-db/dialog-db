@@ -12,18 +12,20 @@
 //! So an operand of a concept of the cycle is *growing* where a value made
 //! of a row's may come back to be made another of ([`growing`]). What a row
 //! holds in its other operands is its *place*, and there are finitely many
-//! places. Each row is derived from one found before it, back to a row the
-//! recursion started from. A derivation that goes to a new
-//! place at each step, as the length of a path does along a chain, ends
-//! with the places, and is never stopped. One that comes back to places it
-//! was at makes new values about the same thing: it is stopped once more
-//! than [`MAX_REVISITS`] of its steps did ([`Derivations`]).
+//! places, since those operands only ever hold values of the facts. Only a
+//! recursion that goes on making rows at the places it has been to may not
+//! end. The first row at each place is not counted: the length of a path
+//! along a chain is one row for each thing on it, however long the chain.
 //!
-//! That is what a recursion counting without end does, and one walking
-//! round a cycle of facts counting its steps. One that counts to a bound
-//! about a single thing does it too, and answers for a bound up to the
-//! limit.
+//! So a recursion is stopped by the rows it *made*: those it derived beyond
+//! the first at each place, rows that are there without it left aside
+//! ([`Made`]). It may make [`MAX_MADE`] in all, and hold [`MAX_MADE_OF_ONE`]
+//! at any one place. Both are read off the rows, a set the facts and the
+//! rules decide. Neither the order they are read in nor whether the rows
+//! were derived at once or kept up as the facts changed can matter.
 
+use super::fixpoint::{Row, key_of};
+use crate::Entity;
 use crate::constraint::Constraint;
 use crate::parameters::Parameters;
 use crate::pattern::Pattern;
@@ -38,9 +40,27 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-/// How many steps of one derivation may come back to a place it was at,
-/// where the steps make new values, before the recursion is refused.
-pub const MAX_REVISITS: usize = 1000;
+/// How many rows a recursion may make, beyond the first at each place,
+/// before it is stopped.
+///
+/// It bounds the time and the memory of a read: a row costs some ten
+/// microseconds and between one and four kilobytes. A count of a thousand
+/// things over the weeks of a year makes half as many. No host can set it,
+/// so every replica of a release answers alike.
+pub const MAX_MADE: usize = 100_000;
+
+/// How many rows a recursion may make at one place before it is stopped.
+///
+/// The commonest rule without end counts one thing on for ever, and is
+/// stopped by this well before [`MAX_MADE`]. The days since 1970 are some
+/// 20,000, and may be counted.
+pub const MAX_MADE_OF_ONE: usize = 25_000;
+
+/// How many rows the evaluations that find which rules do not end may make
+/// between them, those that were stopped alone counted. Once they did, the
+/// rules not judged yet are left out unjudged. It is twice what one may
+/// make, so one rule without end never costs another its judgement.
+pub(super) const MAX_SPENT: usize = 2 * MAX_MADE;
 
 /// A rule of a cycle: what [`growing`] reads of it.
 pub(super) struct Body<'r> {
@@ -308,162 +328,83 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Growing {
     growing
 }
 
-/// A row of a round: the member it is of, and its key in the table.
-pub(super) type RowKey = (usize, Vec<u8>);
-
-/// Which places the rows of a recursion led to which others, by any of their
-/// derivations there were: what tells, of rows that changes were worked
-/// into, how often the derivation of one can come back to a place it was at.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Ways {
-    places: HashMap<RowKey, usize>,
-    /// The places the rows at each led to.
-    next: Vec<BTreeSet<usize>>,
-    /// Whether a row was derived from one whose place is not known.
-    unsure: bool,
+/// The rows a recursion made, counted by their places.
+#[derive(Clone, Debug)]
+pub(super) struct Made {
+    /// What grows of each concept that has rows to count.
+    growing: BTreeMap<Entity, BTreeSet<Arc<str>>>,
+    places: BTreeMap<Entity, HashMap<Vec<u8>, usize>>,
+    /// The rows beyond the first at each place.
+    all: usize,
+    too_many: bool,
 }
 
-impl Ways {
-    fn place(&mut self, place: RowKey) -> usize {
-        let new = self.next.len();
-        let at = *self.places.entry(place).or_insert(new);
-        if at == new {
-            self.next.push(BTreeSet::new());
-        }
-        at
-    }
-
-    /// A row at `to` was derived from one at `from`.
-    pub(super) fn lead(&mut self, from: Option<RowKey>, to: RowKey) {
-        let to = self.place(to);
-        match from {
-            Some(from) => {
-                let from = self.place(from);
-                self.next[from].insert(to);
-            }
-            None => self.unsure = true,
+impl Made {
+    pub(super) fn new(growing: BTreeMap<Entity, BTreeSet<Arc<str>>>) -> Self {
+        Made {
+            growing,
+            places: BTreeMap::new(),
+            all: 0,
+            too_many: false,
         }
     }
 
-    /// No fewer than the steps of any one derivation of `rows`, each given
-    /// by its place, that come back to a place it was at.
-    ///
-    /// Only a place on a way round to itself is come back to, and a derivation
-    /// goes through a row once, as each is taken as it was first derived.
-    pub(super) fn revisits(&self, rows: impl Iterator<Item = RowKey>) -> usize {
-        if self.unsure {
-            return rows.count();
-        }
-        let next: Vec<Vec<usize>> = self
-            .next
+    /// Whether the rows are counted by these growing operands.
+    pub(super) fn is_of(&self, growing: &BTreeMap<Entity, BTreeSet<Arc<str>>>) -> bool {
+        self.growing == *growing
+    }
+
+    fn place(&self, concept: &Entity, row: &Row) -> Option<Vec<u8>> {
+        let growing = self.growing.get(concept)?;
+        let place = row
             .iter()
-            .map(|next| next.iter().copied().collect())
-            .collect();
-        let round = components(&next);
-        let mut sizes: HashMap<usize, usize> = HashMap::new();
-        for component in &round {
-            *sizes.entry(*component).or_default() += 1;
-        }
-        let comes_back = |at: usize| sizes[&round[at]] > 1 || self.next[at].contains(&at);
-        let mut visited = HashSet::new();
-        let mut steps = 0;
-        for at in rows.filter_map(|place| self.places.get(&place).copied()) {
-            if comes_back(at) {
-                steps += 1;
-                visited.insert(at);
-            }
-        }
-        steps - visited.len()
-    }
-}
-
-/// One row, in the derivation of a later one.
-struct Step {
-    place: usize,
-    /// The row it was derived from, unless the recursion started with it.
-    from: Option<usize>,
-    /// No fewer than the steps of its derivation that came back to a place
-    /// the derivation was at.
-    revisits: usize,
-}
-
-/// How the rows of a recursion with growing operands were derived, back to
-/// what it started from: each as it was first. A row derived again, newer or
-/// in another layer, makes no new value.
-#[derive(Default)]
-pub(super) struct Derivations {
-    places: HashMap<RowKey, usize>,
-    steps: Vec<Step>,
-    /// The step of each row.
-    known: HashMap<RowKey, usize>,
-    /// The rows derived for the next round, each with the step it was
-    /// derived from.
-    derived: HashMap<RowKey, usize>,
-}
-
-impl Derivations {
-    /// Starts a round over `rows`: each row's key and its place, the key of
-    /// the row without its growing operands. Returns whether a derivation
-    /// came back too often.
-    pub(super) fn advance(&mut self, rows: BTreeMap<RowKey, RowKey>) -> bool {
-        let derived = mem::take(&mut self.derived);
-        let mut over = false;
-        for (row, place) in rows {
-            let Entry::Vacant(known) = self.known.entry(row) else {
-                continue;
-            };
-            let from = derived.get(known.key()).copied();
-            let places = self.places.len();
-            let place = *self.places.entry(place).or_insert(places);
-            let step = self.steps.len();
-            known.insert(step);
-            let revisits = from.map_or(0, |from| self.steps[from].revisits + 1);
-            self.steps.push(Step {
-                place,
-                from,
-                revisits,
-            });
-            // Counted by going back over the derivation, so only once it
-            // may be over.
-            if revisits > MAX_REVISITS {
-                let revisits = self.revisits(step);
-                self.steps[step].revisits = revisits;
-                over |= revisits > MAX_REVISITS;
-            }
-        }
-        over
+            .filter(|(operand, _)| !growing.contains(operand.as_str()));
+        Some(key_of(place))
     }
 
-    /// How many steps of the derivation of `step` came back to a place it
-    /// was at.
-    fn revisits(&self, step: usize) -> usize {
-        let mut visited = HashSet::new();
-        let mut at = Some(step);
-        let mut length = 0;
-        while let Some(step) = at.map(|step| &self.steps[step]) {
-            length += 1;
-            visited.insert(step.place);
-            at = step.from;
-        }
-        length - visited.len()
-    }
-
-    /// `row`, `staged` for the next round, was derived from `from`. One
-    /// derived several ways is taken as derived from the first of them in
-    /// the order the rows were found, whichever rule fired first.
-    pub(super) fn derived(&mut self, row: RowKey, from: &RowKey, staged: bool) {
-        let Some(from) = self.known.get(from).copied() else {
+    /// The recursion derived `row`, which it did not hold.
+    pub(super) fn made(&mut self, concept: &Entity, row: &Row) {
+        let Some(place) = self.place(concept, row) else {
             return;
         };
-        match self.derived.entry(row) {
-            Entry::Vacant(slot) if staged => {
-                slot.insert(from);
+        let rows = self
+            .places
+            .entry(concept.clone())
+            .or_default()
+            .entry(place)
+            .or_default();
+        *rows += 1;
+        self.all += usize::from(*rows > 1);
+        self.too_many |= *rows > MAX_MADE_OF_ONE || self.all > MAX_MADE;
+    }
+
+    /// `row`, counted before, is held no longer, or is there without the
+    /// recursion.
+    pub(super) fn gone(&mut self, concept: &Entity, row: &Row) {
+        let Some(place) = self.place(concept, row) else {
+            return;
+        };
+        let Some(places) = self.places.get_mut(concept) else {
+            return;
+        };
+        if let Entry::Occupied(mut rows) = places.entry(place) {
+            if *rows.get() > 1 {
+                *rows.get_mut() -= 1;
+                self.all -= 1;
+            } else {
+                rows.remove();
             }
-            Entry::Occupied(mut slot) if from < *slot.get() => {
-                slot.insert(from);
-            }
-            _ => {}
         }
+    }
+
+    /// Whether more rows were made than a read may.
+    pub(super) fn too_many(&self) -> bool {
+        self.too_many
+    }
+
+    /// How many rows were made, no fewer than those at any one place.
+    pub(super) fn all(&self) -> usize {
+        self.all
     }
 }
 
@@ -473,6 +414,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use crate::Value;
     use crate::constraint::Equality;
     use crate::pattern::ListPattern;
     use serde_json::{Value as Json, json};
@@ -634,43 +576,66 @@ mod tests {
         );
     }
 
-    /// Runs a derivation of one row a round, each at the place `place` gives
-    /// of its round, and returns the round it is stopped in.
-    fn stopped(rounds: usize, place: impl Fn(usize) -> usize) -> Option<usize> {
-        let key = |number: usize| (0, number.to_be_bytes().to_vec());
-        let mut derivations = Derivations::default();
-        (1..=rounds).find(|&round| {
-            let rows = BTreeMap::from([(key(round), key(place(round)))]);
-            let over = derivations.advance(rows);
-            derivations.derived(key(round + 1), &key(round), true);
-            over
-        })
+    fn counted(growing: &[&str]) -> (Made, Entity) {
+        let concept: Entity = "c:1".parse().expect("an entity");
+        let growing = growing.iter().map(|operand| Arc::from(*operand)).collect();
+        (Made::new([(concept.clone(), growing)].into()), concept)
+    }
+
+    fn row(values: &[(&str, u128)]) -> Row {
+        values
+            .iter()
+            .map(|(operand, value)| (operand.to_string(), Value::UnsignedInt(*value)))
+            .collect()
+    }
+
+    /// The rows are counted by what does not grow of them, in any order, and
+    /// the count follows rows that come and go.
+    #[dialog_common::test]
+    fn it_counts_the_rows_beyond_the_first_at_each_place() {
+        let rows: Vec<Row> = (0..60u128)
+            .map(|at| row(&[("this", at % 3), ("k", at % 2), ("x", at), ("y", at * at)]))
+            .collect();
+        // Two operands that grow leave six places.
+        let (mut ahead, concept) = counted(&["x", "y"]);
+        rows.iter().for_each(|row| ahead.made(&concept, row));
+        assert_eq!(ahead.all(), 54);
+        let (mut back, _) = counted(&["x", "y"]);
+        rows.iter().rev().for_each(|row| back.made(&concept, row));
+        assert_eq!(back.places, ahead.places);
+        // One that does not grow is a place of its own for each value.
+        let (mut each, _) = counted(&["y"]);
+        rows.iter().for_each(|row| each.made(&concept, row));
+        assert_eq!(each.all(), 0);
+
+        rows.iter()
+            .skip(12)
+            .for_each(|row| ahead.gone(&concept, row));
+        assert_eq!(ahead.all(), 6);
+        rows.iter()
+            .take(12)
+            .for_each(|row| ahead.gone(&concept, row));
+        assert_eq!((ahead.all(), ahead.places[&concept].len()), (0, 0));
     }
 
     #[dialog_common::test]
-    fn it_stops_a_derivation_that_comes_back_too_often() {
-        let limit = MAX_REVISITS;
-        assert_eq!(stopped(5 * limit, |round| round), None, "a new place each");
-        assert_eq!(stopped(5 * limit, |_| 0), Some(limit + 2), "one place");
-        assert_eq!(
-            stopped(5 * limit, |round| round % (2 * limit)),
-            Some(3 * limit + 1),
-            "round a cycle"
-        );
-        // Back a few times at first, and on to new places since.
-        assert_eq!(stopped(5 * limit, |round| round.max(limit / 2)), None);
-    }
-
-    /// A round that derives rows known already, newer or in another layer,
-    /// makes no value, however many there are.
-    #[dialog_common::test]
-    fn it_does_not_count_a_row_derived_again() {
-        let key = |number: usize| (0, number.to_be_bytes().to_vec());
-        let mut derivations = Derivations::default();
-        for round in 0..5 * MAX_REVISITS {
-            let row = round % 2;
-            assert!(!derivations.advance(BTreeMap::from([(key(row), key(9))])));
-            derivations.derived(key(1 - row), &key(row), true);
+    fn it_stops_at_too_many_of_one_place_and_at_too_many_in_all() {
+        let (mut one, concept) = counted(&["x"]);
+        let over = (0..).find(|x| {
+            one.made(&concept, &row(&[("this", 1), ("x", *x)]));
+            one.too_many()
+        });
+        assert_eq!(over, Some(MAX_MADE_OF_ONE as u128));
+        let (mut many, _) = counted(&["x"]);
+        let over = (0..).find(|x| {
+            many.made(&concept, &row(&[("this", x % 1_000), ("x", *x)]));
+            many.too_many()
+        });
+        assert_eq!(over, Some(1_000 + MAX_MADE as u128));
+        let (mut chain, _) = counted(&["x"]);
+        for x in 0..3 * MAX_MADE as u128 {
+            chain.made(&concept, &row(&[("this", x), ("x", x)]));
         }
+        assert!(!chain.too_many());
     }
 }

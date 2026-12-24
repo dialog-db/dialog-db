@@ -228,13 +228,16 @@ pub enum QuarantineReason {
         /// The type this rule gives it.
         found: Type,
     },
-    /// The rule makes values without end over the facts there are, so an
-    /// evaluation of its recursion left it out
+    /// The rule makes values, and an evaluation of its recursion left it out
+    /// as more rows were made than a read may
     /// ([`Unsettled`](crate::source::Unsettled)). Other facts may let it
     /// answer.
     Unsettled {
         /// The concepts of the recursion, sorted.
         cycle: Vec<Entity>,
+        /// Whether the rule was found to make too many. `false` where the
+        /// rules installed before it used up what finding that may cost.
+        judged: bool,
     },
 }
 
