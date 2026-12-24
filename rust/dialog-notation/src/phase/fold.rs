@@ -992,7 +992,7 @@ fn lift_head(
              read the claims the concept reads"
         ))));
     }
-    let types = super::view::types_written(rest, relations);
+    let types = super::view::types_checked(rest, relations, super::Claim::written);
     if let Some(bound) = types.get(&out)
         && let Some(unfit) = super::view::unfit(&claim.value, bound)
     {

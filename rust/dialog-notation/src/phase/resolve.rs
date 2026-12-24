@@ -578,11 +578,11 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// inputs, `math/difference` of two naturals an integer. A number is
 /// typed by its kind and its size ([`super::claim::number_holds`]): an
 /// integer concluded into a natural, a float into an integer, a natural
-/// into a float, or an unsized value into a sized field, is refused. A
-/// type that is `any`, or not known, refuses nothing.
+/// into a float, or an unsized value into a sized field, is refused, but
+/// one that a premise reads as the field's type too goes into it. A type that is `any`, or not known, refuses nothing.
 fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Option<Refusal> {
     let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
-    let types = super::view::types_written(&premises, relations);
+    let types = super::view::types_checked(&premises, relations, Claim::written);
     for member in asserted {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
@@ -603,21 +603,14 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             if let Some(error) = unsaid(&write, name, &declared, &types, &premises, relations) {
                 return Some((member.written(&[]), error));
             }
-            let Some(unfit) =
-                types
-                    .get(name)
-                    .and_then(|bound| match super::fold::is_head_folded(&claim.the) {
-                        // What a select's head folds, which is matched as the
-                        // select matches it.
-                        true => super::view::unfit(&declared, bound),
-                        false => super::view::unfit_concluded(&declared, bound),
-                    })
-            else {
+            // What a select's head folds is matched as the select matches it.
+            let unfit = match super::fold::is_head_folded(&claim.the) {
+                true => super::view::unfit,
+                false => super::view::unfit_concluded,
+            };
+            let Some(unfit) = types.get(name).and_then(|bound| unfit(&declared, bound)) else {
                 continue;
             };
-            if let Some(error) = met_into(&member.form, name, &declared, &unfit, when, relations) {
-                return Some((member.written(&[]), error));
-            }
             return Some((
                 member.written(&[]),
                 Error::Mistyped(Box::new(crate::Mistyped {
@@ -652,7 +645,7 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
         return Vec::new();
     }
     let concepts = concepts.into_iter().collect::<Vec<_>>().join(" and ");
-    let types = super::view::types_read(&premises, relations);
+    let types = super::view::types_checked(&premises, relations, Claim::reads);
     let mut said = std::collections::BTreeSet::new();
     for (name, writes) in asked {
         for (kind, write) in writes {
@@ -675,61 +668,6 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
         }
     }
     said.into_iter().collect()
-}
-
-/// The refusal of `write`, which concludes `?name` into a `float` claim,
-/// where the premises read `?name`, or a variable `=` ties to it, as
-/// `float` and as a whole-number type, so that it holds the whole
-/// numbers both hold, `bound` (#1078). Such a value is
-/// read from a claim of the type it is written into, so telling the
-/// author to bind it from one says nothing; a whole number concluded
-/// into a `float` claim waits for widening (R78), so it is
-/// [`Error::Unsupported`]. None where no read of `?name` is of
-/// `declared`.
-fn met_into(
-    write: &Syntax,
-    name: &str,
-    declared: &Type,
-    bound: &str,
-    when: &[Member],
-    relations: &Relations,
-) -> Option<Error> {
-    let word = declared.word()?;
-    let whole = |word: &str| matches!(word, "natural" | "integer");
-    // `float64` is the same 64-bit float (R78(6) drops the word).
-    if !matches!(word, "float" | "float64") || !whole(bound) {
-        return None;
-    }
-    let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
-    let mut class: std::collections::BTreeSet<String> = [name.to_string()].into();
-    loop {
-        let before = class.len();
-        for (this, is) in premises.iter().filter_map(tied_variables) {
-            if class.contains(this) || class.contains(is) {
-                class.insert(this.to_string());
-                class.insert(is.to_string());
-            }
-        }
-        if class.len() == before {
-            break;
-        }
-    }
-    let reads = typed_reads(when, relations);
-    let read_as = |wanted: &dyn Fn(&str) -> bool| {
-        reads
-            .iter()
-            .find(|(variable, read, _)| class.contains(variable) && wanted(read))
-            .map(|(variable, read, _)| (variable.clone(), read.clone()))
-    };
-    let float = |read: &str| matches!(read, "float" | "float64");
-    let (through, read) = read_as(&|read| float(read))?;
-    let (other, narrower) = read_as(&|read| whole(read))?;
-    Some(Error::Unsupported(format!(
-        "{write} writes ?{name}, which is read as {read} (?{through}) and as {narrower} \
-         (?{other}), so it holds the numbers both hold, {bound}: a value of {bound} concluded \
-         into a claim of {word} is not widened yet; read ?{name} through the claim of {read} \
-         alone, or write it into a claim of {bound}"
-    )))
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a
@@ -2430,6 +2368,28 @@ pub(crate) fn variable_types(
     claimed_kinds
         .into_iter()
         .map(|(name, kinds)| (name, met_types(kinds)))
+        .collect()
+}
+
+/// The variables the facts among `premises` read as a float type, by the
+/// claim each fact fits, typed by `typed_by`, each with the type.
+pub(crate) fn float_reads(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+) -> Vec<(String, Type)> {
+    let written: Vec<Member> = premises
+        .iter()
+        .map(|premise| Member::at(super::view::unelected(premise), Vec::new()))
+        .collect();
+    claimed(&written, relations, typed_by)
+        .into_iter()
+        .map(|(name, kind, _)| (name, kind))
+        .filter(|(_, kind)| {
+            matches!(kind, Type::Word(word)
+                if super::claim::number(word)
+                    && crate::primitive::sized(word).0 == "float")
+        })
         .collect()
 }
 

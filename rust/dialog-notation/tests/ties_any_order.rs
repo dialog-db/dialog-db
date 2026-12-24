@@ -172,7 +172,8 @@ fn it_checks_a_head_fold_by_everything_its_variable_is_tied_to() -> Result<()> {
     for (a, b, out, bound) in [
         ("t", "b", "i", Some("boolean")),
         ("i", "b", "i", Some("boolean")),
-        ("n", "f", "f", Some("natural")),
+        ("n", "f", "f", None),
+        ("n", "i", "f", Some("natural")),
         // A number both hold is one a `float32` holds.
         ("f", "g", "g", None),
         ("n", "i", "n", None),
@@ -339,21 +340,17 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
         "(?n = ?m)",
         "(?m = ?b)",
     ];
+    for out in ["f", "i"] {
+        assert_accepted(&analyzer, &fold(out), &chain)?;
+        assert_accepted(&analyzer, &send(out), &chain)?;
+    }
     assert_mistyped(
         &analyzer,
-        &fold("f"),
+        &fold("n"),
         &chain,
-        "(?c :out/f (max ?n))",
+        "(?c :out/n (max ?n))",
         "integer",
     )?;
-    assert_mistyped(
-        &analyzer,
-        &send("f"),
-        &chain,
-        ":onclick (:send/f! {:x ?n})",
-        "integer",
-    )?;
-    assert_accepted(&analyzer, &fold("i"), &chain)?;
     // Read itself as an integer and tied to a natural, it is a natural.
     let read = ["(?c :c/i ?n)", "(?c :c/n ?a)", "(?n = ?a)"];
     assert_accepted(&analyzer, &send("i"), &read)?;

@@ -7,7 +7,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::{Fact, Relation, Selector, Value};
 use dialog_notation::Error;
+use futures_util::TryStreamExt as _;
 
 #[path = "support/session.rs"]
 mod session;
@@ -63,14 +65,9 @@ fn premises(a: &str, b: &str) -> [String; 3] {
     ]
 }
 
-/// Whether a number read as both `a` and `b` is written into `into`: a float
-/// type takes one two floats read, and no other; any other type takes one
-/// where a whole number type it is read as holds no more than it does.
+/// Whether a select or a page writes a number read as both `a` and `b` into
+/// `into`: where one of the two holds no more than `into` does.
 fn is_written(a: &str, b: &str, into: &str) -> bool {
-    let is_float = |kind: &str| kind.starts_with("float");
-    if is_float(into) {
-        return is_float(a) && is_float(b);
-    }
     let holds: &[&str] = match into {
         "natural" => &["natural", "natural8", "natural32"],
         "natural8" => &["natural8"],
@@ -83,41 +80,73 @@ fn is_written(a: &str, b: &str, into: &str) -> bool {
             "integer32",
         ],
         "integer8" => &["integer8"],
+        "float" => &["float", "float32"],
+        "float32" => &["float32"],
         other => panic!("no {other} is written here"),
     };
     holds.contains(&a) || holds.contains(&b)
 }
 
-/// Whether a rule concludes a number read as both `a` and `b` into `into`: as
-/// [`is_written`], but one read as a `float32` only into a `float` that a
-/// `float` is read as too, as the engine rounds what it joins with a
-/// `float32` (#1142).
+/// Whether a rule concludes such a number into `into`: as [`is_written`], but
+/// one read as a `float32` only where `into` holds both, as the engine rounds
+/// what it joins with a `float32` (#1142).
 fn is_concluded(a: &str, b: &str, into: &str) -> bool {
-    is_written(a, b, into) && ((a != "float32" && b != "float32") || into == "float")
+    match a == "float32" || b == "float32" {
+        true => into == "float" && a.starts_with("float") && b.starts_with("float"),
+        false => is_written(a, b, into),
+    }
+}
+
+/// Between a rule and the commands that run it, in what [`answered`] submits.
+const SENT: &str = "%sent%";
+
+/// An `induce` that writes `?n` of `premises` into `:ind/k<at>`, a claim of
+/// `into`, and the command that runs it, sent for each subject.
+fn induce(at: &str, into: &str, premises: &str) -> String {
+    format!(
+        "(claim (:ind/k{at} {into}) :mt.ind/k{at})
+         (claim (:go/k{at} {{:c entity}}) :mt.go/k{at})
+         (induce {{:when #{{(_ :go/k{at}! {{:c ?c}}) {premises}}} :assert #{{(?c :ind/k{at} ?n)}}}})
+         {SENT}(:go/k{at}! {{:c c:1}}) (:go/k{at}! {{:c c:2}}) (:go/k{at}! {{:c c:3}})"
+    )
+}
+
+/// The values stored under `the`, as they are and not as a claim reads them.
+async fn stored(notebook: &Notebook, the: &str) -> Result<Vec<Value>> {
+    let facts: Vec<Fact> = notebook
+        .branch
+        .claims()
+        .select(Selector::new().the(the.parse::<Relation>()?))
+        .to_owned()
+        .perform(&notebook.operator)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts.into_iter().map(|fact| fact.is).collect())
 }
 
 /// Submits `definition`, if any, and then `select`: the rows, or `None`
-/// where either is refused as a value of the wrong type, which a rule says
-/// of a whole number into a float as not supported yet.
+/// where either is refused as a value of the wrong type.
 async fn answered(
     notebook: &mut Notebook,
     definition: &str,
     select: &str,
 ) -> Result<Option<Vec<String>>> {
-    for text in [definition, select] {
+    // A command is sent once the rule it runs is stored.
+    let definition = definition.split(SENT);
+    let mut rows = Vec::new();
+    for text in definition.chain([select]) {
         match notebook.submit(text).await {
-            Ok((rows, _)) if text == select => return Ok(Some(rows)),
-            Ok(_) => {}
+            Ok((found, _)) => rows = found,
             Err(error) => {
                 return match error.downcast_ref::<Error>() {
                     Some(Error::Mistyped(_)) => Ok(None),
-                    Some(Error::Unsupported(why)) if why.contains("is not widened yet") => Ok(None),
                     _ => Err(error.context(text.to_string())),
                 };
             }
         }
     }
-    Ok(None)
+    Ok(Some(rows))
 }
 
 /// Every pair of number types, in every form, into every type: by a select's
@@ -166,14 +195,27 @@ async fn written_scenario(form: usize) -> Result<()> {
                         format!("(select (?c :rule/k{at}* ?v))"),
                         format!("(c:1 :rule/k{at}* {three})"),
                     ),
+                    (
+                        induce(&at.to_string(), into, premises),
+                        format!("(select (?c :ind/k{at} ?v))"),
+                        format!("(c:1 :ind/k{at} {three})"),
+                    ),
                 ];
                 for (kind, (definition, select, row)) in cases.into_iter().enumerate() {
                     let written = match kind {
-                        2 => is_concluded(a, b, into),
+                        2 | 3 => is_concluded(a, b, into),
                         _ => is_written(a, b, into),
                     };
                     let expected = written.then(|| vec![row]);
                     let found = answered(&mut notebook, &definition, &select).await?;
+                    if kind == 3 && written {
+                        let held = stored(&notebook, &format!("mt.ind/k{at}")).await?;
+                        // What an assert of 3 into a claim of this type stores.
+                        let asserted = stored(&notebook, &format!("mt.c/{into}")).await?;
+                        if held.len() != 1 || !asserted.contains(&held[0]) {
+                            failed.push(format!("{definition} stores {held:?}"));
+                        }
+                    }
                     if found != expected {
                         failed.push(format!(
                             "{premises} by {definition} {select}: {found:?}, not {expected:?}"
@@ -208,13 +250,14 @@ async fn it_writes_a_number_tied_along_a_chain_to_one_of_another_type() -> Resul
 /// (#1142), is refused where a select and a page are taken.
 #[dialog_common::test]
 async fn it_never_writes_the_nearest_float32() -> Result<()> {
-    for (kind, into, facts, one) in [
+    for (kind, into, facts, one, sent) in [
         (
             "float",
             "float32",
             "(assert (c:1 :c/a 0.5)) (assert (c:1 :c/g 0.5))
              (assert (c:2 :c/a 0.1)) (assert (c:2 :c/g 0.1))
              (assert (c:3 :c/a 16777217.0)) (assert (c:3 :c/g 16777216.0))",
+            "0.5",
             "0.5",
         ),
         (
@@ -223,12 +266,23 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
             "(assert (c:1 :c/a 3)) (assert (c:1 :c/g 3.0))
              (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
             "3",
+            "3",
+        ),
+        // Written into the float it is tied to, a whole number is that float.
+        (
+            "natural",
+            "float32",
+            "(assert (c:1 :c/a 3)) (assert (c:1 :c/g 3.0))
+             (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+            "3.0",
+            "3",
         ),
         (
             "integer32",
             "integer",
             "(assert (c:1 :c/a -3)) (assert (c:1 :c/g -3.0))
              (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+            "-3",
             "-3",
         ),
     ] {
@@ -261,11 +315,15 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
             let select = format!("(select (?c :page/k{at} ?h))");
             let rows = answered(&mut notebook, &page, &select).await?;
             let row = format!(
-                "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {one}}})}} \"b\"]}})"
+                "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {sent}}})}} \"b\"]}})"
             );
             assert_eq!(rows, Some(vec![row]), "{page}");
             let rule = format!("(deduce (?c :r/x* ?n) {premises})");
             let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
+            assert_eq!(rows, None, "{rule}");
+            let rule = induce(&at.to_string(), into, premises);
+            let select = format!("(select (?c :ind/k{at} ?v))");
+            let rows = answered(&mut notebook, &rule, &select).await?;
             assert_eq!(rows, None, "{rule}");
         }
     }
@@ -279,6 +337,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(&document()).await?;
     let premises = "(?c :c/float ?n) (?c :c/integer ?b) (?n <= ?b) (?n >= ?b)";
+    let sized = "(?c :c/natural ?n) (?c :c/float32 ?b) (?n <= ?b) (?n >= ?b)";
     for (definition, select, row) in [
         (
             String::new(),
@@ -299,9 +358,74 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
             "(select (?c :rule/k* ?v))".to_string(),
             "(c:1 :rule/k* 3.0)",
         ),
+        (
+            induce("0", "float", premises),
+            "(select (?c :ind/k0 ?v))".to_string(),
+            "(c:1 :ind/k0 3.0)",
+        ),
+        // The way left to a rule where a tie to a `float32` is refused.
+        (
+            induce("1", "natural", sized),
+            "(select (?c :ind/k1 ?v))".to_string(),
+            "(c:1 :ind/k1 3)",
+        ),
     ] {
         let rows = answered(&mut notebook, &definition, &select).await?;
         assert_eq!(rows, Some(vec![row.to_string()]), "{definition} {select}");
+    }
+    Ok(())
+}
+
+/// A `float` and a whole number are one where they are equal exactly, near
+/// 2^53 too, where a `float` begins to round, by a select and by both kinds
+/// of rule, in either order and into either type.
+#[dialog_common::test]
+async fn it_never_writes_the_nearest_float() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            "(claim (:c/n natural) :mt.c/n) (claim (:c/f float) :mt.c/f)
+             (claim (:o/natural natural) :mt.o/natural) (claim (:o/float float) :mt.o/float)
+             (assert (c:1 :c/n 9007199254740992)) (assert (c:1 :c/f 9007199254740992.0))
+             (assert (c:2 :c/n 9007199254740993)) (assert (c:2 :c/f 9007199254740992.0))",
+        )
+        .await?;
+    let mut at = 0;
+    for (into, one) in [
+        ("natural", "9007199254740992"),
+        ("float", "9007199254740992.0"),
+    ] {
+        for premises in [
+            "(?c :c/n ?n) (?c :c/f ?n)",
+            "(?c :c/f ?n) (?c :c/n ?n)",
+            "(?c :c/n ?n) (?c :c/f ?b) (?n = ?b)",
+            "(?c :c/f ?n) (?c :c/n ?b) (?b = ?n)",
+        ] {
+            at += 1;
+            for (definition, select, row) in [
+                (
+                    String::new(),
+                    format!("(select (?c :o/{into} (max ?n)) {premises})"),
+                    format!("(c:1 :o/{into} {one})"),
+                ),
+                (
+                    format!(
+                        "(claim (:rule/k{at}* {into}) :mt.rule/k{at})
+                         (deduce (?c :rule/k{at}* ?n) {premises})"
+                    ),
+                    format!("(select (?c :rule/k{at}* ?v))"),
+                    format!("(c:1 :rule/k{at}* {one})"),
+                ),
+                (
+                    induce(&at.to_string(), into, premises),
+                    format!("(select (?c :ind/k{at} ?v))"),
+                    format!("(c:1 :ind/k{at} {one})"),
+                ),
+            ] {
+                let rows = answered(&mut notebook, &definition, &select).await?;
+                assert_eq!(rows, Some(vec![row]), "{definition} {select}");
+            }
+        }
     }
     Ok(())
 }

@@ -887,6 +887,11 @@ fn number_kind(word: &str) -> &'static str {
     }
 }
 
+/// Whether a number type word is the `float` of full size, by either name.
+fn is_full_float(word: &str) -> bool {
+    matches!(word, "float" | "float64")
+}
+
 /// Whether `value` is a number.
 fn numeric(value: &dialog_corpus::Value) -> bool {
     use dialog_corpus::Value;
@@ -2249,6 +2254,65 @@ pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTree
     types
 }
 
+/// What the check of a write asks of each variable: all that `=` ties it to
+/// ([`meet_ties`]), a relation typed by `typed_by`, and of a number every
+/// float type it is read as too. [`met`] leaves those out where another read
+/// is of a whole number type, as what a rule compiles to rests on that, but
+/// the number is a float all the same and a float field holds it ([`unfit`]).
+///
+/// A refusal is by [`Claim::written`], and a warning may be by
+/// [`Claim::reads`].
+pub(crate) fn types_checked(
+    premises: &[Syntax],
+    relations: &Relations,
+    typed_by: fn(&Claim) -> &Type,
+) -> BTreeMap<String, Bound> {
+    let nearest = types_by(premises, relations, typed_by);
+    let mut types = nearest.clone();
+    meet_ties(premises, &mut types);
+    let root = tied_classes(premises);
+    let mut floats: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
+    let mut read = |name: &str, bound: Bound| {
+        let held = floats.entry(class_of(&root, name)).or_default();
+        if !held.contains(&bound) {
+            held.push(bound);
+        }
+    };
+    for (name, kind) in super::resolve::float_reads(premises, relations, typed_by) {
+        read(&name, Bound::Typed(kind));
+    }
+    // What a formula or a fold makes, which no claim types.
+    for (name, bound) in nearest {
+        let is_float = match &bound {
+            Bound::Typed(kind) => number(kind).is_some_and(|word| number_kind(word) == "float"),
+            bound => *bound == Bound::Float,
+        };
+        if is_float {
+            read(&name, bound);
+        }
+    }
+    for (name, bound) in &mut types {
+        let Some(floats) = floats.get(&class_of(&root, name)) else {
+            continue;
+        };
+        let mut each: Vec<Bound> = match bound.clone() {
+            Bound::All(kinds) => kinds.into_iter().map(Bound::Typed).collect(),
+            Bound::Tied(each) => each,
+            bound => vec![bound],
+        };
+        let before = each.len();
+        for float in floats {
+            if !each.contains(float) {
+                each.push(float.clone());
+            }
+        }
+        if each.len() > before {
+            *bound = Bound::Tied(each);
+        }
+    }
+    types
+}
+
 /// [`bound_types`] for the warning on a write, with a value read of a
 /// concept typed by what the concept's body binds it to, as far as its
 /// definitions are known here ([`Claim::reads`]). Nothing a read answers,
@@ -2722,7 +2786,7 @@ fn posted(
     optional: &BTreeSet<String>,
     premises: &[Syntax],
 ) -> Result<(), (Vec<Segment>, Error)> {
-    let types = types_written(premises, relations);
+    let types = types_checked(premises, relations, Claim::written);
     let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
         .map_err(|error| (Vec::new(), error))?;
     for event in crate::view::events(&node) {
@@ -2919,31 +2983,25 @@ pub(crate) fn fits(field: &Type, bound: &Bound) -> bool {
 /// premises bind, the first it does not hold; `None` where it holds it.
 ///
 /// A number read as several number types is one number that each of them
-/// holds, so a field that holds any one of them holds it: a natural read as
-/// a `natural8` too fits a `natural8`, and one read as an `integer8` too
-/// fits a `natural` and an `integer8`. A whole number type among them makes
-/// it a whole number, which no float field holds ([`number_holds`]).
-///
-/// [`number_holds`]: super::claim::number_holds
+/// holds, so a field that holds any one of them holds it: one read as a
+/// `natural` and a `natural8` fits either, and one read as an `integer` and
+/// a `float` fits either. A quotient is a `float` of no size, so it says a
+/// field holds the number only where that is a full `float`.
 pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
     let each: Vec<Bound> = match bound {
         Bound::All(kinds) => kinds.iter().cloned().map(Bound::Typed).collect(),
         Bound::Tied(each) => each.clone(),
         bound => return (!fits(field, bound)).then(|| bound.said()),
     };
-    let word = |bound: &Bound| match bound {
-        Bound::Typed(kind) => number(kind).map(number_kind),
-        Bound::Float => Some("float"),
-        _ => None,
-    };
-    let whole = each
-        .iter()
-        .any(|bound| word(bound).is_some_and(|kind| kind != "float"));
-    let (numbers, others): (Vec<&Bound>, Vec<&Bound>) = each
-        .iter()
-        .filter(|bound| !(whole && word(bound) == Some("float")))
-        .partition(|bound| matches!(bound, Bound::Typed(_)) && word(bound).is_some());
-    let held = numbers.iter().any(|bound| fits(field, bound));
+    let (numbers, others): (Vec<&Bound>, Vec<&Bound>) =
+        each.iter().partition(|bound| match bound {
+            Bound::Typed(kind) => number(kind).is_some(),
+            bound => **bound == Bound::Float,
+        });
+    let held = numbers.iter().any(|bound| match bound {
+        Bound::Float => number(field).is_some_and(is_full_float),
+        bound => fits(field, bound),
+    });
     numbers
         .into_iter()
         .filter(|_| !held)
@@ -2951,20 +3009,22 @@ pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
         .find_map(|bound| unfit(field, bound))
 }
 
-/// [`unfit`] of what a rule concludes. A number read as a `float32` and as
-/// another number type has to fit as each of them there: the engine
-/// concludes a whole number, or a `float`, joined with a `float32` as the
-/// `float32` nearest it, so 16777217 as 16777216, where a select and a page
-/// match exactly (#1080, #1142).
+/// [`unfit`] of what a rule concludes. A number read as a `float32`, or made
+/// by a quotient, and as another number type has to fit as each of them
+/// there: the engine concludes a whole number, or a `float`, joined with a
+/// `float32` as the `float32` nearest it, so 16777217 as 16777216, where a
+/// select and a page match exactly (#1080, #1142).
 pub(crate) fn unfit_concluded(field: &Type, bound: &Bound) -> Option<String> {
     let each: Vec<Bound> = match bound {
         Bound::All(kinds) => kinds.iter().cloned().map(Bound::Typed).collect(),
         Bound::Tied(each) => each.clone(),
         bound => return unfit(field, bound),
     };
-    let rounds = |bound: &Bound| {
-        matches!(bound, Bound::Typed(kind)
-            if number(kind).is_some_and(|word| word != "float" && number_kind(word) == "float"))
+    let rounds = |bound: &Bound| match bound {
+        Bound::Typed(kind) => {
+            number(kind).is_some_and(|word| number_kind(word) == "float" && !is_full_float(word))
+        }
+        bound => *bound == Bound::Float,
     };
     match each.iter().any(rounds) {
         true => each.iter().find_map(|bound| unfit(field, bound)),

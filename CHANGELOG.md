@@ -2343,10 +2343,10 @@ that all their premises read.
 
 What this changes for you:
 
-- With `?a` a float and `?b` an integer, `(?n = ?a) (?n = ?m) (?m = ?b)`
-  holds an integer. A select or a page that puts `?n` into a `float` is
-  refused, `Error::Mistyped`, as it was with `(?n = ?a) (?n = ?b)`. Put it
-  into an `integer`.
+- With `?a` a natural and `?b` an integer, `(?n = ?a) (?n = ?m) (?m = ?b)`
+  holds a natural. A select or a page that puts `?n` into a `text` or a
+  `float` is refused, `Error::Mistyped`, as it was with
+  `(?n = ?a) (?n = ?b)`.
 - An integer read tied to a natural, `(?c :c/i ?n) (?c :c/n ?a) (?n = ?a)`,
   is a natural, so a select or a page may put it into one. It was refused.
 - A number read as several number types, by one variable or by a tie, goes
@@ -2354,26 +2354,21 @@ What this changes for you:
   and `natural8` goes into either, and one read as `natural` and `integer8`
   into either or an `integer`. Read by one variable, `(?c :c/n ?n)
   (?c :c/n8 ?n)`, it was refused by a sized field.
-- One of the types being a whole number type, no float field takes it. So a
-  `float` or a `float32` tied to a natural or an integer of any size, which
-  went into a `float` or a `float32`, is refused there, `Error::Mistyped`:
-  the number is whole, as in the first case above. To write the float,
-  compare the two and do not tie them: `(?f <= ?i) (?f >= ?i)`.
+- So a float tied to a whole number goes into either type, from a select, a
+  page or a rule, in whatever order the premises are written. Some orders
+  were refused, and so were some rules that put it into a `float`,
+  `Error::Unsupported`. A whole number tied to no float still goes into no
+  float field.
 - A rule is stricter where one of the types is `float32`: it concludes the
-  number only into a field that holds all of them, as before. Joined there, a
-  whole number is still rounded to the nearest `float32`
-  ([#1142](https://github.com/dialog-db/dialog-db/issues/1142)).
+  number only into a field that holds all of them, else `Error::Mistyped`. A
+  `deduce` did so before; an `induce` was accepted, and stored a whole number
+  rounded to the nearest `float32`
+  ([#1142](https://github.com/dialog-db/dialog-db/issues/1142)). Compare the
+  two there and do not tie them: `(?n <= ?b) (?n >= ?b)` for `(?n = ?b)`.
 - A count tied to a float, `(?c :c/s* (count ?a)) (?n = ?a) (?c :c/f ?b)
-  (?n = ?b)`, holds a natural. A page that sends `?n` into a `float` is
-  refused, and one that sends it into a `natural` is taken. A count tied to
-  a number of another type is otherwise accepted or refused as before.
-- A page that sends such a count into a `float` rendered before, and is now
-  refused at the check, `Error::Mistyped`. Send it through what converts it:
-  `({:of ?n :by 1} math/quotient ?f)` gives a `float`, and
-  `(?n text/from ?t)` a `text`. A count tied to a `float` has no way into a
-  `float32` yet
-  ([#1064](https://github.com/dialog-db/dialog-db/issues/1064)): claim the
-  field `float`.
+  (?n = ?b)`, is one number too: a page may send it into a `natural` or a
+  `float`. A count tied to a number of another type is otherwise accepted or
+  refused as before.
 - `=` between values of types no value is both of is refused,
   `Error::Refused`, also where a formula, arithmetic, a count or a value
   written out gives one of them. The refusal names both premises. Of two
