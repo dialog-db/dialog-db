@@ -336,8 +336,7 @@ impl Planner {
             }
         }
 
-        let placed =
-            steps.len() > 1 && steps.iter().filter(|step| step.by_place()).nth(1).is_some();
+        let placed = steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
         let mut checks = fit.finish(concludes);
         if sharing.is_some() || opened.is_some() {
             checks = Some(PlanChecks::opening(checks, sharing, steps.len(), opened));

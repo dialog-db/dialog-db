@@ -18,9 +18,9 @@ pub mod hydration;
 mod layers;
 pub use layers::Layers;
 mod places;
-pub(crate) use places::one_a_place;
 #[cfg(feature = "count-rows")]
 pub use places::rows_built;
+pub(crate) use places::{Run, one_a_place};
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;
