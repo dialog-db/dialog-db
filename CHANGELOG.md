@@ -166,6 +166,14 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
+- **Session layers** (#1381): nothing that is stored or synced changes. A
+  backup of a stack keeps its format; it now lists the values of one cell oldest
+  first, and a restore takes them in that order. A backup an older release
+  made lists them in the order of their keys, so the last of those is taken for
+  the newest until the cell is written again. A backup does not hold which of
+  two layers was written later, so after a restore a read across two session
+  layers takes the newest value of each and decides between those by the hash,
+  until one is written again.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is
@@ -2553,6 +2561,47 @@ relation form, any other at most a prelude macro.
   writes into the channel under an entity no premise binds (what the
   older pipeline made of a send in a rule), refused as an unbound head
   variable.
+
+### A session layer answers what was written last, and a write there replaces a value of its own type alone
+
+[#1381](https://github.com/dialog-db/dialog-db/pull/1381), for [#1321](https://github.com/dialog-db/dialog-db/issues/1321) and [#1291](https://github.com/dialog-db/dialog-db/issues/1291).
+
+A relation may hold a text beside a number, each written through a claim of
+its own. In the primary and in a durable layer a single-valued write replaces
+a value of the type it writes and leaves the other. In a session layer, the
+stack's `session:`, one named `session:<name>` and a branch's overlay, it
+removed whatever the cell held. Its rows had no order either, so a read of one
+value among several answered by the value's hash, and a write of a value the
+layer already held changed nothing. Each row of a session layer now has the
+number of the commit that wrote it, counted over the process, and the layer
+answers what the primary would.
+
+What this changes for you:
+
+- **Results differ.** A number written through one claim no longer removes the
+  text written through another. A read that names no type answers the later
+  commit's value.
+- A cell written twice under cardinality many, `associate` or a claim of many,
+  answers a single-valued read with the later commit's value; it was the one
+  whose hash is greater. Two values that one commit writes have one number, and
+  the hash decides between them, as it does in the primary: no order of the
+  writes matters.
+- A value written again under cardinality one is what the next read answers,
+  by a commit or by an effect.
+- **A read across two session layers answers the later commit's value**, also
+  where the layers are the overlays of two branches a query joins. It was
+  decided by the hash.
+- A value a session layer holds and that is written again under cardinality
+  many is written again, as in the primary. `Ephemeral::assert` and `apply` of
+  it, a branch's overlay included, mint an instant where they minted none, and
+  a subscription is asked again. What the layer's `dialog.layer/revision` row
+  says does not move where the layer reads as before. A single-valued write of
+  what the layer reads already writes nothing, as before.
+- An inductive rule that writes one value into a session layer removes only the
+  value of that type.
+
+Why: a program meant one thing in `:memory` and another in the session, and
+lost a value without a word there.
 
 ### A read of one layer finds a subject by what that layer holds
 

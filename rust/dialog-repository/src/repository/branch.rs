@@ -153,6 +153,8 @@ mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod kept_plan_tests;
+#[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
 mod keyed_read_tests;
