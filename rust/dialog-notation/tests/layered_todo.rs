@@ -2918,11 +2918,34 @@ async fn it_adds_a_todo_at_a_whole_or_a_fractional_time() -> Result<()> {
     Ok(())
 }
 
-/// A position a peer wrote that does not parse, `"zzz"`, never stops a
-/// todo being added: the greatest position of the list is that text, and
-/// `dialog/position` reads a bound it cannot parse as open, so the next
-/// add is placed and listed (S-M3). Written as a peer's data arrives,
-/// with no check of the notation's.
+/// Writes `value` as the position of `of` under `the`, as a peer's data
+/// arrives: with no check of the notation's.
+async fn arrives_at<E: Writer>(
+    at: &mut Session<'_, E>,
+    env: &E,
+    the: &str,
+    of: &str,
+    value: &str,
+) -> Result<()> {
+    use dialog_corpus::Statement as _;
+    let mut changes = dialog_corpus::Changes::new();
+    let the = dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
+        the.to_string(),
+    )?);
+    the.of(of.parse::<dialog_query::Entity>()?)
+        .is(value.to_string())
+        .assert(&mut changes);
+    dialog_repository::arrive(at.host.branch(), env, changes).await?;
+    at.host.branch().refresh(env).await?;
+    at.host.step(env).await?;
+    at.page.sync(&at.host)?;
+    Ok(())
+}
+
+/// A text a peer wrote as a todo's position that is none, `"zzz"`, is not
+/// the last position of the list: each todo added goes after the last
+/// valid one, in the order added, and the peer's stays where its text
+/// sorts.
 #[dialog_common::test]
 async fn it_adds_a_todo_after_a_position_a_peer_wrote_that_does_not_parse() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -2930,32 +2953,75 @@ async fn it_adds_a_todo_after_a_position_a_peer_wrote_that_does_not_parse() -> R
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut at = Session::open(branch, true, &env).await?;
     let milk = at.add("Milk", 1200.0).await?;
-    let entity = milk.parse::<dialog_query::Entity>()?;
-    let mut changes = dialog_corpus::Changes::new();
-    {
-        use dialog_corpus::Statement as _;
-        dialog_query::the!("app.todo/position")
-            .of(entity)
-            .is("zzz".to_string())
-            .assert(&mut changes);
+    let eggs = at.add("Eggs", 1250.0).await?;
+    arrives_at(&mut at, &env, "app.todo/position", &eggs, "zzz").await?;
+    let mut order = vec![milk];
+    for (title, time) in [("Bread", 1300.0), ("Tea", 1400.0), ("Jam", 1500.0)] {
+        order.push(at.add(title, time).await?);
     }
-    dialog_repository::arrive(at.host.branch(), &env, changes).await?;
-    at.host.branch().refresh(&env).await?;
-    at.host.step(&env).await?;
-    at.page.sync(&at.host)?;
-    at.add("Bread", 1300.0).await?;
-    at.add("Tea", 1400.0).await?;
-    let mut titles = at.titles()?;
-    titles.sort();
-    assert_eq!(
-        titles,
-        [
-            pair("Bread", "Base"),
-            pair("Milk", "Base"),
-            pair("Tea", "Base")
-        ],
-        "every add after the malformed position is listed"
-    );
+    order.push(eggs);
+    assert_eq!(at.todo_order()?, order);
+    Ok(())
+}
+
+/// Where a peer's text is the only position of the list, the todos added
+/// are listed in the order added all the same.
+#[dialog_common::test]
+async fn it_adds_todos_beside_only_a_position_that_does_not_parse() -> Result<()> {
+    let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut at = Session::open(branch, true, &env).await?;
+    let milk = at.add("Milk", 1200.0).await?;
+    arrives_at(&mut at, &env, "app.todo/position", &milk, "zzz").await?;
+    let mut order = Vec::new();
+    for (title, time) in [("Bread", 1300.0), ("Tea", 1400.0), ("Jam", 1500.0)] {
+        order.push(at.add(title, time).await?);
+    }
+    order.push(milk);
+    assert_eq!(at.todo_order()?, order);
+    Ok(())
+}
+
+/// The same of the sidebar's layers: each layer created goes above the
+/// last valid position, in the order created, whether a peer's text is
+/// one of the positions or the only one.
+#[dialog_common::test]
+async fn it_creates_layers_beside_a_position_that_does_not_parse() -> Result<()> {
+    for first in ["draft", ""] {
+        let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
+        let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut at = Session::open(branch, true, &env).await?;
+        let of = match first {
+            "" => "memory:".to_string(),
+            name => {
+                at.create(name, 100.0).await?;
+                format!("memory:{name}")
+            }
+        };
+        arrives_at(&mut at, &env, "app.layer/position", &of, "zzz").await?;
+        for (time, name) in ["one", "two", "three"].into_iter().enumerate() {
+            at.create(name, 200.0 + time as f64).await?;
+        }
+        let mut order: Vec<String> = at.ranks().await?.into_iter().map(|(_, l)| l).collect();
+        let last = order.pop();
+        assert_eq!(
+            last.as_deref().map(|layer| layer.trim_start_matches(':')),
+            Some(of.trim_end_matches(':')),
+            "{of}"
+        );
+        let created: Vec<&str> = order
+            .iter()
+            .map(String::as_str)
+            .filter(|layer| *layer != ":memory")
+            .collect();
+        assert_eq!(
+            created,
+            ["memory:one", "memory:two", "memory:three"],
+            "{of}"
+        );
+    }
     Ok(())
 }
 
