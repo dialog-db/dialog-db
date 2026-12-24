@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a body stored beside a rule's own no longer takes the rule's place
+
+For [#1525](https://github.com/dialog-db/dialog-db/issues/1525).
+
+A rule is stored under the hash of its body. Where a peer stored other
+bytes under the same entity, the smallest of the two was read as the rule's
+body, so a rule that worked answered nothing, in a select, in a live query
+and as an effect. Now the rule is the body that hashes to the entity,
+whatever else is stored there.
+
+What this changes for you:
+
+- A rule goes on answering beside another body, and an effect goes on
+  firing, whether the other body is no rule or a rule of its own.
+- The other body is reported under `dialog.rule/error` and
+  `dialog.rule/invalid`, with a reason that begins with `beside`. **An
+  entity named there may be a rule that answers:** read the kind before you
+  call a rule broken. In Rust it is the new `RuleError::Beside`, which a
+  `match` over every `RuleError` has to name.
+- An entity with several bodies that are no rule here has a row for each
+  reason. It had one row, for the first body.
+- A commit that withdraws the other body leaves the rule firing in that
+  commit.
+- `(revoke …)` finds an effect by its own body, whatever stands beside it.
+
+Why: a peer can write any bytes under any entity, and must not be able to
+turn off a rule by it.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -12549,6 +12577,7 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A replica may already hold two bodies under a rule's entity. Nothing is rewritten: the rule answers again as soon as this release opens the replica, and the other body is reported. An older release reads what this one writes, and still reads the smallest body there. Nothing to run.
 - A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`

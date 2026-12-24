@@ -663,14 +663,19 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             .into_iter()
             .filter(|claim| claim.the().to_string().starts_with(RULE_FACTS))
             .collect();
-        let label = facts.iter().find_map(|claim| match &claim.is {
-            Value::Bytes(body) if *claim.the() == source => {
-                dialog_query::InductiveRule::decode(body)
-                    .ok()
-                    .map(|rule| rule.label().clone())
-            }
-            _ => None,
-        });
+        // The label of the entity's own body: a peer may have stored
+        // another beside it, which says nothing of this effect.
+        let bodies: Vec<_> = facts
+            .iter()
+            .filter_map(|claim| match &claim.is {
+                Value::Bytes(body) if *claim.the() == source => {
+                    dialog_query::InductiveRule::decode(body).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        let own = bodies.iter().find(|body| body.stored_as(&rule));
+        let label = own.or(bodies.first()).map(|body| body.label().clone());
         let Some(label) = label else {
             strayed.push((rule, Stray::Undecodable));
             continue;
