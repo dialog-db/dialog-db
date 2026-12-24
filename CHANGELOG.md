@@ -9944,6 +9944,29 @@ What this changes for you:
 
 Why: what a claim may declare, a read has to be able to name.
 
+### A select may open with a type written on `_`, and a listing types any relation of a fact
+
+[#1451](https://github.com/dialog-db/dialog-db/issues/1451).
+
+A type on `_`, `(text _)` or `([:done :todo] _)`, says which values a fact is
+read for without naming one. It was taken in every premise but the one a select
+reports, the first. A listing was taken only in the first relation of a fact
+that says several.
+
+What this changes for you:
+
+- `(select (?x :m/a* (text _)))` answers, alone or with premises after it, what
+  it answers with a variable in the place of `_`. So do an entry,
+  `{:k (text _)}`, and a fact of several relations. It was refused with "is
+  concluded with no value", about a name of the notation's own.
+- `(?x :m/b ?v :m/s ([:done :todo] ?s))` reads as `(?x :m/s ([:done :todo] ?s)
+  :m/b ?v)` does. It was refused as "a ranked sentinel".
+- `(option _)` on its own is still refused, as `(option ?v)` is, now with the
+  reason it is.
+
+Why: a type means the same wherever a value is read, and an error is about what
+its author wrote.
+
 ### The greatest keys of a collection are read from its end
 
 [#954](https://github.com/dialog-db/dialog-db/pull/954).

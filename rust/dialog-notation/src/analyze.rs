@@ -385,9 +385,9 @@ fn defines(rule: &Syntax) -> bool {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
-/// record: in a premise of a definition or of a select, and within
-/// `unless` there. In a head, a write or a macro's clause the
-/// same form types no read.
+/// record, of any relation the fact says: in a premise of a definition or
+/// of a select, and within `unless` there. In a head, a write or a macro's
+/// clause the same form types no read.
 fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
     fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         let written = crate::phase::option(written).unwrap_or(written);
@@ -402,8 +402,15 @@ fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
             return;
         };
         if crate::phase::is_fact(written) {
-            if let Some(is) = operand.items.get(1) {
-                value(is, found);
+            // The value of each relation, where the fact says several.
+            let relations = match crate::phase::read::several(written) {
+                Some(each) => each.len(),
+                None => 1,
+            };
+            for parts in operand.items.chunks(2).take(relations) {
+                if let [_, is] = parts {
+                    value(is, found);
+                }
             }
         } else if written.applies() == Some("unless") {
             operand.items.iter().for_each(|item| premise(item, found));
