@@ -2898,7 +2898,10 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             return Ok(self.continuing(&concept, bundle));
         }
         let first_read = self.shared.reads().len();
-        let (bundle, skipped) = self.assemble_bundle(&input, &key, under).await?;
+        // Boxed: a warm read finds its rules above, and what assembling them
+        // takes is a large future, moved with this one otherwise.
+        let assembling = Box::pin(self.assemble_bundle(&input, &key, under));
+        let (bundle, skipped) = assembling.await?;
         let skipped = LeftOut::of(skipped);
         if let Some(skipped) = &skipped {
             Box::pin(self.report_skipped(skipped)).await;
@@ -2998,7 +3001,8 @@ impl Provider<SetAside> for QueryEnv<'_> {
             let (held, other) = cache.bundles_of(concept, &key);
             bundles.extend(held);
             if let Some(descriptor) = other {
-                bundles.push(self.assemble_bundle(&descriptor, &key, under).await?.0);
+                let assembling = Box::pin(self.assemble_bundle(&descriptor, &key, under));
+                bundles.push(assembling.await?.0);
             }
         }
         let learned = cache.learned(&key);
