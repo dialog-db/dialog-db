@@ -419,6 +419,10 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
+    /// Of a value the claim takes a whole record of, why the record read
+    /// is not one the claim describes and how to have the write taken;
+    /// `None` of any other value.
+    pub whole: Option<String>,
 }
 
 impl Mistyped {
@@ -476,6 +480,12 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        if let Some(whole) = &self.whole {
+            return format!(
+                "{} writes {} whole, where its claim takes {}: {whole}",
+                self.write, self.variable, self.declared
+            );
+        }
         // Where the claim takes some of the values read, they are read by a
         // claim of its type over the attribute they are read from. The
         // fact written is not named as a premise: an effect that reads what

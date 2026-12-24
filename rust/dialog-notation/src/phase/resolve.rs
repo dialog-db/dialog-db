@@ -594,6 +594,38 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             continue;
         };
         let mut found = Vec::new();
+        whole_records(&value, &claim.value, &mut found);
+        for (name, declared) in found {
+            let bound = types.get(name);
+            let whole = match bound {
+                None | Some(super::view::Bound::Typed(Type::Any)) => {
+                    match unclaimed(name, &[], &premises, relations) {
+                        Some(claim) => unknown_record(name, claim),
+                        None => continue,
+                    }
+                }
+                Some(bound) => match other_record(declared, bound, &types) {
+                    Some(why) => format!(
+                        "{why}; read the members by name and write them so, or read it through \
+                         a claim of {}",
+                        Type::Record(declared.to_vec()).form()
+                    ),
+                    None => continue,
+                },
+            };
+            return Some((
+                member.written(&[]),
+                Error::Mistyped(Box::new(crate::Mistyped {
+                    write: member.form.to_string(),
+                    variable: format!("?{name}"),
+                    declared: Type::Record(declared.to_vec()).form().to_string(),
+                    bound: bound.map_or_else(|| "any".to_string(), |bound| bound.said()),
+                    folds: false,
+                    whole: Some(whole),
+                })),
+            ));
+        }
+        let mut found = Vec::new();
         typed_parts(&value, &claim.value, &mut found);
         for (written, declared) in found {
             let Syntax::Variable(name) = option(written).unwrap_or(written) else {
@@ -620,11 +652,134 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
                     declared: declared.form().to_string(),
                     bound: unfit,
                     folds: false,
+                    whole: None,
                 })),
             ));
         }
     }
     None
+}
+
+/// The members of a record, as a claim types them.
+type Members = [(String, super::claim::Field)];
+
+/// Each variable of `value`, written where a value of `kind` stands, that is
+/// a record whole, with the members the claim gives it: `value` itself, or an
+/// entry of a keyed collection of records.
+///
+/// A walk beside [`typed_parts`], which what a rule compiles to rests on
+/// ([`demands`]): a rule that writes a record whole keeps its identity.
+fn whole_records<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(&'a str, &'a Members)>) {
+    match (option(value).unwrap_or(value), kind) {
+        (Syntax::Variable(name), Type::Record(members)) => found.push((name, members)),
+        (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
+            for (_, entry) in entries {
+                whole_records(entry, kind, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Why a record the premises bind as `bound` need not be one of `declared`,
+/// the members a claim gives it, or `None` where every such record is: it
+/// has each member the claim requires, none the claim does not name, and
+/// each of a type the claim's holds. A required member goes into an optional
+/// one, not the other way round.
+fn other_record(
+    declared: &Members,
+    bound: &super::view::Bound,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+) -> Option<String> {
+    use super::view::{Bound, unfit};
+    let missing = |name: &str| {
+        Some(format!(
+            "a record read so need not have the member `:{name}`, which the claim requires"
+        ))
+    };
+    let unnamed = |name: &str| {
+        Some(format!(
+            "a record read so has the member `:{name}`, which the claim does not name"
+        ))
+    };
+    let misfit = |name: &str, kind: &Type, read: &str| {
+        Some(format!(
+            "the member `:{name}` of a record read so is {read}, and the claim's is {}",
+            kind.form()
+        ))
+    };
+    let of = |kind: &Type| match kind {
+        Type::Any => None,
+        Type::Record(members) => {
+            for (name, field) in declared {
+                match members.iter().find(|(read, _)| read == name) {
+                    Some((_, read)) if read.optional && !field.optional => return missing(name),
+                    None if !field.optional => return missing(name),
+                    Some((_, read)) => {
+                        if let Some(read) = unfit(&field.kind, &Bound::Typed(read.kind.clone())) {
+                            return misfit(name, &field.kind, &read);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            members
+                .iter()
+                .find(|(name, _)| !declared.iter().any(|(known, _)| known == name))
+                .and_then(|(name, _)| unnamed(name))
+        }
+        kind => Some(format!("it is read as {}, which is no record", kind.form())),
+    };
+    match bound {
+        Bound::Typed(kind) => of(kind),
+        Bound::All(kinds) => kinds.iter().find_map(of),
+        Bound::Tied(each) => each
+            .iter()
+            .find_map(|bound| other_record(declared, bound, types)),
+        Bound::Written(Syntax::Map(entries)) => {
+            let given = |name: &str| {
+                entries
+                    .iter()
+                    .find(|(key, _)| member(key) == Some(name))
+                    .map(|(_, value)| value)
+            };
+            for (name, field) in declared {
+                match given(name) {
+                    None if !field.optional => return missing(name),
+                    None => {}
+                    Some(Syntax::Variable(variable)) => {
+                        if let Some(read) = types
+                            .get(variable)
+                            .and_then(|bound| unfit(&field.kind, bound))
+                        {
+                            return misfit(name, &field.kind, &read);
+                        }
+                    }
+                    Some(value) if field.kind.misfit(value).is_some() => {
+                        return misfit(name, &field.kind, &format!("`{value}`"));
+                    }
+                    Some(_) => {}
+                }
+            }
+            entries
+                .iter()
+                .filter_map(|(key, _)| member(key))
+                .find(|name| !declared.iter().any(|(known, _)| known == name))
+                .and_then(unnamed)
+        }
+        bound => Some(format!("it is {}, which is no record", bound.said())),
+    }
+}
+
+/// Why `?name`, a record read whole through a concept no claim is written
+/// for, is not taken, and both ways to have it taken. `claim` is the claim
+/// to write, where the concept's definitions known here say one.
+fn unknown_record(name: &str, claim: Option<String>) -> String {
+    let claim = claim.map_or_else(String::new, |claim| format!(", `{claim}`"));
+    format!(
+        "no claim says which members the concept ?{name} is read through gives it; read the \
+         members by name and write them so, or write a claim for the concept before it{claim}"
+    )
 }
 
 /// What to say of each write of `core`, or send of its head's handlers, of a
@@ -662,6 +817,7 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                 declared: kind.form().to_string(),
                 bound,
                 folds: false,
+                whole: None,
             };
             if misfit.never() {
                 said.insert(misfit.unmet(&concepts));
@@ -1000,6 +1156,7 @@ fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
             declared: word.to_string(),
             bound: format!("{held}, as {by} takes it"),
             folds: false,
+            whole: None,
         })));
     }
     Ok(narrowest.map(|(word, _)| word.to_string()))

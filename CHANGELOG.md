@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a record written whole has the members its claim declares
+
+For [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
+
+A rule that writes a record it read whole, `(deduce (?t :out/r* ?v) (?t :k/r* ?v))`,
+is refused at the check, `Error::Mistyped`, unless every such record is one
+the claim written into describes. Before, it was taken, and stored or
+concluded a record of other members, or a value that was no record.
+
+What this changes for you:
+
+- The record read has every member the claim requires and no member the
+  claim does not name, each of a type the claim's holds. A required member
+  may go into an optional one, not the other way round.
+- A record read whole through a concept with no written claim is refused,
+  as nothing says which members it has. Read its members by name and write
+  them so, or write a claim for the concept; the message shows both.
+- A member, or a value, claimed `any` goes into any type, as before.
+- `Mistyped` has a new field, `whole`.
+- Rules already stored are not checked again and keep their identity.
+
+Why: what a check accepts has to mean what it says. A reader of the member
+`{:a ?v}` found nothing in what such a rule wrote, and nothing said so.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
