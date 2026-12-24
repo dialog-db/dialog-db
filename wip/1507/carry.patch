@@ -1,0 +1,91 @@
+diff --git a/rust/dialog-repository/src/repository/branch.rs b/rust/dialog-repository/src/repository/branch.rs
+index 42b55e8a5..7cbd9bf07 100644
+--- a/rust/dialog-repository/src/repository/branch.rs
++++ b/rust/dialog-repository/src/repository/branch.rs
+@@ -39,7 +39,7 @@ pub use blob::*;
+ mod claims;
+ pub use claims::*;
+ 
+-mod commit;
++pub(crate) mod commit;
+ #[cfg(test)]
+ pub(crate) use commit::legacy;
+ pub use commit::*;
+diff --git a/rust/dialog-repository/src/repository/branch/commit.rs b/rust/dialog-repository/src/repository/branch/commit.rs
+index 2cb1272fc..1b98e3766 100644
+--- a/rust/dialog-repository/src/repository/branch/commit.rs
++++ b/rust/dialog-repository/src/repository/branch/commit.rs
+@@ -1031,6 +1031,7 @@ where
+         };
+         // The context region's changed entries ride with the record.
+         entries.entries.extend(region);
++        for held in zz_carried(&record) { entries.entries.extend(held.entries(batch.manifest())?.entries); }
+         // The caller's machinery entries (blob-index tombstones) ride the same
+         // batch as the revision record, so one seal covers data, record,
+         // and entries together.
+@@ -1809,3 +1810,18 @@ mod history_tests {
+         Ok(())
+     }
+ }
++
++pub(crate) static ZZ_CARRY: std::sync::Mutex<Vec<RevisionRecord>> = std::sync::Mutex::new(Vec::new());
++/// 0: nothing, 1: the writer carries its dropped merges, 2: the puller brings the base's record.
++pub(crate) static ZZ_MODE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++pub(crate) static ZZ_BASE: std::sync::Mutex<Vec<RevisionRecord>> = std::sync::Mutex::new(Vec::new());
++/// The records of the merges the writer of `record` dropped.
++pub(crate) fn zz_carried(record: &RevisionRecord) -> Vec<RevisionRecord> {
++    match ZZ_MODE.load(std::sync::atomic::Ordering::SeqCst) {
++        0 => return Vec::new(),
++        2 => return std::mem::take(&mut *ZZ_BASE.lock().expect("held")),
++        _ => {}
++    }
++    let (origin, version) = (record.version().origin, record.version());
++    ZZ_CARRY.lock().expect("held").iter().filter(|held| held.version().origin == origin && held.version() < version).cloned().collect()
++}
+diff --git a/rust/dialog-repository/src/repository/branch/merge.rs b/rust/dialog-repository/src/repository/branch/merge.rs
+index f84e937f2..755b937c3 100644
+--- a/rust/dialog-repository/src/repository/branch/merge.rs
++++ b/rust/dialog-repository/src/repository/branch/merge.rs
+@@ -230,6 +230,7 @@ where
+     let manifest = merged.format_manifest(store, &delta).await?;
+     merged_context.record(revision.version());
+     let mut entries = record.entries(&manifest)?;
++    for held in crate::repository::branch::commit::zz_carried(&record) { entries.entries.extend(held.entries(&manifest)?.entries); }
+     entries.entries.extend(region_writes(
+         revision.version(),
+         &merged_context,
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index 3d03877a1..4621c7d83 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -896,6 +896,9 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+             .await?
+         {
+             let new_revision = if upstream_revision.version() > local.version() {
++                if let Some(record) = TreeHistory::from_root(subject.clone(), local.tree.hash(), store).revision_record(&local.version()).await? {
++                    crate::repository::branch::commit::ZZ_CARRY.lock().expect("held").push(record);
++                }
+                 upstream_revision.clone()
+             } else {
+                 local.clone()
+@@ -1348,6 +1351,12 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+                 let mut context = Context::clone(&local_context);
+                 context.merge(theirs);
+                 context.record(revision.version());
++                if crate::repository::branch::commit::ZZ_MODE.load(std::sync::atomic::Ordering::SeqCst) == 2
++                    && let Some(version) = base_version
++                    && let Some(record) = TreeHistory::from_root(subject.clone(), local.tree.hash(), store).revision_record(&version).await?
++                {
++                    crate::repository::branch::commit::ZZ_BASE.lock().expect("held").push(record);
++                }
+                 let revision = record_merge::<_, PullError>(
+                     revision,
+                     (
+@@ -1671,6 +1680,7 @@ where
+     // assuming the default.
+     let manifest = merged.format_manifest(store, delta).await?;
+     let mut entries = record.entries(&manifest)?;
++    for held in crate::repository::branch::commit::zz_carried(&record) { entries.entries.extend(held.entries(&manifest)?.entries); }
+     entries
+         .entries
+         .extend(region_writes(revision.version(), context, held));
