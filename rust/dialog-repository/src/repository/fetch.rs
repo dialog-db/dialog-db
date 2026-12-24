@@ -1252,6 +1252,68 @@ mod tests {
         Ok(())
     }
 
+    /// ZZ measurement
+    #[dialog_common::test]
+    async fn zz_gate() -> Result<()> {
+        use dialog_corpus::{Cardinality, Changes, Update as _, Value};
+        use dialog_query::rule::DeductiveRuleDescriptor;
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let with = |field: &str, the: &str, kind: &str| serde_json::json!({ "with": { field: { "the": the, "as": kind } } });
+        for mode in 0..10u64 { let order = mode % 5; crate::helpers::gate::BLOCKS.store(mode >= 5, std::sync::atomic::Ordering::SeqCst); for run in 0..12u64 {
+        let seed = Seed::new(COLD_SEED + run);
+        let _entropy = seed.entropy();
+        let origin = Origin::publish(Some(&seed), None).await?;
+        let source = origin.repository.branch("main").open().perform(&origin.operator).await?;
+        // A window by a variable: its bound is a cell of the window, the rows the items at or past it.
+        let shown: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": with("text", "o/shown", "text:"),
+            "when": [
+                { "assert": with("lo", "w/lo", "text:"), "where": { "this": var("w"), "lo": var("lo") } },
+                { "assert": with("key", "i/key", "text:"), "where": { "this": var("this"), "key": var("key") } },
+                { "assert": "text/like", "where": { "text": var("key"), "pattern": var("lo"), "is": var("hit") } },
+                { "assert": with("text", "i/body", "text:"), "where": { "this": var("this"), "text": var("text") } } ]
+        }))?;
+        let mut items = Changes::new();
+        let put = |to: &mut Changes, the: &str, of: String, is: String| -> Result<()> {
+            to.associate(the.parse()?, of.parse()?, Value::String(is), Cardinality::One); Ok(()) };
+        put(&mut items, "w/lo", "w:1".into(), "k1*".into())?;
+        for i in 0..1500 {
+            put(&mut items, "i/key", format!("i:{i}"), format!("k{}", i % 97))?;
+            put(&mut items, "i/body", format!("i:{i}"), format!("body {i}"))?;
+        }
+        source.transaction().assert(shown.compile()?).integrate(items).commit().publish().perform(&origin.operator).await?;
+        source.push().perform(&origin.operator).await?;
+        let query: dialog_query::ConceptQuery = serde_json::from_value(serde_json::json!({
+            "assert": with("text", "o/shown", "text:"), "where": { "this": var("this"), "text": var("text") } }))?;
+        for (what, session) in [("20 texts", false), ("20 texts", true), ("window", false), ("window", true), ("unrelated", false)] {
+            let (env, replica) = origin.replica().await?;
+            let mut kept = replica.subscribe(query.clone());
+            kept.poll(&env).await?;
+            let mut writes = Vec::new();
+            if what == "window" { writes.push(("w/lo", "w:1".to_string(), if session { "k2*".to_string() } else { format!("k{}*", 3 + run % 3) })); }
+            else if what == "unrelated" { writes.push(("z/z", "z:1".to_string(), "z".to_string())); }
+            else { for i in 0..20 { writes.push(("i/body", format!("i:{}", i * 97 + 10 + i % 10), format!("moved {run} {session} {i}"))); } }
+            if session {
+                for (the, of, is) in writes { let mut one = Changes::new(); put(&mut one, the, of, is)?; replica.overlay().apply(one)?; }
+            } else {
+                let mut all = Changes::new();
+                for (the, of, is) in writes { put(&mut all, the, of, is)?; }
+                source.transaction().integrate(all).commit().publish().perform(&origin.operator).await?;
+                source.push().perform(&origin.operator).await?;
+                replica.pull(Download::MinimalRanges).perform(&env).await?;
+            }
+            env.reset();
+            crate::repository::caches::HeldCaches::of(&env).release(replica.of());
+            let (moved, rounds) = crate::helpers::gate::rounds(order, kept.poll(&env)).await;
+            let moved = moved?.map(|d| (d.asserted.len(), d.retracted.len()));
+            let blocks: usize = rounds.iter().map(|r| r.len()).sum();
+            eprintln!("ZZ {what} session {session} run {run} order {mode}: moved {moved:?} recomputes {} trips {} blocks {blocks}", kept.recomputes(), rounds.len());
+        }
+        }
+        }
+        Ok(())
+    }
+
     /// The base's block reads and fetches and the first plain read's, on
     /// the tree [`COLD_SEED`] writes.
     const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 4, 4);

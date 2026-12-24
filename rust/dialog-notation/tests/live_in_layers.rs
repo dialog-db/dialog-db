@@ -480,3 +480,76 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     }
     Ok(())
 }
+
+/// ZZ walk
+#[dialog_common::test]
+async fn zz_walk() -> Result<()> {
+    let from: u64 = std::env::var("FROM").map_or(0, |s| s.parse().unwrap());
+    let to: u64 = std::env::var("TO").map_or(100, |s| s.parse().unwrap());
+    let rules = [
+        "(deduce (?x :d/a ?v) (?x :g/a ?v))",
+        "(deduce (?x :d/a ?v) (?x :g/p ?y) (?y :g/a ?v))",
+        "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))",
+        "(deduce (?x :d/b* ?v) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))",
+        "(deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))",
+        "(deduce (?x :d/b* ?v) (?x :d/a ?v) (unless (?x :g/p e:1)))",
+        "(deduce (?x :d/b* ?v) (?x :g/p ?y) (?y :d/a ?v))",
+        "(deduce (?x :d/r* ?y) (?x :g/p ?y))",
+        "(deduce (?x :d/r* ?y) (?x :g/p ?y :in _))",
+        "(concept (?x :o/row* {:v ?v}) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))",
+        "(concept (?x :o/row* {:v ?v}) (?x :g/p ?y) (?y :d/a ?v))",
+        "(concept (?x :o/row* {:v ?v}) (?x :g/a ?v) (unless (e:1 :g/a ?v)))",
+        "(concept (?x :o/row* {:v (max ?v)}) (?x :g/p ?y) (?y :d/b* ?v))",
+        "(concept (?x :o/row* {:v ?v}) (e:0 :g/a ?lo :in ?l) (?x :d/a ?v :in ?l) (?lo <= ?v))",
+    ];
+    let bodies = ["(?x :o/row* {:v ?v}AT)", "(?x :d/a ?vAT)", "(?x :d/b* ?vAT)", "(?y :g/p ?x) (?x :d/a 4)", "(?y :g/p ?x) (?x :d/a ?v)", "(?x :d/b* ?v) (?x :g/a ?w)"];
+    let ats = ["", " :in :session", " :in memory:a", " :in ?at", " :in :memory", " :in session:state"];
+    let (mut steps, mut wrong, mut errs) = (0, 0, 0);
+    for seed in from..to {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed + 1) | 1;
+        let mut below = |bound: usize| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state >> 11) as usize % bound };
+        let mut space = space().await?;
+        space.submit(GRAPH).await?;
+        let mut history: Vec<String> = Vec::new();
+        for _ in 0..(1 + below(5)) { let r = rules[below(rules.len())]; if !history.iter().any(|h| h == r) { history.push(r.into()); } }
+        history.push(rules[9].into());
+        for h in &history { space.submit(h).await?; }
+        let mut kept = Vec::new();
+        for _ in 0..3 {
+            let text = format!("(select {})", bodies[below(bodies.len())].replace("AT", ats[below(ats.len())]));
+            let checked = check(&mut space.analyzer.clone(), &text);
+            let query = checked.steps().iter().find_map(|s| match s { Step::Query(q) => Some((**q).clone()), _ => None });
+            let Some(query) = query else { continue };
+            let standing = Live::over(space.stack.clone()).standing(&query)?;
+            let mut sub = space.stack.subscription(query.select.clone());
+            if sub.poll(&space.env).await.is_err() { continue; }
+            kept.push((text, query, standing, sub, false));
+        }
+        let two = below(3) == 0;
+        for _ in 0..24 {
+            let mut doc = String::new();
+            for _ in 0..(1 + if two { below(2) } else { 0 }) {
+                let place = ["", "", " :in :session", " :in session:state", " :in memory:a"][below(5)];
+                let e = below(5);
+                let fact = match below(3) { 0 => format!("e:{e} :g/p e:{}", below(5)), _ => format!("e:{e} :g/a {}", below(6)) };
+                let verb = ["assert", "assert", "assert", "retract"][below(4)];
+                doc += &format!("({verb} ({fact}{place})) ");
+            }
+            if space.submit(&doc).await.is_err() { continue; }
+            history.push(doc);
+            for (text, query, _, sub, broken) in &mut kept {
+                if *broken { continue; }
+                steps += 1;
+                let polled = sub.poll(&space.env).await.is_ok();
+                let mut fresh = space.stack.subscription(query.select.clone());
+                let asked = fresh.poll(&space.env).await.is_ok();
+                if !polled || !asked { errs += 1; *broken = true; continue; }
+                let (mut a, mut b) = (said(query, sub.results())?, said(query, fresh.results())?);
+                a.dedup(); b.dedup();
+                if a != b { wrong += 1; *broken = true; eprintln!("ZZ seed {seed} {text}\n  live {a:?}\n  fresh {b:?}\n  {history:#?}"); }
+            }
+        }
+    }
+    eprintln!("TOTAL steps {steps} wrong {wrong} errors {errs}");
+    Ok(())
+}

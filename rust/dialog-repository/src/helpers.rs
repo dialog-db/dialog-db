@@ -375,8 +375,17 @@ impl<T> CountedLoads for T where
 {
 }
 
+macro_rules! gated { ($env:expr, $load:expr) => {{
+    let (env, load) = ($env, $load);
+    if gate::ON.load(Ordering::SeqCst) && gate::BLOCKS.load(Ordering::SeqCst) {
+        let run = gate::hold(format!("{:?}", load.digest)).await;
+        let answer = crate::load_or_hydrate(env, load).await;
+        gate::land(run).await;
+        answer
+    } else { crate::load_or_hydrate(env, load).await }
+}}; }
 fn load_block<P: CountedLoads>(env: &Counting<P>, load: ArchiveLoad) -> Loaded<'_> {
-    Resume::later(crate::load_or_hydrate(env, load))
+    Resume::later(async move { gated!(env, load) })
 }
 
 // The node requests are answered through this env's own loads and
@@ -385,13 +394,13 @@ fn load_block<P: CountedLoads>(env: &Counting<P>, load: ArchiveLoad) -> Loaded<'
 // uncounted: no block is read for it.
 fn read_node<P: CountedLoads>(env: &Counting<P>, read: nodes::Read<CorpusNode>) -> NodeRead<'_> {
     let Some(cache) = CorpusCache::of(env, read.subject.did()) else {
-        return read.through_loader(|load| crate::load_or_hydrate(env, load), None);
+        return read.through_loader(move |load| async move { gated!(env, load) }, None);
     };
     if let Some(node) = cache.get_cached(&read.name) {
         return Resume::now(Ok(Some(node)));
     }
     Resume::later(async move {
-        read.through_loader(|load| crate::load_or_hydrate(env, load), Some(&cache))
+        read.through_loader(move |load| async move { gated!(env, load) }, Some(&cache))
             .await
     })
 }
@@ -606,10 +615,13 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        gate::BUSY.fetch_add(1, Ordering::SeqCst);
+        let digest = (&input as &dyn Any).downcast_ref::<dialog_network::HydrationRequest>().map(|r| format!("{:?}", r.digest));
 
         // What costs a round trip, and what does not.
         //
@@ -649,7 +661,9 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let run = match digest { Some(d) if gate::ON.load(Ordering::SeqCst) && !gate::BLOCKS.load(Ordering::SeqCst) => Some(gate::hold(d).await), _ => None };
         let output = self.inner.execute(input).await;
+        if let Some(run) = run { gate::land(run).await; }
         gauge.lock().current -= 1;
 
         output
@@ -1257,5 +1271,91 @@ mod prune_tests {
             .await?;
         assert_eq!(feature.revision(), cold.revision());
         Ok(())
+    }
+}
+
+#[allow(missing_docs, missing_debug_implementations)]
+pub mod gate {
+    use super::*;
+    use std::pin::pin;
+    use tokio::sync::oneshot;
+    pub static ON: AtomicBool = AtomicBool::new(false);
+    pub static BLOCKS: AtomicBool = AtomicBool::new(false); // every block read, not the remote's alone
+    pub static BUSY: AtomicU64 = AtomicU64::new(0); // moves on any capability asked
+    static RUNNING: AtomicU64 = AtomicU64::new(0); // released, not yet back
+    static TOGETHER: AtomicBool = AtomicBool::new(false);
+    static HELD: Mutex<Vec<(String, oneshot::Sender<()>)>> = Mutex::new(Vec::new());
+    static BACK: Mutex<Vec<oneshot::Sender<()>>> = Mutex::new(Vec::new());
+    static ANSWERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub struct Run; // a guard, so a dropped read is counted out too
+    impl Run { fn new() -> Self { RUNNING.fetch_add(1, Ordering::SeqCst); BUSY.fetch_add(1, Ordering::SeqCst); Run } }
+    impl Drop for Run { fn drop(&mut self) { RUNNING.fetch_sub(1, Ordering::SeqCst); BUSY.fetch_add(1, Ordering::SeqCst); } }
+    pub async fn hold(digest: String) -> Run {
+        if ANSWERED.lock().contains(&digest) { return Run::new(); } // joins, as single flight does
+        let (send, wait) = oneshot::channel();
+        HELD.lock().push((digest, send));
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        let _ = wait.await;
+        Run::new()
+    }
+    pub async fn land(run: Run) {
+        drop(run);
+        if TOGETHER.load(Ordering::SeqCst) {
+            let (send, wait) = oneshot::channel();
+            BACK.lock().push(send);
+            let _ = wait.await;
+        }
+    }
+    /// Even order: a round's answers in one tick. Odd: one at a time, the program running between. Above 2: shuffled.
+    pub async fn rounds<T>(order: u64, work: impl Future<Output = T>) -> (T, Vec<Vec<String>>) {
+        let mut work = pin!(work);
+        let mut out = None;
+        let mut rounds = Vec::new();
+        let mut rng = order.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut below = move |n: usize| { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; (rng >> 11) as usize % n };
+        HELD.lock().clear(); BACK.lock().clear(); ANSWERED.lock().clear();
+        RUNNING.store(0, Ordering::SeqCst);
+        TOGETHER.store(order % 2 == 0, Ordering::SeqCst);
+        ON.store(true, Ordering::SeqCst);
+        macro_rules! settle { () => {{
+            let (mut quiet, mut still, mut last) = (0, 0, 0);
+            while quiet < 3 && still < 60 && out.is_none() {
+                for _ in 0..200 { tokio::select! { biased;
+                    made = &mut work, if out.is_none() => { out = Some(made); break }
+                    _ = tokio::task::yield_now() => {} } }
+                if out.is_some() { break }
+                tokio::select! { biased;
+                    made = &mut work => { out = Some(made); break }
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(2)) => {} }
+                let now = BUSY.load(Ordering::SeqCst);
+                if now == last { still += 1; if RUNNING.load(Ordering::SeqCst) == 0 { quiet += 1 } } else { (quiet, still) = (0, 0); }
+                last = now;
+            }
+        }}; }
+        loop {
+            settle!();
+            if out.is_some() { break }
+            let back = std::mem::take(&mut *BACK.lock()); // repeats that joined are no round
+            if !back.is_empty() { for send in back { let _ = send.send(()); } continue; }
+            let mut held = std::mem::take(&mut *HELD.lock());
+            held.retain(|(_, send)| !send.is_closed());
+            assert!(!held.is_empty(), "waits, and for no remote read");
+            let mut asked: Vec<String> = held.iter().map(|(d, _)| d.clone()).collect();
+            asked.sort(); asked.dedup();
+            ANSWERED.lock().extend(asked.iter().cloned());
+            rounds.push(asked);
+            match order { 0 | 1 => {} 2 => held.reverse(), _ => (1..held.len()).rev().for_each(|i| held.swap(i, below(i + 1))) }
+            for (_, send) in held { let _ = send.send(()); if order % 2 == 1 { settle!(); if out.is_some() { break } } }
+            if order % 2 == 0 {
+                settle!();
+                let mut back = std::mem::take(&mut *BACK.lock());
+                if order > 2 { (1..back.len()).rev().for_each(|i| back.swap(i, below(i + 1))); }
+                for send in back { let _ = send.send(()); }
+            }
+            if out.is_some() { break }
+        }
+        ON.store(false, Ordering::SeqCst);
+        HELD.lock().clear(); BACK.lock().clear();
+        (out.expect("the work ended"), rounds)
     }
 }
