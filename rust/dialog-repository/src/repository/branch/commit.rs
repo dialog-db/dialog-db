@@ -499,15 +499,13 @@ where
         // without the grant the records retracted.
         if !inducible.load(Ordering::Relaxed) {
             let watermark = branch.induction_cell();
-            let mark = branch.owed().beside(watermark, env).await?;
+            let mark = Box::pin(branch.owed().beside(watermark, env)).await?;
             if let (Some((standing, owed)), Some(built_on)) = (mark, built_on)
                 && standing == built_on
             {
                 // What the rules owe the durable layers is owed still.
-                branch
-                    .owed()
-                    .record(Some(&standing), &revision, owed, env)
-                    .await?;
+                let owed = branch.owed().record(Some(&standing), &revision, owed, env);
+                Box::pin(owed).await?;
                 // The head is already published, so this commit stands
                 // whatever happens here. A watermark another writer moved
                 // in the meantime is left where it is: the lag is caught up
