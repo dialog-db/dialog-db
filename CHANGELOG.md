@@ -3799,6 +3799,28 @@ What this changes for you:
 
 Why: adding a type to a read should only ever remove rows, never change which values count as equal; refusing the pair made adding a type turn a working join into an error. Comparing floats above 2^53 exactly (the band keys a float as the decimal it prints) is left to a change of its own, since it re-keys stored floats.
 
+### A merge on a replica that holds part of the tree asks together for the blocks it needs
+
+[#1570](https://github.com/dialog-db/dialog-db/pull/1570), for [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
+
+A merge compares the two sides and applies what differs. It fetched the
+blocks of the comparison one step at a time, and those of the tree it writes
+only after that, one change after another. It now asks for the blocks of the
+changes it knows of while the comparison still waits for the next, and
+compares the revision history and the facts beside each other.
+
+What this changes for you:
+
+- A pull that merges on a partial replica waits for fewer round trips: one fact
+  changed on each side of 2,000 takes 3 or 4, where it took from 4 to 14 by
+  how the tree is cut.
+- It fetches the blocks it did, now and then one more or one fewer, and the
+  merged tree is the same.
+
+Why: a merge fetches only what the two sides changed, which left it waiting
+for more, smaller answers in turn. A round trip is what a replica far from
+its remote waits for.
+
 ### A number pinned under `float32` in a rule meets every stored number that reads as it
 
 [#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
@@ -3964,28 +3986,6 @@ What this changes for you:
   it.
 
 Why: the selected layer is the target of every change the notebook makes.
-
-### A merge on a replica that holds part of the tree asks together for the blocks it needs
-
-[#1570](https://github.com/dialog-db/dialog-db/pull/1570), for [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
-
-A merge compares the two sides and applies what differs. It fetched the
-blocks of the comparison one step at a time, and those of the tree it writes
-only after that, one change after another. It now asks for the blocks of the
-changes it knows of while the comparison still waits for the next, and
-compares the revision history and the facts beside each other.
-
-What this changes for you:
-
-- A pull that merges on a partial replica waits for fewer round trips: one fact
-  changed on each side of 2,000 takes 3 or 4, where it took from 4 to 14 by
-  how the tree is cut.
-- It fetches the blocks it did, now and then one more or one fewer, and the
-  merged tree is the same.
-
-Why: a merge fetches only what the two sides changed, which left it waiting
-for more, smaller answers in turn. A round trip is what a replica far from
-its remote waits for.
 
 ### A view keeps the folds it reads; a page's time fills a float field only; a position that does not parse is open
 
