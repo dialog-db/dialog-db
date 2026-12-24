@@ -2302,6 +2302,61 @@ in").
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
 
+### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
+
+[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
+
+A relation written among a form's parts, `@key value`, is a fact about each
+definition the form gives, and no part of the form:
+
+```clj
+(deduce (?t :todo/loud ?x) (?t :todo/title ?x)
+  @name :todo/loudly
+  @doc/tag* :greeting, :lobby)
+```
+
+What this changes for you:
+
+- `@name v` gives `dialog.meta/name`, and a key with a domain, `@my/name v`,
+  gives `my/name`. The fact is on the entity of each rule, concept or claim
+  the form gives. The definition is the same with it and without it, so two
+  forms that differ in it alone are one rule, with what both say.
+- `@name :app/greet`, a keyword, and `@description "…"`, a text, are the only
+  keys with no domain. Any other, `@nmae`, is refused (`Error::UnknownSaid`), as
+  is a value of another type (`Error::SaidType`).
+- A key of several values is starred, and the values stand with a comma
+  between them. A key with no star and two values is refused,
+  `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
+  that defines nothing, or on a form inside another, `Error::MisplacedSaid`.
+- `@my/name` is checked as an `assert` of the fact is: its claim has to be
+  there, and the value has to be of its type. `dialog.meta/` is the engine's
+  to write: an `assert` or a rule of it is refused as before. Retracting a
+  rule takes what is said of it under `dialog.meta/` with it.
+- A document says all of it at once: a rule it names, retracts, and writes
+  again without a name keeps the name. Sent as three documents, the last
+  leaves the rule without one.
+- A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
+  between the values of a starred key it is refused, `Error::StrayComma`. It
+  was read as part of the word beside it, so `[1, 2]` was refused and
+  `[:a, :b]` read as other names.
+- A document that prints gives back its commas and its keys as written.
+- For an embedder: `Step::Relate`, `Did::Related`, `Syntax::Said` and
+  `Segment::Said` are new cases to match.
+
+Why: what is said about a definition had no place in the notation but its
+labels, which are part of what a form is.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. An older release
+  reads the new facts as it reads any fact.
+- What is said of a claim is on the entity of its attribute for now, and moves
+  to an entity of the claim's own with
+  [#1484](https://github.com/dialog-db/dialog-db/issues/1484), before a
+  release. Do not rely on where it is.
+- An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
+  can no longer be written as a word.
+
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
 
 [#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
@@ -2740,6 +2795,105 @@ What this changes for you:
 Why: replicas hold part of a tree and fetch the rest on demand, so what a
 read fetches may not grow with rules it has nothing to do with.
 
+### Breaking: an attribute on a form that nothing reads is refused
+
+[#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
+
+An attribute written on an `induce`, `effect`, `deduce`, `deduce*`,
+`concept` or `view/html` that nothing reads there was ignored. `(induce
+{:when … :assert … :in :session})` reads as a rule that writes into the
+session, and it wrote into the primary. It is now refused at the check, as
+it is since #1239 on a form that writes once.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` refuses these forms too, with any attribute
+  but `:name`, `:on` and a `:description` that is text. It names each,
+  sorted.
+- A layer is written inside the fact: `(assert (?t :a/u ?x :in
+  :session))`.
+- `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
+- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on every
+  rule, `Error::Unnamed`. It was on an effect alone.
+- The `:name` of a `deduce` is stored nowhere, and a `deduce` that says
+  another than the relation it derives into is taken with a warning, as an
+  `induce` with a name and no `:on` is.
+- A rule about syntax, a `deduce` that reads `(expand …)`, is held to the
+  same: it takes a `:name` and a `:description`, and nothing else.
+- A `claim` refuses a `:description` that is not text, with
+  `Error::Unread`, and one said twice. Both were ignored.
+
+Why: what the notation accepts means what it says.
+
+#### Compatibility and migration
+
+- A rule installed from a form with an attribute nothing reads stays
+  installed and runs as before: the attribute was never stored. Nothing is
+  rewritten, and there is nothing to run. Checking the document again
+  refuses it.
+
+### Breaking: the rows of a view are what they show, whatever leads to them
+
+[#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes
+[#1362](https://github.com/dialog-db/dialog-db/issues/1362) and
+[#1393](https://github.com/dialog-db/dialog-db/issues/1393).
+
+A spread's rows are told apart by what the row shows: its entities, and for
+a text or a number the entity that holds it. The premises that lead there
+only find the rows. Each spread reads the premises on its own ways, so
+neither the order they are written in, nor what a spread beside it reads,
+changes what it holds. Before, a variable that no row shows went to the row
+it was fewest premises from, and that decided which rows there were. The rule
+is in `design/views/differential-subscriptions.md`, §2.
+
+What this changes for you:
+
+- `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
+  ?x)` is accepted. It was refused with a message that said `?k` is not the
+  key of an entry, which it is.
+- **Results differ: a set draws every row.** `... #{[:li ?x]}` over `(?c
+  :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set, drew one
+  item, whatever the entity held.
+- **Results differ: a set or a keyed spread inside a row** that shows its
+  entity is drawn in that row, which is drawn once, and with nothing inside
+  too. The row was drawn once for each thing inside, and left out where
+  there was none.
+- **Results differ: a set draws each item once**, however many ways lead to
+  it: an author of three messages stands once in `... #{[:li ?a]}` over
+  `(?p :p/has* ?m) (?m :m/by ?a)`, and counts once in `(count ?a)`. To
+  have a row for each message, show the message in it: `[:li {:data-m ?m}
+  ?a]`. A text that several entities hold is still drawn for each of them,
+  and what a formula or `=` gives for each holder of what it is given.
+- Things can be grouped under a text they share: `... #{[:li ?t [:ul ...
+  #{[:li {:of ?a}]}]]}` over `(?p :p/has* ?a) (?a :a/tag ?t)` has one row a
+  tag. It was refused.
+- Two repeats beside each other range over their own rows alone. A premise
+  that only one of them needs no longer leaves rows out of the other, and
+  one that ties a repeat to what the page determines holds for it whatever
+  stands beside it.
+- A row stands once for each thing that a list inside it hangs on and that
+  no row shows: an author with the tags of a message once for each message,
+  and not once more for what else that message shares with the author.
+- A row stands once where a list inside it leads back to it, a room with the
+  messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
+  (?m :m/by ?o) (?m :m/text ?x)`.
+- **Results differ: a condition on the page that no list needs**, `(?v
+  :v/has* ?p)`, leaves the whole page out where nothing meets it. The page
+  could be drawn with an empty list.
+- A set may show the key of an entry and spread what the entry holds, `#{[:li
+  ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
+  which was `ShapeError::Ordered`. A table whose row names the key its cells
+  are under is accepted, which was `ShapeError::Unread`.
+- `(concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/req {:x ?x :y ?y}))`,
+  where one read binds what the row shows and what it gathers, is accepted.
+  Showing the key of a read whose values are gathered beside it is refused
+  as `ShapeError::Undetermined`, which was `ShapeError::Unbound`.
+- Nothing stored changes, and there is nothing to run: no rule is stored for
+  a view, and a rule that repeats nothing keeps its identity.
+
+Why: whether a view was right depended on what its rows happened to show and
+on the order of its premises, and one that was wrong was accepted.
+
 ### A select's head fold is named by what it folds, not by how it is written
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
@@ -2836,68 +2990,6 @@ Why: a tie means one thing wherever it is written.
   a submitted text differs. A rule an earlier release stored that this one
   refuses stays, and answers as before. Notation text an app keeps is
   checked again when it is submitted.
-
-### Breaking: the rows of a view are what they show, whatever leads to them
-
-[#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes
-[#1362](https://github.com/dialog-db/dialog-db/issues/1362) and
-[#1393](https://github.com/dialog-db/dialog-db/issues/1393).
-
-A spread's rows are told apart by what the row shows: its entities, and for
-a text or a number the entity that holds it. The premises that lead there
-only find the rows. Each spread reads the premises on its own ways, so
-neither the order they are written in, nor what a spread beside it reads,
-changes what it holds. Before, a variable that no row shows went to the row
-it was fewest premises from, and that decided which rows there were. The rule
-is in `design/views/differential-subscriptions.md`, §2.
-
-What this changes for you:
-
-- `[:ul {:of ?c} ... {?k [:li ?x]}]` over `(?c :c/log {?k ?m}) (?m :m/text
-  ?x)` is accepted. It was refused with a message that said `?k` is not the
-  key of an entry, which it is.
-- **Results differ: a set draws every row.** `... #{[:li ?x]}` over `(?c
-  :c/has* ?m) (?m :m/text ?x)`, with `?c` shown outside the set, drew one
-  item, whatever the entity held.
-- **Results differ: a set or a keyed spread inside a row** that shows its
-  entity is drawn in that row, which is drawn once, and with nothing inside
-  too. The row was drawn once for each thing inside, and left out where
-  there was none.
-- **Results differ: a set draws each item once**, however many ways lead to
-  it: an author of three messages stands once in `... #{[:li ?a]}` over
-  `(?p :p/has* ?m) (?m :m/by ?a)`, and counts once in `(count ?a)`. To
-  have a row for each message, show the message in it: `[:li {:data-m ?m}
-  ?a]`. A text that several entities hold is still drawn for each of them,
-  and what a formula or `=` gives for each holder of what it is given.
-- Things can be grouped under a text they share: `... #{[:li ?t [:ul ...
-  #{[:li {:of ?a}]}]]}` over `(?p :p/has* ?a) (?a :a/tag ?t)` has one row a
-  tag. It was refused.
-- Two repeats beside each other range over their own rows alone. A premise
-  that only one of them needs no longer leaves rows out of the other, and
-  one that ties a repeat to what the page determines holds for it whatever
-  stands beside it.
-- A row stands once for each thing that a list inside it hangs on and that
-  no row shows: an author with the tags of a message once for each message,
-  and not once more for what else that message shares with the author.
-- A row stands once where a list inside it leads back to it, a room with the
-  messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
-  (?m :m/by ?o) (?m :m/text ?x)`.
-- **Results differ: a condition on the page that no list needs**, `(?v
-  :v/has* ?p)`, leaves the whole page out where nothing meets it. The page
-  could be drawn with an empty list.
-- A set may show the key of an entry and spread what the entry holds, `#{[:li
-  ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
-  which was `ShapeError::Ordered`. A table whose row names the key its cells
-  are under is accepted, which was `ShapeError::Unread`.
-- `(concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/req {:x ?x :y ?y}))`,
-  where one read binds what the row shows and what it gathers, is accepted.
-  Showing the key of a read whose values are gathered beside it is refused
-  as `ShapeError::Undetermined`, which was `ShapeError::Unbound`.
-- Nothing stored changes, and there is nothing to run: no rule is stored for
-  a view, and a rule that repeats nothing keeps its identity.
-
-Why: whether a view was right depended on what its rows happened to show and
-on the order of its premises, and one that was wrong was accepted.
 
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 

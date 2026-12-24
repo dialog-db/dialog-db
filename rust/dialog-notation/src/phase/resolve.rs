@@ -311,7 +311,14 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             }
         }
     }
-    if let Some(unread) = unread(&primitive) {
+    if let Some(name) = primitive.key("name")
+        && name.as_label().is_none()
+        && !primitive.writes_once()
+    {
+        let error = Error::Unnamed("name".into(), name.to_string());
+        return Err((Vec::new(), error));
+    }
+    if let Some(unread) = unread(&primitive.keys, !primitive.writes_once()) {
         return Err((Vec::new(), unread));
     }
     let role = match core.kind {
@@ -524,27 +531,47 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     }
 }
 
-/// The attributes of `definition` nothing reads, where it writes once
-/// ([`Definition::writes_once`]), [`Error::Unread`]: a rule is called by
-/// its `:name` and fires on its `:on`, and a write is neither. All of
-/// them are named, sorted, so the order they are written in changes
-/// nothing. A `:description` that is text is let through: it is what a
+/// The attributes of `keys` nothing reads, [`Error::Unread`], on a form that
+/// is a `rule` or writes once ([`Definition::writes_once`]). A rule that
+/// writes is called by its `:name` and fires on its `:on`, and the `deduce` a
+/// concept is says its relation as its `:name`; a form that writes once is
+/// neither. A layer is part of a fact, so `:in` beside the facts says nothing
+/// of either. All of them are named, sorted, so the order they are written in
+/// changes nothing. A `:description` that is text is let through: it is what a
 /// comment on the form says, which is for whoever reads the document.
-fn unread(definition: &Definition) -> Option<Error> {
-    if !definition.writes_once() {
-        return None;
-    }
-    let mut unread: Vec<String> = definition
-        .keys
+fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
+    let read = |key: &str, value: &Syntax| match key {
+        "description" => matches!(value, Syntax::Constant(Value::String(_))),
+        "name" | "on" => rule,
+        _ => false,
+    };
+    let mut unread: Vec<String> = keys
         .iter()
-        .filter(|(key, value)| {
-            key != "description" || !matches!(value, Syntax::Constant(Value::String(_)))
-        })
+        .filter(|(key, value)| !read(key, value))
         .map(|(key, _)| format!("`:{key}`"))
         .collect();
     unread.sort();
     unread.dedup();
     (!unread.is_empty()).then_some(Error::Unread(unread))
+}
+
+/// What is refused of the attributes of `form`, a rule about syntax: it
+/// fires on nothing, its `:name` is a keyword, and nothing reads any other
+/// attribute but a `:description` that is text ([`unread`]).
+pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
+    let core = match Core::read(form) {
+        Ok(core) => core?,
+        Err(refusal) => return Some(refusal),
+    };
+    if let Some(on) = core.key("on") {
+        return Some((Vec::new(), Error::Untriggerable(on.to_string())));
+    }
+    if let Some(name) = core.key("name")
+        && name.as_label().is_none()
+    {
+        return Some((Vec::new(), Error::Unnamed("name".into(), name.to_string())));
+    }
+    unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
