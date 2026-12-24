@@ -76,7 +76,8 @@ Words used:
    order of their bytes. Names, the source map, the order things were
    written in and the format number are not in identity. Measured: every
    pair of spellings tried gives one body, byte for byte, including two
-   set members alike but for their variables.
+   set members alike but for their variables, and so does each of 400
+   generated rules written twice.
 7. **The format number of the body is the version of the pattern
    language.** A body is written in the lowest format that can say it. A
    release evaluates everything of every format it reads. What a release
@@ -720,6 +721,21 @@ pattern; how it is written is that milestone's open decision. Its
 identity is the reference of the declaration, as today. Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from
 the three facts and the name. The alternative, a body
 `{"format": N, "claim": {…}}` in the envelope of a rule, is in part 12.
+
+**Where this is thin.** It is measured for a claim of one value of text.
+A claim can say more: a record, `(claim (:chat/say {:text text}) …)`; a
+list, `(list text)`; an option; listed values, `[:draft :published]`; a
+collection keyed by a value, `{text entity}`; a cardinality and a layer.
+The notation keeps all of that for a claim (`Claim`,
+`rust/dialog-notation/src/phase/claim.rs:509`) and compiles a read of it
+to the engine's descriptors (`rust/dialog-notation/src/declare.rs`),
+which for a record may be several. Whether the declarations the engine
+stores say everything a claim says, so that every claim prints back from
+them and is one entity in every spelling, was not checked here. If they
+do not, a claim needs a content of its own: the body of the alternative.
+That would be one more reason to read his words of 2026-12-23, "I don't
+think we should try and shape claims into attributes", as he wrote them
+(part 12, choice 7 and reading 2).
 
 #### A concept
 
@@ -1642,7 +1658,10 @@ Versions and migration:
    alternative for a claim: a body `{"format": N, "claim": {…}}` in the
    envelope of a rule. What changes: one loader and one quarantine path
    for every definition, against three to five facts a query already
-   reads and a migration from 0.5 that exists.
+   reads and a migration from 0.5 that exists. This is the choice this
+   document is least sure of: it is checked for a claim of one value,
+   and not for a claim of a record, a list or a keyed collection (part
+   2.7).
 8. **The source map.** Chosen: synced; one fact a spelling on the
    definition's entity; a span counts lines from the first line of the
    definition's own form and names no document (part 3). The
@@ -1832,6 +1851,9 @@ may be right, and readings 1 and 2 of part 12 say so.
   10) is test code beside the crates: it shows that the body is enough
   to rebuild a rule that works and that it is found by its word on a
   second replica, not that the engine stores, checks or installs one.
+- **A claim that says more than one value's type** (a record, a list, an
+  option, listed values, a keyed collection) was not stored or printed
+  back. Only a claim of text was (part 2.7).
 - **The premises beside a pattern are spelled approximately** in the
   measured body of `app.do/induce` (703 bytes): format 6's own spelling
   of `distinct` and of typed variables was not reproduced. The bodies of
