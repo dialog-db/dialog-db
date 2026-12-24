@@ -60,13 +60,20 @@ impl<E: Writer> Replica<E> {
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()
             .perform(&self.operator)
             .await?;
         self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
         Ok(())
     }
 
