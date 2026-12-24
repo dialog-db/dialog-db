@@ -3689,7 +3689,13 @@ impl<'a> QueryEnv<'a> {
     /// rule the layers hold, sorted by rule and concept. Kept per rule
     /// key like an assembled rule set, and recorded as rule demand, so
     /// a subscription re-evaluates when a rule is installed or retracted.
+    /// The lines are recorded here, as what is kept replays the rule reads
+    /// and not where each durable layer was read.
     async fn quarantined(&self) -> Result<Vec<Quarantine>, EvaluationError> {
+        let manifest = &self.format().await?.manifest;
+        for index in 0..self.sources.len() {
+            self.record_line(index, manifest);
+        }
         let key = self.rule_key();
         let cache = self
             .sources
@@ -3781,6 +3787,9 @@ impl<'a> QueryEnv<'a> {
     /// Each is told by whether it is stored: on a line or a staged layer,
     /// where a rule concluding a relation only the notation lays is no
     /// rule ([`stored`]), and not laid on an overlay.
+    ///
+    /// Each line is recorded, so a subscription re-evaluates when a durable
+    /// layer is read at another tree.
     async fn rule_bodies_held(&self) -> Result<Vec<(Entity, Vec<u8>, bool)>, EvaluationError> {
         let attribute = source_attr();
         let selector = Selector::new().the(attribute.clone());
@@ -3794,6 +3803,7 @@ impl<'a> QueryEnv<'a> {
             }
         };
         for (index, source) in self.sources.iter().enumerate() {
+            self.record_line(index, manifest);
             take(
                 self.select_tree(source, selector.clone())
                     .await
