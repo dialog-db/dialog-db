@@ -1824,6 +1824,15 @@ where
         };
         let widened = piece_origins.is_some();
 
+        // A delete of a leaf's only entry takes the leaf out of the tree, and
+        // with it every index above that holds nothing else. What those
+        // buffer is moved off them first.
+        if let Edit::Delete(key) = &self
+            && let Some(stranded) = lift_stranded::<Key, Value>(&mut root, &path, key)?
+        {
+            return root_of_ops::<Key, Value, D, _>(stranded, &manifest, env, reading).await;
+        }
+
         // The frame ceiling's fast-path gate: a membership-changing edit
         // that leaves its segment over the ceiling must reach the regroup,
         // which force-splits the frame — the in-place fast path would let
@@ -2419,6 +2428,86 @@ where
         };
         seal_root::<Key, Value, D, _>(replacement, height, &manifest, env, reading).await
     }
+}
+
+/// Moves the ops buffered on the index nodes that a delete of `key` empties
+/// up to the nearest index above them that keeps a child, whose links cover
+/// their keys once the emptied nodes are gone. Does nothing unless `key` is
+/// the only entry of the leaf at `path`.
+///
+/// The ops come back when no index on the path keeps a child, which is when
+/// the delete takes the last stored entry of the tree: they are then all the
+/// tree holds. They are oldest first for each key.
+fn lift_stranded<Key, Value>(
+    root: &mut TransientNode<Key, Value>,
+    path: &[usize],
+    key: &Key,
+) -> Result<Option<Vec<NoveltyEntry<Value>>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    let TransientNode::Segment(leaf) = follow(root, path)? else {
+        return Ok(None);
+    };
+    if !matches!(leaf.entries(), [only] if only.key == *key) {
+        return Ok(None);
+    }
+    let mut stranded: Vec<NoveltyEntry<Value>> = Vec::new();
+    for depth in (0..path.len()).rev() {
+        let index = follow(root, &path[..depth])?.as_index_mut()?;
+        let stays = index.children.len() > 1;
+        if stays && stranded.is_empty() {
+            return Ok(None);
+        }
+        // What was buffered deeper is older, so it goes before this node's.
+        stranded.extend(index.novelty.take_all::<Key>()?);
+        if stays {
+            let bounds = link_bounds(&index.children)?;
+            index.novelty.route::<Key>(&bounds, stranded)?;
+            return Ok(None);
+        }
+    }
+    Ok(Some(stranded))
+}
+
+/// The root of a tree that holds what `ops` leave when they are applied in
+/// order to an empty tree, or `None` when that is nothing.
+async fn root_of_ops<Key, Value, D, Env>(
+    ops: Vec<NoveltyEntry<Value>>,
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> Result<Option<TransientNode<Key, Value>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    D: Distribution,
+{
+    let mut latest: BTreeMap<Vec<u8>, NoveltyOp<Value>> = BTreeMap::new();
+    for op in ops {
+        latest.insert(op.key, op.op);
+    }
+    let mut entries = Vec::with_capacity(latest.len());
+    for (key, op) in latest {
+        if let NoveltyOp::Assert(value) = op {
+            entries.push(Entry::new(Key::try_from_bytes(&key)?, value).into());
+        }
+    }
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let leaves = regroup_entries::<Key, Value, D>(entries, Vec::new(), manifest);
+    seal_root::<Key, Value, D, _>(leaves, 0, manifest, env, reading).await
 }
 
 /// Whether replacing a seam's separator dissolves an index-level cut the old
@@ -14059,5 +14148,7 @@ mod frame_fusion_tests;
 #[cfg(test)]
 mod stitch_frame_tests;
 
+#[cfg(test)]
+mod emptied_node_tests;
 #[cfg(test)]
 mod stitch_buffer_tests;

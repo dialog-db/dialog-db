@@ -1885,9 +1885,43 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
 /// selector range a later read builds must agree on both: a boundary-sized
 /// value that inlines on one side and spills on the other lands at a different
 /// key, so the read misses the fact entirely.
-#[tracing::instrument(skip_all, name = "write_instructions")]
-#[allow(clippy::too_many_lines)]
 pub async fn write_instructions<W, S, I>(
+    transient: W,
+    storage: &S,
+    staged: &mut ArchiveDelta,
+    stamp: Stamp,
+    manifest: &Manifest,
+    instructions: I,
+    scope: WriteScope,
+) -> Result<(W, bool), DialogCorpusError>
+where
+    W: CorpusWriter + ConditionalSend,
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<blob::Load>
+        + ConditionalSync
+        + Clone,
+    I: Stream<Item = Instruction> + ConditionalSend,
+{
+    write_instructions_telling(
+        transient,
+        storage,
+        staged,
+        stamp,
+        manifest,
+        instructions,
+        scope,
+        None,
+    )
+    .await
+}
+
+/// [`write_instructions`], putting each fact it is told to retract in
+/// `told`, in the order it retracts them, with whether the fact was there.
+/// It reads the standing fact to take it out, so nothing is read for this.
+#[tracing::instrument(skip_all, name = "write_instructions")]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) async fn write_instructions_telling<W, S, I>(
     mut transient: W,
     storage: &S,
     staged: &mut ArchiveDelta,
@@ -1895,6 +1929,7 @@ pub async fn write_instructions<W, S, I>(
     manifest: &Manifest,
     instructions: I,
     scope: WriteScope,
+    mut told: Option<&mut Vec<(Fact, bool)>>,
 ) -> Result<(W, bool), DialogCorpusError>
 where
     W: CorpusWriter + ConditionalSend,
@@ -2230,6 +2265,9 @@ where
                 // and the record fold nets their lineage.)
                 let Some(State::Added(standing)) = transient.read(&entity_key, storage).await?
                 else {
+                    if let Some(told) = told.as_deref_mut() {
+                        told.push((fact, false));
+                    }
                     continue;
                 };
                 changed = true;
@@ -2271,6 +2309,9 @@ where
                 transient = transient.erase(&entity_key, storage).await?;
                 transient = transient.erase(&attribute_key, storage).await?;
                 transient = transient.erase(&value_key, storage).await?;
+                if let Some(told) = told.as_deref_mut() {
+                    told.push((fact, true));
+                }
             }
         }
     }
