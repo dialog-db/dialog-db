@@ -28,6 +28,11 @@
 //! - `the_rule_as_written_beside_the_rule_compiled`: the rule as its
 //!   author's form, as a canonical value, beside the compiled body, and
 //!   what a replica does to run either.
+//! - `one_rule_two_spellings_is_one_stored_rule`: the maintainer's
+//!   requirement, run on what exists today, case by case.
+//! - `the_core_form_of_a_definition_beside_its_body`: a definition as
+//!   the canonical core form, a plain value, written from the engine's
+//!   body and read back to the same rule, with bytes and times.
 //!
 //! Every test prints lines that start `FORM`; the document cites them.
 //!
@@ -1686,6 +1691,519 @@ fn the_rule_as_written_beside_the_rule_compiled() -> Result<()> {
             "FORM written {label}: the compiled body is {} bytes; to have the rule a replica \
              takes {decode:?} from the stored body, {both:?} from the canonical value",
             compiled.len()
+        );
+    }
+    Ok(())
+}
+
+/// The bodies of the rules a document defines, as the engine encodes
+/// them, or the refusal.
+fn bodies(text: &str) -> Result<Vec<Vec<u8>>> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.encode()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A stored body as JSON, to be read.
+fn json(body: &[u8]) -> Result<String> {
+    let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    Ok(serde_json::to_string(&ipld)?)
+}
+
+const THING_CLAIMS: &str = "(claim (:thing/size integer) :xyz.thing/size)\n\
+                            (claim (:thing/kind entity) :xyz.thing/kind)\n\
+                            (claim (:thing/big boolean) :xyz.thing/big)\n";
+
+/// A term of a stored body as the notation writes it.
+fn termed(term: &Ipld) -> Result<String> {
+    let Ipld::Map(held) = term else {
+        bail!("a term that is no map: {term:?}");
+    };
+    if let Some(Ipld::Map(variable)) = held.get("?") {
+        return Ok(match variable.get("name") {
+            Some(Ipld::String(name)) => format!("?{}", name.trim_start_matches('~')),
+            _ => "_".into(),
+        });
+    }
+    match held.iter().next() {
+        Some((tag, Ipld::Bool(value))) if tag == "boolean:" => Ok(value.to_string()),
+        Some((tag, Ipld::String(name))) if tag == "entity:" => Ok(match name.strip_suffix(':') {
+            Some(keyword) => format!(":{keyword}"),
+            None => name.clone(),
+        }),
+        Some((tag, Ipld::String(name))) if tag == "symbol:" => {
+            Ok(name.trim_start_matches('/').to_string())
+        }
+        _ => bail!("a term this prototype does not write: {term:?}"),
+    }
+}
+
+/// A pattern of a stored body as the form it takes, under
+/// [`Layout::Proposed`]: the map under the mark is a call.
+fn formed(pattern: &Ipld) -> Result<String> {
+    let Ipld::Map(held) = pattern else {
+        bail!("a pattern that is no map");
+    };
+    // The items of a list pattern, with its run where it stands.
+    let items = |held: &BTreeMap<String, Ipld>| -> Result<Option<Vec<String>>> {
+        let Some(Ipld::List(items)) = held.get("list") else {
+            return Ok(None);
+        };
+        let mut parts = items.iter().map(formed).collect::<Result<Vec<_>>>()?;
+        if let Some(rest) = held.get("...") {
+            parts.push(format!("... {}", termed(rest)?));
+        }
+        if let Some(each) = held.get("each") {
+            parts.push(format!("... {}", formed(each)?));
+        }
+        if let Some(Ipld::List(after)) = held.get("after") {
+            for item in after {
+                parts.push(formed(item)?);
+            }
+        }
+        Ok(Some(parts))
+    };
+    if let Some(parts) = items(held)? {
+        return Ok(format!("[{}]", parts.join(" ")));
+    }
+    if let Some(Ipld::List(entries)) = held.get("map") {
+        if let [Ipld::List(entry)] = entries.as_slice()
+            && let [key, Ipld::Map(parts)] = entry.as_slice()
+            && termed(key).is_ok_and(|key| key == "()")
+            && let Some(parts) = items(parts)?
+        {
+            return Ok(format!("({})", parts.join(" ")));
+        }
+        let mut fields = Vec::new();
+        for entry in entries {
+            let Ipld::List(entry) = entry else {
+                bail!("an entry of a map pattern is a pair");
+            };
+            let [Ipld::Map(key), value] = entry.as_slice() else {
+                bail!("an entry of a map pattern is a pair");
+            };
+            let Some(Ipld::String(name)) = key.get("text:") else {
+                bail!("a key this prototype does not write");
+            };
+            fields.push(format!(":{name} {}", formed(value)?));
+        }
+        return Ok(format!("{{{}}}", fields.join(" ")));
+    }
+    termed(pattern)
+}
+
+/// The relation of a premise or a write as a claim's head writes it:
+/// the name, starred where it holds many, with its type where the body
+/// says one.
+fn related(the: &str, many: bool, kind: Option<&str>) -> String {
+    let name = format!(":{the}{}", if many { "*" } else { "" });
+    match kind {
+        Some(kind) => format!("({name} {kind})"),
+        None => name,
+    }
+}
+
+/// The canonical core form of a stored body, as text: its writes and
+/// its premises sets of `(of relation is)`, a pattern a quoted form.
+/// Only what the two rules measured here hold is written.
+fn core_text(body: &[u8]) -> Result<String> {
+    let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    let rule = held(&ipld, "rule")?;
+    let (Ipld::List(writes), Ipld::List(premises)) = (held(rule, "deduce")?, held(rule, "when")?)
+    else {
+        bail!("a body whose writes or premises are not lists");
+    };
+    let is = |term: &Ipld| -> Result<String> {
+        match term {
+            Ipld::Map(held) if held.contains_key("match") => {
+                Ok(format!("`{}", formed(&held["match"])?))
+            }
+            _ => termed(term),
+        }
+    };
+    let mut asserted = Vec::new();
+    for write in writes {
+        let attribute = held(write, "attribute")?;
+        let Ipld::String(the) = held(attribute, "the")? else {
+            bail!("a relation that is not text");
+        };
+        let many =
+            matches!(held(attribute, "cardinality"), Ok(Ipld::String(many)) if many == "many");
+        let kind = match held(attribute, "as") {
+            Ok(Ipld::String(kind)) => Some(kind.trim_end_matches(':').to_string()),
+            _ => None,
+        };
+        asserted.push(format!(
+            "({} {} {})",
+            termed(held(write, "of")?)?,
+            related(the, many, kind.as_deref()),
+            is(held(write, "is")?)?
+        ));
+    }
+    let mut when = Vec::new();
+    for premise in premises {
+        let relation = held(premise, "assert")?;
+        let Ipld::String(the) = held(held(relation, "the")?, "symbol:")? else {
+            bail!("a relation that is not text");
+        };
+        let many = matches!(held(relation, "cardinality")?, Ipld::String(many) if many == "many");
+        let within = held(premise, "where")?;
+        let value = held(within, "is")?;
+        let kind = match value {
+            Ipld::Map(term) => match term.get("?") {
+                Some(Ipld::Map(variable)) => match variable.get("type") {
+                    Some(typed) => match held(typed, "type")? {
+                        Ipld::Map(kinds) => kinds.keys().next().cloned(),
+                        _ => None,
+                    },
+                    None => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        when.push(format!(
+            "({} {} {})",
+            termed(held(within, "of")?)?,
+            related(the, many, kind.as_deref()),
+            is(value)?
+        ));
+    }
+    Ok(format!(
+        "(deduce {{:assert #{{{}}} :when #{{{}}}}})",
+        asserted.join(" "),
+        when.join(" ")
+    ))
+}
+
+/// The stored body a canonical core form says, read from its node: the
+/// other way of [`core_text`].
+fn core_body(rule: &Node) -> Result<Vec<u8>> {
+    let Node::Apply(parts) = rule else {
+        bail!("a rule is a form");
+    };
+    let [Node::Word(_), Node::Map(fields)] = parts.as_slice() else {
+        bail!("a core form is its word and one struct");
+    };
+    let field = |name: &str| -> Result<&[Node]> {
+        fields
+            .iter()
+            .find_map(|(key, value)| match (key, value) {
+                (Node::Constant(Value::String(key)), Node::Set(members)) if key == name => {
+                    Some(members.as_slice())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| anyhow!("a core form holds a set under {name}"))
+    };
+    // The relation's name, whether it holds many, and its type.
+    let relation = |node: &Node| -> Result<(String, bool, Option<String>)> {
+        let (name, kind) = match node {
+            Node::Apply(parts) => match parts.as_slice() {
+                [name, Node::Word(kind)] => (name, Some(kind.clone())),
+                _ => bail!("a relation with its type is `(name type)`"),
+            },
+            name => (name, None),
+        };
+        let Node::Constant(Value::Entity(entity)) = name else {
+            bail!("a relation is a keyword");
+        };
+        let spelled = entity.to_string();
+        let spelled = spelled.trim_end_matches(':');
+        Ok(match spelled.strip_suffix('*') {
+            Some(the) => (the.to_string(), true, kind),
+            None => (spelled.to_string(), false, kind),
+        })
+    };
+    let term = |node: &Node, kind: Option<Ipld>| -> Result<Ipld> {
+        let typed = |mut variable: Vec<(&'static str, Ipld)>| {
+            if let Some(kind) = &kind {
+                variable.push(("type", map([("type", kind.clone())])));
+            }
+            map([("?", map(variable))])
+        };
+        Ok(match node {
+            Node::Variable(name) => typed(vec![("name", Ipld::String(name.clone()))]),
+            Node::Blank => typed(Vec::new()),
+            Node::Constant(value) => ipld_core::serde::to_ipld(value)?,
+            Node::Apply(quote) => match quote.as_slice() {
+                [Node::Word(_), form] => {
+                    let mut made = Made::default();
+                    ipld_core::serde::to_ipld(pattern(form, Layout::Proposed, &mut made)?)?
+                }
+                _ => bail!("a quoted form holds one form"),
+            },
+            other => bail!("a term this prototype does not read: {other:?}"),
+        })
+    };
+    let triple = |node: &Node| -> Result<(Node, Node, Node)> {
+        match node {
+            Node::Apply(parts) if parts.len() == 3 => {
+                Ok((parts[0].clone(), parts[1].clone(), parts[2].clone()))
+            }
+            _ => bail!("a premise or a write is `(of relation is)`"),
+        }
+    };
+    let kinded = |kind: &str| Ipld::Map([(kind.to_string(), map([]))].into_iter().collect());
+    let mut writes = Vec::new();
+    for write in field("assert")? {
+        let (of, related, is) = triple(write)?;
+        let (the, many, kind) = relation(&related)?;
+        let mut attribute = vec![("the", Ipld::String(the))];
+        if many {
+            attribute.push(("cardinality", Ipld::String("many".into())));
+        }
+        if let Some(kind) = kind {
+            attribute.push(("as", Ipld::String(format!("{kind}:"))));
+        }
+        writes.push(map([
+            ("attribute", map(attribute)),
+            ("is", term(&is, None)?),
+            ("of", term(&of, None)?),
+        ]));
+    }
+    let mut when = Vec::new();
+    for premise in field("when")? {
+        let (of, related, is) = triple(premise)?;
+        let (the, many, kind) = relation(&related)?;
+        let cardinality = if many { "many" } else { "one" };
+        when.push(map([
+            (
+                "assert",
+                map([
+                    ("cardinality", Ipld::String(cardinality.into())),
+                    ("the", map([("symbol:", Ipld::String(the))])),
+                ]),
+            ),
+            (
+                "where",
+                map([
+                    ("is", term(&is, kind.as_deref().map(kinded))?),
+                    ("of", term(&of, Some(kinded("entity")))?),
+                ]),
+            ),
+        ]));
+    }
+    Ok(serde_ipld_dagcbor::to_vec(&map([
+        ("format", Ipld::Integer(6)),
+        (
+            "rule",
+            map([("deduce", Ipld::List(writes)), ("when", Ipld::List(when))]),
+        ),
+    ]))?)
+}
+
+/// The entities of the rules today's lowering compiles a rule about
+/// syntax to.
+fn lowered(text: &str) -> Result<Vec<String>> {
+    let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
+        .map_err(|error| anyhow!("{error}"))?;
+    Ok(rules
+        .compiled()
+        .map(|rule| rule.this().to_string())
+        .collect())
+}
+
+const ORDINARY: &str = "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/kind :small))";
+
+/// The maintainer's requirement of 2026-12-24: "if I write rule in one
+/// replica and you wrote it in another and we used different variable
+/// names and wrote premises in different order stored rule should come
+/// out the same". Each case is run on what exists today; what is not
+/// one stored rule today is printed and not asserted.
+#[test]
+fn one_rule_two_spellings_is_one_stored_rule() -> Result<()> {
+    let ordinary = |text: &str| -> Result<Vec<String>> {
+        bodies(&format!("{THING_CLAIMS}{text}"))?
+            .iter()
+            .map(|body| {
+                DeductiveRule::decode(body)
+                    .map(|rule| rule.this().to_string())
+                    .map_err(|error| anyhow!("{error}"))
+            })
+            .collect()
+    };
+    let first = ordinary(ORDINARY)?;
+    for (label, text) in [
+        (
+            "other names, premises exchanged",
+            "(deduce (?thing :thing/big true) (?thing :thing/kind :small) (?thing :thing/size ?size))",
+        ),
+        (
+            "the core form",
+            "(deduce {:when #{(?x :thing/size ?n) (?x :thing/kind :small)} \
+             :assert #{(?x :thing/big true)}})",
+        ),
+        (
+            "the core form, other names and order",
+            "(deduce {:assert #{(?t :thing/big true)} \
+             :when #{(?t :thing/kind :small) (?t :thing/size ?s)}})",
+        ),
+        (
+            "numbers for names, exchanged",
+            "(deduce (?1 :thing/big true) (?1 :thing/size ?0) (?1 :thing/kind :small))",
+        ),
+        (
+            "the constant by an equality",
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/kind ?k) (?k = :small))",
+        ),
+        (
+            "the equality the other way",
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/kind ?k) (:small = ?k))",
+        ),
+    ] {
+        let found = ordinary(text);
+        let one = matches!(&found, Ok(found) if *found == first);
+        println!("FORM conformance, an ordinary rule, {label}: one stored rule {one}");
+        if !one {
+            println!("FORM conformance   gave {found:?}");
+        }
+    }
+
+    let pairs = [
+        (
+            "rule (a) with a name, other names",
+            "(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue\n  \
+             (?f :syntax/form `(app/overdue ?t)))",
+            "(deduce (?form :syntax/expansion `(?todo :todo/overdue true)) :name :app/overdue\n  \
+             (?form :syntax/form `(app/overdue ?todo)))",
+        ),
+        (
+            "rule (a) with no name, other names",
+            "(deduce (?f :syntax/expansion `(?t :todo/overdue true))\n  \
+             (?f :syntax/form `(app/overdue ?t)))",
+            "(deduce (?form :syntax/expansion `(?todo :todo/overdue true))\n  \
+             (?form :syntax/form `(app/overdue ?todo)))",
+        ),
+        (
+            "rule (b) with a name, other names and its struct in another order",
+            "(deduce (?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)} \
+             :when #{... ?premise}})) :name :app/assert-each\n  \
+             (?f :syntax/form `(app/assert-each #{... ?fact} ... ?premise)))",
+            "(deduce (?g :syntax/expansion `(app/do {:when #{... ?p} \
+             :effect #{... (assert ?each)}})) :name :app/assert-each\n  \
+             (?g :syntax/form `(app/assert-each #{... ?each} ... ?p)))",
+        ),
+        (
+            "a set pattern naming two members, in two orders",
+            "(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/pair\n  \
+             (?f :syntax/form `(app/pair #{(first ?a) (second ?b)})))",
+            "(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/pair\n  \
+             (?f :syntax/form `(app/pair #{(second ?b) (first ?a)})))",
+        ),
+    ];
+    for (label, one, other) in pairs {
+        let (one, other) = (lowered(one), lowered(other));
+        let same = matches!((&one, &other), (Ok(one), Ok(other)) if one == other);
+        println!("FORM conformance, {label}: one stored rule today {same}");
+        if let (Err(error), _) | (_, Err(error)) = (&one, &other) {
+            println!("FORM conformance   refused: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// The canonical form of a definition in the core form's shape, as a
+/// plain value, beside the engine's body: whether the two hold the same
+/// (a body is written as the form, the form read back as a body, and
+/// the engine names the same rule), their bytes, and what a replica
+/// does to have the rule from each.
+#[test]
+fn the_core_form_of_a_definition_beside_its_body() -> Result<()> {
+    let ordinary = bodies(&format!("{THING_CLAIMS}{ORDINARY}"))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("a rule"))?;
+    let (taken, _) = form(OVERDUE)?;
+    let (template, _) = form(OVERDUE_EXPANSION)?;
+    let mut made = Made::default();
+    let taken = pattern(&taken, Layout::Proposed, &mut made)?;
+    let template = pattern(&template, Layout::Proposed, &mut made)?;
+    let (a, _) = stored(&body(&template, &taken, None)?)?;
+    let (taken, _) = form(EACH_PATTERN_B)?;
+    let (template, _) = form(EACH_TEMPLATE_B)?;
+    let taken = pattern(&taken, Layout::Proposed, &mut made)?;
+    let template = pattern(&template, Layout::Proposed, &mut made)?;
+    let (b, _) = stored(&body(&template, &taken, None)?)?;
+
+    for (label, stored_body) in [
+        ("an ordinary rule", ordinary),
+        ("rule (a)", a),
+        ("rule (b), lists where its sets stand", b),
+    ] {
+        let entity = DeductiveRule::decode(&stored_body)
+            .map_err(|error| anyhow!("{error}"))?
+            .this()
+            .to_string();
+        println!(
+            "FORM core {label}, the engine's body: {}",
+            json(&stored_body)?
+        );
+        let text = core_text(&stored_body)?;
+        println!("FORM core {label}, the core form: {text}");
+        let (node, _) = form(&text)?;
+        let value = plain(&node, Layout::Proposed)?;
+        let listed = plain(&node, Layout::CallIsList)?;
+        println!("FORM core {label}, its value: {}", shown(&value));
+
+        // Back: the value's bytes, read, are the body of the same rule.
+        let bytes = match &value {
+            Value::Composite(composite) => composite.to_bytes().into_owned(),
+            _ => bail!("a core form is a composite"),
+        };
+        let read = |bytes: &[u8]| -> Result<Vec<u8>> {
+            let composite = Composite::from_bytes(bytes).map_err(|error| anyhow!("{error}"))?;
+            core_body(&back(&Value::from(composite)))
+        };
+        let again = DeductiveRule::decode(&read(&bytes)?).map_err(|error| anyhow!("{error}"))?;
+        assert_eq!(again.this().to_string(), entity, "{label}: one rule");
+        assert_eq!(again.encode(), stored_body, "{label}: one body");
+
+        const TIMES: u32 = 300;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            DeductiveRule::decode(&stored_body).map_err(|error| anyhow!("{error}"))?;
+        }
+        let decode = start.elapsed() / TIMES;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            read(&bytes)?;
+        }
+        let walk = start.elapsed() / TIMES;
+        let rule = DeductiveRule::decode(&stored_body).map_err(|error| anyhow!("{error}"))?;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            rule.encode();
+        }
+        let encode = start.elapsed() / TIMES;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            let (node, _) = form(&core_text(&stored_body)?)?;
+            plain(&node, Layout::Proposed)?;
+        }
+        let write = start.elapsed() / TIMES;
+        println!(
+            "FORM core {label}: {entity}; the body {} bytes, the core form {} as its value, {} \
+             with the call as the plain list, {} as text",
+            stored_body.len(),
+            bytes.len(),
+            bytes_of(&listed),
+            text.len()
+        );
+        println!(
+            "FORM core {label}: to have the rule, {decode:?} from the body; from the value that \
+             and {walk:?} to read the value into a body. To store it, {encode:?} to encode the \
+             body; for the value that and {write:?} through text"
         );
     }
     Ok(())
