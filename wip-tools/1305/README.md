@@ -17,7 +17,7 @@ Run a probe on both branches, and compare the two logs:
 | `zz_warm` (see `warm.sh`) | warm commits with a remote set, on disk or IndexedDB | the text |
 
 `ZZF=1` leaves out the larger relations of `zz_review`, `ZZH=1` gives its
-relations names scattered over the index, and `ZZT=<n>` sets how many blocks
+relations names scattered over the index, and `ZZG=<n>` sets how many blocks
 of rule bodies are guessed at (this branch only).
 
 Trips are counted by the time they take: the clock is paused, every fetch
