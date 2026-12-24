@@ -303,8 +303,12 @@ impl Planner {
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 // A negated premise takes no type from the rule. A listing
-                // is its own term's, and says which values it asks about.
-                Premise::Unless(Negation(Proposition::Concept(query))) if query.lists() => {
+                // is its own term's, and says which values it asks about, and
+                // so does the constant a variable of it is tied to
+                // ([`TypeEnv::tied`]).
+                Premise::Unless(Negation(Proposition::Concept(query)))
+                    if query.lists() || query.reads_any(|name| types.tied(name).is_some()) =>
+                {
                     query.narrowing()
                 }
                 _ => None,
