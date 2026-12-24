@@ -442,7 +442,9 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
         (claim (:u/out* natural) :mt.u/out) (claim (:u/real* float) :mt.u/real)
         (concept (?p :u/c ?x) (?p :u/f ?x)) (concept (?p :u/d ?x) (?p :u/i ?x))
         (concept (?p :u/e ?x) (?p :u/n ?x))";
-    assert_eq!(check(&mut analyzer, claims).refusals().count(), 0);
+    let claimed = check(&analyzer, claims);
+    assert_eq!(claimed.refusals().count(), 0);
+    analyzer.applied(&claimed);
     for (form, bound) in [
         ("(deduce (?p :u/out* ?x) (?p :u/c ?x))", "float"),
         ("(deduce (?p :u/out* ?n) (?p :u/c ?x) (?n = ?x))", "float"),
@@ -451,7 +453,7 @@ fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<
         ("(deduce (?p :u/real* ?n) (?p :u/c ?x) (?n = ?x))", ""),
         ("(deduce (?p :u/out* ?n) (?p :u/d ?x) (?n = ?x))", "integer"),
     ] {
-        let checked = check(&mut analyzer.clone(), form);
+        let checked = check(&analyzer, form);
         assert_eq!(checked.refusals().count(), 0, "{form}");
         let said: Vec<&str> = checked
             .diagnostics()

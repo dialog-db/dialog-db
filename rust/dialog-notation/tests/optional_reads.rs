@@ -132,13 +132,13 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
 #[dialog_common::test]
 fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, &claims());
+    analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
         for form in ["(select (?p :w/a 1) BODY)", "(deduce (?p :w/out* 1) BODY)"] {
             let mut said = BTreeSet::new();
             for order in orders(names) {
                 let text = form.replace("BODY", &reads(&order));
-                let checked = check(&mut analyzer.clone(), &text);
+                let checked = check(&analyzer, &text);
                 let refused = checked.refusals().next().map(|said| said.refusal.clone());
                 match refused {
                     Some(Some(Error::Unsupported(why))) => said.insert(why),
