@@ -1834,6 +1834,34 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### An edit after a delete neither fails nor hides a write
+
+[#1454](https://github.com/dialog-db/dialog-db/issues/1454).
+
+Two faults in a tree that holds buffered writes, both set off by a delete.
+When the delete emptied a leaf under an index that is split in pieces, a write
+buffered over that leaf was put back one level too high, and the next edit
+failed. When the delete moved the left edge of an index node, a write
+buffered in the node below the new edge stayed there: a read of its key found
+nothing, a scan still did, and a later write of the key could be hidden by it.
+This one also showed where the delete only took a key out of its leaf.
+
+What this changes for you:
+
+- An edit after such a delete succeeds, and every buffered write is read.
+- Neither fault was seen at the default tree sizes, in trees of up to three
+  million entries. Trees of small nodes show both at once.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+- A tree that such a delete has already damaged is not repaired. In it a look-up
+  of a key finds nothing where a scan finds its value. Some keys are found again
+  after further edits near them, most are not. This was seen in trees of small
+  nodes alone: no way to it is known at the default sizes.
+
 ### A refusal of a stored rule names its variables as its author wrote them
 
 [#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone "0.6 · Source maps").
