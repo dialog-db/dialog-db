@@ -536,6 +536,38 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
     Ok(())
 }
 
+/// A concept named in full keeps its attribute however many definitions it
+/// has: given one by one or in one document, each answers, and so does the
+/// one left once the other is retracted.
+#[dialog_common::test]
+async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
+    let first = "(concept (?x :demo.k/entry {:m ?v}) (?x :c/i ?v))";
+    let second = "(concept (?x :demo.k/entry {:m ?v :n ?v}) (?x :c/k ?v))";
+    let read = "(select (?x :demo.k/entry {:m ?v}))";
+    let both = [
+        "(c:1 :demo.k/entry {:m 1})",
+        "(c:2 :demo.k/entry {:m :kk :n :kk})",
+    ];
+    for together in [false, true] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(BASE).await?;
+        if together {
+            notebook.submit(&format!("{first} {second}")).await?;
+        } else {
+            notebook.submit(first).await?;
+            assert_eq!(notebook.submit(read).await?.0, both[..1]);
+            notebook.submit(second).await?;
+        }
+        assert_eq!(notebook.submit(read).await?.0, both, "{together}");
+        let mut base = Analyzer::new()?;
+        landed(&mut base, BASE);
+        let rule = identities(&check(&base, second)).remove(0);
+        notebook.submit(&format!("(retract {rule})")).await?;
+        assert_eq!(notebook.submit(read).await?.0, both[..1], "{together}");
+    }
+    Ok(())
+}
+
 /// A value of `any` read through a concept is answered as it is stored,
 /// whatever number type another definition of the concept reads.
 #[dialog_common::test]

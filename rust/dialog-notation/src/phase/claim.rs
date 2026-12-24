@@ -1208,10 +1208,17 @@ impl Claim {
         }
     }
 
-    /// The claim [`inferred`](Self::inferred) for this one's concept with
-    /// `value` as its value.
+    /// This claim, a concept's, with `value` as its value: of the same
+    /// attribute, which is its own where the concept is named in full.
     fn shaped(&self, value: Type) -> Claim {
-        Claim::inferred(&self.name, value, self.cardinality)
+        let mut form = self.form.clone();
+        value_mut(&mut form, value.form());
+        Claim {
+            value,
+            form,
+            read: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -1382,6 +1389,27 @@ fn head(name: &str, value: &Type) -> Syntax {
             terms: Default::default(),
         },
     )
+}
+
+/// Have `claim`, a claim's form, declare `value` as its relation's value.
+fn value_mut(claim: &mut Syntax, value: Syntax) {
+    let head = claim
+        .operand_mut()
+        .and_then(|operand| operand.items.first_mut());
+    let Some(Syntax::Application(operator, relation)) = head else {
+        return;
+    };
+    match &**operator {
+        Syntax::Reference(word) if word == "entity" => {
+            if let Some(held) = relation.items.get_mut(1) {
+                *held = value;
+            }
+        }
+        _ => {
+            relation.items = vec![value];
+            relation.terms.clear();
+        }
+    }
 }
 
 /// The relations declared so far: what a short name may refer to.
@@ -2127,23 +2155,7 @@ impl Relations {
     /// writes, so it is read here and not refused.
     pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {
         let mut typed = claim.clone();
-        if let Some(Syntax::Application(operator, relation)) = typed
-            .operand_mut()
-            .and_then(|operand| operand.items.first_mut())
-        {
-            let record = Type::Record(members.to_vec()).form();
-            match &**operator {
-                Syntax::Reference(word) if word == "entity" => {
-                    if let Some(value) = relation.items.get_mut(1) {
-                        *value = record;
-                    }
-                }
-                _ => {
-                    relation.items = vec![record];
-                    relation.terms.clear();
-                }
-            }
-        }
+        value_mut(&mut typed, Type::Record(members.to_vec()).form());
         let (mut claim, _) = Claim::declared(&typed)?;
         claim.concept = true;
         Ok(claim)
