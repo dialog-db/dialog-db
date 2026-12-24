@@ -1258,15 +1258,16 @@ fn listed_read() -> Json {
     })
 }
 
-/// A head of cardinality one elects the claim it succeeds among what the
-/// rules deriving its cell derive. `raising` and `data` make [`marked`],
-/// which reads `read` and concludes the entry `bad`, raise, saying `why`; no
-/// rule concludes the entry `good`. A commit pings for a mark of each, one
-/// match of one rule for either. The good mark lands either way. Where
-/// `lands`, so does the bad one, and the deduction is the rule reported;
-/// otherwise that match alone is set aside, and the rule that made it is
-/// reported. A write of the bad mark by the commit itself lands in both
-/// cases, and the deduction is reported.
+/// A head of cardinality one that writes the value its cell stores already
+/// asks the rules deriving the cell whether a read returns it. `raising` and
+/// `data` make [`marked`], which reads `read` and concludes the entry `bad`,
+/// raise, saying `why`; no rule concludes the entry `good`. The bad mark is
+/// stored, and a commit pings for a mark of each, one match of one rule for
+/// either. The good mark lands either way. Where `lands`, so does the bad
+/// one, and the deduction is the rule reported; otherwise that match alone
+/// is set aside, and the rule that made it is reported. A write of the bad
+/// mark by the commit itself lands in both cases, and the deduction is
+/// reported.
 ///
 /// A rule that never settles is the one whose write lands: such a rule must
 /// not block a write. Any other error sets aside the match it stopped.
@@ -1274,7 +1275,7 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     (raising, read): (Vec<DeductiveRule>, Json),
-    data: Changes,
+    mut data: Changes,
     why: &str,
     lands: bool,
 ) -> Result<()> {
@@ -1289,6 +1290,17 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     let branch = planted(session, peer, rules).await?;
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
+    let mark = |mark: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        changes.associate(
+            "log.mark/bad".parse()?,
+            entity("id:d"),
+            Value::Entity(entity(mark)),
+            Cardinality::One,
+        );
+        Ok(changes)
+    };
+    data.merge(mark("cmd:1")?);
     stack
         .transaction()
         .assert(data)
@@ -1314,11 +1326,10 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
         .publish()
         .perform(session)
         .await?;
-    let mut expected = vec![seen("id:e", "cmd:2")];
-    if lands {
-        expected.insert(0, seen("id:d", "cmd:1"));
-    }
-    assert_eq!(marks(&branch, session).await?, expected);
+    assert_eq!(
+        marks(&branch, session).await?,
+        vec![seen("id:d", "cmd:1"), seen("id:e", "cmd:2")]
+    );
     assert_eq!(
         stored(&branch, session, "log/seen").await?,
         vec![seen("cmd:1", "id:d"), seen("cmd:2", "id:e")]
@@ -1333,26 +1344,21 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(why), "{said:?}");
     assert_eq!(said[0].contains("succession"), !lands, "{said:?}");
-    let mut direct = Changes::new();
-    direct.associate(
-        "log.mark/bad".parse()?,
-        entity("id:d"),
-        Value::Entity(entity("cmd:3")),
-        Cardinality::One,
-    );
-    stack
-        .transaction()
-        .assert(direct)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    // It takes the place of no mark: which one is the newest is not known.
-    let mut expected = vec![seen("id:d", "cmd:3"), seen("id:e", "cmd:2")];
-    if lands {
-        expected.insert(0, seen("id:d", "cmd:1"));
+    // The commit writes the mark stored, which asks the rules, and then
+    // another, which asks none and takes its place.
+    for written in ["cmd:1", "cmd:3"] {
+        stack
+            .transaction()
+            .assert(mark(written)?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            marks(&branch, session).await?,
+            vec![seen("id:d", written), seen("id:e", "cmd:2")]
+        );
     }
-    assert_eq!(marks(&branch, session).await?, expected);
     let said = reasons(&own(&stack), &deduction.this());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(why), "{said:?}");
@@ -1392,8 +1398,8 @@ fn placing() -> Result<DeductiveRule> {
 /// lies in no one layer, so a peer's rule binding its layer reads no row
 /// of it, and every other row it reads (#1139): the commit lands, `id:e`,
 /// joined in the primary, is copied by a rule fired in full and by one
-/// fired seeded, and each target's mark is written though the election of
-/// the claim it succeeds reads the same deduction. What was left out is
+/// fired seeded, and each target's mark is written, and written again though
+/// whether that is a change reads the same deduction. What was left out is
 /// reported once, of the rule that deduced it, under
 /// `dialog.rule/set-aside`, naming the two layers; nothing is said of the
 /// rules that read it, which fired.
@@ -1440,20 +1446,24 @@ async fn unplaced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         .publish()
         .perform(session)
         .await?;
-    stack
-        .transaction()
-        .assert(ping("cmd:1", "id:d"))
-        .assert(ping("cmd:2", "id:e"))
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
+    // The second pings write marks stored already, which asks whether a
+    // read returns them.
+    for _ in 0..2 {
+        stack
+            .transaction()
+            .assert(ping("cmd:1", "id:d"))
+            .assert(ping("cmd:2", "id:e"))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            stored(&branch, session, "log/mark").await?,
+            vec![seen("id:d", "cmd:1"), seen("id:e", "cmd:2")],
+            "each target's mark lands"
+        );
+    }
     assert_eq!(stored(&branch, session, "log/pinged").await?, copied);
-    assert_eq!(
-        stored(&branch, session, "log/mark").await?,
-        vec![seen("id:d", "cmd:1"), seen("id:e", "cmd:2")],
-        "each target's mark lands"
-    );
     assert_eq!(
         stored(&branch, session, "log/seen").await?,
         vec![seen("cmd:1", "id:d"), seen("cmd:2", "id:e")]

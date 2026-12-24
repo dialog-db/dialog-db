@@ -1,7 +1,7 @@
 //! A single-valued write of a collection's entry is settled against what
 //! rules conclude for the entry, as a write of a plain relation is against
 //! what rules conclude for the relation: no write is lost, and what it
-//! withdraws is the claim a read of the entry returns.
+//! withdraws is the newest claim of the layer it writes.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -405,11 +405,7 @@ async fn writes_over_a_value_stored_and_derived<S: PeerSpace>(
         }
         write("w").await?;
         assert_eq!(line.read(env, cell).await?, text("w"), "{context}");
-        assert_eq!(
-            line.stored(env, cell).await?,
-            [text("u"), text("w")].concat(),
-            "{context}"
-        );
+        assert_eq!(line.stored(env, cell).await?, text("w"), "{context}");
     }
     Ok(())
 }
@@ -426,9 +422,9 @@ async fn it_writes_over_a_value_stored_and_derived_on_the_filesystem() -> Result
     writes_over_a_value_stored_and_derived(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// A write that succeeds a value a rule concludes withdraws no stored
-/// claim.
-async fn withdraws_no_claim_for_a_derived_one<S: PeerSpace>(
+/// A write withdraws the newest claim stored, though a read returns what a
+/// rule concludes over it: the relation stores one value after it.
+async fn withdraws_the_claim_under_a_derived_one<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
@@ -443,25 +439,21 @@ async fn withdraws_no_claim_for_a_derived_one<S: PeerSpace>(
             false => line.commit(env, one(&the, "w")?).await?,
         }
         assert_eq!(line.read(env, cell).await?, text("w"), "{context}");
-        assert_eq!(
-            line.stored(env, cell).await?,
-            [text("w"), text("x")].concat(),
-            "{context}"
-        );
+        assert_eq!(line.stored(env, cell).await?, text("w"), "{context}");
     }
     Ok(())
 }
 
 #[dialog_common::test]
-async fn it_withdraws_no_claim_for_a_derived_one() -> Result<()> {
-    withdraws_no_claim_for_a_derived_one(test_session_with_peer().await).await
+async fn it_withdraws_the_claim_under_a_derived_one() -> Result<()> {
+    withdraws_the_claim_under_a_derived_one(test_session_with_peer().await).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_withdraws_no_claim_for_a_derived_one_on_the_filesystem() -> Result<()> {
+async fn it_withdraws_the_claim_under_a_derived_one_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
-    withdraws_no_claim_for_a_derived_one(filesystem_session_with_peer(root.path()).await?).await
+    withdraws_the_claim_under_a_derived_one(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// A rule's write into a layer that holds the value already, under a newer
@@ -515,6 +507,193 @@ async fn it_writes_a_held_value_by_a_rule() -> Result<()> {
 async fn it_writes_a_held_value_by_a_rule_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     writes_a_held_value_by_a_rule(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// What a write into the primary withdraws is the primary's own newest
+/// claim, whoever makes the write, whether or not a rule derives the
+/// relation, and whatever newer values other layers hold under whichever
+/// names: the primary holds the value written, and every other layer what it
+/// held. A write of the value the primary holds under another layer's newer
+/// one is what a read answers next.
+async fn withdraws_its_own_claim_alone<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let layers = [
+        &[("memory:notes", "y")][..],
+        &[("memory:a", "w"), ("memory:z", "w")],
+        &[("memory:z", "w"), ("memory:a", "w")],
+        &[("memory:a", "y"), ("memory:z", "x")],
+        &[("memory:z", "y"), ("memory:a", "x")],
+    ];
+    for (n, held) in (0..4).flat_map(|n| layers.map(|held| (n, held))) {
+        let (by_rule, derived) = (n & 1 == 1, n & 2 == 2);
+        for is in ["w", "x"] {
+            let context = format!("by a rule {by_rule}, derived {derived}, {held:?}, {is}");
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let branch = repo.branch("main").open().perform(env).await?;
+            let stack = branch.stack().perform(env).await?;
+            let mut rules = Changes::new();
+            Cell::Attribute
+                .writing("assert!", "memory:")?
+                .assert(&mut rules);
+            if derived {
+                Cell::Attribute.deriving()?.assert(&mut rules);
+            }
+            stack.assert(rules).perform(env).await?;
+            stack.assert(tagged("x", "memory:")?).perform(env).await?;
+            for (layer, value) in held {
+                let declared = LayerDeclaration::new(entity(layer), LayerType::Branch);
+                stack.assert(declared).perform(env).await?;
+                stack.assert(tagged(value, layer)?).perform(env).await?;
+            }
+            let line = Line::Stack(stack.clone());
+            match by_rule {
+                true => line.dispatch(env, command(is)).await?,
+                false => line.commit(env, one("doc/tag", is)?).await?,
+            }
+            assert_eq!(
+                line.read(env, Cell::Attribute).await?,
+                text(is),
+                "{context}"
+            );
+            assert_eq!(
+                line.stored(env, Cell::Attribute).await?,
+                text(is),
+                "{context}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_its_own_claim_alone() -> Result<()> {
+    withdraws_its_own_claim_alone(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_its_own_claim_alone_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    withdraws_its_own_claim_alone(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A name written again and again beside an alias a rule concludes for the
+/// same relation stores the last name alone, whether the alias is written
+/// before the name, after it, or with it.
+async fn stores_one_name_beside_an_alias<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for (cell, stacked, by_rule) in programs() {
+        for order in 0..3 {
+            let context = format!("{cell:?}, stacked {stacked}, by a rule {by_rule}, {order}");
+            let line = line(&peers, cell, stacked).await?;
+            let the = cell.relation()?.to_string();
+            for name in ["Ann", "Bea", "Cat"] {
+                let alias = || one("doc/label", &format!("alias of {name}"));
+                if order == 0 {
+                    line.commit(env, alias()?).await?;
+                }
+                match (by_rule, order) {
+                    (true, _) => line.dispatch(env, cell.command(name)).await?,
+                    (false, 2) => {
+                        let mut both = one(&the, name)?;
+                        both.merge(alias()?);
+                        line.commit(env, both).await?;
+                    }
+                    (false, _) => line.commit(env, one(&the, name)?).await?,
+                }
+                if order == 1 || by_rule && order == 2 {
+                    line.commit(env, alias()?).await?;
+                }
+                assert_eq!(line.stored(env, cell).await?, text(name), "{context}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stores_one_name_beside_an_alias() -> Result<()> {
+    stores_one_name_beside_an_alias(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_one_name_beside_an_alias_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    stores_one_name_beside_an_alias(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// Two replicas hold `x` under a newer conclusion `z`, which is what both
+/// read. One writes `w`, withdrawing the `x` it did not read, while the
+/// other writes `theirs`. Whichever pulls first, both come to store and
+/// answer the same: every concurrent write stands, an `x` written again
+/// among them, and an `x` nobody wrote again is gone.
+async fn merges_a_claim_withdrawn_unread<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for cell in Cell::ALL {
+        for (theirs, first) in ["v", "x", "w"]
+            .into_iter()
+            .flat_map(|is| [(is, false), (is, true)])
+        {
+            let context = format!("{cell:?}, {theirs}, pulled first {first}");
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let the = cell.relation()?.to_string();
+            let ours = repo.branch("ours").open().perform(env).await?;
+            let other = repo.branch("theirs").open().perform(env).await?;
+            let (our, their) = (
+                Line::Branch(Box::new(ours.clone())),
+                Line::Branch(Box::new(other.clone())),
+            );
+            let mut rules = Changes::new();
+            cell.deriving()?.assert(&mut rules);
+            our.commit(env, rules).await?;
+            our.commit(env, one("doc/key", cell.key().unwrap_or("a"))?)
+                .await?;
+            our.commit(env, one(&the, "x")?).await?;
+            our.commit(env, one("doc/label", "z")?).await?;
+            other.set_upstream(&ours).perform(env).await?;
+            other.pull(Download::MinimalRanges).perform(env).await?;
+            assert_eq!(their.read(env, cell).await?, text("z"), "{context}");
+
+            our.commit(env, one(&the, "w")?).await?;
+            their.commit(env, one(&the, theirs)?).await?;
+            ours.set_upstream(&other).perform(env).await?;
+            let order = match first {
+                true => [&ours, &other, &ours],
+                false => [&other, &ours, &other],
+            };
+            for branch in order {
+                branch.pull(Download::MinimalRanges).perform(env).await?;
+            }
+            let mut stands = vec![text("w"), text(theirs)].concat();
+            stands.sort_by_key(|value| format!("{value:?}"));
+            stands.dedup();
+            assert_eq!(our.stored(env, cell).await?, stands, "ours: {context}");
+            assert_eq!(their.stored(env, cell).await?, stands, "theirs: {context}");
+            let read = our.read(env, cell).await?;
+            assert_eq!(read, their.read(env, cell).await?, "{context}");
+            assert!(stands.contains(&read[0]), "{context}: {read:?}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_merges_a_claim_withdrawn_unread() -> Result<()> {
+    merges_a_claim_withdrawn_unread(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_merges_a_claim_withdrawn_unread_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    merges_a_claim_withdrawn_unread(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// `is` as one more tag of `doc:1` in `layer`, beside those it holds.
@@ -1204,15 +1383,15 @@ async fn set_aside_for<S: PeerSpace>(
 /// A cell can hold values of two types, and a rule that never settles over
 /// the one leaves reads of the other as they were. A write is not lost for
 /// it: the value written is what a read answers next, though the cell stores
-/// it already under a newer conclusion of another rule, and no stored claim
-/// is withdrawn. The rule that raised is the one reported, not the rule
-/// beside it.
+/// it already under a newer conclusion of another rule. A write of the value
+/// stored asks the rules, and the one that raised is reported, not the rule
+/// beside it; a write of any other asks none.
 async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
     for (cell, stacked, by_rule) in programs() {
-        for (is, left) in [("u", &["u"][..]), ("w", &["u", "w"])] {
+        for (is, asked) in [("u", 1), ("w", 0)] {
             let context = format!("{cell:?}, stacked {stacked}, by a rule {by_rule}, {is}");
             let line = line(&peers, cell, stacked).await?;
             let the = cell.relation()?.to_string();
@@ -1235,10 +1414,10 @@ async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
             }
             write(is).await?;
             assert_eq!(line.read(env, cell).await?, text(is), "{context}");
-            let mut held: Vec<_> = left.iter().flat_map(|is| text(is)).collect();
-            held.push(Value::UnsignedInt(1));
+            let held = [text(is), vec![Value::UnsignedInt(1)]].concat();
             assert_eq!(line.stored(env, cell).await?, held, "{context}");
-            assert_eq!(set_aside_for(&line, env, raising.this()).await?.len(), 1);
+            let reasons = set_aside_for(&line, env, raising.this()).await?;
+            assert_eq!(reasons.len(), asked, "{context}: {reasons:?}");
             let beside = cell.deriving()?.this();
             assert_eq!(set_aside_for(&line, env, beside).await?, [], "{context}");
 
@@ -1610,9 +1789,9 @@ fn counting() -> Result<InductiveRule> {
 
 /// A replica can hold a rule that never finishes, because a peer wrote it
 /// and sync brought it here. Such a rule must not stop anyone from writing:
-/// every write lands, as a claim beside those the replica stores, and the
-/// replica says which rule it wrote without, and why. Once the rule is
-/// withdrawn, a read answers what was written last.
+/// every write lands, and where the rule was asked, the replica says which
+/// rule it wrote without, and why. Once the rule is withdrawn, a read
+/// answers what was written last.
 async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
@@ -1650,7 +1829,10 @@ async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
         // So does one another rule makes, when a command asks for it.
         line.dispatch(env, command("w")).await?;
 
-        // The replica says which rule it wrote without, and why.
+        // Writing the count stored asks what a read answers, which the rule
+        // keeps from being known. The write lands all the same, and the
+        // replica says which rule it wrote without, and why.
+        line.commit(env, count("doc.tags/a", 3)?).await?;
         let reasons = answers(
             &branch,
             env,
@@ -1671,7 +1853,7 @@ async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
         HeldCaches::of(env).release(&repo.did());
         let reopened = repo.branch("main").load().perform(env).await?;
         for branch in [&branch, &reopened] {
-            for (the, counted) in [("doc.tags/a", &[1, 2, 3][..]), ("doc.tags/b", &[1])] {
+            for (the, counted) in [("doc.tags/a", &[3][..]), ("doc.tags/b", &[1])] {
                 let written = Selector::new().the(the.parse()?).of(entity("doc:1"));
                 let rows = branch.claims().select(written).perform(env).await?;
                 let rows: Vec<_> = rows.try_collect().await?;
@@ -1724,7 +1906,8 @@ async fn it_writes_beside_a_rule_that_never_settles_on_the_filesystem() -> Resul
 /// written, and takes every round the engine allows. A commit asks it once
 /// for a rule, and once more where another rule derives the collection too,
 /// to tell which of them it is: however many entries it writes, itself or
-/// by a rule, over however many the collection holds.
+/// by a rule, over however many the collection holds. It asks at all only
+/// where the value written is the newest stored already.
 #[dialog_common::test]
 async fn it_asks_once_a_commit_whether_a_rule_settles() -> Result<()> {
     use crate::repository::branch::transaction::RAISED;
@@ -1745,7 +1928,27 @@ async fn it_asks_once_a_commit_whether_a_rule_settles() -> Result<()> {
                 Cell::Entry.deriving()?.assert(&mut rules);
             }
             line.commit(env, count("doc.tags/a", 1)?).await?;
+            let number = |n: usize, is: u128| -> Result<Changes> {
+                let mut changes = Changes::new();
+                AttributeStatement {
+                    the: Relation::from("doc.tags/a".parse::<dialog_corpus::Relation>()?),
+                    of: entity(&format!("doc:{n}")),
+                    is: Value::UnsignedInt(is),
+                    cardinality: Some(Cardinality::One),
+                }
+                .assert(&mut changes);
+                Ok(changes)
+            };
+            for n in 0..writes {
+                line.commit(env, number(n, 3)?).await?;
+            }
             line.commit(env, rules).await?;
+
+            // A value the cell does not store asks no rule.
+            let before = RAISED.with(|raised| raised.get());
+            line.commit(env, number(writes, 4)?).await?;
+            let asked = RAISED.with(|raised| raised.get()) - before;
+            assert_eq!(asked, 0, "{context}");
 
             let mut written = Changes::new();
             for n in 0..writes {

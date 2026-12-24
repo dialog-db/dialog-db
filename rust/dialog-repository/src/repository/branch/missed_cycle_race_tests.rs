@@ -260,9 +260,9 @@ enum Path {
     /// An inductive rule's body seeded by a row the commit writes
     /// (`evaluate_seed`).
     Seed,
-    /// A write under cardinality one of a relation some rule derives,
-    /// which reads what the rules derive of it to succeed it
-    /// (`derived_candidates`).
+    /// A write under cardinality one of the value a relation some rule
+    /// derives stores already, which reads what the rules derive of it to
+    /// tell whether the write is a change (`derived_candidates`).
     Succession,
 }
 
@@ -309,7 +309,7 @@ async fn prepared<S: PeerSpace>(
             commit(&branch, env, vec![closing()?], Changes::new()).await?;
         }
         Path::Succession => {
-            commit(&branch, env, vec![closing()?], Changes::new()).await?;
+            commit(&branch, env, vec![closing()?], fact("unseen/p", false)?).await?;
         }
     }
     Ok(branch)

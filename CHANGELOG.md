@@ -416,6 +416,40 @@ can replace. One author's later definition is an edit, and replaces.
   pull request 4), which sets such a definition aside and reports it
   rather than refusing what a peer has already written.
 
+### Breaking: a single-valued write replaces the newest value its own layer stores
+
+[#1300](https://github.com/dialog-db/dialog-db/pull/1300) (fixes #1283).
+
+A write under cardinality one withdraws the newest value stored in the layer
+it writes to, whoever makes the write (a commit or an inductive rule), whatever
+other layers hold and whatever a rule derives. Before, it withdrew the value a
+read returned. Where that one was a rule's, or stood in another layer, nothing
+was withdrawn, and the value written before stayed stored beneath the new one.
+
+What this changes for you:
+
+- A cell written under one through this release stores one value in the layer,
+  where it stored at most one before the write. A read of every value, and a
+  read once the last value is retracted, no longer find the one it replaced.
+- Whether a rule that could derive the relation is installed no longer changes
+  what a write withdraws, nor does the number of commits another layer has had.
+- A write withdraws a value its writer may not have read. What was written at
+  the same time on another replica still stands beside it after a sync.
+- Other older values a cell holds besides the newest stay, as before.
+
+Why: two layers count their commits apart, so which of their values is the
+newer says nothing of which was written last, and a value that was replaced
+came back once the value over it was retracted.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and replicas of either release read what the
+  other writes. A space written with an earlier release can hold older values
+  under a one-valued relation, and syncs them. This release adds none that way
+  and removes none that are there: a later write replaces the newest value
+  only. To clear a cell, retract it whole, `(retract (n:1 :n/q _))`, and write
+  its value again.
+
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
 [#1300](https://github.com/dialog-db/dialog-db/pull/1300).
@@ -437,18 +471,19 @@ newer one, could be dropped without an error in three cases:
 What this changes for you:
 
 - The value written is what a read answers next, staged and landed.
-- A rule deriving what is written stops no write. Where evaluating it raises
-  an error (a rule that never settles, `n + 1` for every `n`, is one), what a
-  read answers is not known, so the write lands as a claim of its own and
-  withdraws none the store holds: values written before stay stored beneath
-  it. `dialog.rule/set-aside` of the rule that raised says why in `session:`.
-  Before, a write of an attribute such a
-  rule derives failed with `CommitError::Read`. A read of what the rule
-  derives fails as before, and a block or a layer that cannot be read still
-  fails the commit.
+- A rule deriving what is written stops no write. Rules are asked only where
+  the value written is the newest its layer stores already, since a rule may
+  conclude a newer one over it. Where evaluating one raises an error (a rule
+  that never settles, `n + 1` for every `n`, is one), what a read answers is
+  not known, and the write lands. `dialog.rule/set-aside` of the rule that
+  raised says why in `session:`. Before, a write of an attribute such a rule
+  derives failed with `CommitError::Read`. A read of what the rule derives
+  fails as before, and a block or a layer that cannot be read still fails the
+  commit.
 - Finding that a rule never settles takes as long as a read of all it
-  derives. A commit finds it once for each relation or collection it writes
-  one of, however many values it writes there.
+  derives, which can be seconds. A commit that writes such a value again finds
+  it once for each relation or collection, however many values it writes there.
+  A commit that writes any other value does not wait for it.
 - An inductive rule's write lands so too beside a rule that never settles.
   For any other error the match that makes it is set aside, as before.
 - A commit still asks by key whether a rule derives what it writes. Only
@@ -457,8 +492,6 @@ What this changes for you:
   that holds nothing yet waits for no more reads one after another than where
   no rule does: for a relation, two fewer than before. The answer is kept
   until a rule changes, not until the next commit.
-- A write of an entry that takes the place of a derived value withdraws no
-  stored claim, as a write of a plain relation does not.
 - In a session layer too, an inductive rule's write of a value the layer holds
   under a newer one makes it the newest, and a retraction another rule makes in
   the same round does not take it out. Rules that write over each other there

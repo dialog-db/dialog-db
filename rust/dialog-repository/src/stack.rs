@@ -976,6 +976,9 @@ mod layer_change_tests;
 mod derived_entry_tests;
 
 #[cfg(test)]
+mod own_layer_tests;
+
+#[cfg(test)]
 mod typed_write_tests;
 
 #[cfg(test)]
