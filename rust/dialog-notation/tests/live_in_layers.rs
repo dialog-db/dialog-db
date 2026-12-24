@@ -489,6 +489,39 @@ async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
     Ok(())
 }
 
+/// A live query for a constant keeps its row where a value of another type is
+/// written beside it, stored or concluded, and loses it to one of its own
+/// type: the constant elects among the values of its type.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -> Result<()> {
+    let claims = "(claim (:z/a any) :app.z/a) (claim (:z/b any) :app.z/b)
+        (claim (:z/r any) :app.z/r) (claim (:z/s* any) :app.z/s)
+        (deduce (?p :z/r ?v) (?p :z/a ?v))
+        (deduce (?p :z/r ?v) (?p :z/b ?v))
+        (deduce (?p :z/s* 1) (?p :z/a 1))
+        (deduce (?p :z/s* 2) (?p :z/r 1))";
+    let writes: &[&str] = &[
+        "(assert (p:0 :z/a 1))",
+        "(assert (p:0 :z/a \"x\"))",
+        "(assert (p:0 :z/b :k))",
+        "(assert (p:0 :z/a 2.5))",
+        "(assert (p:0 :z/a 1.0))",
+        "(retract (p:0 :z/a \"x\"))",
+        "(retract (p:0 :z/a 1))",
+        "(assert (p:0 :z/b 1))",
+    ];
+    for select in [
+        "(select (?p :z/a 1))",
+        "(select (?p :z/a \"x\"))",
+        "(select (?p :z/r 1))",
+        "(select (?p :z/r :k))",
+        "(select (?p :z/s* ?v))",
+    ] {
+        keeps(&[(claims, select, "(assert (p:9 :z/a 3))", writes)]).await?;
+    }
+    Ok(())
+}
+
 /// A rule on a cycle is withdrawn, and a fact written, with one poll for
 /// both. The search follows the rules as they stand after, and its join on
 /// the state before meets the rule that was, where a read in a layer of what

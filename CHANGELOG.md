@@ -692,7 +692,7 @@ stored rule hydrated, so its cost has to stay in proportion to the rule.
 
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
-[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320 and #1463.
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320, #1463 and #1521.
 
 A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
 
@@ -704,6 +704,7 @@ There is one definition now, and every read asks it:
 What this changes for you:
 
 - **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
+- **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before.
 - **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
 - **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
 - **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is therefore found by no literal under that claim, while a variable reads it as 2^53. A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.

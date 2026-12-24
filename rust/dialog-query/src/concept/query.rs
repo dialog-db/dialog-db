@@ -23,7 +23,7 @@ use std::fmt;
 
 use crate::attribute::The;
 use crate::attribute::layer::by_place;
-use crate::attribute::query::all::pushes_interval;
+use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
 use crate::matching;
@@ -120,16 +120,14 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     Ok(matched)
 }
 
-/// The type the caller's value term reads through, when it is a typed
-/// variable, a blank included. An attribute's type is part of which attribute it is, so
-/// to a variable of a type a value of another type is a fact of
-/// another attribute: it takes no part in an election and does not
-/// make the entity one that has a value. `None` reads every value.
+/// The type the caller's value term reads through, as a stored scan's does
+/// ([`read_kind`]): a variable's, a blank's included, or a constant's. An
+/// attribute's type is part of which attribute it is, so to a term of a type
+/// a value of another type is a fact of another attribute: it takes no part
+/// in an election and does not make the entity one that has a value. `None`
+/// reads every value.
 fn lens(terms: &Parameters) -> Option<Kind> {
-    match terms.get(ConceptDescriptor::VALUE) {
-        Some(term @ Term::Variable { .. }) => term.kind(),
-        _ => None,
-    }
+    read_kind(terms.get(ConceptDescriptor::VALUE)?)
 }
 
 /// The type the field of an attribute concept declares, when it

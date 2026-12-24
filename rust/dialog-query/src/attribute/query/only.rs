@@ -565,7 +565,7 @@ where
         // a value the type does not read is no fact of the field, as
         // the scan's own `admit` passes it over when the value is not
         // bound (see `AttributeQueryAll::admit`).
-        if let Some(kind) = selector.is().kind()
+        if let Some(kind) = super::all::read_kind(selector.is())
             && !kind.reads(&value)
         {
             return;

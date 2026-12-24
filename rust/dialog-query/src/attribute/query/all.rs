@@ -1623,12 +1623,15 @@ pub(crate) fn asked<'a>(
 
 /// The type a scan reads its rows through, from its value term: a
 /// variable's type, or a constant's own type where it is no number. A
-/// number constant reads no row through its type: it finds the rows that
-/// are its number, whatever type holds them (#1145), and its own type
-/// would read a stored `4.3` as the integer `4`.
+/// number constant finds the rows that are its number, whatever type holds
+/// them (#1145), so it reads the numbers of any type, each as it is: its own
+/// type would read a stored `4.3` as the integer `4`. A value of another type
+/// is no claim it reads, and takes no part in the election (#1308).
 pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
-        Term::Constant(value) if value.data_type().is_number() => None,
+        Term::Constant(value) if value.data_type().is_number() => {
+            Some(Kind::Primitive(Primitive::NUMBERS))
+        }
         term => term.kind(),
     }
 }
