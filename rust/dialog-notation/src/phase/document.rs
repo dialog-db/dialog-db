@@ -1072,7 +1072,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(error) = super::closure::self_held(&premises) {
+        // What an effect or an `induce` reads is not closed, so a constant
+        // tied to a variable of another type is refused here.
+        let mistyped = || match tree.applies() {
+            Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
+            _ => None,
+        };
+        let error = super::closure::self_held(&premises).err().or_else(mistyped);
+        if let Some(error) = error {
             refused.push((at, (Vec::new(), error)));
         }
     }

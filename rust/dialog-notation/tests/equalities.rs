@@ -92,6 +92,8 @@ fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
             ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "{:a 1}"),
             ("(?t :c/any* ?v) (?s :c/any* ?w)", "?v", "?w"),
             ("(?t :c/any* ?v) (?t :c/other* (option ?w))", "?w", "1"),
+            ("(?t :c/any* (integer ?v))", "?v", "1"),
+            ("(?t :c/any* (text ?v))", "?v", "\"a\""),
             ("(?t :c/any* ?v) (?s :c/any* ?t)", "?s", "?t"),
             ("(?t :c/any* ?v) (?t :c/entity* ?w)", "?w", "?t"),
             ("(?t :c/any* ?v) (?t :c/any* ?w)", "?w", "?t"),

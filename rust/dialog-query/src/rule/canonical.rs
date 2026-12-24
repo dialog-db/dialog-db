@@ -2301,11 +2301,12 @@ fn narrowed(premises: Vec<Premise>) -> Vec<Premise> {
 }
 
 /// Whether `query` binds its required field `name`, read in a layer, to
-/// a blank.
+/// a blank. One typed by a listing is none: it says which values the
+/// field is read of, which no field left out says.
 fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescriptor) -> bool {
     !field.is_optional()
         && field.descriptor().layer().is_some()
-        && query.terms.get(name).is_some_and(Term::is_blank)
+        && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
 /// Whether a premise of `premises` reads a relation holding one value a
