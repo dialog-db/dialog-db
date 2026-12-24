@@ -380,15 +380,19 @@ Measured, each pair one body byte for byte (asserted by
 
 **Over generated rules.** The pairs above were chosen by hand. Measured
 over 400 generated rules (`generated_rules_in_two_spellings_are_one_body`):
-patterns of calls, tuples, sets with and without a rest and structs, two
-levels deep, with sets whose members are alike but for their variables,
-and templates that name some of the pattern's variables in places with
-an order and in sets. Each rule written twice, the second time with
+patterns of calls and tuples with and without a rest at their end, sets
+with and without a rest, and structs with and without a rest and an
+entry whose key is a variable, two levels deep, with sets whose members
+are alike but for their variables, and templates that name some of the
+pattern's variables in places with an order and in sets, and a variable
+of their own. Each rule written twice, the second time with
 other names for every variable and with every set's members and every
 struct's entries in another order. Every pair is one body, byte for
-byte. The 400 rules give 370 different bodies, 7 needed a search, the
-most bodies the search spelled for one rule was 3, and none was refused
-(`DESIGN generated`). The generator does not keep its rules meaningful:
+byte. The 400 rules hold 397 rests and give 370 different bodies (the
+other 30 are small rules the generator made twice), 7 needed a search,
+the most bodies the search spelled for one rule was 3, and none was
+refused (`DESIGN generated`; under another seed, 16 needed a search and
+every pair was again one body). The generator does not keep its rules meaningful:
 the property is of the labelling and the spelling. The other direction,
 that two rules that differ never share a body, needs no search for a
 counterexample: the body is a spelling from which the rule is read back,
@@ -1786,10 +1790,9 @@ may be right, and readings 1 and 2 of part 12 say so.
 
 - **Nothing of the proposed body is built.** Its bytes and its labelling
   are measured by a test that builds them from text, for the rules of
-  part 2 and for 400 generated ones. The generator covers calls, tuples,
-  sets, structs and a rest in a set, two levels deep. It does not cover
-  a rest in a call or a struct, a variable as a struct's key, premises
-  beside the pattern, or several conclusions. Its reference, and
+  part 2 and for 400 generated ones. The generator does not cover
+  premises beside the pattern, several conclusions, or a rest over
+  anything but a variable. Its reference, and
   so any entity, is not computed. No install, no load and no sync of it
   was run.
 - **The premises beside a pattern are spelled approximately** in the

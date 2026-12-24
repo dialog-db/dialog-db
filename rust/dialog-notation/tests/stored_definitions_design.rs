@@ -1159,7 +1159,15 @@ enum Shape {
     Call(usize, Vec<Shape>),
     Tuple(Vec<Shape>),
     Set(Vec<Shape>, Option<Box<Shape>>),
-    Struct(Vec<(usize, Shape)>),
+    /// Entries under keyword keys, an entry whose key is a variable, and
+    /// a rest.
+    Struct(
+        Vec<(usize, Shape)>,
+        Option<(usize, Box<Shape>)>,
+        Option<Box<Shape>>,
+    ),
+    /// `... part`, as the last item of a call or a tuple.
+    Rest(Box<Shape>),
 }
 
 /// How one spelling writes a generated rule: the name of each variable,
@@ -1193,23 +1201,32 @@ impl Spelling<'_> {
                 }
                 format!("#{{{}}}", members.join(" "))
             }
-            Shape::Struct(entries) => {
+            Shape::Struct(entries, keyed, rest) => {
                 let mut entries: Vec<String> = entries
                     .iter()
                     .map(|(key, value)| format!(":f{key} {}", self.write(value)))
                     .collect();
+                if let Some((key, value)) = keyed {
+                    entries.push(format!("?{} {}", self.names[*key], self.write(value)));
+                }
+                if let Some(rest) = rest {
+                    entries.push(format!("... {}", self.write(rest)));
+                }
                 if let Some(dice) = &mut self.shuffle {
                     entries = dice.shuffled(entries);
                 }
                 format!("{{{}}}", entries.join(" "))
             }
+            Shape::Rest(rest) => format!("... {}", self.write(rest)),
         }
     }
 }
 
 /// A generated part of a pattern, each variable in it a new one. A set's
 /// members are calls of one of two words over a variable, so members
-/// alike but for their variables are common.
+/// alike but for their variables are common. A call and a tuple may end
+/// in a rest; a struct may hold an entry whose key is a variable, and a
+/// rest.
 fn part(dice: &mut Dice, depth: usize, variables: &mut usize) -> Shape {
     let variable = |variables: &mut usize| {
         *variables += 1;
@@ -1218,17 +1235,19 @@ fn part(dice: &mut Dice, depth: usize, variables: &mut usize) -> Shape {
     match dice.roll(if depth == 0 { 2 } else { 7 }) {
         0 => variable(variables),
         1 => Shape::Keyword(dice.roll(3)),
-        2 => Shape::Call(
-            dice.roll(3),
-            (0..1 + dice.roll(2))
+        2 | 3 => {
+            let mut items: Vec<Shape> = (0..1 + dice.roll(3))
                 .map(|_| part(dice, depth - 1, variables))
-                .collect(),
-        ),
-        3 => Shape::Tuple(
-            (0..1 + dice.roll(3))
-                .map(|_| part(dice, depth - 1, variables))
-                .collect(),
-        ),
+                .collect();
+            if dice.roll(3) == 0 {
+                items.push(Shape::Rest(Box::new(variable(variables))));
+            }
+            if dice.roll(2) == 0 {
+                Shape::Call(dice.roll(3), items)
+            } else {
+                Shape::Tuple(items)
+            }
+        }
         4 | 5 => {
             let members = (0..1 + dice.roll(4))
                 .map(|_| {
@@ -1244,12 +1263,17 @@ fn part(dice: &mut Dice, depth: usize, variables: &mut usize) -> Shape {
         }
         _ => {
             let keys = dice.shuffled(vec![0, 1, 2, 3]);
-            Shape::Struct(
-                keys.into_iter()
-                    .take(1 + dice.roll(3))
-                    .map(|key| (key, part(dice, depth - 1, variables)))
-                    .collect(),
-            )
+            let entries = keys
+                .into_iter()
+                .take(1 + dice.roll(3))
+                .map(|key| (key, part(dice, depth - 1, variables)))
+                .collect();
+            let keyed = (dice.roll(4) == 0).then(|| {
+                *variables += 2;
+                (*variables - 2, Box::new(Shape::Variable(*variables - 1)))
+            });
+            let rest = (dice.roll(4) == 0).then(|| Box::new(variable(variables)));
+            Shape::Struct(entries, keyed, rest)
         }
     }
 }
@@ -1297,6 +1321,7 @@ fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
     const RULES: usize = 400;
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     let (mut searched, mut most, mut refused, mut distinct) = (0, 0, 0, BTreeSet::new());
+    let mut rests = 0;
     for at in 0..RULES {
         let (pattern, template, variables) = generated(&mut dice);
         let plain: Vec<String> = (0..variables).map(|name| format!("v{name}")).collect();
@@ -1315,6 +1340,10 @@ fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
                 form = if names == &plain { "f" } else { "form" },
             ));
         }
+        if at < 3 {
+            println!("DESIGN generated example: {}", texts[1]);
+        }
+        rests += texts[0].matches("...").count();
         let one = labelled(&texts[0])?;
         let two = labelled(&texts[1])?;
         assert_eq!(
@@ -1335,8 +1364,9 @@ fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
     }
     println!(
         "DESIGN generated: {RULES} rules, each in two spellings (other names, sets and structs in \
-         another order): every pair one body; {} bodies in all; {searched} needed a search, the \
-         most bodies spelled for one {most}; {refused} refused by the labelling",
+         another order): every pair one body; {} bodies in all; {rests} rests among them; \
+         {searched} needed a search, the most bodies spelled for one {most}; {refused} refused by \
+         the labelling",
         distinct.len()
     );
     Ok(())
