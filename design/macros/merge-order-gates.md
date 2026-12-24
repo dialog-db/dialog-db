@@ -635,7 +635,7 @@ Reading it:
   the call and to the byte. The first fix's 272 bytes a row are gone.
   Instructions outside the allocator are 0.13 parts in a hundred over
   the base at both sizes (+18,631 at 300 rows, +143,316 at 3,000: about
-  50 to 60 a row). The rounds of each side spread by under 0.1 of a
+  50 to 60 a row). The rounds of each side spread by under 0.2 of a
   part and the two sides' values do not overlap, so the cost is real,
   and small. Part of it is the one pass that checks the order; part may
   be the same small rise the gate's unrelated scenarios show above (0.04
