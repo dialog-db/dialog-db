@@ -173,6 +173,50 @@ async fn an_effect_fires_as_the_induce_it_expands_to() -> Result<()> {
     Ok(())
 }
 
+/// An effect whose head reads an entry of a collection is refused as one,
+/// whether its key is written or a variable, and not as one whose trigger
+/// no premise reads. What the refusal says to write instead is taken, and
+/// fires on the entries it reads and on no other.
+#[dialog_common::test]
+async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
+    const TAGS: &str = "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)";
+    let mut analyzer = analyzer()?;
+    let claims = check(&mut analyzer, TAGS);
+    assert!(claims.refusals().next().is_none());
+    for (key, fired) in [("\"home\"", vec!["1"]), ("?k", vec!["1", "2"])] {
+        let head = format!("(?x :todo/tags* {{{key} ?v}})");
+        let effect = format!("(effect {head} :name :app.todo/home (assert (?x :todo/home* ?v)))");
+        let checked = check(&mut analyzer, &effect);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":todo/tags*"),
+            "{effect}: {refused:?}"
+        );
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(TAGS).await?;
+        notebook
+            .submit(&format!(
+                "(induce {{:when #{{{head}}} :assert #{{(?x :todo/home* ?v)}}}})"
+            ))
+            .await?;
+        for write in [r#"{"home" 1}"#, r#"{"away" 2}"#] {
+            notebook
+                .submit(&format!("(assert (todo:1 :todo/tags* {write}))"))
+                .await?;
+        }
+        let (mut rows, _) = notebook.submit("(select (todo:1 :todo/home* ?v))").await?;
+        rows.sort();
+        let fired: Vec<String> = fired
+            .iter()
+            .map(|value| format!("(todo:1 :todo/home* {value})"))
+            .collect();
+        assert_eq!(rows, fired, "{key}");
+    }
+    Ok(())
+}
+
 /// The subjectless head, `(:todo/toggle! {:item ?todo})`, is a trigger as
 /// one with a subject is.
 #[dialog_common::test]

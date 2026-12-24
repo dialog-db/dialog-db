@@ -483,7 +483,8 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
 ///
 /// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
 /// is no relation is [`Error::Unnamed`], one no premise reads,
-/// [`Error::Untriggered`], and a short name its premises read as two
+/// [`Error::Untriggered`], one they read an entry of,
+/// [`Error::EntryTrigger`], and a short name its premises read as two
 /// attributes, [`Error::Ambiguous`].
 fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     let Some(on) = core.key("on") else {
@@ -496,20 +497,27 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
         return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
     };
     let mut read: Vec<&str> = Vec::new();
+    let mut entry = false;
     for (member, premise) in core.when.iter().zip(when) {
         let Premise::Fact(fact) = premise else {
             continue;
         };
-        let The::Attribute(attribute) = &fact.the else {
-            continue;
-        };
         let written = fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label());
+        let attribute = match &fact.the {
+            The::Attribute(attribute) => attribute,
+            The::Entry { .. } => {
+                entry |= written == Some(name);
+                continue;
+            }
+            The::Variable(_) => continue,
+        };
         if (written == Some(name) || attribute == name) && !read.contains(&attribute.as_str()) {
             read.push(attribute);
         }
     }
     match read.as_slice() {
         [one] => Ok(Some(keyword(one))),
+        [] if entry => Err((Vec::new(), Error::EntryTrigger(on.to_string()))),
         [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
         several => Err((
             Vec::new(),

@@ -336,6 +336,7 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
+            Error::EntryTrigger(on) => Error::EntryTrigger(on),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -1188,6 +1189,15 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
     )]
     Untriggered(String),
+    /// An effect's trigger, its `:on` as written, that its premises read
+    /// an entry of, `(?x :m/k* {"p" ?v})`: an effect fires on a relation,
+    /// and none is stored yet that fires on an entry of a collection.
+    #[error(
+        "an effect cannot fire on an entry of a collection yet, and `{0}` is one: write it \
+         with no trigger, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
+         #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
+    )]
+    EntryTrigger(String),
     /// An effect's `:on` or `:name` that names no relation: the key and
     /// the value, as written. An effect fires on a relation and is called
     /// by a relation's name, `domain/name`.
