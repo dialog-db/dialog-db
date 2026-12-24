@@ -23,9 +23,9 @@
 //! `:the :demo.grocery/entry`: the pattern `... {?key ?value}` tells it from
 //! a premise, which is no keyword ([`crate::pattern::matches_in`]), and
 //! it is a key of the core form beside `:when`, a fact about the
-//! definition and not part of it. An effect's `:on` and `:name` are the
-//! exception: an `induce` written with `:on` is labeled with both, which
-//! are part of what it is (`phase/compile.rs`, `label`).
+//! definition and not part of it. An effect's `:on` is the exception:
+//! an `induce` written with it is labeled with it, which is part of what it
+//! is (`phase/compile.rs`, `label`).
 //!
 //! A document may write rules about syntax of its own, in the same
 //! spelling ([`Rules::define`]); they expand through the same steps. A
