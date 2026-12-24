@@ -16,8 +16,10 @@ says how to cut a release.
 
 ### Breaking: a fold naming no layer folds the layer its definition is read in
 
-For [#1261](https://github.com/dialog-db/dialog-db/issues/1261) (agents,
-2026-12-24, to confirm).
+For [#1261](https://github.com/dialog-db/dialog-db/issues/1261). A bare read
+is short for `:in :memory` (R45, the maintainer 2026-12-16); that a member
+naming no layer means the layer its definition is read in is taken by agents
+2026-12-20, to confirm.
 
 A member of a definition that folds and names no layer, `(?t :todo/tag*
 (count ?n))`, folds what the layer the definition is read in holds, as its
