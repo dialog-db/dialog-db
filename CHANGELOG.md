@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a record written whole has the members its claim declares
 
-For [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
+[#1559](https://github.com/dialog-db/dialog-db/pull/1559), for [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
 
 A rule that writes a record it read whole, `(deduce (?t :out/r* ?v) (?t :k/r* ?v))`,
 is refused at the check, `Error::Mistyped`, unless every such record is one
