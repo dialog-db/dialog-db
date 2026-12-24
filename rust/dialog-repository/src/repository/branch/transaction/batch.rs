@@ -2826,13 +2826,13 @@ async fn retracts_beside(
 }
 
 /// What `work` answers, with `ahead` run while it waits.
-async fn beside<T>(
+pub(super) async fn beside<T, A>(
     work: impl Future<Output = T>,
-    ahead: &mut (impl FusedFuture<Output = ()> + Unpin),
+    ahead: &mut (impl FusedFuture<Output = A> + Unpin),
 ) -> T {
     match select(Box::pin(work), ahead).await {
         Either::Left((answer, _)) => answer,
-        Either::Right(((), work)) => work.await,
+        Either::Right((_, work)) => work.await,
     }
 }
 

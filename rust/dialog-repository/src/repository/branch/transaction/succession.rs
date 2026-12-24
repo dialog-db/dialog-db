@@ -32,11 +32,12 @@
 //! transaction's own reads, so a read over the transaction sees what
 //! the commit will leave.
 
+use super::batch::beside;
 use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
-use crate::rules::{derived_relation, derives_attr};
+use crate::rules::{derived_relation, derives_attr, derives_selector, reads_attr};
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
@@ -56,13 +57,14 @@ use dialog_query::{
     Match, Parameters, Standing, Term,
 };
 use futures_util::future::{Either, select, try_join, try_join_all};
-use futures_util::{StreamExt as _, TryStreamExt, stream};
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
 #[cfg(test)]
 use std::cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::mem::take;
 use std::slice::from_ref;
+use std::sync::Arc;
 
 /// Settle a transaction's writes for its commit against `sources`,
 /// read with `overlay`. A write under cardinality one succeeds the
@@ -189,6 +191,10 @@ const AHEAD: usize = 16;
 /// for one block more. They are held then until a rule changes. What they
 /// conclude is evaluated only where it is needed.
 ///
+/// Whether what they read is derived is asked beside their bodies too
+/// ([`derives_ahead`]): the `reads` facts of the rule index say what each rule
+/// reads.
+///
 /// The commit asks for these one after another, each only once it is known to
 /// matter. This runs beside it, so that over a remote they arrive while it
 /// waits for something else. It answers nothing: what it reads is held for
@@ -204,6 +210,7 @@ pub(crate) async fn look_ahead(
     let primary = memory_layer();
     let layer = staged.layer().unwrap_or(&primary);
     let line = &line;
+    let bodies = &Box::pin(bodies_read(line)).shared();
     stream::iter(staged.log().iter().filter(|(_, _, change)| change.elects()))
         .for_each_concurrent(AHEAD, |(the, of, change)| async move {
             let _ = async {
@@ -213,7 +220,13 @@ pub(crate) async fn look_ahead(
                     }
                     let derived = Derives::default().at(line, the).await?;
                     let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
-                    try_join_all(reads.iter().map(|read| rules_of(line, read))).await?;
+                    let mut ahead = Box::pin(derives_ahead(line, the, bodies.clone())).fuse();
+                    // Asked first: where the rules are held nothing is read.
+                    beside(
+                        try_join_all(reads.iter().map(|read| rules_of(line, read))),
+                        &mut ahead,
+                    )
+                    .await?;
                     Ok(Some(derived))
                 };
                 let (claims, derived) =
@@ -228,6 +241,73 @@ pub(crate) async fn look_ahead(
             .await;
         })
         .await;
+}
+
+/// What the body of each rule reads, by rule.
+type Bodies = Arc<HashMap<Entity, Vec<Entity>>>;
+
+/// The `reads` facts of the rules `view` knows. A commit scans them already,
+/// for the rules its writes trigger.
+async fn bodies_read(view: &QueryEnv<'_>) -> Option<Bodies> {
+    let selector = Selector::new().the(reads_attr());
+    let mut rows = Provider::<Select<'_>>::execute(view, selector).await.ok()?;
+    let mut bodies: HashMap<Entity, Vec<Entity>> = HashMap::new();
+    while let Some(row) = rows.try_next().await.ok()? {
+        if let Ok(claim) = row.to_owned()
+            && let Value::Entity(on) = claim.is
+        {
+            bodies.entry(claim.of).or_default().push(on);
+        }
+    }
+    Some(Arc::new(bodies))
+}
+
+/// Ask of all that the rules deriving `the` read whether some rule derives it,
+/// and the same of those rules in turn, by `bodies` and the rule index alone.
+/// The rules themselves ask this once their bodies are read; the answers are
+/// held for them.
+async fn derives_ahead(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    bodies: impl Future<Output = Option<Bodies>>,
+) -> Option<()> {
+    let bodies = bodies.await?;
+    let filed = |the: &CorpusRelation| {
+        let keys = Keys::of(the);
+        keys.own.into_iter().chain(keys.entries)
+    };
+    let mut asked: HashSet<Entity> = filed(the).collect();
+    let mut derived: Vec<Entity> = asked.iter().cloned().collect();
+    while !derived.is_empty() {
+        let rules = try_join_all(derived.iter().map(|on| async move {
+            Provider::<Select<'_>>::execute(view, derives_selector(on))
+                .await?
+                .try_collect::<Vec<_>>()
+                .await
+        }))
+        .await
+        .ok()?;
+        let read: Vec<Entity> = rules
+            .iter()
+            .flatten()
+            .filter_map(|row| bodies.get(&row.to_owned().ok()?.of))
+            .flatten()
+            .filter_map(|on| derived_relation(on)?.parse::<CorpusRelation>().ok())
+            .flat_map(|the| filed(&the))
+            .filter(|on| asked.insert(on.clone()))
+            .collect();
+        let known = read.into_iter().map(|on| async move {
+            let on = Some(on);
+            Ok::<_, CommitError>(rules_under(view, &on).await?.then_some(on).flatten())
+        });
+        derived = try_join_all(known)
+            .await
+            .ok()?
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+    Some(())
 }
 
 impl Deferred<'_> {
