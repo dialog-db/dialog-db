@@ -432,6 +432,10 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
+    /// Where a `coalesce` gives the value, which of its source and its
+    /// fallback does not fit and how to have the write taken; `None` of any
+    /// other value.
+    pub given: Option<String>,
 }
 
 impl Mistyped {
@@ -489,6 +493,12 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        if let Some(given) = &self.given {
+            return format!(
+                "{} writes {}, where its claim takes {}: {given}",
+                self.write, self.variable, self.declared
+            );
+        }
         // Where the claim takes some of the values read, they are read by a
         // claim of its type over the attribute they are read from. The
         // fact written is not named as a premise: an effect that reads what
@@ -496,11 +506,17 @@ impl Mistyped {
         if !self.folds
             && let Some(why) = self.shares()
         {
+            let read = match self.declared.starts_with('[') {
+                true => read_listed(&self.variable, &self.declared),
+                false => format!(
+                    "read {} through a claim of `{}` over the attribute it is read from",
+                    self.variable, self.declared
+                ),
+            };
             return format!(
                 "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
-                 read {} through a claim of `{}` over the attribute it is read from, or declare \
-                 the claim's type",
-                self.write, self.variable, self.bound, self.declared, self.variable, self.declared
+                 {read}, or declare the claim's type",
+                self.write, self.variable, self.bound, self.declared
             );
         }
         match self.folds {
@@ -691,9 +707,39 @@ pub struct Unlisted {
     /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
+    /// Where a `coalesce` gives the value, which of its source and its
+    /// fallback need not be a case listed and how to have the write taken;
+    /// `None` of any other value.
+    pub given: Option<String>,
 }
 
 impl Unlisted {
+    /// What is said of the write.
+    fn said(&self) -> String {
+        match (&self.given, &self.claim) {
+            (Some(given), None) => format!(
+                "{} writes {}, where its claim takes one of {}: {given}",
+                self.write, self.variable, self.listing
+            ),
+            _ => self.wider(),
+        }
+    }
+
+    /// What is said of a value its premises read as a wider type.
+    fn wider(&self) -> String {
+        format!(
+            "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
+         need not be a case of {}, and its claim holds no other; {}",
+            self.write,
+            self.variable,
+            self.bound,
+            self.listing,
+            self.bound,
+            self.listing,
+            self.remedy()
+        )
+    }
+
     /// How to have the write taken.
     fn remedy(&self) -> String {
         match &self.claim {
@@ -702,13 +748,15 @@ impl Unlisted {
                  `{claim}`",
                 self.variable
             ),
-            None => format!(
-                "read {} through a claim of `{}` over the attribute it is read from, in a \
-                 premise beside this write",
-                self.variable, self.listing
-            ),
+            None => read_listed(&self.variable, &self.listing),
         }
     }
+}
+
+/// How to read `variable` as a case of `listing` alone: by its type, where a
+/// premise reads it.
+pub(crate) fn read_listed(variable: &str, listing: &str) -> String {
+    format!("read {variable} as the cases where it is read, `({listing} {variable})`")
 }
 
 /// A form whose expansion does not end, as the expander refused it.
@@ -938,11 +986,7 @@ pub enum Error {
     /// which its premises read only as a wider type: a case the listing
     /// does not list would be stored under the listed type. The write,
     /// the variable, the listing and the type the premises read.
-    #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
-         need not be a case of {}, and its claim holds no other; {}",
-        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.remedy()
-    )]
+    #[error("{}", .0.said())]
     Unlisted(Box<Unlisted>),
     /// A claim keeping its facts under a name Dialog-DB cannot keep as a
     /// relation, with Dialog-DB's own reason, as its validation of a
