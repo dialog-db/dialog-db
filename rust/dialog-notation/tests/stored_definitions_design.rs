@@ -27,7 +27,7 @@
 // One test commits to a branch nothing else writes.
 #![allow(deprecated)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow, bail};
@@ -1112,6 +1112,233 @@ fn what_lowering_at_load_costs() -> Result<()> {
             bodies.len()
         );
     }
+    Ok(())
+}
+
+const TWO_BLANK_MEMBERS: &str = r#"(deduce (?f :syntax/expansion `(app/two true))
+  (?f :syntax/form `(app/count #{(item ?a) (item ?b)})))"#;
+const ONE_BLANK_MEMBER: &str = r#"(deduce (?f :syntax/expansion `(app/two true))
+  (?f :syntax/form `(app/count #{(item ?a)})))"#;
+
+/// Two members of a set that come out equal once their variables,
+/// written once, are blanks: both are kept, since the pattern asks for
+/// two members, and the rule is not the rule that asks for one.
+#[test]
+fn members_equal_once_blanked_are_both_kept() -> Result<()> {
+    assert_ne!(
+        report("two-blank-members", TWO_BLANK_MEMBERS)?,
+        report("one-blank-member", ONE_BLANK_MEMBER)?
+    );
+    Ok(())
+}
+
+/// A source of numbers for the generator below: the same rules on every
+/// run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+
+    fn shuffled<T>(&mut self, mut items: Vec<T>) -> Vec<T> {
+        for at in (1..items.len()).rev() {
+            items.swap(at, self.roll(at + 1));
+        }
+        items
+    }
+}
+
+/// A part of a generated pattern or template.
+enum Shape {
+    Variable(usize),
+    Keyword(usize),
+    Call(usize, Vec<Shape>),
+    Tuple(Vec<Shape>),
+    Set(Vec<Shape>, Option<Box<Shape>>),
+    Struct(Vec<(usize, Shape)>),
+}
+
+/// How one spelling writes a generated rule: the name of each variable,
+/// and whether the parts that have no order are written in another one.
+struct Spelling<'a> {
+    names: &'a [String],
+    shuffle: Option<Dice>,
+}
+
+impl Spelling<'_> {
+    fn write(&mut self, shape: &Shape) -> String {
+        match shape {
+            Shape::Variable(at) => format!("?{}", self.names[*at]),
+            Shape::Keyword(at) => format!(":k/c{at}"),
+            Shape::Call(operator, items) => {
+                let items: Vec<String> = items.iter().map(|item| self.write(item)).collect();
+                format!("(w{operator} {})", items.join(" "))
+            }
+            Shape::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|item| self.write(item)).collect();
+                format!("[{}]", items.join(" "))
+            }
+            Shape::Set(members, rest) => {
+                let mut members: Vec<String> =
+                    members.iter().map(|member| self.write(member)).collect();
+                if let Some(rest) = rest {
+                    members.push(format!("... {}", self.write(rest)));
+                }
+                if let Some(dice) = &mut self.shuffle {
+                    members = dice.shuffled(members);
+                }
+                format!("#{{{}}}", members.join(" "))
+            }
+            Shape::Struct(entries) => {
+                let mut entries: Vec<String> = entries
+                    .iter()
+                    .map(|(key, value)| format!(":f{key} {}", self.write(value)))
+                    .collect();
+                if let Some(dice) = &mut self.shuffle {
+                    entries = dice.shuffled(entries);
+                }
+                format!("{{{}}}", entries.join(" "))
+            }
+        }
+    }
+}
+
+/// A generated part of a pattern, each variable in it a new one. A set's
+/// members are calls of one of two words over a variable, so members
+/// alike but for their variables are common.
+fn part(dice: &mut Dice, depth: usize, variables: &mut usize) -> Shape {
+    let variable = |variables: &mut usize| {
+        *variables += 1;
+        Shape::Variable(*variables - 1)
+    };
+    match dice.roll(if depth == 0 { 2 } else { 7 }) {
+        0 => variable(variables),
+        1 => Shape::Keyword(dice.roll(3)),
+        2 => Shape::Call(
+            dice.roll(3),
+            (0..1 + dice.roll(2))
+                .map(|_| part(dice, depth - 1, variables))
+                .collect(),
+        ),
+        3 => Shape::Tuple(
+            (0..1 + dice.roll(3))
+                .map(|_| part(dice, depth - 1, variables))
+                .collect(),
+        ),
+        4 | 5 => {
+            let members = (0..1 + dice.roll(4))
+                .map(|_| {
+                    let mut items = vec![variable(variables)];
+                    if dice.roll(3) == 0 {
+                        items.push(part(dice, depth - 1, variables));
+                    }
+                    Shape::Call(dice.roll(2), items)
+                })
+                .collect();
+            let rest = (dice.roll(3) == 0).then(|| Box::new(variable(variables)));
+            Shape::Set(members, rest)
+        }
+        _ => {
+            let keys = dice.shuffled(vec![0, 1, 2, 3]);
+            Shape::Struct(
+                keys.into_iter()
+                    .take(1 + dice.roll(3))
+                    .map(|key| (key, part(dice, depth - 1, variables)))
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// A generated rule: a pattern, and a template that names some of the
+/// pattern's variables once each, in places with an order and in sets,
+/// and one variable of its own twice. The rules are not kept meaningful
+/// (a variable bound under a rest may stand outside one): the property
+/// is of the labelling and the spelling.
+fn generated(dice: &mut Dice) -> (Shape, Shape, usize) {
+    let mut variables = 0;
+    let items = (0..1 + dice.roll(3))
+        .map(|_| part(dice, 2, &mut variables))
+        .collect();
+    let pattern = Shape::Call(9, items);
+    let named: Vec<usize> = (0..variables).filter(|_| dice.roll(3) != 0).collect();
+    let mut named = dice.shuffled(named).into_iter().peekable();
+    let mut filled = Vec::new();
+    while named.peek().is_some() {
+        let group: Vec<Shape> = named
+            .by_ref()
+            .take(1 + dice.roll(3))
+            .map(Shape::Variable)
+            .collect();
+        filled.push(match dice.roll(3) {
+            0 => Shape::Set(group, None),
+            1 => Shape::Tuple(group),
+            _ => Shape::Call(dice.roll(3), group),
+        });
+    }
+    let own = variables;
+    filled.push(Shape::Call(
+        7,
+        vec![Shape::Variable(own), Shape::Variable(own)],
+    ));
+    (pattern, Shape::Call(8, filled), variables + 1)
+}
+
+/// The property the canonical spelling has to have, over generated
+/// rules: a rule written with other names for its variables, and with
+/// its sets' members and its structs' entries in another order, is the
+/// same body byte for byte.
+#[test]
+fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
+    const RULES: usize = 400;
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut searched, mut most, mut refused, mut distinct) = (0, 0, 0, BTreeSet::new());
+    for at in 0..RULES {
+        let (pattern, template, variables) = generated(&mut dice);
+        let plain: Vec<String> = (0..variables).map(|name| format!("v{name}")).collect();
+        let other: Vec<String> = dice
+            .shuffled((0..variables).collect::<Vec<_>>())
+            .into_iter()
+            .map(|name| format!("n{name}"))
+            .collect();
+        let mut texts = Vec::new();
+        for (names, shuffle) in [(&plain, None), (&other, Some(Dice(at as u64 + 1)))] {
+            let mut spelling = Spelling { names, shuffle };
+            texts.push(format!(
+                "(deduce (?{form} :syntax/expansion `{}) (?{form} :syntax/form `{}))",
+                spelling.write(&template),
+                spelling.write(&pattern),
+                form = if names == &plain { "f" } else { "form" },
+            ));
+        }
+        let one = labelled(&texts[0])?;
+        let two = labelled(&texts[1])?;
+        assert_eq!(
+            one.body, two.body,
+            "two spellings of one rule:\n{}\n{}",
+            texts[0], texts[1]
+        );
+        match one.body {
+            Some(body) => {
+                distinct.insert(body);
+            }
+            None => refused += 1,
+        }
+        if one.spelled > 0 {
+            searched += 1;
+        }
+        most = most.max(one.spelled).max(two.spelled);
+    }
+    println!(
+        "DESIGN generated: {RULES} rules, each in two spellings (other names, sets and structs in \
+         another order): every pair one body; {} bodies in all; {searched} needed a search, the \
+         most bodies spelled for one {most}; {refused} refused by the labelling",
+        distinct.len()
+    );
     Ok(())
 }
 

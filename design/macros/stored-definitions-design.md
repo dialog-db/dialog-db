@@ -305,10 +305,12 @@ premises' references, `unless`, `needs`, and for an effect `name` and
 read as a structure, a constant by its own reference.
 
 **Proposed**: a form pattern is referenced the same way, node by node. A
-`set`'s members are referenced as a set, and a `struct`'s entries as a
-set of pairs, so the order of members is not in the identity even in
-principle. An application's items and a tuple's items are a list: their
-order is meaning.
+`set`'s members are referenced as their references in sorted order, and
+a `struct`'s entries likewise, so the order of members is not in the
+identity even in principle. A member that stands twice counts twice:
+they are not referenced as a set of references, which would make two
+members one (part 2.5, rule 4). An application's items and a tuple's
+items are a list: their order is meaning.
 
 | in the identity | not in the identity |
 |---|---|
@@ -349,8 +351,12 @@ The rules, in the order they are applied when a rule is stored:
    (`canonical.rs`, `search`). It skips a naming that a symmetry already
    found makes the same as one tried.
 4. **The members of a set and the entries of a struct are sorted by
-   their bytes** under the names chosen. A set with two equal members is
-   refused by the reader today.
+   their bytes** under the names chosen. The reader refuses a set
+   written with two equal members. Two members can still come out equal
+   after rule 1: in `#{(item ?a) (item ?b)}` with neither variable named
+   again, both are `(item _)`. Both are kept, since the pattern asks for
+   two members, and the rule is not the rule that asks for one
+   (measured, `two-blank-members`: 330 bytes against 301).
 5. **Premises are sorted by their bytes, one of each**, as today.
 
 The function is public and was written to be given such things: "Anything
@@ -371,6 +377,21 @@ Measured, each pair one body byte for byte (asserted by
 | `#{(first ?a) (second ?b)}` and `#{(second ?y) (first ?x)}` | one body (`set-order`). Under the lowered rules these are two entities (#1480) |
 | `{:when ?w :effect ?e}` and `{:effect ?effect :when ?when}` | one body (`key-order`) |
 | a template's own variables under other names | one body, 381 bytes (`own`, below) |
+
+**Over generated rules.** The pairs above were chosen by hand. Measured
+over 400 generated rules (`generated_rules_in_two_spellings_are_one_body`):
+patterns of calls, tuples, sets with and without a rest and structs, two
+levels deep, with sets whose members are alike but for their variables,
+and templates that name some of the pattern's variables in places with
+an order and in sets. Each rule written twice, the second time with
+other names for every variable and with every set's members and every
+struct's entries in another order. Every pair is one body, byte for
+byte. The 400 rules give 370 different bodies, 7 needed a search, the
+most bodies the search spelled for one rule was 3, and none was refused
+(`DESIGN generated`). The generator does not keep its rules meaningful:
+the property is of the labelling and the spelling. It does not show the
+other direction, that two rules that differ in meaning never share a
+body. That rests on the labelling's own argument and on the cases below.
 
 **Two members alike but for their variables.** Three cases, all
 measured:
@@ -1762,7 +1783,10 @@ may be right, and readings 1 and 2 of part 12 say so.
 ## What was not verified
 
 - **Nothing of the proposed body is built.** Its bytes and its labelling
-  are measured by a test that builds them from text. Its reference, and
+  are measured by a test that builds them from text, for the rules of
+  part 2 and for 400 generated ones. That two rules of different meaning
+  never share a body is asserted for three hand-picked pairs and is not
+  shown in general. Its reference, and
   so any entity, is not computed. No install, no load and no sync of it
   was run.
 - **The premises beside a pattern are spelled approximately** in the
