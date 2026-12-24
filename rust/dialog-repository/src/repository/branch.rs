@@ -139,6 +139,8 @@ mod derived_optional_tests;
 #[cfg(test)]
 mod derived_standing_tests;
 #[cfg(test)]
+mod derives_lookup_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod dormancy_tests;
@@ -246,6 +248,8 @@ mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;
 #[cfg(test)]
+mod stored_pick_tests;
+#[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;
@@ -258,13 +262,17 @@ mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
+mod typed_recursion_tests;
+#[cfg(test)]
+mod typed_rules_tests;
+#[cfg(test)]
 mod undecodable_tests;
 #[cfg(test)]
 mod unfit_value_tests;
 #[cfg(test)]
-mod unlike_tests;
-#[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod untriggered_effect_tests;
 #[cfg(test)]
 mod variable_relation_tests;
 
