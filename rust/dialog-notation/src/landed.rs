@@ -61,7 +61,8 @@ const ANEW: usize = 4;
 /// identities: run `Branch::upgrade_rules` before this.
 ///
 /// A document that only writes facts or asks is never set aside: what it
-/// wrote is on the branch, however its text would read now.
+/// wrote is on the branch, however its text would read now. Nor is a form for
+/// what is said of it, `@key value`, which are facts too.
 ///
 /// Of the branch it asks only whether it holds the rules the documents come
 /// to, all together. Where forms are not in force as first read, it asks the
@@ -183,7 +184,7 @@ pub async fn landed<E: Reader>(
         }
         for ((document, text), aside) in settled.documents.iter().zip(texts).zip(&mut aside) {
             let set = aside.len();
-            unheld(document, &parse_document(text).trees, &held, aside);
+            unheld(document, &trees(text), &held, aside);
             again |= aside.len() > set;
         }
         if !again {
@@ -517,7 +518,7 @@ impl<'a> Readings<'a> {
         (0..self.texts.len())
             .map(|at| {
                 let mut waiting = aside[at].clone();
-                for (form, tree) in parse_document(self.texts[at]).trees.iter().enumerate() {
+                for (form, tree) in trees(self.texts[at]).iter().enumerate() {
                     if tree.applies() != Some("claim") {
                         waiting.entry(form).or_default();
                     }
@@ -881,7 +882,7 @@ impl<'a> Readings<'a> {
         given: &Given,
         amiss: &BTreeSet<usize>,
     ) -> Vec<(Hidden, Checked)> {
-        let trees = parse_document(self.texts[at]).trees;
+        let trees = trees(self.texts[at]);
         // The names their heads write, which one of them may have been the
         // first to define.
         let headed: BTreeSet<String> = amiss
@@ -1035,9 +1036,17 @@ fn undeclared(document: &Checked) -> BTreeSet<usize> {
     missing.difference(&other).copied().collect()
 }
 
+/// The forms of `text`, without what is said of each: those are facts, and
+/// on the branch.
+fn trees(text: &str) -> Vec<Syntax> {
+    let mut trees = parse_document(text).trees;
+    crate::relate::take(&mut trees);
+    trees
+}
+
 /// The forms of `text` that only write facts, take them back or ask.
 fn says(text: &str) -> BTreeSet<usize> {
-    let trees = parse_document(text).trees;
+    let trees = trees(text);
     let says = |tree: &Syntax| matches!(tree.applies(), Some("assert" | "retract" | "select"));
     let trees = trees.iter().enumerate();
     trees
@@ -1063,7 +1072,7 @@ pub(crate) fn written(text: &str) -> BTreeSet<String> {
 
 /// The names each form of `text` writes.
 fn forms(text: &str) -> Vec<BTreeSet<String>> {
-    let trees = parse_document(text).trees;
+    let trees = trees(text);
     trees
         .iter()
         .map(|tree| written(&tree.to_string()))
@@ -1088,7 +1097,7 @@ fn unsettled(
         .iter()
         .filter(|(document, form)| !aside[*document].contains_key(form))
         .map(|(document, form)| {
-            let tree = parsed[document].trees.get(*form).cloned();
+            let tree = trees(texts[*document]).get(*form).cloned();
             let said = tree.as_ref().map(ToString::to_string).unwrap_or_default();
             ((*document, *form), (tree, said))
         })
@@ -1145,7 +1154,7 @@ fn founded(documents: &mut [Checked], texts: &[&str]) {
     }
     let mut refused = Refused::new();
     for (document, text) in documents.iter().zip(texts) {
-        let trees = parse_document(text).trees;
+        let trees = trees(text);
         for said in document.refusals() {
             let Some(Segment::Item(at)) = said.path.first() else {
                 continue;

@@ -681,6 +681,29 @@ async fn it_reads_an_authors_documents_as_they_were_written() -> Result<()> {
     Ok(())
 }
 
+/// What an author said of a definition is a fact, and on the branch. A peer
+/// who claims the relation it was said by for an attribute of their own sets
+/// the definition aside in no order, and documents to come read it.
+#[dialog_common::test]
+async fn it_keeps_a_definition_whatever_a_peer_claims_of_what_is_said_of_it() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let first = "(claim (:my/tag text) :app.first/tag)
+(claim (:task/name text) :app.task/name)
+(concept (?t :task/named ?n) (?t :task/name ?n) @my/tag \"mine\" @name :task/named)";
+    let second = "(claim (:my/tag text) :app.second/tag)";
+    land(&branch, &[&[first], &[second]], &env).await?;
+    for order in [[first, second], [second, first]] {
+        let mut told = Analyzer::new()?;
+        for document in landed(&mut told, &branch, &order, &env).await? {
+            assert_eq!(refusals(&document), []);
+        }
+        taken(check(&told, "(select (?t :task/named ?n))"))?;
+    }
+    Ok(())
+}
+
 /// The same of random documents over a few names.
 #[dialog_common::test]
 async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<()> {

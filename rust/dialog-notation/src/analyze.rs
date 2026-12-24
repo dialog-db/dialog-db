@@ -1116,6 +1116,12 @@ impl Analyzer {
         reading
     }
 
+    /// Whether what this checks is a document already on the branch
+    /// ([`landed`](Self::landed)).
+    pub(crate) fn reads_landed(&self) -> bool {
+        self.aside.is_some()
+    }
+
     /// Have none of the claims `hidden` in force
     /// ([`Relations::hide`](crate::phase::claim::Relations::hide)).
     #[cfg(feature = "repository")]
@@ -1494,6 +1500,19 @@ impl Analyzer {
     /// the tree that makes it and the attribute it writes.
     pub(crate) fn sent(&self) -> &[(usize, String)] {
         &self.state.sent
+    }
+
+    /// Whether `name` is a name of the relation kept under `attribute`: the
+    /// attribute itself, or a claim's of it, with its star or without.
+    pub(crate) fn calls(&self, name: &str, attribute: &str) -> bool {
+        let bare = |name: &str| name.trim_end_matches('*').to_string();
+        name == attribute
+            || self
+                .state
+                .relations
+                .kept_under(attribute)
+                .iter()
+                .any(|claim| bare(&claim.name) == bare(name))
     }
 
     /// Whether a rule kept on a branch through this analyzer, and not

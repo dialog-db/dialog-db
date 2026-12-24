@@ -254,6 +254,10 @@ mod review_port_a_6;
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "said_of_definitions.rs"]
+mod said_of_definitions;
+#[path = "said_of_forms.rs"]
+mod said_of_forms;
 #[path = "send.rs"]
 mod send;
 #[path = "shaped.rs"]
@@ -298,6 +302,8 @@ mod views;
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_number_heads.rs"]
+mod written_number_heads;
 #[path = "written_types.rs"]
 mod written_types;
 
