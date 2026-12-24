@@ -848,7 +848,13 @@ impl Mount {
                 moves.insert(to.clone(), (*from).clone());
             }
         }
-        let carried: BTreeSet<&Path> = moves.values().collect();
+        // A row that leaves or enters another that moves as well is drawn
+        // anew: the one around it goes first, and with it the place this one
+        // left or the one it goes to.
+        let sources: BTreeSet<Path> = moves.values().cloned().collect();
+        let targets: BTreeSet<Path> = moves.keys().cloned().collect();
+        moves.retain(|to, from| !within(&sources, from) && !within(&targets, to));
+        let carried: BTreeSet<Path> = moves.values().cloned().collect();
 
         let mut edits = Vec::new();
         let mut removed: BTreeSet<Path> = BTreeSet::new();
@@ -856,12 +862,13 @@ impl Mount {
         // move, so the moved row is there to move.
         let mut late: Vec<Edit> = Vec::new();
         for path in &retracted {
-            // A row under one already removed went with it.
-            if !carried.contains(path) && !under(&removed, path) {
+            // A row under one already removed went with it, and one under a
+            // row that moves goes with that, which `carry` edits.
+            if !under(&carried, path) && !under(&removed, path) {
                 let holds_moved = carried
                     .range::<Path, _>(path.clone()..)
                     .take_while(|from| from.starts_with(path))
-                    .any(|from| *from != path);
+                    .any(|from| from != path);
                 let remove = Edit::Remove { path: path.clone() };
                 match holds_moved && !asserted.contains_key(path) {
                     true => late.push(remove),
@@ -1095,6 +1102,12 @@ fn under(tops: &BTreeSet<Path>, path: &[Step]) -> bool {
     !tops.is_empty() && (1..=path.len()).any(|length| tops.contains(&path[..length]))
 }
 
+/// Whether `path` is under one of `tops` and is not one itself.
+fn within(tops: &BTreeSet<Path>, path: &[Step]) -> bool {
+    path.split_last()
+        .is_some_and(|(_, parent)| under(tops, parent))
+}
+
 /// Edit what a move carried from `from` into what `to` holds now: a row
 /// it carries whose order changed moves where its order puts it, after
 /// the sibling before it of those it carried, so what is inserted goes
@@ -1112,7 +1125,9 @@ fn carry(
     let carried: BTreeMap<Path, &Holes> = subtree(gone, from)
         .map(|(held, holes)| (rehome(held, from, to), holes))
         .collect();
+    // The row that moved stands where the move put it.
     let mut reordered: Vec<&Path> = subtree(gone, from)
+        .filter(|(held, _)| held.as_slice() != from)
         .filter_map(|(held, _)| {
             let path = rehome(held, from, to);
             let now = orders.get(&path)?;

@@ -583,6 +583,10 @@ list, a to-do that goes from open to done, is removed and drawn anew,
 since each list draws its rows with markup of its own
 ([#1453](https://github.com/dialog-db/dialog-db/issues/1453)).
 
+And only one move deep. A row that leaves or enters another that moves in
+the same frame is drawn anew: the outer row goes first, and with it the
+place the inner one left or goes to.
+
 ### 3.2 A field of cardinality many inside a row
 
 **On hold (calls table of `design/notation-integration.md`, 2026-12-13,

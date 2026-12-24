@@ -32,6 +32,10 @@ What this changes for you:
   the control they were in is another list's. A card that goes between two
   columns drawn by one repeat keeps them, as before, and does now also while
   another list of the view holds the same card.
+- A row that moves while its own lists or its key change in the same commit is
+  drawn right. It could fail with "no HTML row is held at …", stand in the
+  wrong place or leave a copy behind. A row that leaves or enters another row
+  that moves in the same commit is drawn anew, and does not keep focus.
 - `Mount::apply` gives `Edit::Remove` and `Edit::Insert` where it gave an
   `Edit::Move` whose paths were of two chains.
 
