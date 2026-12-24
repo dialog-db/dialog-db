@@ -183,12 +183,13 @@ async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> R
     const TAGS: &str = "(claim (:todo/tags* {text any}) :app.todo.tags)
 (claim (:todo/home* any) :app.todo/home)";
     let mut analyzer = analyzer()?;
-    let claims = check(&mut analyzer, TAGS);
+    let claims = check(&analyzer, TAGS);
     assert!(claims.refusals().next().is_none());
+    analyzer.applied(&claims);
     for (key, fired) in [("\"home\"", vec!["1"]), ("?k", vec!["1", "2"])] {
         let head = format!("(?x :todo/tags* {{{key} ?v}})");
         let effect = format!("(effect {head} :name :app.todo/home (assert (?x :todo/home* ?v)))");
-        let checked = check(&mut analyzer, &effect);
+        let checked = check(&analyzer, &effect);
         let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
         assert!(
             matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":todo/tags*"),
@@ -200,7 +201,7 @@ async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> R
             "(induce {{:when #{{{head}}} :on :app.todo.tags/home :name :app.todo/home :assert \
              #{{(?x :todo/home* ?v)}}}})"
         );
-        let checked = check(&mut analyzer, &full);
+        let checked = check(&analyzer, &full);
         let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
         assert!(
             matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":app.todo.tags/home"),
@@ -236,17 +237,18 @@ async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> R
 async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<()> {
     let mut analyzer = analyzer()?;
     let claims = check(
-        &mut analyzer,
+        &analyzer,
         "(claim (:todo/tags* {text any}) :app.todo.tags)
 (claim (:todo/home* any) :app.todo/home)",
     );
     assert!(claims.refusals().next().is_none());
+    analyzer.applied(&claims);
     for on in [":app.todo.tags/away", ":app.todo.notes/home"] {
         let induce = format!(
             "(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :on {on} :name \
              :app.todo/home :assert #{{(?x :todo/home* ?v)}}}})"
         );
-        let checked = check(&mut analyzer, &induce);
+        let checked = check(&analyzer, &induce);
         let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
         assert!(
             matches!(&refused, Some(Error::Untriggered(named)) if named == on),
