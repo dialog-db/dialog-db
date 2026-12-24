@@ -643,7 +643,10 @@ of them, decided on 2026-12-24: `(app/do @name :todo/finish {…})` that gives
 an `induce` and a `deduce` names both. So the facts are written after
 expansion, by the core and by no rule.
 
-Open: whether a rule can read a form's `@key value` as a fact about the form.
+A rule may read a form's `@key value` as a fact about the form,
+`(?f dialog.meta/name ?n)`, decided on 2026-12-24; a rule that does acts as a
+decorator does in other languages. It need not, and the relation lands on each
+definition either way. Not built, and it may come after the core parts.
 A name written `@name` is no part of what identifies the definition, and is
 the one way to name it, decided on 2026-12-24: the core form's `:name` field
 goes, and the same body under two names is one definition with two names. Not
