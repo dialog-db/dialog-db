@@ -1456,6 +1456,34 @@ What this changes for you:
 
 Why: a wrong answer nothing reports.
 
+### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
+
+For [#1453](https://github.com/dialog-db/dialog-db/issues/1453).
+
+A row is moved, its node kept, only within one repeat of the template. One
+that leaves a repeat for another, a to-do that goes from open to done, is
+removed and drawn anew. Before, the node of the first list was carried into
+the second.
+
+What this changes for you:
+
+- The item has the second list's text, tag, attributes, listeners and nested
+  lists. It kept those of the first, and with other nested lists the page
+  could fail with "no HTML row is held at …".
+- Focus, selection and what a person typed in such an item are not kept, as
+  the control they were in is another list's. A card that goes between two
+  columns drawn by one repeat keeps them, as before, and does now also while
+  another list of the view holds the same card.
+- A row that moves while its own lists or its key change in the same commit is
+  drawn right. It could fail with "no HTML row is held at …", stand in the
+  wrong place or leave a copy behind. A row that leaves or enters another row
+  that moves in the same commit is drawn anew, and does not keep focus.
+- `Mount::apply` gives `Edit::Remove` and `Edit::Insert` where it gave an
+  `Edit::Move` whose paths were of two chains.
+
+Why: each repeat has markup of its own, so nothing of the first one's node
+is right in the second.
+
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
