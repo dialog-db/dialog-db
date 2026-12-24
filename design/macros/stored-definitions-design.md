@@ -699,10 +699,13 @@ holds a whole form for each rule applied.
 **Where it is.** On the definition's own entity, one fact a spelling.
 Two spellings of one definition are one entity with two map facts
 (criterion 3). The same spelling in two documents is one fact. Not a
-separate `source:` entity: #1185 measured that at `rule-install` +27.5%,
-against +14.5% for one fact on the rule's own entity and +9.3% when it
-is written only where it adds something
-(`design/notation-requirements.md:1847-1859`).
+separate `source:` entity: #1185's first build, two more facts for each
+rule on a `source:` entity, cost `rule-install` +27.5%. One fact on the
+rule's own entity cost +14.5%, then +9.3% with the smaller map, for a
+rule that carries one, and nothing for a rule that writes none
+(`design/notation-requirements.md:1847-1859`). Where several maps are on
+one entity, #1185 shows the smallest valid one. Retracting a rule
+retracts its maps.
 
 **It is synced** (**proposed**; the milestone lists this as open). A map
 kept by each replica cannot meet criterion 4, "a peer's rule set aside
@@ -1145,10 +1148,10 @@ A name fact is about 76 bytes where a definition is named. A map fact is
 66 bytes and the map: 234 to 498 for the three rules, as the laid-out
 document built them.
 
-**Facts.** One more fact cost `rule-install` 9.3% where it was written
-only when it added something, about 148 thousand instructions a rule,
-"almost all of that cost … the tree write of the extra fact"
-(`notation-requirements.md:1847-1859`). Against a rule as stored today:
+**Facts.** One more fact cost `rule-install` 9.3% for each rule that
+carries it, about 148 thousand instructions a rule; "Almost all of that
+cost is the tree write of the extra fact, which no smaller encoding
+avoids" (`notation-requirements.md:1847-1859`). Against a rule as stored today:
 
 | definition | facts today | this design | more |
 |---|---|---|---|
