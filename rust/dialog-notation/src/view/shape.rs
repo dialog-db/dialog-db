@@ -2577,9 +2577,24 @@ fn assign(
             .iter()
             .filter_map(entry)
             .any(|(_, named)| key.is_some() && named.iter().eq(key.iter()));
+        // What the entry whose key the spread names holds. An entry of that,
+        // `(?r :r/log {?j ?m})` under `(?p :p/log {?k ?r})`, has its rows in
+        // the order of the first.
+        let holds: BTreeSet<String> = line_reads
+            .iter()
+            .filter_map(entry)
+            .filter(|(_, named)| key.is_some() && named.iter().eq(key.iter()))
+            .flat_map(|(held, _)| held)
+            .collect();
+        let nested = |premise: &&Syntax| {
+            read_parts(premise).is_some_and(
+                |(_, subject, _)| matches!(subject, Syntax::Variable(of) if holds.contains(of)),
+            )
+        };
         // The keys of the entries that hold what is the row's.
         let mut keyed: Vec<Vec<String>> = line_reads
             .iter()
+            .filter(|premise| !nested(premise))
             .filter_map(entry)
             .filter(|(held, _)| {
                 held.iter().any(|name| {

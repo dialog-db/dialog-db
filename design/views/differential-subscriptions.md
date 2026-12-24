@@ -185,14 +185,22 @@ of the premises nor how far one thing is from another plays a part.
    author whom two messages lead to stands once in `... #{[:li ?a]}`,
    whether `:m/by` holds one value or many. Two lists beside each other may
    go the same way, and neither knows of the other: a way does not go through
-   what a repeat beside shows, unless there is no other way.
+   what a repeat beside shows, unless there is no other way. What the rows
+   above determine is one value, whoever shows it, so a premise that ties a
+   repeat to it is read in each repeat whose way it hangs on, `unless` and a
+   comparison too: over `(?p :p/by ?o) (?p :p/to* ?m) (?m :m/by ?o)` a list
+   of `?m` holds the owner's messages, also with a list of `?o` beside it.
 4. *What a row's own way and that of a repeat inside it both go through* is
    the row's, and tells its rows apart: in `... #{[:p ?a ... #{[:b ?t]}]}`
    over `(?p :p/has* ?m) (?m :m/by ?a) (?m :m/tag* ?t)` the author stands
    once for each message, each with the tags of its own (to confirm by the
    maintainer; the other reading is the author once, with the tags of all).
    Not so where a repeat inside shows it. That one beside shows it makes no
-   difference.
+   difference. Nor so where the row is reached without it: it is the
+   repeat's then. Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
+   :m/by ?o) (?m :m/text ?x)`, in `... #{[:p ?r ... #{[:li ?x]}]}`, a room
+   stands once, with the messages its owner wrote and with none too, though
+   its way to `?o` could go through a message.
 5. A variable that the rows above determine (§3.1) and that several repeats
    inside go through is read once, above them; so is one that is no further
    from what the row above shows than from what a repeat inside does (so the
@@ -201,7 +209,7 @@ of the premises nor how far one thing is from another plays a part.
    value is missing.
 6. `unless` and a comparison bind nothing, so they are no way. Each is read
    where all it names is bound, the outermost such part of a line. What it
-   names that no row shows and the rows above determine is read there for it.
+   names that the rows above determine is read there for it.
 7. A premise that no part reads by this is refused as `ShapeError::Crossed`.
    It would join the rows of two repeats beside each other, each of which
    holds its own. That is so also for two lists of what nothing above leads

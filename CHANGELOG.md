@@ -50,7 +50,15 @@ What this changes for you:
   #{[:li {:of ?a}]}]]}` over `(?p :p/has* ?a) (?a :a/tag ?t)` has one row a
   tag. It was refused.
 - Two repeats beside each other range over their own rows alone. A premise
-  that only one of them needs no longer leaves rows out of the other.
+  that only one of them needs no longer leaves rows out of the other, and
+  one that ties a repeat to what the page determines holds for it whatever
+  stands beside it.
+- A row stands once where a list inside it leads back to it, a room with the
+  messages its owner wrote: `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m)
+  (?m :m/by ?o) (?m :m/text ?x)`.
+- **Results differ: a condition on the page that no list needs**, `(?v
+  :v/has* ?p)`, leaves the whole page out where nothing meets it. The page
+  could be drawn with an empty list.
 - A set may show the key of an entry and spread what the entry holds, `#{[:li
   ?k ... #{[:b ?x]}]}`, and be led to by any number of keyed collections,
   which was `ShapeError::Ordered`. A table whose row names the key its cells

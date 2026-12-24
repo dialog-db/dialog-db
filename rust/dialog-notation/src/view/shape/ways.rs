@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Part, above, determined, entry, is_entity, names, reach, read_parts};
+use super::{Part, above, determined, entry, fixes, is_entity, names, reach, read_parts};
 use crate::Syntax;
 
 /// What a part reads, and what tells its rows apart.
@@ -121,12 +121,12 @@ impl<'a> Ways<'a> {
     }
 
     /// The way from `from` to the nearest of `ends`, itself left out, that
-    /// goes neither through an end nor through `without`.
+    /// goes neither through an end nor through any of `without`.
     fn way(
         &self,
         from: Stop<'a>,
         ends: &BTreeSet<Stop<'a>>,
-        without: Option<Stop<'a>>,
+        without: &BTreeSet<Stop<'a>>,
         shut: &BTreeSet<String>,
     ) -> Option<Vec<Stop<'a>>> {
         let mut came: BTreeMap<Stop<'a>, Stop<'a>> = BTreeMap::new();
@@ -135,7 +135,7 @@ impl<'a> Ways<'a> {
             let mut next = Vec::new();
             for stop in edge {
                 for beside in self.beside(stop, shut) {
-                    if beside == from || Some(beside) == without || came.contains_key(&beside) {
+                    if beside == from || without.contains(&beside) || came.contains_key(&beside) {
                         continue;
                     }
                     came.insert(beside, stop);
@@ -158,16 +158,19 @@ impl<'a> Ways<'a> {
     }
 
     /// Whether `stop` is on a way between two of `ends`: no one stop
-    /// stands between it and all of them.
+    /// stands between it and all of them. No way goes through `walls`.
     fn is_between(
         &self,
         stop: Stop<'a>,
         ends: &BTreeSet<Stop<'a>>,
+        walls: &BTreeSet<Stop<'a>>,
         shut: &BTreeSet<String>,
     ) -> bool {
-        self.way(stop, ends, None, shut).is_some_and(|way| {
-            way.iter()
-                .all(|on| self.way(stop, ends, Some(*on), shut).is_some())
+        self.way(stop, ends, walls, shut).is_some_and(|way| {
+            way.iter().all(|on| {
+                let without = walls.iter().chain([on]).copied().collect();
+                self.way(stop, ends, &without, shut).is_some()
+            })
         })
     }
 
@@ -263,7 +266,6 @@ impl<'a> Ways<'a> {
         subject: &[String],
         once: &[BTreeSet<String>],
     ) -> Vec<Reads> {
-        let everywhere: BTreeSet<&String> = shown.iter().flatten().collect();
         // What the parts inside one show.
         let inside: Vec<BTreeSet<&String>> = (0..parts.len())
             .map(|at| {
@@ -273,6 +275,119 @@ impl<'a> Ways<'a> {
                     .collect()
             })
             .collect();
+        // What a part leaves to one inside it, though its own ways could go
+        // through it as well.
+        let mut left: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
+        loop {
+            let mut given = self.give_leaving(parts, shown, subject, once, &inside, &left);
+            let both: Vec<BTreeSet<String>> = (0..parts.len())
+                .map(|at| self.hung_on(parts, &inside, &given, at))
+                .collect();
+            // What a row is reached without is not its own, so that it
+            // stands once, with what is inside it and with none too. All
+            // such at once: the names of variables decide nothing.
+            let mut more = false;
+            for (at, both) in both.iter().enumerate() {
+                let known = match parts[at].parent {
+                    Some(parent) => self.line(parts, subject, &given, parent),
+                    None => subject.iter().cloned().collect(),
+                };
+                let tells = &given[at].tells;
+                let settled = known.union(tells).cloned().collect();
+                let settled = determined(&settled, self.premises, self.functional);
+                let without = |names: &BTreeSet<String>| {
+                    let shut = names.union(&left[at]).cloned().collect();
+                    self.is_reached(&known, tells, &shut)
+                };
+                let spare: BTreeSet<String> = both
+                    .iter()
+                    .filter(|name| !settled.contains(*name) && !left[at].contains(*name))
+                    .filter(|name| without(&BTreeSet::from([name.to_string()])))
+                    .cloned()
+                    .collect();
+                if !spare.is_empty() && without(&spare) {
+                    left[at].extend(spare);
+                    more = true;
+                }
+            }
+            if more {
+                continue;
+            }
+            // What is left is one for the two of them: a row for each thing
+            // that a list inside hangs on.
+            for (at, both) in both.into_iter().enumerate() {
+                given[at].tells.extend(both);
+            }
+            return given;
+        }
+    }
+
+    /// The variables on the ways of `at` that a part inside it hangs on: the
+    /// first its own ways come to. What lies beyond them adds nothing to
+    /// what is inside. Not what one inside shows, which is told apart there;
+    /// that a part beside shows the same makes no difference.
+    fn hung_on(
+        &self,
+        parts: &[Part],
+        inside: &[BTreeSet<&String>],
+        given: &[Reads],
+        at: usize,
+    ) -> BTreeSet<String> {
+        let own = &given[at].on_way;
+        let mut found = BTreeSet::new();
+        for inner in (0..parts.len()).filter(|part| *part != at && above(parts, at, *part)) {
+            let through = &given[inner].on_way;
+            let mut seen: BTreeSet<Stop<'a>> = self.stops(&given[inner].tells);
+            let mut edge: Vec<Stop<'a>> = seen.iter().copied().collect();
+            while let Some(stop) = edge.pop() {
+                for beside in self.beside(stop, &BTreeSet::new()) {
+                    if let Stop::Name(name) = beside {
+                        if !through.contains(name) {
+                            continue;
+                        }
+                        if own.contains(name) {
+                            found.insert(name.to_string());
+                            continue;
+                        }
+                    }
+                    if beside != Stop::Constant && seen.insert(beside) {
+                        edge.push(beside);
+                    }
+                }
+            }
+        }
+        found.retain(|name| !inside[at].contains(name) && !given[at].tells.contains(name));
+        found
+    }
+
+    /// Whether every end that `tells` is reached from `known` without going
+    /// through `shut`, where there is a way at all.
+    fn is_reached(
+        &self,
+        known: &BTreeSet<String>,
+        tells: &BTreeSet<String>,
+        shut: &BTreeSet<String>,
+    ) -> bool {
+        let mut begins = self.stops(known);
+        begins.insert(Stop::Constant);
+        self.stops(tells)
+            .into_iter()
+            .filter(|end| !begins.contains(end))
+            .all(|end| {
+                self.leads(end, &begins, shut) || !self.leads(end, &begins, &BTreeSet::new())
+            })
+    }
+
+    fn give_leaving(
+        &self,
+        parts: &[Part],
+        shown: &[BTreeSet<String>],
+        subject: &[String],
+        once: &[BTreeSet<String>],
+        inside: &[BTreeSet<&String>],
+        left: &[BTreeSet<String>],
+    ) -> Vec<Reads> {
+        let everywhere: BTreeSet<&String> = shown.iter().flatten().collect();
         let mut given: Vec<Reads> = Vec::new();
         // The parts above one stand before it.
         for (at, part) in parts.iter().enumerate() {
@@ -317,20 +432,7 @@ impl<'a> Ways<'a> {
                 taken,
                 had: had.unwrap_or_default(),
             };
-            given.push(self.read(at, line, tells, others));
-        }
-        // What is on a part's way and on that of one inside it is one for
-        // the two of them.
-        // Not so for what one inside it shows, which is told apart there; that
-        // a part beside it shows the same makes no difference to its rows.
-        for at in 0..parts.len() {
-            let ways: BTreeSet<String> = (0..parts.len())
-                .filter(|other| *other != at && above(parts, at, *other))
-                .flat_map(|other| given[other].on_way.iter().cloned())
-                .filter(|name| !inside[at].contains(name))
-                .collect();
-            let both: Vec<String> = given[at].on_way.intersection(&ways).cloned().collect();
-            given[at].tells.extend(both);
+            given.push(self.read(at, line, tells, others, &left[at]));
         }
         given
     }
@@ -342,26 +444,44 @@ impl<'a> Ways<'a> {
         at: usize,
         line: Line,
         tells: BTreeSet<String>,
-        others: BTreeSet<String>,
+        mut others: BTreeSet<String>,
+        left: &BTreeSet<String>,
     ) -> Reads {
         let Line { known, taken, had } = &line;
-        let ends_of = |names: &'_ BTreeSet<String>| -> BTreeSet<Stop<'a>> {
-            self.of
-                .keys()
-                .filter(|name| names.contains(**name))
-                .map(|name| Stop::Name(name))
-                .collect()
+        let settled = determined(known, self.premises, self.functional);
+        let mine = self.stops(&tells);
+        let above = {
+            let mut above = self.stops(known);
+            above.insert(Stop::Constant);
+            above
         };
-        let mine = ends_of(&tells);
-        let mut begins = ends_of(known);
-        begins.insert(Stop::Constant);
-        let ends: BTreeSet<Stop<'a>> = mine.union(&begins).copied().collect();
+        let begins: BTreeSet<Stop<'a>> = above.union(&self.stops(&settled)).copied().collect();
+        // What the row's other variables determine is one value for it, and
+        // so no end that a further way could lead to, nor on one: a room's
+        // owner does not make each message the owner wrote one of the
+        // room's.
+        let follows = self.follow(known, &tells);
+        let free: BTreeSet<String> = tells.difference(&follows).cloned().collect();
+        let from: BTreeSet<String> = known.union(&free).cloned().collect();
+        let follows_row: BTreeSet<String> = determined(&from, self.premises, self.functional)
+            .difference(&from)
+            .cloned()
+            .collect();
+        let leading = self.stops(&free);
+        let ends: BTreeSet<Stop<'a>> = leading.union(&begins).copied().collect();
+        let mut walls: BTreeSet<Stop<'a>> = self
+            .stops(&follows_row)
+            .difference(&ends)
+            .copied()
+            .collect();
         // What another part shows is on no way of this one, unless there is
-        // no way but through it.
+        // no way but through it, or the rows above determine it: it is one
+        // value then, whoever shows it.
         let open = BTreeSet::new();
-        let mut shut = others.clone();
-        for end in &mine {
-            if self.way(*end, &begins, None, &open).is_none() || self.leads(*end, &begins, &shut) {
+        let mut shut: BTreeSet<String> = others.difference(&settled).chain(left).cloned().collect();
+        others.extend(left.iter().cloned());
+        for end in &leading {
+            if !self.leads(*end, &begins, &open) || self.leads(*end, &begins, &shut) {
                 continue;
             }
             for other in &others {
@@ -370,13 +490,30 @@ impl<'a> Ways<'a> {
                 }
             }
         }
-        let is_shut = |stop: &Stop| matches!(stop, Stop::Name(name) if shut.contains(*name));
+        // So with the walls: one that is on every way to an end is open, and
+        // each is where a way leads through one or another.
+        for end in &leading {
+            if !self.leads(*end, &begins, &shut) {
+                continue;
+            }
+            for wall in walls.clone() {
+                if self
+                    .way(*end, &begins, &BTreeSet::from([wall]), &shut)
+                    .is_none()
+                {
+                    walls.remove(&wall);
+                }
+            }
+            if self.way(*end, &begins, &walls, &shut).is_none() {
+                walls.clear();
+            }
+        }
+        let is_shut = |stop: &Stop| matches!(stop, Stop::Name(name) if others.contains(*name));
         let mut premises = BTreeSet::new();
         let mut on_way: BTreeSet<String> = tells.clone();
-        let mut has: BTreeSet<String> = known.union(&tells).chain(had).cloned().collect();
         let mut seen: BTreeSet<Stop<'a>> = BTreeSet::new();
         // The ways: what stands between two ends, one of them the part's.
-        let from_mine: BTreeSet<Stop<'a>> = mine
+        let from_mine: BTreeSet<Stop<'a>> = leading
             .iter()
             .flat_map(|end| self.beside(*end, &shut))
             .collect();
@@ -384,9 +521,17 @@ impl<'a> Ways<'a> {
             if seen.contains(&from) {
                 continue;
             }
-            let (inside, _) = self.piece(from, &ends, &shut);
+            let stops = ends.union(&walls).copied().collect();
+            let (inside, met) = self.piece(from, &stops, &shut);
+            // What follows from what else this leads to is no other end.
+            let others = self.settled_by(known, met.intersection(&ends));
+            let (walls, apart): (BTreeSet<_>, BTreeSet<_>) = walls
+                .iter()
+                .copied()
+                .partition(|wall| others.contains(wall));
+            let ends = ends.union(&apart).copied().collect();
             for stop in &inside {
-                if !self.is_between(*stop, &ends, &shut) {
+                if !self.is_between(*stop, &ends, &walls, &shut) {
                     continue;
                 }
                 match stop {
@@ -395,24 +540,48 @@ impl<'a> Ways<'a> {
                     }
                     Stop::Name(name) => {
                         on_way.insert(name.to_string());
-                        has.insert(name.to_string());
                     }
                     Stop::Constant => {}
                 }
             }
             seen.extend(inside);
         }
+        // A premise that ties what is one value to another such is a check
+        // of the row, whatever else goes through either.
+        let elsewhere = if at == 0 { &others } else { &shut };
+        for premise in (0..self.premises.len()).filter(|premise| self.binds[*premise]) {
+            let names = &self.read[premise];
+            let checks = names.len() > 1
+                && names.iter().any(|name| on_way.contains(name))
+                && !names.iter().any(|name| elsewhere.contains(name))
+                && self.is_check(premise, &from);
+            if checks {
+                premises.insert(premise);
+            }
+        }
+        // What the ways name of what follows is read too.
+        let named: BTreeSet<String> = premises
+            .iter()
+            .flat_map(|premise| &self.read[*premise])
+            .filter(|name| follows_row.contains(*name))
+            .chain(&follows)
+            .cloned()
+            .collect();
+        let (by, through) = self.chain(&from, &named, &others);
+        premises.extend(by);
+        on_way.extend(through);
+        let mut has: BTreeSet<String> = known.union(&on_way).chain(had).cloned().collect();
         // What hangs on a way, or for the root on nothing: a condition, or
         // the way to what another part shows.
-        let ways: BTreeSet<Stop<'a>> = ends
+        let ways: BTreeSet<Stop<'a>> = above
             .iter()
             .copied()
-            .chain(ends_of(&on_way))
+            .chain(self.stops(&on_way))
             .chain(premises.iter().map(|premise| Stop::Premise(*premise)))
             .collect();
         let hung: BTreeSet<Stop<'a>> = ways
             .iter()
-            .filter(|stop| at == 0 || !begins.contains(stop))
+            .filter(|stop| at == 0 || !above.contains(stop))
             .copied()
             .collect();
         let mut seen: BTreeSet<usize> = BTreeSet::new();
@@ -453,7 +622,7 @@ impl<'a> Ways<'a> {
         // What a way's premise names beside the way, a value no one shows.
         for name in premises.iter().flat_map(|premise| &self.read[*premise]) {
             let loose = Stop::Name(name);
-            if has.contains(name) || shut.contains(name) {
+            if has.contains(name) || others.contains(name) {
                 continue;
             }
             let (inside, _) = self.piece(loose, &ways, &open);
@@ -483,16 +652,120 @@ impl<'a> Ways<'a> {
         }
     }
 
+    /// The variables of `names` that a premise binds.
+    fn stops(&self, names: &BTreeSet<String>) -> BTreeSet<Stop<'a>> {
+        self.of
+            .keys()
+            .filter(|name| names.contains(**name))
+            .map(|name| Stop::Name(name))
+            .collect()
+    }
+
+    /// Whether the other premises determine from `from` all that premise
+    /// `at` names.
+    fn is_check(&self, at: usize, from: &BTreeSet<String>) -> bool {
+        let mut others = self.premises.to_vec();
+        others.remove(at);
+        let settled = determined(from, &others, self.functional);
+        self.read[at].iter().all(|name| settled.contains(name))
+    }
+
+    /// What `known` and the variables among `stops` determine.
+    fn settled_by<'s>(
+        &self,
+        known: &BTreeSet<String>,
+        stops: impl Iterator<Item = &'s Stop<'a>>,
+    ) -> BTreeSet<Stop<'a>>
+    where
+        'a: 's,
+    {
+        let names = stops.filter_map(|stop| match stop {
+            Stop::Name(name) => Some(name.to_string()),
+            _ => None,
+        });
+        let from = names.chain(known.iter().cloned()).collect();
+        self.stops(&determined(&from, self.premises, self.functional))
+    }
+
+    /// Those of `tells` that the others and `known` determine. Of two that
+    /// determine each other neither is among them.
+    fn follow(&self, known: &BTreeSet<String>, tells: &BTreeSet<String>) -> BTreeSet<String> {
+        let settled = |from: BTreeSet<String>| determined(&from, self.premises, self.functional);
+        tells
+            .iter()
+            .filter(|name| {
+                let by: BTreeSet<String> = known.iter().chain([*name]).cloned().collect();
+                let after = settled(by);
+                let free = tells.iter().filter(|other| !after.contains(*other));
+                settled(known.iter().chain(free).cloned().collect()).contains(*name)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The premises that determine `names` from `from` in the fewest steps,
+    /// all of them where several do, but none that names one of `others`
+    /// where another does not, and what they go through.
+    fn chain(
+        &self,
+        from: &BTreeSet<String>,
+        names: &BTreeSet<String>,
+        others: &BTreeSet<String>,
+    ) -> (BTreeSet<usize>, BTreeSet<String>) {
+        let mut settled = from.clone();
+        let mut by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        loop {
+            let mut next: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (at, premise) in self.premises.iter().enumerate() {
+                for name in fixes(premise, &settled, self.functional) {
+                    if !settled.contains(&name) {
+                        next.entry(name).or_default().push(at);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            for reads in next.values_mut() {
+                let own = |at: &usize| !self.read[*at].iter().any(|name| others.contains(name));
+                if reads.iter().any(own) {
+                    reads.retain(own);
+                }
+            }
+            settled.extend(next.keys().cloned());
+            by.append(&mut next);
+        }
+        let (mut premises, mut through) = (BTreeSet::new(), BTreeSet::new());
+        let mut edge: Vec<String> = names.iter().cloned().collect();
+        while let Some(name) = edge.pop() {
+            let Some(reads) = by.get(&name) else { continue };
+            if through.insert(name) {
+                premises.extend(reads);
+                // What else a premise determines is not on the way there.
+                for at in reads {
+                    let beside = self.read[*at].iter();
+                    edge.extend(
+                        beside
+                            .filter(|name| by.get(*name).is_none_or(|by| !by.contains(at)))
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        (premises, through)
+    }
+
     /// Whether a way leads from `from` to one of `ends`, going through none
     /// that names one of `shut` but through the part's other ends.
     fn leads(&self, from: Stop<'a>, ends: &BTreeSet<Stop<'a>>, shut: &BTreeSet<String>) -> bool {
-        self.way(from, ends, None, shut).is_some()
+        self.way(from, ends, &BTreeSet::new(), shut).is_some()
     }
 
-    /// A variable that no part has where a condition needs it, no row shows
-    /// and the rows above determine, `?c` of `(unless (?c :c/hides* ?m))`
-    /// beside `(?p :p/one ?c)`: it is had by the outermost part that has
-    /// all else the condition names. The part, and the variable.
+    /// A variable that a condition needs, that the part it is about does not
+    /// have and that the rows above determine, `?c` of `(unless (?c :c/hides*
+    /// ?m))` beside `(?p :p/one ?c)`: it is had by the outermost part of a
+    /// line that has all else the condition names. A list beside that shows
+    /// it makes no difference. The part, and the variable.
     fn unnamed(
         &self,
         parts: &[Part],
@@ -501,24 +774,47 @@ impl<'a> Ways<'a> {
         given: &[Reads],
     ) -> Option<(usize, String)> {
         for (premise, names) in self.read.iter().enumerate() {
-            if self.binds[premise] || given.iter().any(|reads| reads.premises.contains(&premise)) {
+            if self.binds[premise] {
                 continue;
             }
+            let reads = |at: usize| given[at].premises.contains(&premise);
+            let anywhere = (0..parts.len()).any(reads);
             // A part stands after those above it.
-            for (at, reads) in given.iter().enumerate() {
+            for (at, own) in given.iter().enumerate() {
+                if (0..parts.len()).any(|part| above(parts, part, at) && reads(part)) {
+                    continue;
+                }
                 let known = self.line(parts, subject, given, at);
                 let settled = determined(&known, self.premises, self.functional);
-                let mut missing = names
+                let named = |name: &&String| self.of.contains_key(name.as_str());
+                let missing: Vec<&String> = names
                     .iter()
-                    .filter(|name| {
-                        self.of.contains_key(name.as_str()) && !reads.has.contains(*name)
-                    })
-                    .peekable();
-                let hidden = |name: &&String| !shown.iter().any(|shown| shown.contains(*name));
-                if let Some(first) = missing.peek().copied()
-                    && missing.all(|name| hidden(&name) && settled.contains(name))
+                    .filter(named)
+                    .filter(|name| !own.has.contains(*name))
+                    .collect();
+                // It is about the part where it names something of its own,
+                // and about the page where no list has all of it.
+                let before = match parts[at].parent {
+                    Some(parent) => determined(
+                        &self.line(parts, subject, given, parent),
+                        self.premises,
+                        self.functional,
+                    ),
+                    None => settled.clone(),
+                };
+                let about = names
+                    .iter()
+                    .any(|name| own.has.contains(name) && !before.contains(name));
+                let hidden = || {
+                    missing
+                        .iter()
+                        .all(|name| !shown.iter().any(|shown| shown.contains(*name)))
+                };
+                if let Some(first) = missing.first()
+                    && missing.iter().all(|name| settled.contains(*name))
+                    && (about || !anywhere && hidden())
                 {
-                    return Some((at, first.clone()));
+                    return Some((at, first.to_string()));
                 }
             }
         }

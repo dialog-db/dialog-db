@@ -17,6 +17,10 @@
 //! inside it goes through it. Two spreads beside each other hold what each
 //! holds alone.
 //!
+//! A spread may hold only what has the author of the row it stands in, which
+//! no row shows: a loop back to that row. The row stands once all the same,
+//! and with nothing inside too.
+//!
 //! What the model does not say: what a row is where one value a subject is
 //! missing on the way to a repeat, so `:s/one` and `:s/by` are never
 //! retracted. Nor what a set holds that nothing above leads to, where a
@@ -120,6 +124,9 @@ struct Spread {
     shares: Option<usize>,
     /// Whether it is found from the page, and not from the page's entity.
     of_page: bool,
+    /// Whether it holds only what has the author that the row above has: a
+    /// loop back to that row, through what no row shows.
+    tied: bool,
 }
 
 /// A random view, and what it draws.
@@ -155,6 +162,7 @@ impl Spread {
         }
         let mut show = rng.below(4);
         let between = rng.below(4) == 0 && hop;
+        let of_page = link != Link::Beside && rng.below(4) == 0;
         let key = rng.below(4) == 0 && link == Link::Keyed;
         if show == 0 && !between && !key && (inside.is_empty() || link != Link::Keyed || hop) {
             show = 1 + rng.below(3);
@@ -172,7 +180,11 @@ impl Spread {
             through: hop && !inside.is_empty() && rng.below(4) == 0 && link != Link::Loose,
             inside,
             shares: None,
-            of_page: link != Link::Beside && rng.below(4) == 0,
+            // The page has no author.
+            tied: rng.below(3) == 0
+                && !matches!(link, Link::Beside | Link::Loose)
+                && (depth > 1 || !of_page),
+            of_page,
         }
     }
 
@@ -208,6 +220,10 @@ impl Spread {
         }];
         if self.link == Link::Beside {
             premises.push(format!("({found} :s/by ?x{by})"));
+        }
+        if self.tied {
+            premises.push(format!("({from} :s/by ?y{by})"));
+            premises.push(format!("({found} :s/by ?y{by})"));
         }
         for premise in premises {
             if !body.contains(&premise) {
@@ -281,6 +297,9 @@ impl Spread {
                 .map(|(_, is)| (String::new(), is.clone()))
                 .collect(),
         };
+        if self.tied {
+            found.retain(|(_, found)| facts.by.get(found) == facts.by.get(from));
+        }
         // A member under two keys is one row, at its least key.
         found.sort();
         let mut seen = BTreeSet::new();
@@ -343,6 +362,7 @@ fn share(rng: &mut Rng, spreads: &mut [Spread]) {
     {
         second.link = first.link;
         second.of_page = first.of_page;
+        second.tied = first.tied;
         second.shows.key &= second.link == Link::Keyed;
         if !second.shows.key && !second.shows.between {
             second.shows.entity |= !second.shows.name;
