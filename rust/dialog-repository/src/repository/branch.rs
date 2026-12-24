@@ -138,6 +138,7 @@ mod isolation_tests;
 mod read_amplification;
 #[cfg(test)]
 mod rewritten_fact_tests;
+#[cfg(test)]
 mod repeated_term_tests;
 
 /// Type alias for the search tree index.
