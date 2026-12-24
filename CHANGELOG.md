@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
-For [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
+[#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
 
 A stack answers `dialog.rule/error`, `dialog.rule/invalid` and
 `dialog.rule/quarantined` over the rules of every layer it reads. A
