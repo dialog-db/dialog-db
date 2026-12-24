@@ -283,8 +283,13 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
 }
 
 /// A read among `others` of `variable`, or of a variable equalities tie
-/// to it, directly or along a chain, at a kind of number other than `kind`'s, with the type it
-/// reads: `(?b :board/limit ?n)` of an integer, beside a count's `?n`.
+/// to it, directly or along a chain, at a type other than `kind`'s, with
+/// the type it reads: `(?b :board/limit ?n)` of an integer, or
+/// `(?b :board/title ?n)` of a text, beside a count's `?n`. What a formula
+/// makes of another type is one too. A type that says no one kind of
+/// value, `any` among them, is not. What a read gives a variable is what
+/// the check of two reads takes it to give ([`super::resolve::typed_reads`]),
+/// a type written on it among them, `(?b :board/title (text ?n))`.
 fn mistyped(
     variable: &str,
     kind: &str,
@@ -292,48 +297,38 @@ fn mistyped(
     relations: &Relations,
 ) -> Option<(String, String)> {
     let class = |word: &str| crate::primitive::sized(word).0.to_string();
-    let numeric = |word: &str| matches!(class(word).as_str(), "natural" | "integer" | "float");
+    let told = |word: &str| {
+        matches!(
+            class(word).as_str(),
+            "natural" | "integer" | "float" | "text" | "boolean" | "entity" | "symbol" | "bytes"
+        )
+    };
     let root = super::view::tied_classes(others.iter().copied());
     let class_of = |name: &str| super::view::class_of(&root, name);
     let tied = class_of(variable);
-    let is_tied =
-        |value: &Syntax| matches!(value, Syntax::Variable(name) if class_of(name) == tied);
     for premise in others {
         if premise.applies() == Some("unless") || folds(premise) {
             continue;
         }
-        let Some((Some(_), relation, value)) = fact_parts(premise) else {
-            continue;
-        };
-        let Some(claim) = relation
-            .as_label()
-            .and_then(|name| relations.claims(name).first())
-        else {
-            continue;
-        };
-        let words: Vec<&str> = match (&value, &claim.value) {
-            (Syntax::Map(entries), super::claim::Type::Record(members)) => entries
-                .iter()
-                .filter(|(_, value)| is_tied(value))
-                .filter_map(|(key, _)| {
-                    let name = super::member(key)?;
-                    members
-                        .iter()
-                        .find(|(known, _)| known == name)
-                        .and_then(|(_, field)| field.kind.word())
-                })
-                .collect(),
-            (value, kind) if is_tied(value) => kind.word().into_iter().collect(),
-            _ => Vec::new(),
-        };
-        if let Some(word) = words
+        let read = super::resolve::typed_reads(&super::resolve::members_of(premise), relations)
             .into_iter()
-            .find(|word| numeric(word) && class(word) != class(kind))
-        {
-            return Some((premise.to_string(), word.to_string()));
+            .find(|(name, word, _)| {
+                class_of(name) == tied && told(word) && class(word) != class(kind)
+            });
+        if let Some((_, word, _)) = read {
+            return Some((premise.to_string(), word));
         }
     }
-    None
+    // A value another premise makes, by a formula, is no read of a claim.
+    let others: Vec<Syntax> = others
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
+        .map(|premise| (*premise).clone())
+        .collect();
+    super::view::values_made(&others, relations)
+        .into_iter()
+        .find(|(_, name, word)| class_of(name) == tied && told(word))
+        .map(|(at, _, word)| (others[at].to_string(), word))
 }
 
 /// The relation a fold derives, of the read `read` names: a hash of what

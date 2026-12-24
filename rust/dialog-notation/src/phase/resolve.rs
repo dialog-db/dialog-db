@@ -2886,6 +2886,10 @@ pub(crate) fn tied_across_number_types(
 /// Two number types meet as the numbers both hold ([`meet_values`]):
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
 /// by exact value (#1078).
+/// What a formula makes and a value written out are values as a read is
+/// (#1288): `({:of ?n :with 1} math/sum ?x) (?p :a/t ?x)` of a text claim
+/// matches nothing either. A number of any type is one here: which numbers
+/// two number types share is said of claims alone.
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
@@ -2915,26 +2919,30 @@ pub(crate) fn read_as_disjoint_types(
         .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
         .collect();
     for premise in premises {
-        let members = super::read::split(premise, &Vec::new())
-            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        let members = members_of(premise);
         for (name, _, optional) in typed_reads(&members, relations) {
             if !optional {
                 required.insert(find(&root, &name));
             }
         }
     }
+    let made = super::view::values_made(premises, relations);
+    required.extend(made.iter().map(|(_, name, _)| find(&root, name)));
     // What each value may be so far, and each read of it: its variable,
     // its type word, what that type reads and the premise reading it.
     type Read = (String, String, u8, usize, bool);
     let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
     for (at, premise) in premises.iter().enumerate() {
-        let members = super::read::split(premise, &Vec::new())
-            .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
+        let members = members_of(premise);
         // `optional`: the fact's whole value may be missing, however the
         // option is written, `(option ?y)`, `(option (float ?y))` or
         // `(option (option ?y))`; a record's member that may be missing
         // is read as its type and joins as any read does.
-        for (name, word, optional) in typed_reads(&members, relations) {
+        let made = made
+            .iter()
+            .filter(|(of, _, _)| *of == at)
+            .map(|(_, name, word)| (name.clone(), word.clone(), false));
+        for (name, word, optional) in typed_reads(&members, relations).into_iter().chain(made) {
             // A value only facts that may be missing read is compared only
             // for number types: reads of no common type match where all
             // are missing (#1077), but two number types would meet through
@@ -3003,6 +3011,12 @@ fn may_be_missing(value: &Syntax) -> bool {
     }
 }
 
+/// The facts `premise` is, each a member of its own.
+pub(super) fn members_of(premise: &Syntax) -> Vec<Member> {
+    super::read::split(premise, &Vec::new())
+        .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())])
+}
+
 /// Each variable the facts of `written` read and the type word the read
 /// gives it, as Dialog-DB's inference types it ([`read_as_disjoint_types`]):
 /// a fact's subject is an `entity` (an equality, `(?x = ?y)`, has none); its value, or a record's member, the
@@ -3011,7 +3025,10 @@ fn may_be_missing(value: &Syntax) -> bool {
 /// member that may be missing is read as its type, which a value it holds
 /// is, and so is a fact whose whole value may be missing, `(?p :a/i
 /// (option ?y))`, which the compile types as Dialog-DB reads it (#1077).
-fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String, bool)> {
+pub(super) fn typed_reads(
+    written: &[Member],
+    relations: &Relations,
+) -> Vec<(String, String, bool)> {
     fn word(kind: &Type) -> Option<String> {
         match kind {
             Type::Word(word) => Some(word.clone()),
@@ -3201,6 +3218,7 @@ fn primitives(word: &str) -> Option<u8> {
         return Some(NUMBERS);
     }
     Some(match word {
+        super::view::NUMBER => NUMBERS,
         "natural" => 0b1,
         "integer" => 0b10,
         "float" => 0b100,

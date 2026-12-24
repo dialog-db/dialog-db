@@ -617,3 +617,204 @@ fn it_checks_a_variable_of_hundreds_of_ties_promptly() -> Result<()> {
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     Ok(())
 }
+
+/// What gives a variable, `%`, a value of one type: a claim's read, a
+/// formula, arithmetic, a count, and a value written out.
+const GIVEN: [(&str, &str); 10] = [
+    ("natural", "(?c :c/n %)"),
+    ("text", "(?c :c/t %)"),
+    ("boolean", "(?c :c/b %)"),
+    ("natural", "(?c :c/label ?p) (?p text/length %)"),
+    ("text", "(?c :c/label ?q) (?q text/upper-case %)"),
+    ("natural", "(?c :c/n ?r) ({:of ?r :with 1} math/sum %)"),
+    ("natural", "(?c :c/s* (count %))"),
+    ("text", "(% = \"a\")"),
+    ("natural", "(% = 1)"),
+    ("boolean", "(% = true)"),
+];
+
+/// Two values of types no value is both of are refused where `=` ties
+/// them, whatever gives each its value (#1288): two claims, a claim and a
+/// formula, arithmetic, a count or a value written out, or two of those.
+/// Such premises match nothing. Two of one type are taken.
+#[dialog_common::test]
+fn it_refuses_a_tie_of_types_no_value_is_both_of() -> Result<()> {
+    let analyzer = analyzer()?;
+    let mut wrong = Vec::new();
+    for (at, (a, gives_a)) in GIVEN.iter().enumerate() {
+        for (b, gives_b) in &GIVEN[at + 1..] {
+            let (gives_a, gives_b) = (gives_a.replace('%', "?a"), gives_b.replace('%', "?b"));
+            // One value written twice is no program of interest here.
+            if a == b && gives_a.starts_with("(?a =") {
+                continue;
+            }
+            for premises in [
+                format!("{gives_a} {gives_b} (?n = ?a) (?n = ?b)"),
+                format!("(?n = ?b) {gives_b} (?n = ?a) {gives_a}"),
+            ] {
+                for form in ["(deduce (?c :out/a ?n) %)", SELECT, &send("a")] {
+                    let document = form.replace('%', &premises);
+                    let found = refusal(&analyzer, &document)?;
+                    let fits = match &found {
+                        None => a == b,
+                        Some((Error::Refused(_), _)) => a != b,
+                        Some(_) => false,
+                    };
+                    if !fits {
+                        wrong.push(format!("{a} and {b}: {document}: {found:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// No such refusal rests on which definitions a concept has, or on one of
+/// several claims of a name (#1288): a type known only from a definition
+/// refuses nothing, however the read is tied to a count, a formula or a
+/// value written out, since a definition of another type may come later. A
+/// claim written for the concept is one to refuse by.
+#[dialog_common::test]
+fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
+    let concept = "(concept (?c :k/made {:v ?v}) (?c :c/t ?v))";
+    let ties = [
+        "(?c :k/made {:v ?a}) (?c :c/s* (count ?b)) (?a = ?b)",
+        "(?c :k/made {:v ?a}) (?c :c/s* (count ?a))",
+        "(?c :k/made {:v ?a}) (?c :c/label ?p) (?p text/length ?b) (?a = ?b)",
+        "(?c :k/made {:v ?a}) (?a = 1)",
+    ];
+    for (claim, refused) in [
+        ("", false),
+        ("(claim (:k/made {:v text}) :xyz.k/made)", true),
+        ("(claim (:k/made {:v natural}) :xyz.k/made)", false),
+    ] {
+        // A concept whose body gives a text fits no claim of a natural, so
+        // there the claim stands alone.
+        let defined = match claim.contains("natural") {
+            true => claim.to_string(),
+            false => format!("{claim} {concept}"),
+        };
+        for premises in ties {
+            let document = format!("{defined} (deduce (?c :out/a ?a) {premises})");
+            let found = refusal(&analyzer()?, &document)?;
+            assert!(
+                match &found {
+                    None => !refused,
+                    Some((Error::Refused(_), _)) => refused,
+                    Some(_) => false,
+                },
+                "{document}: {found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Two claims of one name for attributes of two types: a text and a
+/// natural.
+const TWO: [&str; 2] = [
+    "(claim (:d/x text) :one.d/x)",
+    "(claim (:d/x natural) :two.d/x)",
+];
+
+/// A tie is refused only where every claim of the name disagrees, as a
+/// write is taken where any one claim takes it, and the verdict is the
+/// same whichever claim came first (#1288). Of a name with two claims the
+/// author writes the type of the one meant, and is refused by that one.
+#[dialog_common::test]
+fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
+    let ties = [
+        "(?c :d/x ?a) (?c :c/s* (count ?a))",
+        "(?c :d/x ?a) (?c :c/s* (count ?b)) (?a = ?b)",
+        "(?c :d/x ?a) (?c :c/label ?p) (?p text/length ?b) (?a = ?b)",
+        "(?c :d/x ?a) (?a = 1)",
+    ];
+    for premises in ties {
+        let mut found = Vec::new();
+        for claims in [
+            TWO[0].to_string(),
+            TWO[1].to_string(),
+            TWO.join(" "),
+            [TWO[1], TWO[0]].join(" "),
+        ] {
+            let document = format!("{claims} (deduce (?c :out/a ?a) {premises})");
+            found.push(refusal(&analyzer()?, &document)?);
+        }
+        assert!(
+            matches!(&found[0], Some((Error::Refused(_), _))),
+            "{premises}, a text: {:?}",
+            found[0]
+        );
+        assert!(found[1].is_none(), "{premises}, a natural: {:?}", found[1]);
+        // Of both, the read says which it means, and is refused for that
+        // alone.
+        for both in &found[2..] {
+            assert!(
+                matches!(both, Some((Error::Several(_, fits, _), _)) if fits.len() == 2),
+                "{premises}, both: {both:?}"
+            );
+        }
+        for claims in [TWO.join(" "), [TWO[1], TWO[0]].join(" ")] {
+            for (kind, refused) in [("text", true), ("natural", false)] {
+                let premises = premises.replace(":d/x ?a", &format!(":d/x ({kind} ?a)"));
+                let document = format!("{claims} (deduce (?c :out/a ?a) {premises})");
+                let found = refusal(&analyzer()?, &document)?;
+                assert!(
+                    match &found {
+                        None => !refused,
+                        Some((Error::Refused(_), _)) => refused,
+                        Some(_) => false,
+                    },
+                    "{document}: {found:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule accepted over one claim answers as it did once a peer's claim of
+/// the same name, for an attribute of another type, has arrived with facts
+/// of its own (#1288).
+#[dialog_common::test]
+async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
+    let (mut here, mut there) = Notebook::open_two().await?;
+    let shared = "(claim (:c/tag* text) :xyz.c/tag) (claim (:out/a* any) :xyz.out/a)";
+    here.submit(&format!("{shared} {}", TWO[1])).await?;
+    here.submit(
+        "(deduce (?c :out/a* ?b) (?c :d/x ?a) (?c :c/tag* (count ?b)) (?a = ?b))
+         (assert (c:1 :c/tag* \"p\")) (assert (c:1 :c/tag* \"q\")) (assert (c:1 :d/x 2))
+         (assert (c:2 :c/tag* \"p\")) (assert (c:2 :d/x 2))",
+    )
+    .await?;
+    let ask = "(select (?c :out/a* ?a))";
+    let (before, _) = here.submit(ask).await?;
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    there.submit(&format!("{shared} {}", TWO[0])).await?;
+    there.submit("(assert (c:3 :d/x \"two\"))").await?;
+    here.branch
+        .set_upstream(&there.branch)
+        .perform(&here.operator)
+        .await?;
+    here.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&here.operator)
+        .await?;
+    here.branch.refresh(&here.operator).await?;
+    // What the peer wrote is here, read by a name of this side's own.
+    let (arrived, _) = here
+        .submit("(claim (:e/x text) :one.d/x) (select (?c :e/x ?x))")
+        .await?;
+    assert_eq!(arrived.len(), 1, "{arrived:?}");
+    let (after, _) = here.submit(ask).await?;
+    assert_eq!(after, before);
+    Ok(())
+}

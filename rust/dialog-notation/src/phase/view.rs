@@ -739,6 +739,59 @@ fn formula_results(
     met(made?)
 }
 
+/// How a number of any type is said, among type words
+/// ([`values_made`]).
+pub(crate) const NUMBER: &str = "a number";
+
+/// The variables `premises` give a value no claim types, each with the
+/// place of the premise and the word of the value's type: what a formula
+/// makes, and a value written out that a variable is tied to, `(?n = 1)`.
+/// Every number type is said as [`NUMBER`]. A value whose type is not known
+/// is left out. What a formula reads is typed by written claims alone
+/// ([`types_written`]), as a refusal rests on it.
+pub(crate) fn values_made(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Vec<(usize, String, String)> {
+    use dialog_corpus::Value;
+    if !premises
+        .iter()
+        .any(|premise| formula_parts(premise).is_some())
+    {
+        return Vec::new();
+    }
+    let types = types_written(premises, relations);
+    let word = |bound: &Bound| match bound {
+        Bound::Number | Bound::Float => Some(NUMBER.to_string()),
+        Bound::Typed(kind) => kind.word().map(ToString::to_string),
+        // A keyword is an entity.
+        Bound::Written(Syntax::Constant(Value::Entity(_))) => Some("entity".to_string()),
+        Bound::Written(Syntax::Constant(_)) => Some(bound.said()),
+        _ => None,
+    };
+    premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| {
+            let (name, bound) = match formula_parts(premise)? {
+                (Syntax::Variable(_), "=", Syntax::Variable(_)) => return None,
+                (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
+                    (name, Bound::Written(value.clone()))
+                }
+                (input, formula, Syntax::Variable(name)) => {
+                    (name, formula_results(formula, input, &types, true)?)
+                }
+                _ => return None,
+            };
+            let word = match word(&bound)? {
+                word if super::claim::number(&word) => NUMBER.to_string(),
+                word => word,
+            };
+            Some((at, name.clone(), word))
+        })
+        .collect()
+}
+
 /// The type of what Dialog-DB's formula `name` gives, `is`, from
 /// `input`, as the engine declares it (`dialog_query::formula`): every
 /// formula a rule of the notation may name, [`crate::compile::ENGINE_FORMULAS`]
@@ -2188,9 +2241,12 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
 
 /// [`bound_types`] for the check of a write, by what is written of a
 /// relation alone ([`Claim::written`]): a concept's definitions come in any
-/// order, and more may come later, so no refusal rests on them.
+/// order, and more may come later, so no refusal rests on them. Each
+/// variable is typed by all that `=` ties it to ([`meet_ties`]).
 pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    types_by(premises, relations, Claim::written)
+    let mut types = types_by(premises, relations, Claim::written);
+    meet_ties(premises, &mut types);
+    types
 }
 
 /// [`bound_types`] for the warning on a write, with a value read of a
@@ -2200,14 +2256,6 @@ pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTree
 /// definition of another type later, from a document or a peer.
 pub(crate) fn types_read(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
     let mut types = types_by(premises, relations, Claim::reads);
-    meet_ties(premises, &mut types);
-    types
-}
-
-/// [`bound_types`] for the check of a write, each variable typed by all
-/// that `=` ties it to ([`meet_ties`]).
-pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
-    let mut types = types_by(premises, relations, Claim::value);
     meet_ties(premises, &mut types);
     types
 }
