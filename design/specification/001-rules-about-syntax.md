@@ -622,17 +622,26 @@ confirms it as a feature of rules: a list pattern that names its last items,
 `[... (each PATTERN)]`; a formula that gives a member of a collection and the
 collection without it.
 
-Open: keyword pairs after the parts of an application, `(app/call 1 :k 3)`.
-The reader keeps them as parts in order, and the pattern `... {?key ?value}`
-pairs them where it is matched, which the engine cannot say. Either the reader
-keeps them as named parts, or they are kept as facts about the form. Irakli, on
-2026-12-14: "idea is that :foo and other keywords on forms meant to be
-relations asserted on the form itself". As built, an interim: the reader is
-unchanged, and each form a rule reads is kept with a second fact that holds its
-keyword pairs as named parts, by this rule: from the first part that is a
-keyword, two at a time while the first of the two is a keyword. That rule
-cannot be the reader's as it is, since it pairs the attribute and value of
-every fact, `(?e :name ?n)`.
+Decided on 2026-12-24, not built: a relation on a form is written among its
+parts as `@key value`, `(effect HEAD @name :hello/world PREMISE …)`, and is not
+for a rule about syntax to carry. Irakli: "I would not like syntax rule to be
+aware of all relations user may want to assign to the expanded form". A key
+with no namespace names a relation under `dialog.meta/`, as proposed by him and
+to confirm; a key with one names that relation. Labels, `name:`, are dropped.
+A keyword among a call's parts is a part in order: `(app/call 1 :k 3)` has
+three parts, and `:in` in a fact stays as it is.
+
+Open: who takes `@key value` out of a form's parts, the reader or the core
+before a rule reads the form, and whether a rule can read it as a fact about
+the form. Open: which entity it is about when a form ends at more than one
+definition. Open: whether `:name` in the core form is written `@name`.
+
+As built, an interim to be removed: the reader is unchanged, and each form a
+rule reads is kept with a second fact that holds its keyword pairs as named
+parts, by this rule: from the first part that is a keyword, two at a time
+while the first of the two is a keyword. Four rules that port the core form
+read `... {?key ?value}` only to pass pairs on, which the decision above makes
+unneeded.
 
 Open: a bound on what the engine spends matching one form. The faster way
 refuses a form that fits a pattern in too many ways. The engine has no such
