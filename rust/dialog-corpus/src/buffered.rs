@@ -895,6 +895,7 @@ mod tests {
     use dialog_search_tree::{DialogSearchTreeError, nodes};
     use std::collections::HashSet;
     use std::future::poll_fn;
+    use std::mem;
     use std::sync::{Arc, Mutex};
     use std::task::Poll;
 
@@ -1304,7 +1305,7 @@ mod tests {
         stream::iter(batch).then(|instruction| async {
             let mut asked = false;
             poll_fn(|context| {
-                if std::mem::replace(&mut asked, true) {
+                if mem::replace(&mut asked, true) {
                     return Poll::Ready(());
                 }
                 context.waker().wake_by_ref();
