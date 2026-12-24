@@ -12,6 +12,14 @@
 > evaluated", that section holds. What is built, on which branch, and what is
 > still his to decide: `design/macros/handover-2026-12-23.md`. Each decision
 > with his words: `design/macros/design-clauses.md`.
+>
+> The work is in two stages, by his decision of 2026-12-24. Stage A: such rules
+> replace the expander, read from the source text and the prelude. Stage B:
+> they are stored, synced and found on a partial replica. "Rules about syntax
+> are stored" and what it requires elsewhere belong to stage B and wait on the
+> canonical stored form of a definition. The stages order the work and do not
+> cut it: "I don't care about syntax rules if users can't define them and sync
+> them".
 
 - Status: draft
 - Builds on: [specification 000](000-foundation.md)
