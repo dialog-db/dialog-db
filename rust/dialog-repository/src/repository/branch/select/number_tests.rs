@@ -1819,3 +1819,86 @@ async fn it_pulls_a_numeric_heavy_upstream_an_earlier_release_wrote() -> Result<
     }
     Ok(())
 }
+
+/// Two branches read together answer the newest claim of a cell whichever
+/// of them an earlier release wrote, and whichever is joined to which: the
+/// two formats order the numbers of a cell differently, so each branch's
+/// are put in one order before the copies of a claim are compared (#1282).
+/// A read of every value finds each once.
+#[dialog_common::test]
+async fn it_reads_the_newest_claim_across_branches_of_two_formats() -> Result<()> {
+    use dialog_query::attribute::Relation as Named;
+    use dialog_query::query::PremiseQuery;
+    use dialog_query::types::Any;
+    use dialog_query::{AttributeQuery, Premise, Proposition};
+
+    let tag: Relation = "doc/tag".parse()?;
+    let values = [
+        Value::UnsignedInt(5),
+        Value::SignedInt(-3),
+        Value::Float(1.5),
+        Value::Float(7.25),
+        Value::String("five".into()),
+    ];
+    for newest in &values {
+        for older in values.iter().filter(|value| *value != newest) {
+            for old in [None, Some(0), Some(1)] {
+                let (operator, repo, one) = open().await?;
+                let two = repo.branch("two").open().perform(&operator).await?;
+                let doc = Entity::new()?;
+                for (branch, value) in
+                    [(&one, newest), (&two, older), (&two, older), (&two, newest)]
+                {
+                    // A commit between keeps the copy on `two` the newer.
+                    let pad = fact("doc/pad", &Entity::new()?, value.clone())?;
+                    let written = fact("doc/tag", &doc, value.clone())?;
+                    assert_all(branch, [pad], Cardinality::Many, &operator).await?;
+                    assert_all(branch, [written], Cardinality::Many, &operator).await?;
+                }
+                if let Some(at) = old {
+                    let branch = [&one, &two][at];
+                    let rewritten = branch.rekey_storage(0).perform(&operator).await?;
+                    assert!(rewritten.is_some());
+                    branch.refresh(&operator).await?;
+                }
+                for (first, second) in [(&one, &two), (&two, &one)] {
+                    for cardinality in [Cardinality::One, Cardinality::Many] {
+                        let read = AttributeQuery::new(
+                            Term::<Named>::from(Named::from(tag.clone())),
+                            Term::from(doc.clone()),
+                            Term::<Any>::var("tag"),
+                            Term::blank(),
+                            Some(cardinality),
+                        );
+                        let query = PremiseQuery::new(
+                            vec![Premise::Assert(Proposition::from(read))],
+                            ["tag"],
+                        )?;
+                        let rows = first
+                            .query()
+                            .join(second)
+                            .select(query)
+                            .perform(&operator)
+                            .try_vec()
+                            .await?;
+                        let mut found: Vec<Value> = rows
+                            .iter()
+                            .filter_map(|row| row.get("tag").cloned())
+                            .collect();
+                        let mut expected = vec![newest.clone()];
+                        if cardinality == Cardinality::Many {
+                            expected.push(older.clone());
+                        }
+                        found.sort_by_key(|value| format!("{value:?}"));
+                        expected.sort_by_key(|value| format!("{value:?}"));
+                        assert_eq!(
+                            found, expected,
+                            "{newest:?} over {older:?}, {old:?} of the old format, {cardinality:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
