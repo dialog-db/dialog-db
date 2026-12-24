@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow, bail};
 use dialog_notation::syntax_rules::{Eval, Rules};
 use dialog_notation::{Analyzer, Step, check};
 
-use super::value::{Layout, shown};
+use super::value::{Layout, bytes, shown};
 use super::write::Writer;
 use super::{Outcome, Stored, entity_of, outcome};
 
@@ -371,6 +371,19 @@ fn one_text_under_two_claims_is_two_values_exactly_where_it_is_two_rules() -> Re
     println!("SPIKE types, claimed any: {untyped_value}");
     assert_ne!(typed.entity, untyped.entity);
     assert_ne!(typed_value, untyped_value);
+    // The ordinary rule of the design's part 7: its stored body and its
+    // value, in bytes, under each layout.
+    let weighed = |layout: Layout| -> Result<usize> {
+        Ok(bytes(&Writer { layout }.rule(&typed.body)?).len())
+    };
+    assert_eq!(
+        (
+            typed.body.len(),
+            weighed(Layout::Proposed)?,
+            weighed(Layout::CallIsList)?
+        ),
+        (333, 219, 183)
+    );
     assert!(
         typed_value.contains("(:xyz.thing/size int)"),
         "{typed_value}"
