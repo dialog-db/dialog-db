@@ -727,8 +727,11 @@ What this changes for you:
   the layer reads, however many commits came before.
 - A tree the rules already ran over may be gone, held by no store. What the
   layer received since cannot then be told from what they ran over: none of
-  it fires, it is logged, and the layer goes on from where it stands. Where
-  the tree could not be asked for now, it waits.
+  it fires, it is logged, and the layer goes on from where it stands. That is
+  for good, even where the remote is sent the tree later. Where the tree could
+  not be asked for now, it waits.
+- The effect itself may be in a layer that does not read. Until every layer
+  reads, nothing says that no effect is stored, and what each received waits.
 - A layer withdrawn while something of it is owed is owed nothing after the
   next commit through a stack. Declared again, it fires on what arrives from
   then on.

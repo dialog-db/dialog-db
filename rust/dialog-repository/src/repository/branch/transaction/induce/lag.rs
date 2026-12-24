@@ -227,7 +227,9 @@ async fn left_owed(
 ///
 /// What is owed of a layer the stack does not hold, one withdrawn since, is
 /// owed no more: no rule reads it. Neither is what arrived where no rule is
-/// stored to react.
+/// stored to react. A layer with a claim that does not read may hold one,
+/// so nothing is known to react then, and nothing is known not to: what each
+/// layer received is owed, unread, until it shows.
 ///
 /// A tree the rules ran over may be gone: no store holds it. What arrived
 /// since cannot then be told from what they ran over, so none of it fires,
@@ -268,10 +270,14 @@ async fn layers<'a, Env: RuleEnv>(
             .iter()
             .any(|moved| !moved.durable.contested.is_empty());
     if !react {
+        if durables.iter().any(|durable| !unread(durable).is_empty()) {
+            let owing = moved.into_iter().filter_map(|moved| moved.owing(false));
+            arrivals.owing.extend(owing);
+        }
         arrivals.rules = Some(rules);
         return Ok(arrivals);
     }
-    let (reading, unread): (Vec<_>, Vec<_>) = moved.into_iter().partition(|moved| moved.reads);
+    let (reading, waiting): (Vec<_>, Vec<_>) = moved.into_iter().partition(|moved| moved.reads);
     let received = reading.iter().map(async |moved| {
         let gone = AtomicBool::new(false);
         let before = Noting { store, gone: &gone };
@@ -313,7 +319,7 @@ async fn layers<'a, Env: RuleEnv>(
         }
         arrivals.owing.extend(moved.owing(caught_up));
     }
-    let owing = unread.into_iter().filter_map(|moved| moved.owing(true));
+    let owing = waiting.into_iter().filter_map(|moved| moved.owing(true));
     arrivals.owing.extend(owing);
     arrivals.rules = arrivals.beside.is_empty().then_some(rules);
     Ok(arrivals)
@@ -362,6 +368,14 @@ fn claims(durable: &DurableLayer) -> Vec<Pointed> {
     }
 }
 
+/// The claims of the pointer of `durable` this replica does not read.
+fn unread(durable: &DurableLayer) -> Vec<&Pointed> {
+    // The older claims of a layer standing at one that does not read wait
+    // for it.
+    let blocked = durable.blocked.iter().map(|(claim, _)| claim);
+    durable.unread.iter().chain(blocked).collect()
+}
+
 /// `durable` with the trees the rules ran over since, where a claim of its
 /// pointer names another.
 async fn moved<'d>(
@@ -371,10 +385,7 @@ async fn moved<'d>(
     store: &dyn TreeEnv,
 ) -> Result<Option<Moved<'d>>, CommitError> {
     let reads = claims(durable);
-    // The older claims of a layer standing at one that does not read wait
-    // for it.
-    let blocked = durable.blocked.iter().map(|(claim, _)| claim);
-    let unread: Vec<&Pointed> = durable.unread.iter().chain(blocked).collect();
+    let unread = unread(durable);
     if reads.is_empty() && unread.is_empty() {
         return Ok(None);
     }

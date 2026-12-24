@@ -5,7 +5,7 @@ use std::any::Any;
 use std::mem::take;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_capability::{Capability, Command, Policy as _, Provider, Resume};
 use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::Value;
@@ -16,10 +16,10 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::HeldCaches;
 use crate::helpers::Interposed;
 use crate::layer_type_attr;
 use crate::repository::branch::induction::Owed;
+use crate::{Download, HeldCaches};
 
 const OTHER: &str = "memory:other";
 
@@ -518,7 +518,186 @@ async fn undeclared<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
     Ok(())
 }
 
+/// Where the one effect there is is stored: beside the facts that trigger
+/// it, in another layer, in the primary or in the session store.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kept {
+    Beside,
+    Elsewhere,
+    Primary,
+    SessionStore,
+}
+
+/// What a layer received fires the one effect there is, once, wherever that
+/// is stored: a layer that does not read may hold it, and then what each
+/// layer received waits. A commit through the stack while the layer does not
+/// read, one on the branch alone, and both, take nothing away.
+async fn only_effect<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let rule = || effect(Some(NOTES), None);
+    let mut both = done(&["doc:1"])?;
+    rule()?.assert(&mut both);
+    let mut alone_there = write(PRIMARY, "doc/body", "doc:5", "b")?;
+    rule()?.assert(&mut alone_there);
+    let with_it = minted(&repo, &operator, both).await?;
+    let facts = mint_apart(&repo, &operator, "facts", done(&["doc:1"])?).await?;
+    let rule_apart = mint_apart(&repo, &operator, "rule", alone_there).await?;
+    for kept in [
+        Kept::Beside,
+        Kept::Elsewhere,
+        Kept::Primary,
+        Kept::SessionStore,
+    ] {
+        for (at, commits) in [&["stack"][..], &["alone"], &["stack", "alone", "stack"]]
+            .into_iter()
+            .enumerate()
+        {
+            let case = format!("{kept:?}, {commits:?}");
+            let name = format!("{kept:?}-{at}").to_lowercase();
+            let failing = Failing::new(operator.clone());
+            let branch = repo.branch(&name).open().perform(&failing).await?;
+            declare(&branch, &operator).await?;
+            let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
+            alone!(branch, &failing, other);
+            // One stack throughout: another has a session store of its own.
+            let stack = branch.stack().perform(&failing).await?;
+            let commit = async |changes: Changes| -> Result<()> {
+                stack.assert(changes).perform(&failing).await?;
+                branch.refresh(&failing).await?;
+                Ok(())
+            };
+            commit(write(PRIMARY, "doc/title", "doc:1", "a")?).await?;
+            let away = match kept {
+                Kept::Beside => {
+                    point(&branch, &operator, &with_it).await?;
+                    &with_it
+                }
+                Kept::Elsewhere => {
+                    point(&branch, &operator, &facts).await?;
+                    point_at(&branch, &operator, OTHER, &rule_apart).await?;
+                    &rule_apart
+                }
+                Kept::Primary | Kept::SessionStore => {
+                    let into = match kept {
+                        Kept::Primary => PRIMARY,
+                        _ => "session:",
+                    };
+                    stack
+                        .assert(rule()?.at(into.parse()?))
+                        .perform(&failing)
+                        .await?;
+                    point(&branch, &operator, &facts).await?;
+                    &facts
+                }
+            };
+            let block = Blake3Hash::from(*away.tree.hash());
+            failing.fault(block, Fault::Away);
+            for (at, through) in commits.iter().enumerate() {
+                let change = note(&format!("doc:2{at}"))?;
+                match *through {
+                    "stack" => commit(change).await.context(case.clone())?,
+                    _ => alone!(branch, &failing, change),
+                }
+            }
+            assert!(
+                commits == ["alone"] || failing.failed() > 0,
+                "{case}: a commit asked for the layer"
+            );
+            failing.heal();
+            // A live stack reads again what did not read as a sync begins.
+            let sync = stack.sync(Download::MinimalRanges);
+            Box::pin(sync.perform(&failing)).await?;
+            commit(note("doc:30")?)
+                .await
+                .context(format!("{case}, healed"))?;
+            commit(note("doc:31")?).await?;
+            let fires = seen(&stack, &operator, None)
+                .await
+                .context(format!("{case}, read"))?;
+            assert_eq!(fires, [row("doc:1", "a")], "{case}");
+            let mut taken = Changes::new();
+            let a = Value::String("a".into());
+            taken.dissociate("log/seen".parse()?, "doc:1".parse()?, a);
+            commit(taken).await.context(format!("{case}, taken"))?;
+            commit(note("doc:32")?).await?;
+            assert_eq!(seen(&stack, &operator, None).await?, NONE, "{case}: once");
+        }
+    }
+    Ok(())
+}
+
+/// A tree of `rows` a writer of its own minted.
+async fn mint_apart<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+    rows: Changes,
+) -> Result<Revision> {
+    let donor = repo.branch(name).open().perform(operator).await?;
+    arrive(&donor, operator, rows).await?;
+    donor.refresh(operator).await?;
+    Ok(donor.revision().expect("the donor's revision"))
+}
+
+/// An effect that arrives runs over what stands. Where its layer does not
+/// read yet it does at the commit that reads it, once, with what this
+/// replica wrote meanwhile, into the primary or a layer.
+async fn effect_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let mut rule = Changes::new();
+    effect(None, None)?.assert(&mut rule);
+    let rule = minted(&repo, &operator, rule).await?;
+    for through_a_stack in [true, false] {
+        for into in [PRIMARY, OTHER] {
+            if !through_a_stack && into == OTHER {
+                continue;
+            }
+            let case = format!("into {into}, through a stack: {through_a_stack}");
+            let name = format!("{}-{through_a_stack}", into.len());
+            let failing = Failing::new(operator.clone());
+            let branch = repo.branch(&name).open().perform(&failing).await?;
+            declare(&branch, &operator).await?;
+            let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
+            alone!(branch, &failing, other);
+            for of in ["doc:1", "doc:2"] {
+                stacked!(branch, &failing, write(PRIMARY, "doc/title", of, "a")?);
+            }
+            point(&branch, &operator, &rule).await?;
+            let block = Blake3Hash::from(*rule.tree.hash());
+            failing.fault(block, Fault::Away);
+            let change = write(into, "cmd/done", "doc:1", "a")?;
+            match through_a_stack {
+                true => stacked!(branch, &failing, change),
+                false => alone!(branch, &failing, change),
+            }
+            assert!(
+                !through_a_stack || failing.failed() > 0,
+                "{case}: the commit asked for the layer"
+            );
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: unread");
+            failing.heal();
+            stacked!(branch, &failing, note("doc:7")?);
+            let fires = fired(&branch, &operator).await?;
+            assert_eq!(fires, [row("doc:1", "a")], "{case}");
+            stacked!(branch, &failing, write(into, "cmd/done", "doc:2", "a")?);
+            let fires = fired(&branch, &operator).await?;
+            assert_eq!(
+                fires,
+                [row("doc:2", "a")],
+                "{case}: then on what is written"
+            );
+        }
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    only_effect:
+        it_fires_the_only_effect_wherever_it_is_stored_on_a_volatile_replica,
+        it_fires_the_only_effect_wherever_it_is_stored_on_a_filesystem_replica;
+    effect_away:
+        it_runs_an_effect_over_what_was_written_before_its_layer_read_on_a_volatile_replica,
+        it_runs_an_effect_over_what_was_written_before_its_layer_read_on_a_filesystem_replica;
     nothing:
         it_writes_no_cell_where_nothing_is_owed_on_a_volatile_replica,
         it_writes_no_cell_where_nothing_is_owed_on_a_filesystem_replica;
