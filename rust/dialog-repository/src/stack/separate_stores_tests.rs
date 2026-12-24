@@ -1292,6 +1292,39 @@ async fn it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_t
     back_online(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
+/// A cardinality-one write of the number a durable layer answers with leaves
+/// the layer where it is, also with a `4.3` beside it that reads as 4 too
+/// (#1426).
+#[dialog_common::test]
+async fn it_leaves_the_elected_number_of_a_durable_layer() -> Result<()> {
+    let seed = Seed::new(142_601);
+    let _entropy = seed.entropy();
+    let (a, _b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+    let write = |is: Value, cardinality| -> Result<Changes> {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: QueryRelation::from("doc/size".parse::<Relation>()?),
+            of: "doc:sized".parse()?,
+            is,
+            cardinality: Some(cardinality),
+        }
+        .at(notes())
+        .assert(&mut changes);
+        Ok(changes)
+    };
+    for number in [Value::Float(4.3), Value::UnsignedInt(4)] {
+        a.commit(write(number, Cardinality::Many)?).await?;
+    }
+    let before = a.stack.pointed(&notes());
+    a.commit(write(Value::UnsignedInt(4), Cardinality::One)?)
+        .await?;
+    assert_eq!(a.stack.pointed(&notes()), before, "the write does nothing");
+    a.commit(write(Value::UnsignedInt(5), Cardinality::One)?)
+        .await?;
+    assert_ne!(a.stack.pointed(&notes()), before, "another number moves it");
+    Ok(())
+}
+
 /// `doc/tag` of `doc:<id>` as `tag <id>`, in the primary.
 fn tagged(id: &str) -> Changes {
     let statement = AttributeStatement {
