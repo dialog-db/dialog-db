@@ -4130,7 +4130,7 @@ where
         Some((&at, rest)) => {
             let child = node.child_mut(at)?;
             let child_separator = child.separator()?.to_vec();
-            let (replacement, mut lifted) = reshape_path::<Key, Value, D>(
+            let (replacement, lifted) = reshape_path::<Key, Value, D>(
                 child,
                 rest,
                 edit,
@@ -4186,9 +4186,9 @@ where
             // The ops lifted off the child are deeper (older) than this
             // node's own buffer, so they precede it; `carry_novelty`'s
             // stable re-sort then keeps the newest op for a key last.
-            lifted.extend(node.as_index_mut()?.novelty.take_all::<Key>()?);
+            let lifted = older_first(lifted, node.as_index_mut()?.novelty.take_all::<Key>()?);
             let children = &mut node.as_index_mut()?.children;
-            let (run, mut pending) = if left_fuse == Some(0) {
+            let (run, fused) = if left_fuse == Some(0) {
                 // The replacement's left-edge seam rank dropped: its head
                 // must merge into the left sibling. The edited child is
                 // consumed by its replacement either way.
@@ -4228,8 +4228,7 @@ where
                 )
             };
             // So are the ops a fusion lifts off the nodes it dismantles.
-            pending.extend(lifted);
-            carry_covered::<Key, Value>(run, pending)
+            carry_covered::<Key, Value>(run, older_first(fused, lifted))
         }
     }
 }
@@ -4541,6 +4540,19 @@ where
     D::leaf_cut(last.hashed(), bank, manifest)
 }
 
+/// The ops of `older`, then those of `newer`. Mostly one of them is empty,
+/// and the other is handed on as it is.
+fn older_first<Value>(
+    mut older: Vec<NoveltyEntry<Value>>,
+    newer: Vec<NoveltyEntry<Value>>,
+) -> Vec<NoveltyEntry<Value>> {
+    if older.is_empty() {
+        return newer;
+    }
+    older.extend(newer);
+    older
+}
+
 /// Attaches to `run` the ops of `novelty` it covers, as [`carry_novelty`]
 /// does, and returns the rest: the ops below the run's left edge.
 ///
@@ -4566,6 +4578,10 @@ where
         return Ok((run, novelty));
     };
     let edge = first.separator()?;
+    // Few edits move the edge past an op, so the ops are split only then.
+    if novelty.iter().all(|entry| entry.key.as_slice() >= edge) {
+        return Ok((carry_novelty::<Key, Value>(run, novelty)?, Vec::new()));
+    }
     let (below, covered): (Vec<_>, Vec<_>) = novelty
         .into_iter()
         .partition(|entry| entry.key.as_slice() < edge);
@@ -4852,13 +4868,12 @@ where
         // The lifted ops came from child level or below, so they are older
         // than this node's own buffer and precede it; `carry_novelty`'s
         // stable re-sort keeps the newest op for a key last.
-        lifted.extend(carried);
-        return carry_covered::<Key, Value>(run, lifted);
+        return carry_covered::<Key, Value>(run, older_first(lifted, carried));
     }
 
     // Above the LCA: recurse through the shared prefix, then splice and re-cut.
     let child = node.child_mut(at)?;
-    let (replacement, mut lifted) = reshape_fused::<Key, Value, D>(
+    let (replacement, lifted) = reshape_fused::<Key, Value, D>(
         child,
         &path[1..],
         &neighbor_path[1..],
@@ -4887,8 +4902,7 @@ where
     };
     // Lifted ops are deeper (older) than this node's own buffer; see the
     // ordering note in `reshape_path`.
-    lifted.extend(fused);
-    lifted.extend(carried);
+    let lifted = older_first(older_first(lifted, fused), carried);
     carry_covered::<Key, Value>(run, lifted)
 }
 
@@ -5064,14 +5078,27 @@ where
     if children.is_empty() {
         return Ok(vec![]);
     }
-    if !origins.is_empty() && !pending.is_empty() {
-        let bounds = link_bounds(children)?;
-        for entry in pending {
-            // The child covering the key, by the rule `carry_novelty` seats
-            // it by: the last whose separator is at or below it, or the
-            // first.
-            let at = bounds.partition_point(|bound| *bound <= entry.key.as_slice());
-            origins.retain(|origin| at < origin.start || origin.end <= at);
+    if !pending.is_empty() {
+        // A piece covers the keys from its first child's separator to that of
+        // the child after it, and the first piece those below it too: the
+        // rule `carry_novelty` seats ops by.
+        let mut at = 0;
+        while let Some(origin) = origins.get(at) {
+            let separator = |at: usize| children.get(at).map(Node::separator).transpose();
+            let (start, end) = (separator(origin.start)?, separator(origin.end)?);
+            // A piece past the last child matches nothing, so no op falls to
+            // it.
+            let takes_ops = start.is_some_and(|start| {
+                pending.iter().any(|entry| {
+                    let key = entry.key.as_slice();
+                    (origin.start == 0 || start <= key) && end.is_none_or(|end| key < end)
+                })
+            });
+            if takes_ops {
+                origins.remove(at);
+            } else {
+                at += 1;
+            }
         }
     }
     regroup_children_reusing::<Key, Value, D>(std::mem::take(children), height, manifest, &origins)
