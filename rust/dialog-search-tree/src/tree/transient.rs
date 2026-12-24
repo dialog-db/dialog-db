@@ -2677,6 +2677,11 @@ pub(crate) mod seam_moves {
 /// moved bound must be re-checked against it ([`Novelty`]'s reroute). A path
 /// on the tree's global leftmost edge moved no interior boundary and needs
 /// nothing.
+///
+/// The seam is the left edge of the nodes between that ancestor and the leaf
+/// too. A write one of them holds below the edge is read on the other side of
+/// the seam from then on, so it goes up to the ancestor, whose links cover
+/// both sides.
 fn reroute_moved_seam<Key, Value>(
     root: &mut TransientNode<Key, Value>,
     path: &[usize],
@@ -2696,10 +2701,21 @@ where
         return Ok(());
     }
     let at = path[depth - 1];
-    let ancestor = follow(root, &path[..depth - 1])?.as_index_mut()?;
     // The descended child's separator is the leaf's new separator, threaded
     // up through leftmost-first-child derivation.
-    let bound = ancestor.children[at].separator()?.to_vec();
+    let bound = follow(root, &path[..depth])?.separator()?.to_vec();
+    // The deeper a node, the older the writes it holds.
+    let mut lifted = Vec::new();
+    for below in (depth..path.len()).rev() {
+        let index = follow(root, &path[..below])?.as_index_mut()?;
+        lifted.extend(index.novelty.take_below::<Key>(&bound)?);
+    }
+    let ancestor = follow(root, &path[..depth - 1])?.as_index_mut()?;
+    if !lifted.is_empty() {
+        let held = older_first(lifted, ancestor.novelty.take_all::<Key>()?);
+        let bounds = link_bounds(&ancestor.children)?;
+        return ancestor.novelty.route::<Key>(&bounds, held);
+    }
     ancestor.novelty.reroute_boundary::<Key>(at, &bound)
 }
 

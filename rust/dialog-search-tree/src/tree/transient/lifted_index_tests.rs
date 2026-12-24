@@ -146,6 +146,45 @@ async fn it_reads_a_write_buffered_below_the_edge_a_delete_moves() -> Result<()>
     Ok(())
 }
 
+/// The same where the edge moves in place: no index is split in this tree,
+/// so the delete only takes the key out of its leaf, and the node that holds
+/// the write is neither the leaf nor the one whose links the edge parts.
+#[dialog_common::test]
+async fn it_reads_a_write_buffered_below_an_edge_moved_in_place() -> Result<()> {
+    let storage = Blocks::new();
+    let manifest = Manifest {
+        fanout_n: 2,
+        max_segment: 400,
+        frame_ceiling_factor: 0,
+        ..Manifest::default()
+    };
+    let mut edit = TransientTree::<TreeKey, Vec<u8>>::empty_with_manifest(test_subject(), manifest);
+    for at in [119, 125, 133] {
+        edit = edit.insert(key(at), vec![1], &storage).await?;
+    }
+    let mut delta = Delta::zero();
+    let tree = edit.persist(&mut delta)?;
+    store(&mut delta, &storage);
+
+    let mut edit = HitchhikerTree::open(&tree).with_op_buf_size(1);
+    for at in [10, 126] {
+        edit = edit.insert(key(at), vec![2], &storage).await?;
+    }
+    let mut delta = Delta::zero();
+    let tree = Tree::at(test_subject(), edit.persist(&mut delta)?);
+    store(&mut delta, &storage);
+
+    let mut delta = Delta::zero();
+    let tree = tree
+        .edit()
+        .delete(&key(125), &storage)
+        .await?
+        .persist(&mut delta)?;
+    store(&mut delta, &storage);
+    assert_eq!(tree.get(&key(126), &storage).await?, Some(vec![2]));
+    Ok(())
+}
+
 fn xorshift(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
@@ -156,19 +195,27 @@ fn xorshift(state: &mut u64) -> u64 {
 /// What goes wrong in a program of random edits drawn from `seed`, buffered
 /// and direct in turn, in a tree opened again every round: an edit that
 /// fails, an entry lost or back, or a tree other than the one its entries
-/// make alone.
-async fn program(seed: u64) -> Result<Option<String>> {
+/// make alone. Its index frames are `split`, or as wide as they come.
+async fn program(seed: u64, split: bool) -> Result<Option<String>> {
     let storage = Blocks::new();
     let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
     let mut draw = |below: u64| xorshift(&mut rng) % below;
     let manifest = Manifest {
         fanout_n: 1 + draw(3) as u8,
         max_segment: [120, 200, 400][draw(3) as usize],
-        frame_ceiling_factor: 1 + draw(2) as u32,
+        frame_ceiling_factor: match draw(2) as u32 {
+            wider if split => 1 + wider,
+            _ => 0,
+        },
         ..Manifest::default()
     };
     let span = [24, 60, 200][draw(3) as usize];
     let size = [1, 30, 90][draw(3) as usize];
+    // Small buffers go down the tree at once, and stop at every level.
+    let buffer = match split {
+        true => 1 << 20,
+        false => [1, 300, 1 << 20][draw(3) as usize],
+    };
     let empty =
         || TransientTree::<TreeKey, Vec<u8>>::empty_with_manifest(test_subject(), manifest.clone());
     let mut expected = Entries::new();
@@ -193,7 +240,7 @@ async fn program(seed: u64) -> Result<Option<String>> {
         }
         let done: Result<Tree> = async {
             if round % 2 == 0 {
-                let mut edit = HitchhikerTree::open(&tree).with_op_buf_size(1 << 20);
+                let mut edit = HitchhikerTree::open(&tree).with_op_buf_size(buffer);
                 for (key, inserts) in edits {
                     edit = match inserts {
                         true => edit.insert(key, vec![round; size], &storage).await?,
@@ -250,20 +297,32 @@ async fn program(seed: u64) -> Result<Option<String>> {
         .then(|| "another tree than its entries make alone".to_string()))
 }
 
-/// No program of random edits fails or loses an entry, over trees whose
-/// index frames are split.
-#[dialog_common::test]
-async fn it_edits_a_tree_in_any_order_over_split_frames() -> Result<()> {
+/// Runs a program of each of `seeds` and of as many more as asked for.
+async fn programs(seeds: &[u64], split: bool) -> Result<()> {
     let count = std::env::var("PROGRAMS").map_or(Ok(400), |count| count.parse())?;
     let from = std::env::var("FROM").map_or(Ok(0), |from| from.parse())?;
     let mut wrong = Vec::new();
-    // Seed 7340 is the first to lift a write past a piece of a split frame
-    // that could have stayed as it is stored.
-    for seed in [7340].into_iter().chain(from..from + count) {
-        if let Some(what) = program(seed).await? {
+    for seed in seeds.iter().copied().chain(from..from + count) {
+        if let Some(what) = program(seed, split).await? {
             wrong.push(format!("seed {seed}, {what}"));
         }
     }
     assert!(wrong.is_empty(), "{} of {count}: {wrong:#?}", wrong.len());
     Ok(())
+}
+
+/// No program of random edits fails or loses an entry, over trees whose
+/// index frames are split.
+#[dialog_common::test]
+async fn it_edits_a_tree_in_any_order_over_split_frames() -> Result<()> {
+    // Seed 7340 is the first to lift a write past a piece of a split frame
+    // that could have stayed as it is stored.
+    programs(&[7340], true).await
+}
+
+/// The same over trees whose index frames are never split.
+#[dialog_common::test]
+async fn it_edits_a_tree_in_any_order_over_whole_frames() -> Result<()> {
+    // Seed 15798 is the first to move an edge in place past a write.
+    programs(&[15798], false).await
 }
