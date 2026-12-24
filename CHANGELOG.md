@@ -42,7 +42,13 @@ What this changes for you:
 - A durable layer is left out of a commit, and reported, where the commit
   looks up a rule in a block that no store holds or a remote does not
   answer for. A layer whose unreadable block the commit never needs is no
-  longer reported by it. The next sync still reads all of it, and reports it.
+  longer reported by it.
+- A sync looks at the rules of each layer it moves or merges, and reports one
+  that does not read, as before. It no longer looks at a layer the pull left
+  where it was: the commit or the read that needs that layer reports it. A
+  host that watches a sync alone for such a report has to watch those too.
+- A sync looks at its layers together, and merges them beside that, where it
+  waited for one after another.
 - Where this replica's own storage fails, the commit fails with that error
   and writes nothing. It lands once the storage answers.
 

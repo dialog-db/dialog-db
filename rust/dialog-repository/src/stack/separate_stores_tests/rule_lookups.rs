@@ -8,7 +8,7 @@
 //! induction at a time, so the block that does not read is met at the
 //! commit's own writes, in a round after them, or not at all.
 
-use dialog_corpus::Selector;
+use dialog_corpus::{Fact, Instruction, Selector};
 use dialog_query::rule::statement::on_entity;
 use futures_util::TryStreamExt as _;
 
@@ -128,6 +128,14 @@ async fn looked_up_in<S: PeerSpace>(
 /// and `b` writes a note and [`HELD`] rules into each of `layers`, which
 /// `a` takes whole.
 async fn holding<S: PeerSpace>(replicas: Vec<Apart<S>>, layers: &[Entity]) -> Result<Apart<S>> {
+    Ok(both_holding(replicas, layers).await?.0)
+}
+
+/// [`holding`], with `b` beside `a`.
+async fn both_holding<S: PeerSpace>(
+    replicas: Vec<Apart<S>>,
+    layers: &[Entity],
+) -> Result<(Apart<S>, Apart<S>)> {
     let (mut a, mut b) = pair(replicas);
     a.write("a1").await?;
     let mut declared = Changes::new();
@@ -146,7 +154,7 @@ async fn holding<S: PeerSpace>(replicas: Vec<Apart<S>>, layers: &[Entity]) -> Re
     a.sync(Download::Everything).await?;
     a.reopen().await?;
     assert_eq!(a.read().await?, ids(&["a1", "b1"]));
-    Ok(a)
+    Ok((a, b))
 }
 
 /// The relations a cascade steps through, from the ping that starts it,
@@ -603,4 +611,122 @@ async fn it_commits_past_two_layers_that_do_not_read_in_two_rounds_on_the_filesy
     let root = tempfile::tempdir()?;
     let peers = filesystem_peers(&seed, 2, root.path()).await?;
     two_in_two_rounds(apart(&seed, peers).await?).await
+}
+
+/// `a` holds a layer `b` wrote whose tree has a block of rule triggers that
+/// is on no store, with nothing reported of it yet. What a sync does with it
+/// goes by whether the sync moves the layer:
+///
+/// - `b` writes into the primary alone. The sync brings that and asks for no
+///   block of the layer's triggers, so it reports nothing.
+/// - A commit into the primary that looks a rule up there lands, and reports
+///   the layer. A write into the layer is then refused with `LayerUnread`,
+///   and writes nothing.
+/// - `b` writes into the layer. The sync that brings that looks at the
+///   layer, and reports it.
+async fn looked_at_when_moved<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+    let (a, b) = both_holding(replicas, &[notes()]).await?;
+    // Apart from what a sync looks up for the record it writes itself.
+    let [(relation, block)] = cascade(&a, &[notes()]).await?.try_into().unwrap();
+    let theirs = a.stack.pointed(&notes()).context("a tree")?.tree;
+    b.stack
+        .transaction()
+        .assert(tagged("plain"))
+        .commit()
+        .publish()
+        .perform(&b.operator)
+        .await?;
+    b.sync(Download::QueriedRanges).await?;
+
+    let failing = Failing::new(a.operator.clone());
+    let branch = a.repository.branch("main").open().perform(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    failing.fault(block.clone(), Fault::Absent);
+    let head = branch.revision();
+    stack
+        .sync(Download::MinimalRanges)
+        .perform(&failing)
+        .await?;
+    branch.refresh(&failing).await?;
+    assert_ne!(branch.revision(), head, "the sync brought b's commit");
+    assert_eq!(branch.revision(), b.stack.primary().revision());
+    assert_eq!(failing.failed(), 0, "the sync asked for no trigger");
+    assert_eq!(reasons(&stack, &notes()), Vec::<String>::new());
+
+    let concerned = Instruction::Assert(
+        Fact {
+            the: relation.parse()?,
+            of: "doc:one".parse()?,
+            is: Value::Entity("doc:two".parse()?),
+        },
+        Cardinality::One,
+    );
+    stack
+        .transaction()
+        .integrate(Changes::from_iter([concerned]))
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await?;
+    assert!(failing.failed() > 0, "the commit asked for the block");
+    assert_eq!(claimed(&a, &stack, &relation, "memory:").await?, 1);
+    let reported = reasons(&stack, &notes());
+    assert!(stands_unread(&reported, &theirs), "{reported:?}");
+    branch.refresh(&failing).await?;
+    let head = branch.revision();
+    let written = stack
+        .transaction()
+        .assert(noted("a2", true))
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await
+        .map(|_| ());
+    assert!(
+        unwritable_layer_at(&written, &theirs, block.as_bytes()),
+        "{written:?}"
+    );
+    branch.refresh(&failing).await?;
+    assert_eq!(branch.revision(), head, "the refused write wrote nothing");
+
+    // The block is served again for a sync, and lost again before `b`
+    // moves the layer.
+    failing.heal();
+    stack
+        .sync(Download::MinimalRanges)
+        .perform(&failing)
+        .await?;
+    assert_eq!(reasons(&stack, &notes()), Vec::<String>::new());
+    b.sync(Download::QueriedRanges).await?;
+    b.write("b2").await?;
+    b.sync(Download::QueriedRanges).await?;
+    let moved = b.stack.pointed(&notes()).context("a tree")?.tree;
+    assert_ne!(moved, theirs);
+    // A sync reads the triggers whole, by another index than a commit does.
+    for block in trigger_blocks(&b, &moved).await? {
+        failing.fault(block, Fault::Absent);
+    }
+    stack
+        .sync(Download::MinimalRanges)
+        .perform(&failing)
+        .await?;
+    let reported = reasons(&stack, &notes());
+    assert!(stands_unread(&reported, &moved), "{reported:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_looks_at_the_rules_of_a_layer_a_sync_moves_and_of_no_other() -> Result<()> {
+    let seed = Seed::new(3171);
+    let _entropy = seed.entropy();
+    looked_at_when_moved(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+}
+
+#[dialog_common::test]
+async fn it_looks_at_the_rules_of_a_layer_a_sync_moves_and_of_no_other_on_the_filesystem()
+-> Result<()> {
+    let seed = Seed::new(3172);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    looked_at_when_moved(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }

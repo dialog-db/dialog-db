@@ -14,8 +14,8 @@ use crate::repository::branch::transaction::probe_lines;
 use crate::stack::durable::{Durables, Pinned, merge};
 
 use crate::{
-    CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError, Stack,
-    StackEnv,
+    CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError,
+    Revision, Stack, StackEnv,
 };
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
@@ -204,15 +204,18 @@ impl SyncStack<'_> {
             }
             before.clone()
         };
-        // The rule triggers of every tree a layer now stands at are read
+        // The rule triggers of each tree a layer now stands at are read
         // here, all of them, since a later commit may look up any: a tree that
         // does not read there is found before the layers are merged, so
         // the merge leaves the claim naming it out, and a layer whose
         // newest claim names it stands there, unread.
-        // Only where the pull moved the primary, whose dispatch reads
-        // them anyway, or a tree was held as not reading through when
-        // the sync began: a sync that pulls nothing, of a stack that
-        // doubted no tree, reads nothing for this.
+        // Only of a layer the pull moved, or whose claims contest it: a
+        // tree that stands where it stood was there before the sync, and
+        // a commit that looks a rule up in it reports it where it does not
+        // read. And of every layer where a tree was held as not reading
+        // through when the sync began, which is forgotten and looked at
+        // again. A sync that moves no layer, of a stack that doubted no
+        // tree, reads nothing for this.
         //
         // The layers are merged beside it, as both only read what the pull
         // brought and neither waits for the other. A merge writes blocks
@@ -220,8 +223,16 @@ impl SyncStack<'_> {
         // one made of a tree that turns out not to read is dropped, with
         // whatever it failed with, and made again without that tree.
         let merging = Box::pin(merge_layers(&durables, &before, &after, env));
-        let merged = if moved || doubted {
-            let lines = durables.lines(&after);
+        let mut lines = durables.lines(&after);
+        if !doubted {
+            let mut stood = before.revisions.iter().map(Option::as_ref);
+            lines.retain(|line| {
+                let tree = |revision: Option<&Revision>| revision.map(|at| at.tree.clone());
+                tree(stood.next().flatten()) != tree(line.revision.as_ref())
+                    || !line.contested.is_empty()
+            });
+        }
+        let merged = if (moved || doubted) && !lines.is_empty() {
             let probing = Box::pin(probe_lines(&durables, &lines, env));
             let (faulted, merged) = join(probing, merging).await;
             (!faulted?).then_some(merged).transpose()?
