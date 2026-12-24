@@ -420,7 +420,7 @@ async fn it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_filesystem_
 
 /// What `value` the rule's conclusion holds for each thing, from the
 /// branch loaded afresh.
-async fn kept<S: PeerSpace>(
+pub(super) async fn kept<S: PeerSpace>(
     repo: &Repository<dialog_credentials::Credential>,
     session: &Peer<S, Session>,
     rule: &DeductiveRule,
@@ -910,7 +910,7 @@ async fn refused_bound_scenario<S: PeerSpace>(
 /// What `branch` answers under the rule diagnostic `attribute`
 /// (`dialog.rule/error` or `dialog.rule/invalid`): each rule's entity and
 /// its text, sorted by rule.
-async fn diagnosed<S: PeerSpace>(
+pub(super) async fn diagnosed<S: PeerSpace>(
     branch: &crate::Branch,
     session: &Peer<S, Session>,
     attribute: &str,

@@ -150,6 +150,8 @@ mod elected_number_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
+mod equality_sides_tests;
+#[cfg(test)]
 mod first_fact_tests;
 #[cfg(test)]
 mod head_type_tests;
@@ -242,6 +244,8 @@ mod session_retraction_tests;
 mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;
+#[cfg(test)]
+mod stored_pick_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
