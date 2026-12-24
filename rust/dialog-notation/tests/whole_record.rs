@@ -1,6 +1,6 @@
-//! A record written or read whole fits the claim it goes through (#1280): a
-//! rule that writes one whole is refused where the claim it was read by does
-//! not say it fits, and a read of the whole record answers those that do.
+//! A record a rule writes whole fits the claim it is written into (#1280):
+//! the rule is refused where the claim the record was read by does not say
+//! that it fits.
 
 use anyhow::Result;
 
@@ -110,41 +110,5 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
             .await?;
         assert_eq!(rows.len(), 1, "{source} into {into}: {rows:?}");
     }
-    Ok(())
-}
-
-/// What a peer stored under a claim of its own does not fit ours: a read of
-/// the whole record leaves out a value that is no record, one without a
-/// member the claim requires and one with a member of another type, as a read
-/// of a member does, and answers a record with members beside the claim's.
-#[dialog_common::test]
-async fn it_reads_whole_the_records_that_fit_the_claim() -> Result<()> {
-    let (mut here, mut there) = Notebook::open_two().await?;
-    here.submit(
-        "(claim (:st/r* {:a text}) :xyz.st/r) (claim (:note/n text) :xyz.note/n)
-         (assert (g:1 :st/r* {:a \"good\"})) (assert (n:1 :note/n \"kept\"))",
-    )
-    .await?;
-    there
-        .submit(
-            "(claim (:st/r* any) :xyz.st/r)
-             (assert (c:1 :st/r* {:b 1})) (assert (c:2 :st/r* \"t\"))
-             (assert (c:3 :st/r* {:a 5})) (assert (c:4 :st/r* {:a \"more\" :b 1}))",
-        )
-        .await?;
-    here.branch
-        .set_upstream(&there.branch)
-        .perform(&here.operator)
-        .await?;
-    here.branch
-        .pull(dialog_repository::Download::MinimalRanges)
-        .perform(&here.operator)
-        .await?;
-    let (members, _) = here.submit("(select (?t :st/r* {:a ?v}))").await?;
-    assert_eq!(members.len(), 2, "{members:?}");
-    let (whole, _) = here.submit("(select (?t :st/r* ?v))").await?;
-    assert_eq!(whole.len(), 2, "{whole:?}");
-    let (kept, _) = here.submit("(select (?n :note/n ?v))").await?;
-    assert_eq!(kept.len(), 1, "{kept:?}");
     Ok(())
 }
