@@ -121,7 +121,12 @@ impl Checked {
 
     fn of(mut parsed: crate::parse::Parsed) -> (Checked, Vec<Syntax>, Relations) {
         let (relations, misplaced) = crate::relate::take(&mut parsed.trees);
-        parsed.diagnostics.extend(misplaced);
+        parsed
+            .diagnostics
+            .extend(misplaced.into_iter().map(|mut said| {
+                said.span = said.place(&parsed.written);
+                said
+            }));
         (
             Checked {
                 analyzed: Vec::new(),
@@ -305,13 +310,19 @@ impl Checked {
             let mut diagnostic =
                 Diagnostic::refused(trees.get(at).cloned(), vec![Segment::Item(at)], error);
             diagnostic.span = diagnostic.place(&self.written);
-            let place = self.diagnostics.iter().position(|said| {
-                said.severity() != Severity::Error
-                    || matches!(said.path.first(), Some(Segment::Item(other)) if *other > at)
-            });
-            self.diagnostics
-                .insert(place.unwrap_or(self.diagnostics.len()), diagnostic);
+            self.say(diagnostic, at);
         }
+    }
+
+    /// Say `diagnostic`, a refusal of the form `at`, before what is said of
+    /// a form after it.
+    fn say(&mut self, diagnostic: Diagnostic, at: usize) {
+        let place = self.diagnostics.iter().position(|said| {
+            said.severity() != Severity::Error
+                || matches!(said.path.first(), Some(Segment::Item(other)) if *other > at)
+        });
+        self.diagnostics
+            .insert(place.unwrap_or(self.diagnostics.len()), diagnostic);
     }
 
     /// Give back what `read`, this document read whole, has of the forms
@@ -1042,6 +1053,7 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
     let (mut checked, trees, mut relations) = Checked::of(parse_document(text));
     relations.retain(|at, _| !passed.contains(at));
     checked.whole = false;
+    let before = (!relations.is_empty()).then(|| analyzer.clone());
     analyzer.retract_first(&trees, &passed);
     analyzer.pass_over(passed.clone());
     let analysis = analyzer.analyze_forms(&trees);
@@ -1109,13 +1121,25 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
         }
         let defined = checked.defined(rules, &analysis.repeats);
         let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
-        facts = said;
-        for diagnostic in diagnostics {
-            if let Some(Segment::Item(at)) = diagnostic.path.first() {
-                refused.insert(*at);
+        // A form refused for what is said of it defines nothing for the
+        // others either: they are read again without it.
+        if let (false, Some(before)) = (diagnostics.is_empty(), before) {
+            let of = |said: &Diagnostic| match said.path.first() {
+                Some(Segment::Item(at)) => Some(*at),
+                _ => None,
+            };
+            *analyzer = before;
+            let without = diagnostics.iter().filter_map(of).chain(passed).collect();
+            let mut rest = check_forms_without(analyzer, text, without);
+            for mut diagnostic in diagnostics {
+                diagnostic.span = diagnostic.place(&rest.written);
+                spell(&mut diagnostic, &names(&analysis.analyzed));
+                let at = of(&diagnostic).unwrap_or_default();
+                rest.say(diagnostic, at);
             }
-            checked.diagnostics.push(diagnostic);
+            return rest;
         }
+        facts = said;
     }
     let kept = compiled
         .iter()
@@ -1636,6 +1660,8 @@ mod tests {
             Error::Read(_) => "read",
             Error::StrayComma => "stray-comma",
             Error::Unsaid(_) => "unsaid",
+            Error::UnknownSaid(_) => "unknown-said",
+            Error::SaidType(..) => "said-type",
             Error::SaidTwice(_) => "said-twice",
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::Unknown(_) => "unknown",

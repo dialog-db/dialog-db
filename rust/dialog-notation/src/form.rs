@@ -314,6 +314,8 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
                 at = tokens.len();
                 for (index, token) in tokens.iter().enumerate().skip(start) {
                     match token.text.as_str() {
+                        // What it quotes is the rest of the form.
+                        "'" => continue,
                         "(" | "[" | "{" | "#{" => depth += 1,
                         ")" | "]" | "}" => depth -= 1,
                         _ => {}
@@ -412,15 +414,17 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                     text: raw.trim_end().to_string(),
                     at: start,
                 };
-                // A token that opens a form or parameter names a part ends no
-                // form, so a comment after it is about what is below.
+                // A token that opens a form, names a part or is the key of
+                // a relation ends no form, so a comment after it is about
+                // what is below.
                 match tokens.last_mut() {
                     Some(Token {
                         text, span, after, ..
                     }) if span.end.line == start.line
                         && after.is_none()
                         && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
-                        && label(text).is_none() =>
+                        && label(text).is_none()
+                        && !text.starts_with('@') =>
                     {
                         *after = Some(comment);
                     }
@@ -602,11 +606,15 @@ fn is_number(token: &str) -> bool {
         })
 }
 
-/// The relation the key `key` of `@key` names, or why it names none.
-fn said_key(key: &str) -> Result<String, Error> {
+/// The relation the key `key` of `@key` names, or why it names none. Of
+/// those with no namespace, which are the notation's own, two are known.
+pub(crate) fn said_key(key: &str) -> Result<String, Error> {
     let relation = said_relation(key);
     if key.strip_suffix('*').unwrap_or(key).is_empty() {
         return Err(Error::Unsaid(key.to_string()));
+    }
+    if !key.contains('/') && !matches!(key, "name" | "description") {
+        return Err(Error::UnknownSaid(key.to_string()));
     }
     dialog_query::Relation::validate(&relation)
         .map_err(|invalid| Error::InvalidRelation(invalid.to_string()))?;
@@ -791,10 +799,15 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 if let Some(key) = next.text.strip_prefix('@') {
                     let relation = said_key(key).map_err(|error| (error, next.span))?;
                     let several = key.ends_with('*');
-                    let again = said.iter().any(
-                        |(part, ..)| matches!(part, Part::Said(other, _) if said_relation(other) == relation),
-                    );
-                    if again && !several {
+                    // One relation is spelled one way on a form: both
+                    // with its star, or it is said once.
+                    let again = said.iter().any(|(part, ..)| {
+                        matches!(part, Part::Said(other, _)
+                            if said_relation(other) == relation
+                                && !(several && other.ends_with('*')))
+                    });
+                    if again {
+                        let key = key.strip_suffix('*').unwrap_or(key);
                         return Err((Error::SaidTwice(key.to_string()), next.span));
                     }
                     *at += 1;
@@ -824,7 +837,9 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                             [_, second, ..] => return Err(stray(*second)),
                         }
                         // A comma nothing comes after.
-                        if after.text == ")" {
+                        if matches!(after.text.as_str(), ")" | "]" | "}")
+                            || after.text.starts_with('@')
+                        {
                             return Err(stray(after.commas[0]));
                         }
                     }
@@ -838,6 +853,9 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 match label(&next.text) {
                     Some(name) => {
                         *at += 1;
+                        if let Some(part) = tokens.get(*at) {
+                            no_comma(part)?;
+                        }
                         let (part, inside) = form(tokens, at, depth + 1)?;
                         mark.parts.push(inside);
                         mark.labels

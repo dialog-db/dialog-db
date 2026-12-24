@@ -307,6 +307,8 @@ impl Error {
             Error::StrayComma => Error::StrayComma,
             // A key is shown as written.
             Error::Unsaid(key) => Error::Unsaid(key),
+            Error::UnknownSaid(key) => Error::UnknownSaid(key),
+            Error::SaidType(key, takes, value) => Error::SaidType(key, takes, say(&value)),
             Error::SaidTwice(key) => Error::SaidTwice(key),
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::Unknown(a) => Error::Unknown(say(&a)),
@@ -769,6 +771,18 @@ pub enum Error {
     /// that says nothing: no value follows it, or it has no name.
     #[error("`@{0}` says nothing: a relation is said of a form with its value, `@name :app/greet`")]
     Unsaid(String),
+    /// A relation said of a form by a key with no namespace, as written
+    /// without its `@`, that is not one of the two the notation has.
+    #[error(
+        "`@{0}` is no relation known: of those with no namespace there are `@name`, a keyword, \
+         and `@description`, a text; one of your own is written as its claim names it, \
+         `@doc/tag`"
+    )]
+    UnknownSaid(String),
+    /// A relation the notation has, its key as written without its `@`,
+    /// said with a value of another type: what it takes, and the value.
+    #[error("`@{0}` takes {1}, and `{2}` is none")]
+    SaidType(String, &'static str, String),
     /// A second value of a relation said of a form whose key, as written
     /// without its `@`, has no star.
     #[error(

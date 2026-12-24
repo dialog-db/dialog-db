@@ -161,6 +161,9 @@ What this changes for you:
   gives `my/name`. The fact is on the entity of each rule, concept or claim
   the form gives. The definition is the same with it and without it, so two
   forms that differ in it alone are one rule, with what both say.
+- `@name :app/greet`, a keyword, and `@description "…"`, a text, are the only
+  keys with no domain. Any other, `@nmae`, is refused (`Error::UnknownSaid`), as
+  is a value of another type (`Error::SaidType`).
 - A key of several values is starred, and the values stand with a comma
   between them. A key with no star and two values is refused,
   `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
