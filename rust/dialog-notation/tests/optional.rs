@@ -142,7 +142,7 @@ const RETIRED_RULE: &str = "(claim (:account/retired text) :xyz.account/retired)
 /// (`it_keeps_the_answer_of_a_concept_saying_an_absent_value`).
 #[dialog_common::test]
 fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
-    let checked = check(&mut Analyzer::new()?, &format!("{FIELDS}\n{RETIRED_RULE}"));
+    let checked = check(&Analyzer::new()?, &format!("{FIELDS}\n{RETIRED_RULE}"));
     let refused: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refused.as_slice(), [refusal]
@@ -160,7 +160,7 @@ fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_head_saying_what_only_an_optional_field_binds_in_the_authors_terms() -> Result<()> {
     let text = format!("{FIELDS}\n{RETIRED_RULE}");
-    let checked = check(&mut Analyzer::new()?, &text);
+    let checked = check(&Analyzer::new()?, &text);
     let refused: Vec<String> = checked
         .refusals()
         .map(|refusal| refusal.message.clone())
@@ -186,7 +186,7 @@ fn it_counts_what_a_view_template_says_as_read() {
          (?row = [:li {{:title ?r}} ?n]))\n"
     );
     let checked = check(
-        &mut Analyzer::new()
+        &Analyzer::new()
             .expect("the prelude")
             .with_policies(dialog_html::policies()),
         &text,
@@ -385,8 +385,8 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
 #[dialog_common::test]
 async fn it_refuses_a_handler_sending_an_absent_field_to_a_required_one() -> Result<()> {
     let row = r#"[:li ?l [:small ?t] [:button {:onclick (:blk/strict! {:block ?b :tag ?t})} "x"]]"#;
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{BLOCKS}\n{}", blocks(row)));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{BLOCKS}\n{}", blocks(row)));
     let refused: Vec<_> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())

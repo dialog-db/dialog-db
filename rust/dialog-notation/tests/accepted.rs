@@ -39,8 +39,8 @@ enum Then {
 /// The refusal `text` meets at the check, and how many steps it was
 /// checked to.
 fn checked(text: &str) -> Result<(Option<Error>, usize)> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     let refusal = checked
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -227,8 +227,8 @@ fn it_reads_a_views_markup_under_a_renderer_or_refuses_it() -> Result<()> {
     for markup in ["[:h1 ?t]", "[:script ?t]"] {
         let document =
             format!("{CLAIMS}\n(view/html (app:main :app/page {markup}) (app:main :app/title ?t))");
-        let mut bare = Analyzer::new()?;
-        let refused = check(&mut bare, &document)
+        let bare = Analyzer::new()?;
+        let refused = check(&bare, &document)
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
         assert!(
