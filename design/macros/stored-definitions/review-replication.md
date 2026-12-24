@@ -1,7 +1,11 @@
 # Review of the stored form: replicas, partial replication and hostile data
 
-- Reviewed: `design/macros/stored-definitions-design.md` at `d58f3b30`
-  on `design/stored-definitions`, all of it.
+- Reviewed: `design/macros/stored-definitions-design.md` on
+  `design/stored-definitions`, all of it. First at `d58f3b30`. The
+  author pushed sixteen commits while this was written, so every finding
+  was read again against `9cbea4bb`, and each says below what that text
+  changed. **The commit reviewed is `9cbea4bb`.** The quotations are in
+  both texts unless marked.
 - Date: 2026-12-24.
 - Lens: two replicas that hold the same writes, releases of different
   ages, a replica that holds only what it fetched, and a peer that writes
@@ -90,6 +94,19 @@ release.
   the earlier release stored it under"). The design itself moves one
   (choice 6, an effect's name).
 
+**At `9cbea4bb`.** Two things moved toward this and neither closes it.
+Part 5 now lists the reasons a rule is set aside today, `ill-typed`,
+`needs`, `cycle` and `unlike` among them, as where a report goes. Part
+6's table and its sentence "every release agrees that the rule is not
+one" are unchanged, and step 4 still reads "`newer` and `older` refuse
+forms of the word; the rest is set aside only". Part 7 now proposes "a
+file of stored bodies in the repository, each with forms and what the
+form compiles to under it". That pins what a rule matches. It does not
+pin the entity a body is under, nor the verdict a release gives it,
+which are the two things the cases below turn on. Part 2.4 still has
+"the format number" under "not in the identity", with no word on the
+reference function.
+
 **Why it matters.** Release A reads up to format 7. Release B reads up
 to 8 and references a struct's entries another way. B stores rule R of
 the word `app/do`, which uses nothing new, "in the lowest format that
@@ -109,11 +126,11 @@ it leniently.
   a body compiles. A change to any of them is a new format, and "the
   lowest format that can say it" means the lowest whose four functions
   give this rule this body under this entity.
-- Pin it with vectors, not with a suite of forms: a fixed list of
-  bodies, each with its entity and its verdict (`a rule`, `forged`,
-  `undecodable`, `ill-typed`), kept in the repository and run by every
-  release against every format it reads. A body labelled N that holds a
-  construct of N+1 is in the list.
+- Grow the file of stored bodies of part 7 from forms to verdicts: each
+  body with its entity and its verdict (`a rule`, `forged`,
+  `undecodable`, `ill-typed`), run by every release against every
+  format it reads. A body labelled N that holds a construct of N+1 is
+  in the file, and so is a body that one analysis would refuse.
 - Say what `judge` becomes. Either `forged` and `older` are told apart
   by something that does not move with the release, or both refuse the
   word.
@@ -147,9 +164,18 @@ This is also the maintainer's own direction of 2026-12-23: "we could be
 just asserting something like ?f :mymacro/assert ?fact … and have
 separate macro that pulls those".
 
-The design gives no index, no fetch count and no refusal for those
-rules. A rule with no pattern has no `takes` fact, so nothing ties its
-format to a word.
+The design gives no fetch count and no refusal for those rules. A rule
+with no pattern has no `takes` fact, so nothing ties its format to a
+word.
+
+**At `9cbea4bb`.** Part 5 has a new paragraph, "What else a compile
+needs", which quotes the specification's sentence and says "Those rules
+are found as any rule's are, by `derives` for the relation". So the
+finding of them is now named. Their refusal is not: part 6 and step 4
+still refuse "forms of that one word" for a rule the word's index names.
+The set a compile runs under is still not stated as a closure fetched
+whatever else is held. The measured counts are still for the word
+alone.
 
 **Why it matters, two cases.**
 
@@ -185,7 +211,15 @@ among 400 rules and 18 among 4,000". Part 5, of the cost to ordinary
 queries: "that read is 4,000 facts longer for every session, though no
 body is fetched."
 
-**What is the case.** I ran the test. The numbers reproduce exactly:
+**At `9cbea4bb`.** Unchanged, and the sentence "though no body is
+fetched" stands. The text adds a prototype of step 1 (`DESIGN synced`:
+a second replica finds three index facts, sets two aside, reads one
+body "in 2 requests"). It is again plain selects under `design.` names,
+on a branch of four rules, and the text says so: "nothing is installed
+through the engine".
+
+**What is the case.** I ran the test at `d58f3b30`. The test file is the
+same at `9cbea4bb`. The numbers reproduce exactly:
 
 ```
 DESIGN fetch 400 rules (187400 bytes of bodies), stored by entity: read by entity: 2 requests for the index, 10 with the 16 bodies; every body cold 14; every body after 5 more
@@ -298,6 +332,12 @@ the real rule stops answering and is reported `newer`, though its real
 body is still under the entity. With the second, the rule answers and
 the unreadable body beside it is reported nowhere.
 
+**At `9cbea4bb`.** Not addressed. The text now says of a `newer` body's
+index fact that the replica "takes the fact at its word", which "can
+only make it refuse a word a newer release compiles". That is sound for
+an entity with one body. It is this case that makes it cost more than
+it needs to: the same entity may hold a body the replica reads.
+
 **Why it matters.** Under the design the first reading is "`newer`,
 refuse the word" and the second is "a rule, in force". Which one a
 replica takes hangs on the order of two byte strings. A release that
@@ -325,6 +365,8 @@ until `upgrade_rules` runs", with forms of the word refused. Part 7:
 migration in `upgrade_rules`". Part 7, last step: "An embedder runs
 `Branch::upgrade_rules` once".
 
+**At `9cbea4bb`.** Unchanged.
+
 **What is the case.** A release that ships the migration of a format
 can read that format: the migration is that reader. So `older` is the
 one class where the replica is able to know what the rule means and
@@ -347,12 +389,27 @@ memory, and writes nothing. Then `older` never refuses a word. A write
 of the migrated form becomes a choice, and with finding 4 it can be
 written beside the old body instead of in its place.
 
-### 6. A body that no index leads to is reported nowhere, and from step 6 it is found one way and not the other. *Should change.*
+### 6. A body that no index leads to is reported only to one who reads every rule, and from step 6 it is found one way and not the other. *Should change.*
 
 **The design says** (part 5): "A body with no index fact is found on
 the branch by no compile on any replica, so all replicas agree." Part
 6, case 11: "found by no compile on any replica; reported when the rule
 is read some other way".
+
+**At `9cbea4bb`.** Part 5 now proposes two reasons, "`misfiled` for an
+index fact that its entity's body does not bear out or that has no
+body, and `unfiled` for a rule with a form pattern in a premise and no
+index fact for its word", reported under `dialog.rule/invalid` and
+`dialog.rule/error`, "answered when asked". Case 32 of part 11 asserts
+`unfiled`. That is the right name for it. Two things remain. The report
+is answered by reading every rule (`every_rule`,
+`rust/dialog-repository/src/repository/branch/session.rs:3760`), so on
+a partial replica `unfiled` is seen only by one who asks and pays for
+every body, and no compile asks. And `unfiled` is for `takes`. A rule
+whose `derives` fact is gone, which is what was run below, still has no
+name and no report. Until step 6 the text now refuses a query outside a
+compile that reads what such a rule derives, so the two paths do not
+meet before then; from step 6 they do.
 
 **What is the case.** On a partial replica nothing reads it some other
 way. I ran the same case on the index that exists
@@ -399,6 +456,14 @@ text". Part 4: the fact is read "'which rules are called this' by
 value". Part 3: the map is "On the definition's own entity, one fact a
 spelling", and "Only printing depends on it" (part 1).
 
+**At `9cbea4bb`.** The name is still "as text". Part 5 now says a claim
+is found by `dialog.attribute/name` "read by its value", which "is one
+range, as a rule's word is". It is one range. It is not where a rule's
+word is: a word is an entity under one prefix, a name is text among all
+text. Case 42 asks that a claim be found "with no other claim fetched
+from another block", which says nothing of the other text in the block
+that is fetched.
+
 **What is the case.** The three orders are entity, attribute, value;
 attribute, entity, value; and value, attribute, entity
 (`rust/dialog-corpus/src/key.rs:203-222`). A read by value goes to the
@@ -430,17 +495,13 @@ prefix (`name:app/overdue`), as `word:` and `on:` are. Either accept
 that maps ride with bodies and measure the fetch with them, or put the
 map where a compile does not pull it.
 
-### 8. Four choices the design made for him or did not show him. *Questions for the maintainer.*
+### 8. Two choices the design made for him or did not show him. *Questions for the maintainer.*
 
-- **A compile that cannot reach the remote.** Specification 001 lists
-  it open: "Proposed: the compile fails, and never goes on with the
-  rules that the replica happens to hold". The spike listed it as
-  decision 6 and named its cost: "A replica that has not fetched a
-  word's rules cannot compile it offline, where today's expander, which
-  reads no store, always can." A word with no rule at all still needs
-  the read: "A block that cannot be had is an error and not an empty
-  range" (the record). The design does not mention it, and it is not
-  among the twelve choices of part 12.
+Against `d58f3b30` there were four. Two are answered at `9cbea4bb` and
+are in part 3 below: a compile that cannot reach the remote is now
+choice 13, and the bound on a match is now "part of what a format
+means".
+
 - **Is "the same state" the root, or the root and the release?** The
   spike put this to him as one of "the two that are his alone". The
   design answers it in a table cell (part 6, case 4): two releases "can
@@ -450,13 +511,6 @@ map where a compile does not pull it.
   not diverge". If state is the root alone, case 4 is not a fault to
   test for. It is a thing the stored form must prevent, and choice 12
   (a compiled record names its rules) stops being optional.
-- **The bounds on a match.** Part 8 calls #1466 "Independent for what
-  is stored". A bound decides whether a form compiles
-  (`FORM_WORK`, `rust/dialog-notation/src/phase/expand.rs:244`;
-  invariant 7 of specification 001). Two releases with two bounds,
-  one stored rule, one form: one compiles and one refuses. The spike
-  took the bounds to be "part of the same number", to confirm. The
-  design drops that without saying so.
 - **A short name on two attributes.** `dialog.attribute/name` is new
   and holds many values. Two attributes over one identifier are an
   ordinary state today (`attributes_tests.rs`, `declare_scenario`:
@@ -464,7 +518,9 @@ map where a compile does not pull it.
   peer can put one short name on any two. The design says what several
   rules under one name mean is R14's and says nothing for a claim. What
   `:todo/text` resolves to when the branch gives two answers decides
-  what a form compiles to on every replica.
+  what a form compiles to on every replica. At `9cbea4bb` the text adds
+  "Where this is thin" for a claim, on what a declaration can say. It
+  does not take up two attributes under one name.
 
 ## 3. What I checked and found sound
 
@@ -504,6 +560,25 @@ map where a compile does not pull it.
 - **Which of several maps prints** is settled in #1185: "the smallest
   valid one is shown" (`design/notation-requirements.md:1859`). Two
   replicas print alike.
+- **A compile that cannot reach a word's rules** (`9cbea4bb`). Part 5:
+  "A range is read whole or the compile fails", with case 13 of part 6,
+  case 41 of part 11 and choice 13 of part 12. It rests on what the
+  spike found of the store: a block that cannot be had is an error and
+  not an empty range. It covers a word with no rule, which still needs
+  the read. He is shown the cost: an offline replica cannot compile a
+  word whose rules it has only in part.
+- **The bound on a match** (`9cbea4bb`). Part 6: "it has to be the same
+  number in every release that reads a format: a bound is part of what
+  a format means". That is what the spike took, to confirm. Part 8
+  still calls #1466 "Independent for what is stored"; the two sentences
+  should be made one.
+- **A name moved twice** (`9cbea4bb`, case 14). Two replicas each move
+  one name to a different rule; both hold the name on both new rules,
+  in either order. Right: a name is a fact with many values and nothing
+  reads the order.
+- **A flood of index facts** (`9cbea4bb`). Each costs a cold compile
+  one read that finds nothing and stops no one. Right as far as it
+  goes; it is bounded by what the peer wrote.
 - **The quotations.** R1, R2, R3, R39, R40, R66 and R67 read as quoted.
   His words of 2026-12-23 on partial replication, on the index, on the
   tree region, on a separate partition, on versions and on untrusted
@@ -522,6 +597,10 @@ map where a compile does not pull it.
 - Sizes of bodies, load times and the perf and soak gates. None was run.
 - `upgrade_rules` itself (`upgrade.rs`) was not read. What finding 5
   says of it is from the design's own account and from `body.rs`.
+- The tests added after `d58f3b30` (`synced`, the generated rules, the
+  cost of taking a body apart) were read where a finding touches them
+  and not run. The fetch test was run at `d58f3b30`; its file did not
+  change.
 - The spike's tests were not run. Its measurements are quoted from its
   document and from the record.
 - The hint was not run on this branch. That a peer takes it is read
