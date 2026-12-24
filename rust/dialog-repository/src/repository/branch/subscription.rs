@@ -4800,6 +4800,91 @@ mod tests {
         Ok(())
     }
 
+    /// A row lost under a recursion that reads a concept under `unless`
+    /// costs no more than asking anew: a title goes from the end of a
+    /// chain, or a document of its middle is hidden, and the poll reads no
+    /// more rows than a new subscription does.
+    #[dialog_common::test]
+    async fn it_reads_no_more_for_a_loss_under_an_absent_concept_than_anew() -> anyhow::Result<()> {
+        use dialog_query::rule::DeductiveRuleDescriptor;
+        const LINKS: usize = 24;
+        let field = |the: &str, kind: &str| {
+            serde_json::json!({ "with": {
+                "value": { "the": the, "as": kind, "cardinality": "many" }
+            }})
+        };
+        let read = |the: &str, kind: &str, this: &str, value: serde_json::Value| {
+            serde_json::json!({
+                "assert": field(the, kind),
+                "where": { "this": { "?": { "name": this } }, "value": value }
+            })
+        };
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let reach = field("reach/title", "text:");
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        for rule in [
+            serde_json::json!({
+                "deduce": reach,
+                "when": [read("doc/title", "text:", "this", var("value"))],
+                "unless": [read("doc/hidden", "text:", "this", serde_json::json!({ "?": {} }))]
+            }),
+            serde_json::json!({
+                "deduce": reach,
+                "when": [
+                    read("doc/next", "entity:", "this", var("to")),
+                    read("reach/title", "text:", "to", var("value"))
+                ]
+            }),
+        ] {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(rule)?;
+            transaction = with_rule(transaction, &descriptor.compile()?);
+        }
+        let documents = (0..LINKS)
+            .map(|at| format!("doc:{at:03}").parse())
+            .collect::<Result<Vec<Entity>, _>>()?;
+        for pair in documents.windows(2) {
+            transaction =
+                transaction.assert(the!("doc/next").of(pair[0].clone()).is(pair[1].clone()));
+        }
+        for (at, document) in documents.iter().enumerate() {
+            let title = format!("title {at}");
+            transaction = transaction.assert(the!("doc/title").of(document.clone()).is(title));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let query = || concept_query(field("reach/title", "text:"), &["value"]);
+        let mut kept = branch.subscribe(query()).counting();
+        let initial = kept.poll(&operator).await?.expect("initial");
+        assert_eq!(initial.asserted.len(), LINKS * (LINKS + 1) / 2);
+
+        let last = documents[LINKS - 1].clone();
+        let title = the!("doc/title")
+            .of(last)
+            .is(format!("title {}", LINKS - 1));
+        let middle = documents[LINKS / 2].clone();
+        let hidden = the!("doc/hidden").of(middle).is("yes".to_string());
+        for lost in [LINKS, LINKS / 2 + 1] {
+            let transaction = branch.transaction();
+            let transaction = match lost {
+                LINKS => transaction.retract(title.clone()),
+                _ => transaction.assert(hidden.clone()),
+            };
+            transaction.commit().publish().perform(&operator).await?;
+            let before = kept.rows_read().expect("it counts");
+            let delta = kept.poll(&operator).await?.expect("rows are lost");
+            let read = kept.rows_read().expect("it counts") - before;
+            assert_eq!((delta.asserted.len(), delta.retracted.len()), (0, lost));
+            let mut anew = branch.subscribe(query()).counting();
+            anew.poll(&operator).await?;
+            let anew = anew.rows_read().expect("it counts");
+            assert!(read <= anew, "the poll read {read} rows, anew {anew}");
+        }
+        Ok(())
+    }
+
     /// Piece 3, dynamic demand: a subscription over a recursive
     /// concept keeps answering as its demand cone grows with the
     /// data — each edge extending the chain re-triggers and derives
