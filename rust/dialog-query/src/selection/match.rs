@@ -705,6 +705,17 @@ impl Match {
         self.find(name)
     }
 
+    /// The bytes bound to every variable whose name begins with `prefix`.
+    pub(crate) fn bytes_under(&self, prefix: &str) -> Vec<&[u8]> {
+        self.all_bindings()
+            .filter(|(name, _)| name.starts_with(prefix))
+            .filter_map(|(_, slot)| match slot.binding() {
+                Binding::Present(Value::Bytes(bytes)) => Some(bytes.as_slice()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The scanned row and component the variable `name` is bound to in
     /// place, if it is.
     pub(crate) fn scanned(&self, name: &str) -> Option<(&Arc<Scanned>, Part)> {

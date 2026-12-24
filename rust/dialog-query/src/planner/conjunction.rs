@@ -1,5 +1,6 @@
 use super::Plan;
 use super::fit::{PlanChecks, fitting};
+use super::open::{Settle, settle, share};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -233,10 +234,23 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
-        let rows = match self.merge_variable() {
+        let opens = self.checks.as_deref().map_or(&[][..], PlanChecks::opens);
+        let selection: Pin<Box<dyn Selection + 'a>> = match opens.is_empty() {
+            true => Box::pin(selection),
+            false => share(Box::pin(selection), opens),
+        };
+        // Where every layer is settled at the end, the merge settles them
+        // as the fold does.
+        let settles: Vec<Settle> = opens.to_vec();
+        let last = self.steps.len();
+        let merged = self
+            .merge_variable()
+            .filter(|_| settles.iter().all(|settle| settle.at == last));
+        let rows = match merged {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
         };
+        let rows = settling(rows, env, &settles, last);
         fitting(rows, conclusion)
     }
 
@@ -277,6 +291,7 @@ impl Conjunction {
             .into_iter()
             .enumerate()
             .fold(selection, |selection, (index, plan)| {
+                let selection = settling(selection, env, checks.opens(), index);
                 let selection = fitting(selection, checks.step(index));
                 plan.evaluate_boxed_within(selection, env, descent.clone())
             })
@@ -301,7 +316,10 @@ impl Conjunction {
             .enumerate()
             .fold(selection, |selection, (index, plan)| {
                 let selection = match &checks {
-                    Some(checks) => fitting(selection, checks.step(index)),
+                    Some(checks) => fitting(
+                        settling(selection, env, checks.opens(), index),
+                        checks.step(index),
+                    ),
                     None => selection,
                 };
                 let settles = first.is_some_and(|first| index > first) && plan.by_place();
@@ -773,6 +791,23 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// `rows` with each layer that `settles` settles before the step `at`
+/// left open no longer.
+fn settling<'a, Env>(
+    rows: Pin<Box<dyn Selection + 'a>>,
+    env: &'a Env,
+    settles: &[Settle],
+    at: usize,
+) -> Pin<Box<dyn Selection + 'a>>
+where
+    Env: crate::Scope<'a>,
+{
+    settles
+        .iter()
+        .filter(|each| each.at == at)
+        .fold(rows, |rows, each| settle(rows, env, each.layer.clone()))
 }
 
 /// `rows` once they are all read, one for each binding and place

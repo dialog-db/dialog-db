@@ -10,6 +10,7 @@
 //! puts a [`Check`] on the steps that need one and on no other. A row that
 //! fails a check matches nothing.
 
+use super::open::Settle;
 use crate::attribute::query::all::CAUSE;
 use crate::concept::query::ConceptQuery;
 use crate::corpus::Type as ValueType;
@@ -88,9 +89,34 @@ pub struct PlanChecks {
     /// the body may bind it to what is none: no fact is about such a value,
     /// so the row concludes nothing.
     conclusion: Checks,
+    /// The layers the rows leave open, and where they are settled.
+    opens: Vec<Settle>,
 }
 
 impl PlanChecks {
+    /// `checks` of a plan whose rows leave a layer open until `opens`.
+    pub(crate) fn opening(checks: Option<Arc<Self>>, opens: Vec<Settle>) -> Option<Arc<Self>> {
+        if opens.is_empty() {
+            return checks;
+        }
+        let mut checks = checks.map_or_else(
+            || PlanChecks {
+                steps: Vec::new(),
+                all: None,
+                conclusion: None,
+                opens: Vec::new(),
+            },
+            Arc::unwrap_or_clone,
+        );
+        checks.opens = opens;
+        Some(Arc::new(checks))
+    }
+
+    /// The layers the rows leave open, and where they are settled.
+    pub(crate) fn opens(&self) -> &[Settle] {
+        &self.opens
+    }
+
     /// The checks of the step at `index`.
     pub(crate) fn step(&self, index: usize) -> Checks {
         self.steps.get(index).cloned().flatten()
@@ -360,6 +386,7 @@ impl Fit {
                 steps: steps.into_iter().map(shared).collect(),
                 all,
                 conclusion,
+                opens: Vec::new(),
             })
         })
     }

@@ -2,6 +2,7 @@ mod conjunction;
 mod disjunction;
 mod feasibility;
 pub(crate) mod fit;
+pub(crate) mod open;
 mod plan;
 
 pub use conjunction::*;
@@ -10,6 +11,7 @@ use feasibility::Needs;
 pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
+use open::Sharing;
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
@@ -208,13 +210,25 @@ impl Planner {
             .map(|premise| (Needs::of(premise), None))
             .collect();
 
+        let mut sharing = Sharing::of(&remaining, scope);
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
             // bound set. Feasibility (which vars it binds, or which it
             // still needs) is the shared `categorize`; cost is the
             // premise's own estimate over the bound variables.
             let mut best: Option<(usize, usize, Environment)> = None;
+            // Taken only where nothing else can run.
+            let mut waiting: Option<(usize, usize, Environment)> = None;
             for (index, premise) in remaining.iter().enumerate() {
+                if !sharing.is_empty() && sharing.waits(premise, &remaining) {
+                    if waiting.is_none()
+                        && let Ok(binds) = asked[index].0.feasible(&bound)
+                    {
+                        let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
+                        waiting = Some((cost, index, binds));
+                    }
+                    continue;
+                }
                 let (needs, asked) = &mut asked[index];
                 if matches!(premise, Premise::Unless(_)) {
                     let verdict = *asked.get_or_insert_with(|| {
@@ -269,7 +283,7 @@ impl Planner {
                 }
             }
 
-            let Some((step_cost, index, binds)) = best else {
+            let Some((step_cost, index, binds)) = best.or(waiting) else {
                 return Self::fail(&remaining, &bound);
             };
 
@@ -291,6 +305,9 @@ impl Planner {
                 _ => None,
             };
             fit.step(&premise, |name| step_env.contains(name));
+            if !sharing.is_empty() {
+                sharing.step(&premise, steps.len());
+            }
             steps.push(Plan::lower(
                 premise,
                 Header {
@@ -313,12 +330,13 @@ impl Planner {
 
         let placed =
             steps.len() > 1 && steps.iter().filter(|step| step.by_place()).nth(1).is_some();
+        let opens = sharing.finish(steps.len());
         Ok(Conjunction {
             steps,
             cost,
             binds,
             env,
-            checks: fit.finish(concludes),
+            checks: PlanChecks::opening(fit.finish(concludes), opens),
             placed,
         })
     }

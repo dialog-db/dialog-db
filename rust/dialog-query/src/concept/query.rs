@@ -24,6 +24,7 @@ use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
 use crate::pattern::{self, Pattern};
+use crate::planner::open::{self, Open};
 use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
@@ -1971,6 +1972,47 @@ impl ConceptQuery {
                             true => each_placed(candidates, &elected),
                             false => elected(candidates),
                         };
+                        // A body that shares the layer with another premise
+                        // binding it: what holds within every layer leaves it
+                        // open ([`open`](crate::planner::open)).
+                        let sharing = match asked.by_layer {
+                            true => reads.as_deref().and_then(|reads| reads.shared(&input)),
+                            false => None,
+                        };
+                        if let Some(layer) = &sharing
+                            && (!nowhere.is_empty() || candidates.iter().any(|each| each.unbound))
+                        {
+                            let among = Among { asked: &asked, chosen: &chosen };
+                            let everywhere: Vec<Candidate> =
+                                nowhere.into_iter().map(|(candidate, _)| candidate).collect();
+                            let rule = planned
+                                .installed()
+                                .iter()
+                                .find_map(DeductiveRule::source_identity);
+                            let (bound, open) =
+                                among.open(candidates, everywhere, rule, relation_name())?;
+                            if !left_out.is_empty() {
+                                Provider::<LeaveOut>::execute(env, mem::take(&mut left_out)).await;
+                            }
+                            let read = open_read(&app);
+                            for candidate in bound {
+                                if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
+                                    yield merged;
+                                }
+                            }
+                            let unplaced = reads.as_deref().map(Reads::without_slot);
+                            let mut terms = app.terms.clone();
+                            if let Some(slot) = reads.as_deref().and_then(|reads| reads.slot.as_deref()) {
+                                terms.remove(slot);
+                            }
+                            for (candidate, open) in open {
+                                if let Some(mut merged) = merge_candidate(&input, &terms, candidate, key_operand, unplaced.as_ref(), &unseeded)? {
+                                    open.leave(&mut merged, layer, &read)?;
+                                    yield merged;
+                                }
+                            }
+                            continue;
+                        }
                         // A deduction that holds within every layer competes in
                         // each, wherever it is answered.
                         let survivors = if !nowhere.is_empty() || candidates.iter().any(|each| each.unbound) {
@@ -3086,6 +3128,27 @@ impl Reads {
         })
     }
 
+    /// The caller's variable for the layer, where `input` says that another
+    /// premise of the caller's body can bind it.
+    fn shared(&self, input: &Match) -> Option<String> {
+        let layer = self.slot_term.as_ref()?.name()?;
+        input
+            .value_of(&open::shared(layer))
+            .map(|_| layer.to_string())
+    }
+
+    /// This, for a row that leaves the layer unbound.
+    fn without_slot(&self) -> Self {
+        Reads {
+            layer: self.layer.clone(),
+            slot: None,
+            slot_term: None,
+            by_place: self.by_place,
+            deduced: self.deduced.clone(),
+            cause: self.cause,
+        }
+    }
+
     /// What this read asks of the candidates for `input`: the caller's
     /// constants, and the variables `input` binds.
     fn asked(&self, input: &Match) -> Asked {
@@ -3306,10 +3369,109 @@ where
         Ok((survivors, unanswered))
     }
 
+    /// The candidates answered in a layer of their own, and those that hold
+    /// within every layer, each with what it leaves open: the layers it was
+    /// read from, one set a derivation, and the layers it is not answered in,
+    /// where another value is kept or a row of its own says the same.
+    fn open(
+        &self,
+        candidates: Vec<Candidate>,
+        nowhere: Vec<Candidate>,
+        rule: Option<Entity>,
+        relation: String,
+    ) -> Result<(Vec<Candidate>, Vec<(Candidate, Open)>), EvaluationError> {
+        #[derive(Default)]
+        struct Cell {
+            bound: Vec<Candidate>,
+            everywhere: Vec<Candidate>,
+        }
+        let mut cells: BTreeMap<Vec<u8>, Cell> = BTreeMap::new();
+        for mut candidate in candidates.into_iter().chain(nowhere) {
+            if self.asked.by_deduced {
+                candidate.entity = cell(&candidate.entity, &[u8::from(candidate.deduced)]);
+            }
+            let cell = cells.entry(candidate.entity.clone()).or_default();
+            match candidate.unbound {
+                true => cell.everywhere.push(candidate),
+                false => cell.bound.push(candidate),
+            }
+        }
+        let mut answers = Vec::new();
+        let mut opened = Vec::new();
+        for Cell { bound, everywhere } in cells.into_values() {
+            let mut layers: Vec<Option<LayerId>> = Vec::new();
+            for candidate in &bound {
+                if !layers.contains(&candidate.layer) {
+                    layers.push(candidate.layer);
+                }
+            }
+            // Of each layer some fact of its own is in, what is kept there.
+            let mut kept: Vec<(Entity, HashSet<Vec<u8>>, HashSet<Vec<u8>>)> = Vec::new();
+            for layer in layers {
+                let within: Vec<Candidate> = bound
+                    .iter()
+                    .filter(|candidate| candidate.layer == layer)
+                    .cloned()
+                    .collect();
+                let won = self.won(within.iter().chain(&everywhere).cloned().collect())?;
+                let mut answered = Vec::new();
+                let mut said = HashSet::new();
+                for candidate in within {
+                    let value = distinct(&candidate)?;
+                    if won.contains(&value) {
+                        said.insert(value);
+                        answered.push(candidate);
+                    }
+                }
+                answers.extend((self.chosen)(answered)?);
+                kept.push((layer.map_or_else(memory_layer, LayerId::entity), won, said));
+            }
+            for candidate in (self.chosen)(everywhere.clone())? {
+                let value = distinct(&candidate)?;
+                let mut places = BTreeSet::new();
+                for each in &everywhere {
+                    if distinct(each)? == value {
+                        let read = each.source.layers();
+                        places.insert(read.as_slice().iter().map(|layer| layer.entity()).collect());
+                    }
+                }
+                let excluded = kept
+                    .iter()
+                    .filter(|(_, won, said)| !won.contains(&value) || said.contains(&value))
+                    .map(|(layer, _, _)| layer.clone())
+                    .collect();
+                let open = Open {
+                    places,
+                    excluded,
+                    rule: rule.clone(),
+                    relation: relation.clone(),
+                };
+                opened.push((candidate, open));
+            }
+        }
+        Ok((answers, opened))
+    }
+
     /// The values an election among `candidates` keeps, each with its key.
     fn won(&self, candidates: Vec<Candidate>) -> Result<HashSet<Vec<u8>>, EvaluationError> {
         (self.chosen)(candidates)?.iter().map(distinct).collect()
     }
+}
+
+/// What tells the read `query` apart from the others of a body, for what it
+/// leaves open: what it reads, by which terms.
+fn open_read(query: &ConceptQuery) -> String {
+    let terms: Vec<String> = query
+        .terms
+        .iter()
+        .map(|(name, term)| format!("{name}={term}"))
+        .collect();
+    let relation = query
+        .predicate
+        .attribute_field()
+        .map(|(_, field)| field.the().to_string())
+        .unwrap_or_default();
+    format!("{relation}({})", terms.join(","))
 }
 
 /// What tells `candidate`'s fact apart within its cell: its value, and a
@@ -3343,6 +3505,17 @@ enum Source {
     /// A fold's row, which cites nothing: the layers the input it chose
     /// was read from.
     Folded(Layers),
+}
+
+impl Source {
+    /// The layers this was read from but the primary.
+    fn layers(&self) -> Layers {
+        match self {
+            Source::Owned(row) => row.layers(),
+            Source::Shared(rows, index) => rows[*index].layers(),
+            Source::Folded(layers) => layers.clone(),
+        }
+    }
 }
 
 /// How an attribute concept read elects: under the field's
@@ -3384,11 +3557,7 @@ trait Derived {
 
 impl Derived for Candidate {
     fn layers_read(&self) -> Layers {
-        let mut layers = match &self.source {
-            Source::Owned(row) => row.layers(),
-            Source::Shared(rows, index) => rows[*index].layers(),
-            Source::Folded(layers) => layers.clone(),
-        };
+        let mut layers = self.source.layers();
         layers.add(self.layer);
         layers
     }
