@@ -119,6 +119,12 @@ pub const IN: &str = "in";
 /// what was written, a variable both, binding which each is.
 pub const DEDUCED: &str = "deduced";
 
+/// The wrapper of a read that asks which rule its facts came through,
+/// `(:by held is: ?rule)`: a variable is bound to the entity of the rule
+/// that deduced each fact, and an entity reads that rule's facts. A read
+/// that asks reads deduced facts alone.
+pub const BY: &str = "by";
+
 /// The set of the distinct values a deduction folds a write's value to.
 pub const DISTINCT: &str = "distinct";
 
@@ -225,6 +231,11 @@ pub struct Field {
     /// `false` written ones only, a variable both, binding which each
     /// row is. `None` reads both. A write asks nothing.
     pub deduced: Option<Term>,
+    /// Whether a read asks which rule its facts came through: a
+    /// variable, bound to the rule's entity, or the entity of a rule,
+    /// which reads that rule's facts. `None` does not ask. A write asks
+    /// nothing.
+    pub by: Option<Term>,
 }
 
 /// An application of a relation: one entity and the fields named.
@@ -433,6 +444,8 @@ pub(crate) struct Wrapped<'a> {
     pub optional: bool,
     /// What the read asks of `deduced`, `(:deduced … is: true)`.
     pub deduced: Option<&'a Syntax>,
+    /// The rule the read asks for, `(:by … is: ?rule)`.
+    pub by: Option<&'a Syntax>,
     /// The value under every wrapper.
     pub inner: &'a Syntax,
 }
@@ -452,6 +465,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         key: None,
         optional: false,
         deduced: None,
+        by: None,
         inner: node,
     };
     // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
@@ -508,6 +522,21 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
                 )));
             }
             wrapped.deduced = Some(asked);
+            node = inner;
+            continue;
+        }
+        if let (Some(BY), [inner], Some(asked), 1) = (
+            operator.as_label(),
+            operand.items.as_slice(),
+            operand.terms.get("is"),
+            operand.terms.len(),
+        ) {
+            if wrapped.by.is_some() {
+                return Err(Error::Refused(format!(
+                    "{node} asks `by` twice: a read asks it once"
+                )));
+            }
+            wrapped.by = Some(asked);
             node = inner;
             continue;
         }
@@ -616,6 +645,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         cardinality: wrapped.cardinality,
         listed: wrapped.listed,
         deduced: wrapped.deduced.map(term).transpose()?,
+        by: wrapped.by.map(term).transpose()?,
         layer: wrapped.layer,
         key: wrapped
             .key

@@ -120,6 +120,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                         of: of.clone(),
                         is,
                         deduced: None,
+                        by: None,
                     })))
                 })
                 .collect()
@@ -280,6 +281,8 @@ fn read(
             false => is,
         },
         deduced: cells.get("deduced").map(term).transpose()?,
+        // Typed by its place, as the entity is: a rule's entity.
+        by: cells.get("by").map(term).transpose()?.map(bare),
     }))])
 }
 
@@ -344,6 +347,7 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
             false => is,
         },
         deduced: None,
+        by: None,
     })
 }
 
@@ -379,6 +383,7 @@ pub fn stated(step: &crate::Step) -> Vec<Fact> {
             of: Syntax::Constant(dialog_query::Value::Entity(statement.this.clone())),
             is: crate::compile::written(&claim.is),
             deduced: None,
+            by: None,
         })
         .collect()
 }
@@ -552,6 +557,9 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             }
             if let Some(deduced) = &fact.deduced {
                 cells.insert("deduced".into(), value(deduced)?);
+            }
+            if let Some(by) = &fact.by {
+                cells.insert("by".into(), value(by)?);
             }
             json!({ "assert": head, "where": cells })
         }

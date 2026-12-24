@@ -13,7 +13,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Error, Step, check};
 
 #[path = "support/session.rs"]
 mod session;
@@ -280,6 +280,94 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
             r#"(demo.grocery item:1 label: "milk")"#,
             r#"(demo.grocery item:2 label: "jam")"#
         ]
+    );
+    Ok(())
+}
+
+/// A read that asks which rule its fact came through passes the
+/// question to the engine's attribute premise: `:by ?rule` reads what a
+/// rule deduced, binding the rule's entity, and no written fact; `:by`
+/// the entity of a rule reads that rule's facts. A `select` asks alike.
+#[dialog_common::test]
+async fn it_reads_the_rule_a_fact_came_through_as_a_read_asks() -> Result<()> {
+    let text = r#"(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                  (claim (:grocery/kind text) {:the :demo.grocery/kind :cardinality :one})
+                  (claim (:grocery/label* text) {:the :demo.grocery/label :cardinality :many})
+                  (claim (:grocery/through* entity) {:the :demo.grocery/through :cardinality :many})
+                  (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
+                           :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})
+                  (deduce {:when   #{(_ claim/one {:the :demo.grocery/kind :of ?i :is ?k})}
+                           :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?k})}})
+                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is "milk" :by ?rule})}
+                           :assert #{(:memory claim/many {:the :demo.grocery/through :of ?i :is ?rule})}})"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(
+            r#"(assert (item:1 :grocery/name "milk")) (assert (item:1 :grocery/kind "dairy"))
+               (assert (item:2 :grocery/label* "milk"))"#,
+        )
+        .await?;
+    // The one rule that deduced "milk" of item:1, and nothing of item:2,
+    // whose label was written.
+    let through = rows(&mut notebook, "(select (?i :grocery/through* ?r))").await?;
+    let [row] = through.as_slice() else {
+        anyhow::bail!("one rule deduced it: {through:?}");
+    };
+    let rule = row
+        .strip_prefix("(item:1 :grocery/through* ")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|rule| rule.starts_with("rule:"))
+        .ok_or_else(|| anyhow::anyhow!("the entity of a rule: {row}"))?;
+    let select = |by: &str| {
+        format!("(select (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n :by {by}}}))")
+    };
+    let mut asked = rows(&mut notebook, &select("?r")).await?;
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            r#"(demo.grocery item:1 label: "dairy")"#,
+            r#"(demo.grocery item:1 label: "milk")"#
+        ],
+        "each deduced fact, and no written one"
+    );
+    assert_eq!(
+        rows(&mut notebook, &select(rule)).await?,
+        [r#"(demo.grocery item:1 label: "milk")"#],
+        "the facts of the rule named"
+    );
+    // A write says nothing of the rule its fact comes through: one that
+    // does is refused where the rule is compiled, and nothing is
+    // installed.
+    let written = notebook
+        .submit(
+            r#"(deduce {:when   #{(_ claim/one {:the :demo.grocery/kind :of ?i :is ?k})}
+                        :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is "kind" :by ?r})}})"#,
+        )
+        .await;
+    assert!(
+        matches!(
+            written.as_ref().map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Refused(why))) if why.contains("is written and says `:by")
+        ),
+        "{written:?}"
+    );
+    assert_eq!(
+        rows(&mut notebook, &select("?r")).await?.len(),
+        2,
+        "the refused rule deduces nothing"
+    );
+    // What is asked is a rule's entity or a variable: anything else is
+    // refused where the select is compiled.
+    let refused = notebook.submit(&select("true")).await;
+    assert!(
+        matches!(
+            refused.as_ref().map_err(|error| error.downcast_ref::<Error>()),
+            Err(Some(Error::Refused(why))) if why.contains("asks `:by`")
+        ),
+        "{refused:?}"
     );
     Ok(())
 }

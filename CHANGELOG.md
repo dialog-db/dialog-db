@@ -47,9 +47,17 @@ What this changes for you:
 - `by` is part of a rule's identity. A variable in it is not spelled as a
   blank when nothing else reads it, unlike a variable in `deduced`: asking
   changes what is read.
-- `proposition::shaped::Read` has a new public field `by`, and
-  `rule::analyzer::AnalyzedRule` a new public field `source`: code that
-  builds either by its fields no longer compiles.
+- In the notation a fact asks it by `:by`, beside `:deduced`:
+  `(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :by ?rule})` in a
+  rule's `:when` or a `select`, and `:by rule:…` for one rule's facts. A
+  stored rule that asks shows back with its `:by`. Anything else there is
+  refused where the form is compiled, and so is a write that says `:by`
+  (`Error::Refused`); a gathered read that asks is `Error::Unsupported`.
+- `proposition::shaped::Read` has a new public field `by`,
+  `rule::analyzer::AnalyzedRule` a new public field `source`, and in
+  `dialog-notation` `phase::primitive::Fact` and `primitive::Field` a new
+  public field `by`: code that builds any of them by its fields no longer
+  compiles.
 - A read that does not ask is spelled, stored and evaluated as before.
 
 Why: a rule about syntax is told from another by its entity and never by

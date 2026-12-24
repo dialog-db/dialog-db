@@ -473,6 +473,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
             cardinality: None,
             listed: Vec::new(),
             deduced: None,
+            by: None,
             layer: None,
             key: None,
             optional: false,
@@ -1694,6 +1695,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
                 deduced: None,
+                by: None,
                 layer: None,
                 key: None,
                 optional: false,
@@ -2032,6 +2034,7 @@ pub(crate) fn rule_of(
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
                 deduced: None,
+                by: None,
                 layer: None,
                 key: None,
                 optional: false,
@@ -3257,14 +3260,19 @@ impl Scope {
                 ))),
             };
         }
-        // A fact that asks whether it was deduced is the engine's
-        // attribute premise of its relation, which asks it ([`Self::fact`]).
-        if let Some(field) = read.fields.iter().find(|field| field.deduced.is_some()) {
+        // A fact that asks whether it was deduced, or which rule it came
+        // through, is the engine's attribute premise of its relation,
+        // which asks it ([`Self::fact`]).
+        if let Some(field) = read
+            .fields
+            .iter()
+            .find(|field| field.deduced.is_some() || field.by.is_some())
+        {
             return match read.fields.as_slice() {
                 [field] => self.fact(read, field),
                 _ => Err(Error::Refused(format!(
-                    "{} is read asking whether it was deduced beside other fields: a read that \
-                     asks it is of one fact",
+                    "{} is read asking whether it was deduced, or by which rule, beside other \
+                     fields: a read that asks it is of one fact",
                     field.attribute
                 ))),
             };
@@ -3418,6 +3426,21 @@ impl Scope {
             Some(other) => {
                 return Err(Error::Refused(format!(
                     "{} asks `:deduced` {other:?}: it is true, false or a variable",
+                    field.attribute
+                )));
+            }
+        }
+        match &field.by {
+            None | Some(Term::Blank) => {}
+            Some(Term::Entity(rule)) => {
+                terms.insert("by".into(), json!({ "entity:": rule }));
+            }
+            Some(by @ Term::Variable(_)) => {
+                terms.insert("by".into(), self.term(by, None)?);
+            }
+            Some(other) => {
+                return Err(Error::Refused(format!(
+                    "{} asks `:by` {other:?}: it is the entity of a rule or a variable",
                     field.attribute
                 )));
             }
@@ -4250,7 +4273,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     // was deduced, is an attribute read (`Scope::optional`,
     // `Scope::fact`), which no concept select is: it is reported by the
     // relation derived below.
-    let attribute_read = |read: &Read| matches!(read.fields.as_slice(), [field] if field.optional || field.deduced.is_some());
+    let attribute_read = |read: &Read| matches!(read.fields.as_slice(), [field] if field.optional || field.deduced.is_some() || field.by.is_some());
     if let ([Premise::Read(only)], []) = (rule.when.as_slice(), rule.unless.as_slice())
         && !recorded
         && !attribute_read(only)
@@ -4380,6 +4403,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         cardinality: None,
                         listed: Vec::new(),
                         deduced: None,
+                        by: None,
                         layer: None,
                         key: None,
                         optional: false,
@@ -4407,6 +4431,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     cardinality: None,
                     listed: Vec::new(),
                     deduced: None,
+                    by: None,
                     layer: None,
                     key: None,
                     // A column only a field that may be missing binds is
@@ -4437,6 +4462,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             cardinality: None,
             listed: Vec::new(),
             deduced: None,
+            by: None,
             layer: None,
             key: None,
             optional: false,
@@ -4479,6 +4505,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             cardinality: None,
             listed: Vec::new(),
             deduced: None,
+            by: None,
             layer: None,
             key: None,
             optional: false,

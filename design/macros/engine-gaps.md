@@ -38,10 +38,10 @@ as a special case for syntax.
 `Rules::read` and `Rules::of` take it from `SYNTAX_EVAL=engine|inverted`.
 
 What is the same in both ways and outside the engine: the loop of rounds
-and its bounds, telling which rule a conclusion came through
-(`{:rule "name" :is …}`), refusing rules that disagree about a form,
-naming apart a variable only a template names, and reading the value a
-rule concluded back as a tree.
+and its bounds, refusing rules that disagree about a form, naming apart a
+variable only a template names, and reading the value a rule concluded
+back as a tree. Which rule a conclusion came through is said by the engine
+(see "A rule is told by its entity").
 
 ## The measure
 
@@ -437,6 +437,168 @@ that the table reaching zero is not read as "nothing left":
 - every read of a gathering rule told `:in :session`;
 - a supplied formula in a rule;
 - rules and forms in memory on no branch.
+
+## A rule is told by its entity
+
+Third piece, branch `feat/syntax-rule-told-by-entity` (issue #1481, item 1;
+the maintainer's decision of 2026-12-24: a name is "outside identity", "we
+should have used canonical rule entity to identify them and if two rules
+have same entity then they are the same").
+
+### What it means here
+
+A rule about syntax compiles to ordinary rules. What tells it from another
+is the entity of those (`DeductiveRule::this`, the reference of the
+canonical spelling: variables renamed, premises sorted). Its name is not in
+what it concludes, nor is anything else of the rule: on the engine alone a
+rule concludes the value, and in the inversion what fills its template and
+the template's key. So one rule under two names, under no name, with other
+variable names or its premises in another order is one entity, and one
+rule; `Rules::told` gives the entity of each rule as written.
+
+Two rules of one entity that both conclude about a form are no conflict:
+it is one rule met twice. Rules of different entities that disagree are
+refused as before, each named `` `name#segment` ``, the segment the first
+six characters of the entity's base58, or `relation#segment` where the
+rule has no name. Both ways refuse the same forms in the same words
+(`tests/syntax_differential.rs`, seven `told/` cases, and
+`tests/syntax_rule_told.rs`, six tests run both ways).
+
+### Where the driver learns the rule: both ways, measured
+
+A conclusion no longer says its rule, so the driver has to learn it from
+the evaluation. Two ways were tried on the port of the core form (fifteen
+rules) and the slice (three), first as a switch in one binary
+(`7671f406`), then each as built:
+
+- (i) the driver asks each rule that concludes a relation by itself: one
+  query a rule a round, the other rules of the relation left out of its
+  layer. Nothing in the engine changes.
+- (ii) the engine says which rule a row came through: one query a
+  relation, as before, with the rule bound beside the row.
+
+Instructions, `valgrind --tool=callgrind`, the whole of
+`it_reports_what_the_port_costs` or `it_reports_what_the_slice_costs` at
+the count given (rule reading and the expander's runs included; the same in
+each column). As built: the base is `5ce43ba6` with the trial's switch off,
+(i) is `421991b9`, (ii) is `ec41ce41`.
+
+| | base | (i) each rule by itself | (ii) the engine says |
+|---|---|---|---|
+| port, 10 forms, inversion | 613,265,235 | 644,391,804 (+5.1%) | 600,883,991 (-2.0%) |
+| port, 10 forms, engine alone | 2,507,627,408 | 3,424,878,554 (+36.6%) | 2,449,481,152 (-2.3%) |
+| port, 100 forms, inversion | 2,534,323,122 | 2,550,975,706 (+0.7%) | 2,510,614,415 (-0.9%) |
+| port, 100 forms, engine alone | 8,702,070,672 | 9,583,845,819 (+10.1%) | 8,603,747,136 (-1.1%) |
+| slice, 10 forms, inversion | 692,955,550 | 688,623,389 (-0.6%) | 691,238,419 (-0.2%) |
+| slice, 10 forms, engine alone | 1,837,545,461 | 1,824,067,156 (-0.7%) | 1,826,622,562 (-0.6%) |
+
+The trial in one binary gave the same picture: inversion 613,148,034,
+651,175,100 (+6.2%), 614,516,947 (+0.2%); engine alone 2,507,885,708,
+3,471,642,831 (+38.4%), 2,509,090,952 (+0.05%).
+
+Time, as built, the method of "What the engine-alone way costs":
+`SLICE_COUNTS=10,100,1000`, three repetitions of each binary interleaved,
+medians. Today's expander, which no column changes, moved between 107 and
+190 microseconds a form across these runs, so read nothing finer than a
+third from a single cell.
+
+The port, the first round's queries, milliseconds:
+
+| forms | way | base | (i) | (ii) |
+|---|---|---|---|---|
+| 10 | inversion | 0.78 | 1.89 | 0.63 |
+| 100 | inversion | 3.87 | 4.21 | 3.31 |
+| 1000 | inversion | 37.4 | 34.1 | 31.8 |
+| 10 | engine alone | 3.94 | 13.86 | 3.06 |
+| 100 | engine alone | 21.5 | 32.9 | 21.5 |
+| 1000 | engine alone | 220 | 255 | 215 |
+
+The port, the whole driver, microseconds a form (at a thousand forms,
+milliseconds a thousand forms):
+
+| forms | way | base | (i) | (ii) |
+|---|---|---|---|---|
+| 10 | inversion | 315 | 442 | 243 |
+| 100 | inversion | 197 | 163 | 164 |
+| 1000 | inversion | 199 | 179 | 171 |
+| 10 | engine alone | 1148 | 1953 | 927 |
+| 100 | engine alone | 698 | 841 | 730 |
+| 1000 | engine alone | 844 | 825 | 702 |
+
+The slice is the same in all three within the noise (its three rules each
+conclude another relation, so (i) asks as many queries as the base).
+
+What the numbers say: (i) adds a cost a round for each rule that concludes
+a relation another rule concludes, about 0.07 ms a rule with the inversion
+and 0.7 ms on the engine alone, whatever the number of forms; it is the
+whole of the difference at ten forms and is lost in the noise at a
+thousand. (ii) adds nothing the instruction counts show. As built it is 1
+to 2% under the base; why was not isolated (the built driver lays the
+rules of a round over one layer for every relation's query where the base
+laid them once a relation, and reads its rows from a query of one premise
+and not a concept's; either may be it).
+
+Built on (ii): it is cheaper wherever the two differ, and it is the
+maintainer's stated preference ("fixing it in the engine helps us here and
+everywhere else"). (i) is `421991b9`, pushed, and works without the engine
+change.
+
+### The engine feature: a read asks `by`
+
+`dialog-query`, for any attribute read, with no case for syntax
+(`CHANGELOG.md`, "A read asks which rule a deduced fact came through";
+tests `deduced_by_tests.rs`, and `read_by_tests.rs` in
+`dialog-repository` over a branch on both providers):
+
+- `AttributeQuery::with_by`, the wire key `where.by`, and in the notation
+  `:by` in a fact, `(_ claim/many {:the :rel :of ?e :is ?v :by ?rule})`,
+  beside `:deduced`.
+- A variable is bound to the entity of the rule that deduced each fact, as
+  the rule was installed: a rule of several writes and a rule that folds
+  are told by the rule written, not by the head each write is split into,
+  and a rule rewritten to read within a layer by the rule it was made
+  from. An entity reads that rule's facts.
+- A read that asks reads deduced facts alone, a fact once for each rule
+  that deduces it, and a relation of one value elects within each rule.
+- It is part of a rule's identity. A `by` variable nothing else reads is
+  kept in the canonical spelling (unlike one in `deduced`), because asking
+  changes what is read.
+- A candidate carries its rule as a place in a table of the read, a
+  number where it held a flag, and a read that does not ask builds no
+  table.
+
+The driver's query of a relation is one attribute premise that names its
+layer by a variable and asks `by`; the entity bound is looked up among the
+compiled rules.
+
+### Found, and left
+
+- **A relation on a cycle of rules refuses a read that asks `by`, at
+  evaluation.** It refuses one asking `deduced`, a layer or a cause the
+  same way, and `by` joins the list. A rule holding such a read is
+  accepted at the check and fails when it is evaluated (in the notation: an
+  `induce` reading `:by ?r` of a relation two `deduce`s derive from each
+  other is accepted, and the commit that wakes it fails, "Commit-time
+  induction failed … is derived on a cycle of rules"). That is accepted
+  and does not run. It is the limit `read_deduced_tests::
+  it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced` pins "as it
+  stands"; a rule about syntax cannot meet it through the driver, whose
+  query already named its layer by a variable.
+- **A constant `deduced` on a read whose value is a pattern is not in its
+  rule's identity** (on the base, not of this piece). Three rules alike but
+  for `deduced` left out, `true` and `false` on a read of
+  `{"match": {"map": …}}` have one entity,
+  `rule:4i6w1qCQ…`, and stored bodies of 264, 287 and 287 bytes: a pattern
+  read lists `deduced` among its parameters only when it is a variable
+  (`proposition/shaped.rs`, `Read::parameters`), and its reference is taken
+  from its parameters (`rule/reference.rs`, `shaped_reference`). So one of
+  the three stored under that entity stands for the others. A constant
+  layer is told apart. `by` is put into the reference where it is a
+  constant; `deduced` was left, since the fix changes the entity of rules a
+  replica may hold, which is the maintainer's call.
+- **A write that says `:deduced`** in the notation is accepted and what it
+  says is dropped. A write that says `:by` is refused
+  (`Error::Refused`); `:deduced` was left as it is.
 
 ## What was run, and what was not
 

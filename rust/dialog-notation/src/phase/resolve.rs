@@ -1643,6 +1643,7 @@ fn resolved(
         of: subject.clone(),
         is,
         deduced: None,
+        by: None,
     };
     let used = Use {
         name: keyword(name),
