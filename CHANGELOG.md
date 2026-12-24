@@ -165,6 +165,58 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### A host tells an analyzer every document a branch holds, whoever wrote them
+
+[#1605](https://github.com/dialog-db/dialog-db/pull/1605), for [#1385](https://github.com/dialog-db/dialog-db/issues/1385).
+
+Two replicas may each land a document that claims one name, neither knowing
+the other. A host that opened the branch again and checked the documents one
+after the other had the second refused, `Error::Supplants`, though both were
+on the branch and in force for a host that was open. `landed` reads the
+documents together:
+
+```rust
+let mut analyzer = Analyzer::new()?;
+let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
+```
+
+What this changes for you:
+
+- Call `landed` where you opened a branch by checking its documents and
+  calling `applied` for each, and for documents that arrive with a pull.
+  `applied` stays for a document you commit.
+- No document is refused for what another defines, and the order of the
+  texts tells nothing, but for a word of the notation or a view's shape that
+  two documents define: the later in `texts` stands.
+- A form that uses a name several claims or concepts define is read by each,
+  and is in force as the one whose rule the branch holds. So a document reads
+  as it did where it was written, though its author claimed or defined the
+  name again later. Where the branch holds the rule of none of them, or of
+  several, the form is set aside and is among the refusals of its document,
+  and the rest of the document is in force. Its rules answer as before.
+- A document that only writes facts or asks is never set aside.
+- A form that reads what a form set aside defines is set aside with it, and
+  names the form it began with and why, `Error::Unfounded`, which is new,
+  however many are between them.
+- A concept one replica defines for a name another wrote a claim for derives
+  into that claim, whichever document is told first.
+- A rule is taken to stand where the branch holds it, not where a text says
+  so. A form whose rules the branch does not hold defines nothing,
+  `Error::Unheld`, which is new. Rules an earlier release stored are held
+  under other identities: run `Branch::upgrade_rules` first.
+- `landed` asks the branch only whether it holds the rules the documents
+  come to, all at once. Where a form fits several claims it asks once more,
+  for the rules of the other readings. On a replica that fetches on demand
+  this fetches what those rules lie in, and nothing where no form does.
+- An author who writes a second claim knowing the first is refused as before.
+
+Why: a document accepted on one replica has to be usable on every one that
+holds it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: `landed` reads the branch and writes nothing.
+
 ### A premise that reads a member of a record holds only where the record has it
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
@@ -2767,58 +2819,6 @@ Not covered, and as before
 Why: premises are a set and variables' names are the author's, so
 neither may change a verdict or a refusal. A tie and a direct read say
 the same thing of a variable, so they are checked alike.
-
-### A host tells an analyzer every document a branch holds, whoever wrote them
-
-Fixes [#1385](https://github.com/dialog-db/dialog-db/issues/1385).
-
-Two replicas may each land a document that claims one name, neither knowing
-the other. A host that opened the branch again and checked the documents one
-after the other had the second refused, `Error::Supplants`, though both were
-on the branch and in force for a host that was open. `landed` reads the
-documents together:
-
-```rust
-let mut analyzer = Analyzer::new()?;
-let documents = landed(&mut analyzer, &branch, &texts, &env).await?;
-```
-
-What this changes for you:
-
-- Call `landed` where you opened a branch by checking its documents and
-  calling `applied` for each, and for documents that arrive with a pull.
-  `applied` stays for a document you commit.
-- No document is refused for what another defines, and the order of the
-  texts tells nothing, but for a word of the notation or a view's shape that
-  two documents define: the later in `texts` stands.
-- A form that uses a name several claims or concepts define is read by each,
-  and is in force as the one whose rule the branch holds. So a document reads
-  as it did where it was written, though its author claimed or defined the
-  name again later. Where the branch holds the rule of none of them, or of
-  several, the form is set aside and is among the refusals of its document,
-  and the rest of the document is in force. Its rules answer as before.
-- A document that only writes facts or asks is never set aside.
-- A form that reads what a form set aside defines is set aside with it, and
-  names the form it began with and why, `Error::Unfounded`, which is new,
-  however many are between them.
-- A concept one replica defines for a name another wrote a claim for derives
-  into that claim, whichever document is told first.
-- A rule is taken to stand where the branch holds it, not where a text says
-  so. A form whose rules the branch does not hold defines nothing,
-  `Error::Unheld`, which is new. Rules an earlier release stored are held
-  under other identities: run `Branch::upgrade_rules` first.
-- `landed` asks the branch only whether it holds the rules the documents
-  come to, all at once. Where a form fits several claims it asks once more,
-  for the rules of the other readings. On a replica that fetches on demand
-  this fetches what those rules lie in, and nothing where no form does.
-- An author who writes a second claim knowing the first is refused as before.
-
-Why: a document accepted on one replica has to be usable on every one that
-holds it.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten: `landed` reads the branch and writes nothing.
 
 ### A read looks up the rules of the relations it reads, and fetches nothing of the others
 
