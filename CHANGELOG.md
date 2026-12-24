@@ -495,7 +495,7 @@ own; until then it is refused.
 
 ### A live view and a live select lose a row when the last fact behind it goes
 
-Fixes [#1458](https://github.com/dialog-db/dialog-db/issues/1458).
+[#1494](https://github.com/dialog-db/dialog-db/pull/1494), fixes [#1458](https://github.com/dialog-db/dialog-db/issues/1458).
 
 Two facts can give one query two equal rows: an entity standing under two
 keys of a collection whose key the query does not show, or a `1.25` and a
