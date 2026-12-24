@@ -1596,6 +1596,7 @@ mod tests {
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
             Error::RetractedPart(..) => "retracted-part",
+            Error::ByName(..) => "by-name",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
             Error::StarredView(_) => "starred-view",

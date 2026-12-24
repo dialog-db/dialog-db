@@ -21,7 +21,7 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Entity;
 use crate::error::TypeError;
 use crate::identity;
-use crate::pattern;
+use crate::pattern::{self, Pattern};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::rule::analyzer::AnalyzedRule;
@@ -29,10 +29,10 @@ use crate::rule::body;
 use crate::rule::canonical::{Identity, Label};
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
-use crate::rule::statement;
+use crate::rule::statement::{self, Reach, direct_reach};
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
-use crate::{Environment, Parameters, Proposition};
+use crate::{Environment, Parameters, Proposition, Term};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -192,6 +192,60 @@ impl InductiveRule {
     /// is written with them.
     pub fn label(&self) -> &Label {
         &self.spelling().label
+    }
+
+    /// Which premises of [`analysis`](Self::analysis) read the trigger
+    /// where it must hold, by index: directly, optionally, or as a field
+    /// of a concept. None for a rule with no trigger, which fires on
+    /// every premise.
+    ///
+    /// The premise a retraction of a whole cell reads the cell by
+    /// (`Writes::lowered`) is the engine's, not the writer's, and is not
+    /// among them, though the cell be the trigger's.
+    pub fn trigger_premises(&self) -> Vec<usize> {
+        let Some(trigger) = self
+            .label()
+            .trigger
+            .as_ref()
+            .and_then(|trigger| trigger.parse::<dialog_corpus::Relation>().ok())
+        else {
+            return Vec::new();
+        };
+        let reads = |proposition: &Proposition| match proposition {
+            Proposition::Concept(query) => query
+                .predicate
+                .with()
+                .iter()
+                .any(|(_, field)| Reach::of(field.the()).covers(&trigger)),
+            read => direct_reach(read).is_some_and(|reach| reach.covers(&trigger)),
+        };
+        self.analysis
+            .premises
+            .iter()
+            .enumerate()
+            .filter(|(_, premise)| {
+                matches!(premise, Premise::Assert(proposition)
+                    if reads(proposition) && !self.retracts_through(proposition))
+            })
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// Whether `proposition` is the read a retraction of a whole cell
+    /// lowers to: it binds what a write retracts, under a name the engine
+    /// numbers.
+    fn retracts_through(&self, proposition: &Proposition) -> bool {
+        let Proposition::OptionalAttribute(read) = proposition else {
+            return false;
+        };
+        let Some(value) = read.is().name().filter(|name| name.contains('#')) else {
+            return false;
+        };
+        *read.query().deduced() == Term::from(false)
+            && self.writes().iter().any(|(polarity, write)| {
+                polarity == Polarity::Retract
+                    && matches!(&write.is, Pattern::Term(term) if term.name() == Some(value))
+            })
     }
 
     /// The rule's canonical spelling, taken as it compiled: an inductive

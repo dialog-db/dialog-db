@@ -69,7 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
-use super::{Refusal, is_type_word, member, option, typed, written_type};
+use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,6 +324,11 @@ impl Type {
         if let Some(inner) = option(value) {
             return self.named(inner);
         }
+        if let Some((cases, _)) = listing(value) {
+            return Some(matches!(self, Type::Enum(own)
+                if own.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                    == cases.into_iter().collect()));
+        }
         if let Some((written, _)) = written_type(value) {
             return Some(match self {
                 Type::Any => written == "any",
@@ -359,6 +364,18 @@ impl Type {
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
+        }
+        if let Some((cases, _)) = listing(value) {
+            let unheld = |case: &&str| match self {
+                Type::Any | Type::Keyword => false,
+                Type::Word(word) => word != "entity",
+                Type::Enum(own) => !own.iter().any(|known| known == case),
+                Type::Record(_) | Type::Keyed { .. } => true,
+            };
+            return cases
+                .into_iter()
+                .find(unheld)
+                .map(|case| format!("{value} lists `:{case}`, and the value is {}", self.form()));
         }
         if let Some(("any", _)) = written_type(value) {
             return (*self != Type::Any)
@@ -1393,6 +1410,9 @@ pub struct Relations {
     /// The definitions the document last read gave, each by the tree that
     /// gave it, as [`fresh`](Self::fresh) is of the clauses it kept.
     fresh_definitions: Uncompared<Vec<(usize, Concept, Arc<Defined>)>>,
+    /// The entities of the rules held that define each name, the name with
+    /// no star: what the refusal of a retract by a name says to retract.
+    named: Uncompared<BTreeMap<String, BTreeSet<String>>>,
 }
 
 /// A concept, by its name and the attribute it derives into.
@@ -1613,6 +1633,22 @@ impl Relations {
             self.claims.remove(name);
         }
         self.rechannel_name(name);
+    }
+
+    /// Have `named` be the rules held, by the name each defines.
+    pub(crate) fn name_rules(&mut self, named: BTreeMap<String, BTreeSet<String>>) {
+        self.named.0 = named;
+    }
+
+    /// The entities of the rules held that define `name`, with its star or
+    /// without, sorted.
+    pub(crate) fn rules_named(&self, name: &str) -> Vec<String> {
+        self.named
+            .get(name.trim_end_matches('*'))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// Every definition of a concept held, by the concept.
