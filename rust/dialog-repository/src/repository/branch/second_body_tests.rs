@@ -2,13 +2,14 @@
 //! rule.
 //!
 //! A rule's entity is the hash of its body. A peer may write another
-//! `dialog.rule/source` there: bytes that are no rule, or another rule's
-//! body. Each case stores one beside a rule in force, one that is read
-//! before the rule's own body and one that is read after it, and asks what
-//! the rule does everywhere it is read: in a select, in a live query, in
-//! the effect that is the rule, in an effect that reads what the rule
-//! derives, and in a branch loaded afresh. Run on the volatile and the
-//! filesystem providers.
+//! `dialog.rule/source` there: bytes that are no rule, another rule's
+//! body, or a body in a format only a later release reads. Each case
+//! stores one beside a rule in force, one that is read before the rule's
+//! own body and one that is read after it, and asks what the rule does
+//! everywhere it is read: in a select, in a live query, in the effect
+//! that is the rule, in an effect that reads what the rule derives, and
+//! in a branch loaded afresh. Run on the volatile and the filesystem
+//! providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -19,11 +20,13 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::proposition::Proposition;
 use dialog_query::query::Output as _;
+use dialog_query::rule::body::FORMAT;
 use dialog_query::{
     ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
     Premise, Statement as _, Term, the,
 };
 use futures_util::TryStreamExt as _;
+use std::collections::BTreeMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -73,6 +76,9 @@ enum Other {
     Garbage,
     /// The body of another rule that is well formed.
     Rule,
+    /// A body in the format after the one this release writes, which a
+    /// later release may store beside this one's, under the same entity.
+    Newer,
 }
 
 /// Which body a read of the entity finds first.
@@ -96,6 +102,12 @@ fn another(other: Other, n: u8) -> Result<Vec<u8>> {
                 &format!("{domain}{n}.of/name"),
             )?
             .encode()
+        }
+        // A map of more keys sorts after one of fewer.
+        Other::Newer => {
+            let mut body = BTreeMap::from([("format".to_string(), FORMAT + 1)]);
+            body.extend((0..n % 8).map(|at| (format!("later{at}"), u64::from(n))));
+            serde_ipld_dagcbor::to_vec(&body)?
         }
     })
 }
@@ -239,11 +251,13 @@ async fn person<S: PeerSpace>(
 }
 
 /// Every kind of body, at each place.
-const CASES: [(Other, Place); 4] = [
+const CASES: [(Other, Place); 6] = [
     (Other::Garbage, Place::Before),
     (Other::Garbage, Place::After),
     (Other::Rule, Place::Before),
     (Other::Rule, Place::After),
+    (Other::Newer, Place::Before),
+    (Other::Newer, Place::After),
 ];
 
 /// What did not stay as it was, by case and by what was asked.
