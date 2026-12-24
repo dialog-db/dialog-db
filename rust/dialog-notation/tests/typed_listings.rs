@@ -346,17 +346,11 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
     for text in [
         "(concept (?t :k/v* {:s ([:done :todo] ?v)}) (?t :c/any ?v))",
         "(concept (?t :k/v* ([:done :todo] ?v)) (?t :c/any ?v))",
-        "(deduce (?t :out/v* ([:done :todo] ?v)) (?t :c/any ?v))",
-        "(effect (?t :c/any ?v) :name :app/e (assert (?t :out/v* ([:done :todo] ?v))))",
-        "(effect (?t :c/any ?v) :name :app/e (retract (?t :out/v* ([:done :todo] ?v))))",
-        "(assert (t:1 :c/any ([:done :todo] ?v)))",
         "(select (?t :c/any ([1 2] ?v)))",
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any ([:done :todo] :done)))",
         "(select (?t :c/any ?v :in ([:memory :session] ?l)))",
         "(deduce (?t :out/v* ?v) (?t :c/any ?v) ([:done :todo] ?v))",
-        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ([:done :todo] ?v))}})",
-        "(induce {:when #{(?t :c/any ?v)} :retract #{(?t :out/v* ([:done :todo] ?v))}})",
     ] {
         let refused = rules(text)?;
         assert!(
@@ -364,6 +358,48 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
+    Ok(())
+}
+
+/// In what is written nothing is read, so a listing there is refused with a
+/// reason of its own, which says where it goes. Moved there, it is taken.
+#[dialog_common::test]
+fn it_says_that_a_listing_in_a_write_types_no_read() -> Result<()> {
+    let listed = "([:done :todo] ?v)";
+    for text in [
+        "(deduce (?t :out/v* WRITTEN) (?t :c/any READ))",
+        "(deduce (?t :out/r* {:s WRITTEN}) (?t :c/any READ))",
+        "(deduce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
+        "(effect (?t :c/any READ) :name :app/e (assert (?t :out/v* WRITTEN)))",
+        "(effect (?t :c/any READ) :name :app/e (retract (?t :out/v* WRITTEN)))",
+        "(induce {:when #{(?t :c/any READ)} :assert #{(?t :out/v* WRITTEN)}})",
+        "(induce {:when #{(?t :c/any READ)} :retract #{(?t :out/v* WRITTEN)}})",
+        "(view/html (?t :v/p [:p WRITTEN]) (?t :c/any READ))",
+        "(view/html (?t :v/p [:p {:class WRITTEN} \"a\"]) (?t :c/any READ))",
+    ] {
+        let write = |written: &str, read: &str| {
+            let rule = text.replace("WRITTEN", written).replace("READ", read);
+            format!(
+                "(claim (:out/r* {{:s [:done :todo]}}) :xyz.out/r) \
+                 (claim (:v/p {{:html any}}) :xyz.v/p) {rule}"
+            )
+        };
+        for read in ["?v", listed] {
+            let refused = rules(&write(listed, read))?;
+            assert!(
+                matches!(&refused, Err(Some(Error::TypesNoRead(form, variable)))
+                    if form == listed && variable == "?v"),
+                "{text}: {refused:?}"
+            );
+        }
+        let moved = rules(&write("?v", listed))?;
+        assert!(moved.is_ok(), "{text}: {moved:?}");
+    }
+    let refused = rules(&format!("(assert (t:1 :c/any {listed}))"))?;
+    assert!(
+        matches!(&refused, Err(Some(Error::TypesNoRead(..)))),
+        "{refused:?}"
+    );
     Ok(())
 }
 

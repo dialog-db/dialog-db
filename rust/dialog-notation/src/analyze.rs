@@ -103,8 +103,7 @@ impl State {
                 );
                 continue;
             }
-            if let Some((part, what)) = unbuilt(tree) {
-                let error = Error::Unbuilt(part.to_string(), what.into());
+            if let Some((part, error)) = unbuilt(tree) {
                 refused.insert(
                     at,
                     Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
@@ -323,8 +322,9 @@ impl State {
 /// `([:draft :published] ?state)` (A2), wherever it does not type the
 /// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
-/// is not a form.
-fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+/// is not a form. A list of cases in what is written types no read, and is
+/// refused as that ([`Error::TypesNoRead`]).
+fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
     let mut typing = Vec::new();
     read_listings(tree, &mut typing);
     let mut open = vec![tree];
@@ -352,10 +352,14 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
         // `(?h = [:h1 ?t])` does: it elects nothing.
         let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
         if matches!(&**operator, Syntax::Tuple(_)) && !equated {
-            return Some((
-                part,
-                "a ranked sentinel, an election by the order of a list of values (A2)",
-            ));
+            if let Some((_, variable)) = crate::phase::listing(part)
+                && written(tree).iter().any(|write| holds(write, part))
+            {
+                let error = Error::TypesNoRead(part.to_string(), variable.to_string());
+                return Some((part, error));
+            }
+            let what = "a ranked sentinel, an election by the order of a list of values (A2)";
+            return Some((part, Error::Unbuilt(part.to_string(), what.into())));
         }
         let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
         let after_in = operand
@@ -364,11 +368,9 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
             .find(|pair| pair[0].to_string() == ":in" && elected(&&pair[1]))
             .map(|pair| &pair[1]);
         if let Some(layer) = operand.terms.get("in").filter(elected).or(after_in) {
-            return Some((
-                layer,
-                "a layer elected by a variant of its own; read the layer bare for the value \
-                 elected across layers, or bind it by another premise",
-            ));
+            let what = "a layer elected by a variant of its own; read the layer bare for the value \
+                        elected across layers, or bind it by another premise";
+            return Some((layer, Error::Unbuilt(layer.to_string(), what.into())));
         }
         open.push(operator);
         open.extend(operand.terms.values().rev());
@@ -381,6 +383,64 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
 /// often it is written.
 fn defines(rule: &Syntax) -> bool {
     crate::phase::primitive::Definition::read(rule).is_ok() && !writes(rule)
+}
+
+/// The parts of `tree` that say what is written, where no value is read: the
+/// head of a `deduce` or of a view, its markup with it, and what an effect,
+/// an `induce` or a statement asserts and retracts. The head of a concept is
+/// none of them: a list of values there is the ranked sentinel.
+fn written(tree: &Syntax) -> Vec<&Syntax> {
+    let Syntax::Application(_, operand) = tree else {
+        return Vec::new();
+    };
+    let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
+    match tree.applies() {
+        word if write(word) => operand.items.iter().collect(),
+        Some("effect") => operand
+            .items
+            .iter()
+            .filter(|item| write(item.applies()))
+            .collect(),
+        Some("deduce" | "induce") => {
+            let head = operand.items.first();
+            match head {
+                Some(Syntax::Map(entries)) => entries
+                    .iter()
+                    .filter(|(key, _)| write(key.as_label()))
+                    .map(|(_, clause)| clause)
+                    .collect(),
+                _ => head
+                    .into_iter()
+                    .chain(
+                        operand
+                            .terms
+                            .iter()
+                            .filter(|(key, _)| write(Some(key)))
+                            .map(|(_, clause)| clause),
+                    )
+                    .collect(),
+            }
+        }
+        Some(word) if word.starts_with("view/") => operand.items.first().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `part` is `tree` or stands within it.
+fn holds(tree: &Syntax, part: &Syntax) -> bool {
+    std::ptr::eq(tree, part)
+        || match tree {
+            Syntax::Map(entries) => entries
+                .iter()
+                .any(|(key, value)| holds(key, part) || holds(value, part)),
+            Syntax::Tuple(items) => items.iter().any(|item| holds(item, part)),
+            Syntax::Application(operator, operand) => {
+                holds(operator, part)
+                    || operand.items.iter().any(|item| holds(item, part))
+                    || operand.terms.values().any(|term| holds(term, part))
+            }
+            _ => false,
+        }
 }
 
 /// Into `found`, each part of `tree` that types the value of a read by a

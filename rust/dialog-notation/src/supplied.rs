@@ -352,6 +352,7 @@ fn word(error: &Error) -> &str {
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
         Error::Unbuilt(..) => "unbuilt",
+        Error::TypesNoRead(..) => "types-no-read",
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
         Error::Derived(_) => "derived",
