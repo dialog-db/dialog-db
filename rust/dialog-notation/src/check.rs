@@ -224,7 +224,7 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
 /// [`checked`], of a document that lets go definitions of the concepts
 /// `leaving`. Which it lets go is known once its rules are compiled, so
 /// it is checked again where there are any: a write of what one of them
-/// binds is refused, not judged by the definition it retracts.
+/// binds is not warned of by the definition it retracts.
 fn checked_leaving(
     analyzer: &mut Analyzer,
     parsed: crate::parse::Parsed,
