@@ -8,7 +8,7 @@ files and the worktrees); set it, in the scripts too, before running them.
 - `count.sh <worktree> <target dir> <name>`: rounds of a cold commit by
   dependence. It applies `putgate.py` (which puts `gate.rs` at the end of
   `dialog-repository/src/helpers.rs` and `probe_rules.rs` beside `branch.rs`),
-  runs the test `rules_cost`, then runs it with `TRACE=1 THE=x/n RULES=1000`
+  runs the test `rules_cost`, then runs it with `TRACE=1 KIND=many THE=x/n RULES=1000`
   and lets `who.py` name who asked for each block. It undoes its edits. The
   gate and the driver are by the reviewer of #1318; the rows `plain=` (as many
   plain facts, no unrelated rule) and the trace are added.
@@ -19,9 +19,9 @@ files and the worktrees); set it, in the scripts too, before running them.
 - `results/`: `ks-k-base` is integration 28446c62; `ks-k-seq` #1318 with the
   keys asked one after the other; `ks-both` both at once; `ks-keys` with the
   shared route read first (69422af02 over 5d6a10178); `rc-base` the commits
-  on 5d6a10178.
+  on 5d6a10178; `commits-*` 28 kinds of commit on the revision named (`KIND=many`, `one-new`, `one-held`, `rule`), first and next.
 
 ## 1448: a value taken from a parent by recursion
 
 - `inh.sh` runs `zz_inherit.rs`, a test for `rust/dialog-notation/tests/`, on
-  several revisions. `inherit.log` is the last run.
+  several revisions. The results are in a comment on #1448.

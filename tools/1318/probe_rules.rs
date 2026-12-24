@@ -20,7 +20,7 @@ fn rule(into: &str, from: &str) -> Result<DeductiveRule> {
     let when = json!({ "assert": { "the": { "symbol:": from }, "cardinality": "many" }, "where": { "of": var("this"), "is": var("v") } });
     Ok(serde_json::from_value::<DeduceDescriptor>(json!({ "deduce": [{ "attribute": { "the": into, "cardinality": "many" }, "of": var("this"), "is": var("v") }], "when": [when] }))?.compile()?)
 }
-async fn cost(the: &str, rules: usize, plain: usize, near: bool, ahead: bool, order: u64) -> Result<String> {
+async fn cost(kind: &str, the: &str, rules: usize, plain: usize, near: bool, ahead: bool, order: u64) -> Result<String> {
     let (held, filler) = (12, 1500);
     let seed = Seed::new(1313);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -59,11 +59,27 @@ async fn cost(the: &str, rules: usize, plain: usize, near: bool, ahead: bool, or
     if !ahead { Provider::<Speculation>::execute(&session, ()).await.set_budget(FetchBudget::ZERO); }
     let env = Counting::new(session);
     env.reset();
-    let changes = [fact(the, "id:new".into(), Value::UnsignedInt(1))?].into_iter().collect::<Changes>();
-    let (made, rounds) = gate::rounds(order, async { branch.transaction().integrate(changes).commit().perform(&env).await.map(|_| ()) }).await;
+    let write = |n: u128| -> Result<Changes> {
+        let mut changes = Changes::default();
+        match kind {
+            "many" => return Ok([fact(the, format!("id:new{n}"), Value::UnsignedInt(n))?].into_iter().collect()),
+            "one-new" | "one-held" => {
+                let of = if kind == "one-new" { format!("id:new{n}") } else { "id:0007".into() };
+                return Ok([Instruction::Assert(Fact { the: the.parse()?, of: of.parse()?, is: Value::UnsignedInt(900 + n) }, Cardinality::One)].into_iter().collect());
+            }
+            "rule" => { rule(&format!("x/new{n}"), the)?.assert(&mut changes); }
+            other => anyhow::bail!("{other}"),
+        }
+        Ok(changes)
+    };
+    let first = write(1)?;
+    let (made, rounds) = gate::rounds(order, async { branch.transaction().integrate(first).commit().perform(&env).await.map(|_| ()) }).await;
+    made?;
+    let next = write(2)?;
+    let (made, after) = gate::rounds(order, async { branch.transaction().integrate(next).commit().perform(&env).await.map(|_| ()) }).await;
     made?;
     let sizes: Vec<String> = rounds.iter().map(|r| r.len().to_string()).collect();
-    Ok(format!("{} blocks {} rounds ({})", rounds.iter().map(Vec::len).sum::<usize>(), rounds.len(), sizes.join("+")))
+    Ok(format!("{} blocks {} rounds ({}), next {}", rounds.iter().map(Vec::len).sum::<usize>(), rounds.len(), sizes.join("+"), after.len()))
 }
 #[tokio::test]
 async fn rules_cost() -> Result<()> {
@@ -71,21 +87,19 @@ async fn rules_cost() -> Result<()> {
         let the = std::env::var("THE")?;
         let rules: usize = std::env::var("RULES")?.parse()?;
         gate::TRACED.lock().clear();
-        println!("TRACED {}", cost(&the, rules, 0, false, false, 0).await?);
+        println!("TRACED {}", cost(&std::env::var("KIND")?, &the, rules, 0, false, false, 0).await?);
         for (digest, trace) in gate::TRACED.lock().iter() {
-            let lines: Vec<&str> = trace.lines().map(str::trim).filter(|l| l.contains("dialog_") && !l.contains("helpers::") && !l.contains("probe_rules") && !l.starts_with("at ")).collect();
+            let lines: Vec<&str> = trace.lines().map(str::trim).filter(|l| l.contains("dialog_") && !l.starts_with("at ")).collect();
             println!("BLOCK {}", &digest[digest.len().saturating_sub(12)..]);
             for line in lines { println!("   {}", line.chars().take(4000).collect::<String>()); }
         }
         return Ok(());
     }
-    for the in ["x/n", "y/z", "x.list/a"] {
-        for (rules, plain, near) in [(0, 0, false), (0, 1000, false), (0, 3000, false), (1000, 0, false), (1000, 0, true), (3000, 0, false), (3000, 0, true)] {
-            for ahead in [false, true] {
-                let mut seen = std::collections::BTreeMap::<String, usize>::new();
-                for order in [0, 1, 4, 5] { *seen.entry(cost(the, rules, plain, near, ahead, order).await?).or_default() += 1; }
-                println!("RULES commit {the} rules={rules} plain={plain} near={near} ahead={ahead}: {seen:?}");
-            }
+    for (kind, the) in [("many", "x/n"), ("one-new", "x/n"), ("one-held", "x/n"), ("one-new", "y/z"), ("one-held", "x/d"), ("rule", "y/z"), ("rule", "x/d")] {
+        for (rules, plain) in [(0, 0), (0, 1000), (1000, 0), (3000, 0)] {
+            let mut seen = std::collections::BTreeMap::<String, usize>::new();
+            for (order, ahead) in [(0, false), (5, false), (0, true)] { *seen.entry(cost(kind, the, rules, plain, false, ahead, order).await?).or_default() += 1; }
+            println!("RULES {kind} {the} rules={rules} plain={plain}: {seen:?}");
         }
     }
     Ok(())

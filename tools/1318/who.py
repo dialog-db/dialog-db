@@ -19,6 +19,6 @@ for i,(d,ls) in enumerate(out,1):
         segs=[x for x in re.split(r'::',t) if x and not x.startswith('{') and x.strip()]
         n=segs[-1] if segs else ''
         n=n.split(' ')[-1]
-        if n in('','resume','execute','poll','poll_next','call','forward','node','block','map','then','call_once','perform','load','call_mut'):continue
+        if n in('','resume','execute','poll','poll_next','call','forward','node','block','map','then','call_once','perform','load','call_mut','counted','hold','rounds','cost','rules_cost','try_poll_next','poll_next_unpin','fetch','node_from'):continue
         if not names or names[-1]!=n: names.append(n)
     print(i,' < '.join(names)[:420])
