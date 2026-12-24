@@ -171,7 +171,7 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
         }
         // What is said of a form is no part of what it expands to.
         let form = match form {
-            Syntax::Said(form, _) => *form,
+            dialog_notation::Syntax::Said(form, _) => *form,
             form => form,
         };
         let Some(core) = phase::expand(&form).map_err(|(_, error)| error)? else {
