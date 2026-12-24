@@ -6,7 +6,7 @@ each is something only 0.6 can carry. Part 4 needs three rules it does not have
 (findings 4, 5, 7). Reviewed at `d0d7ae71`, 2026-12-24.
 
 - **Verified**: a test in `rust/dialog-notation/tests/form_value_review.rs`
-  asserts it (18 tests, all pass). Run
+  asserts it (19 tests, all pass). Run
   `CARGO_INCREMENTAL=0 cargo test -p dialog-notation --test form_value_review`.
   A test that documents a fault asserts the faulty behaviour.
 - **Read**: the code at the file and line given, nothing run.
@@ -149,8 +149,14 @@ Not in the table, verified two entities today
   variable inside a pattern, which is where a rule about syntax has most of
   its variables.
 
-Each either becomes one entity, which moves entities and so is 0.6, or is said
-to be two rules. The document should list them and say which; "the engine lifts
+The requirement as he put it, which part 9 says was not run, holds for the
+table's first row; verified,
+`one_rule_written_two_ways_on_two_replicas_is_one_stored_rule_after_a_sync`:
+two branches each write the ordinary rule its own way and pull the other, and
+each then stores one body under one entity, the same on both.
+
+Each pair above either becomes one entity, which moves entities and so is 0.6,
+or is said to be two rules. The document should list them and say which; "the engine lifts
 too" is not the whole of what is left.
 
 ## 7. `:a` and `"a"` differ in meaning today, and one struct can hold both
@@ -271,8 +277,10 @@ Choice 2 should offer the three, with the conflict case and the scope.
 
 ## What was not got to
 
-- The requirement as he put it: two replicas, a sync, one entity, two source
-  maps. Every case here is one process.
+- The second half of the requirement as he put it, two source maps of one
+  rule: this branch stores no source map of a rule, so there is nothing to
+  run. The first half is run (finding 6) on two branches of one repository
+  over volatile storage, not two peers over a network or the filesystem.
 - The round trip of the core form for formulas, `unless`, concept premises,
   optional fields, `reduce`, `induce` and layers. The document says so too.
 - Whether the type the core form prints on a relation is the type each

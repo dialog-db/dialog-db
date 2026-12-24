@@ -1035,3 +1035,122 @@ fn a_form_at_two_places_with_a_relation_on_one_is_one_entity_by_content() -> Res
     assert!(on_bare.is_empty());
     Ok(())
 }
+
+/// A replica as `tests/election.rs` stands one: a branch of one
+/// repository, a stack over it, and the analyzer of what was written.
+struct Replica {
+    operator:
+        dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>,
+    branch: dialog_repository::Branch,
+    stack: dialog_repository::Stack,
+    analyzer: Analyzer,
+}
+
+impl Replica {
+    /// A replica on each branch `names` names, each with `text` written.
+    async fn open_many(names: &[&str], text: &str) -> Result<Vec<Self>> {
+        let (operator, profile) = dialog_peer::helpers::test_session_with_peer().await;
+        let repo = dialog_peer::helpers::test_repo(&operator, &profile).await;
+        let mut opened = Vec::new();
+        for name in names {
+            let branch = repo.branch(*name).open().perform(&operator).await?;
+            let stack = branch.stack().perform(&operator).await?;
+            let mut replica = Replica {
+                operator: operator.clone(),
+                branch,
+                stack,
+                analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            };
+            replica.write(text).await?;
+            opened.push(replica);
+        }
+        Ok(opened)
+    }
+
+    /// `text` checked and committed through the stack.
+    async fn write(&mut self, text: &str) -> Result<()> {
+        let checked = check(&mut self.analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let (transaction, _) =
+            dialog_notation::stage(self.stack.transaction(), &checked, &self.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&self.operator)
+            .await?;
+        self.branch.refresh(&self.operator).await?;
+        self.stack = self.branch.stack().perform(&self.operator).await?;
+        Ok(())
+    }
+
+    /// The rows `select` answers, sorted.
+    async fn rows(&self, select: &str) -> Result<Vec<String>> {
+        let checked = check(&mut self.analyzer.clone(), select);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{select}: {}", refused.message);
+        }
+        let mut rows = Vec::new();
+        for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
+            .await
+            .forms
+        {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+        rows.sort();
+        Ok(rows)
+    }
+
+    /// This replica pulls `from`.
+    async fn pull(&mut self, from: &Replica) -> Result<()> {
+        self.branch
+            .set_upstream(&from.branch)
+            .perform(&self.operator)
+            .await?;
+        self.branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&self.operator)
+            .await?;
+        self.stack = self.branch.stack().perform(&self.operator).await?;
+        Ok(())
+    }
+}
+
+/// Part 6, the requirement as he put it, which part 9 says was not run:
+/// "if I write rule in one replica and you wrote it in another and we
+/// used different variable names and wrote premises in different order
+/// stored rule should come out the same". Two branches of one
+/// repository each write the ordinary rule its own way and pull the
+/// other: each then stores one body under one entity, the same on
+/// both, and the rule answers once. The second half, "our source maps
+/// for that rule would differ", has nothing to run against: this branch
+/// stores no source map of a rule.
+#[dialog_common::test]
+async fn one_rule_written_two_ways_on_two_replicas_is_one_stored_rule_after_a_sync() -> Result<()> {
+    let claims = format!("{CLAIMS}(claim (:rule/source* any) :dialog.rule/source)\n");
+    let mut replicas = Replica::open_many(&["here", "there"], &claims).await?;
+    let (Some(mut there), Some(mut here)) = (replicas.pop(), replicas.pop()) else {
+        bail!("two replicas");
+    };
+    here.write(ORDINARY).await?;
+    there
+        .write("(deduce (?thing :thing/big true) (?thing :thing/kind :small) (?thing :thing/size ?size))")
+        .await?;
+    here.pull(&there).await?;
+    there.pull(&here).await?;
+
+    let stored = "(select (?rule :rule/source* ?body))";
+    let (on_here, on_there) = (here.rows(stored).await?, there.rows(stored).await?);
+    assert_eq!(on_here.len(), 1, "{on_here:?}");
+    assert_eq!(on_here, on_there);
+    assert!(on_here[0].contains(&entity(ORDINARY)?), "{on_here:?}");
+
+    here.write("(assert (thing:1 :thing/size 5))\n(assert (thing:1 :thing/kind :small))")
+        .await?;
+    there.pull(&here).await?;
+    let big = "(select (?x :thing/big ?big))";
+    assert_eq!(here.rows(big).await?.len(), 1);
+    assert_eq!(here.rows(big).await?, there.rows(big).await?);
+    Ok(())
+}
