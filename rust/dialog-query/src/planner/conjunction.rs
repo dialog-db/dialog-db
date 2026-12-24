@@ -17,6 +17,7 @@ use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
+use futures_util::future::join_all;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -485,6 +486,10 @@ impl Conjunction {
             return false;
         }
 
+        // A selector build failure or an unavailable estimate means "range
+        // size unknown"; treat as maximally broad so an all-broad join stays
+        // eligible and a genuinely selective one is never wrongly merged on a
+        // missing estimate.
         let estimate =
             async |selector: Result<Selector<Constrained>, EvaluationError>| match selector {
                 Ok(selector) => Provider::<Estimate>::execute(env, selector)
@@ -494,24 +499,16 @@ impl Conjunction {
                     .unwrap_or(u64::MAX),
                 Err(_) => u64::MAX,
             };
-        let mut min_size = u64::MAX;
-        let mut max_size = 0u64;
-        for (_, selector) in selectors {
-            // A selector build failure or an unavailable estimate means
-            // "range size unknown"; treat as maximally broad so an all-broad
-            // join stays eligible and a genuinely selective one is never
-            // wrongly merged on a missing estimate.
-            let size = match selector {
-                Ok(selector) => Provider::<Estimate>::execute(env, selector)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or(u64::MAX),
-                Err(_) => u64::MAX,
-            };
-            min_size = min_size.min(size);
-            max_size = max_size.max(size);
-        }
+        // Every required scan is weighed whatever the others give, so they
+        // are asked for together and wait for one another's round trips.
+        let sizes = join_all(
+            selectors
+                .into_iter()
+                .map(|(_, selector)| estimate(selector)),
+        )
+        .await;
+        let min_size = sizes.iter().copied().min().unwrap_or(u64::MAX);
+        let max_size = sizes.iter().copied().max().unwrap_or(0);
         if min_size == 0 || max_size > min_size.saturating_mul(MERGE_COST_BALANCE as u64) {
             return false;
         }
