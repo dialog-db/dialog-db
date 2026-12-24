@@ -53,7 +53,7 @@ use crate::concept::query::ConceptQuery;
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
-use crate::planner::Planner;
+use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::query::{Body, about_head};
@@ -645,6 +645,7 @@ where
 {
     let premises = body.premises();
     let mut heads = Heads::default();
+    let mut plans = Plans::default();
 
     for premise in premises {
         // Attribute premises (positive, optional, or negated) are
@@ -696,7 +697,7 @@ where
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(body, matched.clone(), &scope, env).await? {
+                    match sideways_heads(body, &mut plans, matched.clone(), &scope, env).await? {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -734,7 +735,7 @@ where
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(body, matched, &scope, env).await? {
+                    match sideways_heads(body, &mut plans, matched, &scope, env).await? {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -777,7 +778,7 @@ where
                     let Some(env) = states.on(*side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(body, matched.clone(), &scope, env).await? {
+                    match sideways_heads(body, &mut plans, matched.clone(), &scope, env).await? {
                         Some(found) => heads.on(*side).extend(found),
                         None => return Ok(None),
                     }
@@ -881,6 +882,32 @@ fn bind_slot(
     }
 }
 
+/// The plans of one body, by the variables a change binds in it. A plan is
+/// made of the body's premises, their types and which variables are bound,
+/// and of nothing a store or the rules in force hold: what the variables
+/// are bound to is checked as it runs. Kept while the changes of one poll
+/// are read, which mostly bind the same variables.
+#[derive(Default)]
+struct Plans(Vec<(Environment, Option<Conjunction>)>);
+
+impl Plans {
+    /// The plan of `body` in `scope`, or `None` where it has none.
+    fn of(&mut self, body: Body<'_>, scope: &Environment) -> Option<Conjunction> {
+        let plan = || {
+            Planner::with_types(body.premises().to_vec(), body.types().clone())
+                .plan(scope)
+                .ok()
+        };
+        if let Some((_, kept)) = self.0.iter().find(|(known, _)| known == scope) {
+            debug_assert!(*kept == plan(), "a plan kept is the plan made again");
+            return kept.clone();
+        }
+        let made = plan();
+        self.0.push((scope.clone(), made.clone()));
+        made
+    }
+}
+
 /// Join the body's premises against the bound match and project the
 /// head (the body's head variable, `?this` for a rule) of every result. The premise the change was bound
 /// into is joined like the rest: what the change bound seeds it, and
@@ -889,6 +916,7 @@ fn bind_slot(
 /// result leaves the head unbound — the caller falls back.
 async fn sideways_heads<'a, Env>(
     body: Body<'_>,
+    plans: &mut Plans,
     matched: Match,
     scope: &Environment,
     env: &'a Env,
@@ -902,8 +930,7 @@ where
         return Ok(Some(BTreeSet::from([entity])));
     }
 
-    let Ok(plan) = Planner::with_types(body.premises().to_vec(), body.types().clone()).plan(scope)
-    else {
+    let Some(plan) = plans.of(body, scope) else {
         return Ok(None);
     };
 
