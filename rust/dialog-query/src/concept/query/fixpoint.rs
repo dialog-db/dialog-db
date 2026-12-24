@@ -51,7 +51,7 @@
 //! afterwards.
 
 use super::ConceptQuery;
-use super::growth::{Body, Derivations, RowKey, growing};
+use super::growth::{Body, Derivations, ROUNDS_UNFOLLOWED, RowKey, growing};
 use super::nesting::Descent;
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
@@ -1132,7 +1132,9 @@ struct Growth<'m> {
 }
 
 impl<'m> Growth<'m> {
-    fn of(members: &'m HashMap<Entity, Member>) -> Option<Self> {
+    /// Follows the recursion of `members` from the rows `table` holds, where
+    /// it may not end by itself.
+    fn of(members: &'m HashMap<Entity, Member>, table: &InMemoryAnswerTable) -> Option<Self> {
         let mut nodes: Vec<&Entity> = members.keys().collect();
         nodes.sort();
         let index: HashMap<&Entity, usize> = nodes
@@ -1162,13 +1164,16 @@ impl<'m> Growth<'m> {
         if growing.iter().all(BTreeSet::is_empty) {
             return None;
         }
-        Some(Growth {
+        let mut growth = Growth {
             members: nodes
                 .into_iter()
                 .zip(growing.into_iter().enumerate())
                 .collect(),
             derivations: Derivations::default(),
-        })
+        };
+        let held = growth.places(|node| table.total_rows(node));
+        growth.derivations = Derivations::from_rows(held);
+        Some(growth)
     }
 
     /// The key of `row`, a row of `node`.
@@ -1179,19 +1184,25 @@ impl<'m> Growth<'m> {
     /// Starts a round over the rows of `table`'s delta. Returns whether the
     /// recursion is to be stopped.
     fn advance(&mut self, table: &InMemoryAnswerTable) -> bool {
-        let mut rows = BTreeMap::new();
+        let rows = self.places(|node| table.delta_rows(node));
+        self.derivations.advance(rows)
+    }
+
+    /// The key and the place of each row `rows` gives of a member.
+    fn places<'t>(&self, rows: impl Fn(&Entity) -> Vec<&'t Answer>) -> BTreeMap<RowKey, RowKey> {
+        let mut places = BTreeMap::new();
         for (node, (member, growing)) in &self.members {
-            for answer in table.delta_rows(node) {
+            for answer in rows(node) {
                 let place: Row = answer
                     .row
                     .iter()
                     .filter(|(operand, _)| !growing.contains(operand.as_str()))
                     .map(|(operand, value)| (operand.clone(), value.clone()))
                     .collect();
-                rows.insert((*member, row_key(&answer.row)), (*member, row_key(&place)));
+                places.insert((*member, row_key(&answer.row)), (*member, row_key(&place)));
             }
         }
-        self.derivations.advance(rows)
+        places
     }
 }
 
@@ -1212,11 +1223,13 @@ async fn delta_rounds<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let mut growth = Growth::of(members);
+    let mut growth: Option<Growth<'_>> = None;
     let mut rounds = 0;
     while table.advance() {
         rounds += 1;
-        if growth.as_mut().is_some_and(|growth| growth.advance(table)) {
+        if rounds == ROUNDS_UNFOLLOWED {
+            growth = Growth::of(members, table);
+        } else if growth.as_mut().is_some_and(|growth| growth.advance(table)) {
             return Err(EvaluationError::FixpointDivergence {
                 concept: root.to_string(),
                 rounds,
@@ -1255,23 +1268,23 @@ where
                     let rows =
                         fire_occurrence(member, split, delta_index, &delta, &totals, env, descent)
                             .await?;
+                    // A row of the delta may derive many, so its key is made
+                    // once.
                     let from: Option<Vec<_>> = growth.as_ref().map(|growth| {
-                        rows.iter()
-                            .map(|(index, _)| growth.key(&read, &delta[*index].row))
+                        delta
+                            .iter()
+                            .map(|answer| growth.key(&read, &answer.row))
                             .collect()
                     });
                     derived.push((from, rows));
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
                 for (from, rows) in derived {
-                    let mut from = from.into_iter().flatten();
-                    for (_, answer) in rows {
+                    for (index, answer) in rows {
                         let row = growth.as_ref().map(|growth| growth.key(&node, &answer.row));
                         let staged = table.insert(&node, answer);
-                        if let (Some(growth), Some(row), Some(from)) =
-                            (&mut growth, row, from.next())
-                        {
-                            growth.derivations.derived(row, &from, staged);
+                        if let (Some(growth), Some(row), Some(from)) = (&mut growth, row, &from) {
+                            growth.derivations.derived(row, &from[index], staged);
                         }
                     }
                 }

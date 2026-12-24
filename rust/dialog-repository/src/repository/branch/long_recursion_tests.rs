@@ -362,6 +362,191 @@ async fn raised_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
     Ok(())
 }
 
+/// How far each thing is, worked out by two relations in turn: one holds
+/// what is an even number of steps away and one what is an odd number.
+fn measuring_in_turn() -> Vec<Json> {
+    let mut rules = vec![rule("l/even", "a", "s", vec![read("l/start", "a", "s")])];
+    for (to, from) in [("l/odd", "l/even"), ("l/even", "l/odd")] {
+        let when = vec![
+            read(from, "a", "m"),
+            read("l/next", "a", "b"),
+            more("m", "n"),
+        ];
+        rules.push(rule(to, "b", "n", when));
+    }
+    rules
+}
+
+/// Around the round the derivations are followed from, a recursion answers
+/// as below it: a live chain that grows past it by a link and shrinks again,
+/// two relations that take turns, and a relation read for many things by one
+/// rule. Each live answer is what a read afresh answers.
+async fn threshold_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    // What is `n` links away is found in round `n + 1`.
+    let length = 998;
+    let mut rules: Vec<Json> = measuring().into_iter().chain(measuring_in_turn()).collect();
+    rules.push(rule(
+        "l/marked",
+        "a",
+        "n",
+        vec![read("l/end", "a", "e"), read("l/far", "a", "n")],
+    ));
+    let mut arrived = chain(rules, length)?;
+    let marks = |at: usize| at.is_multiple_of(50);
+    for at in (0..=length + 4).filter(|at| marks(*at)) {
+        let is = Value::Boolean(true);
+        arrived.associate("l/end".parse()?, link(at), is, Cardinality::Many);
+    }
+    arrive(&branch, session, arrived).await?;
+    branch.refresh(session).await?;
+
+    let expected = |the: &str, length: usize| -> BTreeSet<(String, u128)> {
+        (0..=length)
+            .filter(|at| match the {
+                "l/even" => at % 2 == 0,
+                "l/odd" => at % 2 == 1,
+                "l/marked" => marks(*at),
+                _ => true,
+            })
+            .map(|at| (link(at).to_string(), at as u128))
+            .collect()
+    };
+    let asked = ["l/far", "l/even", "l/odd", "l/marked"];
+    let mut live = Vec::new();
+    for the in asked {
+        let mut subscription = branch.subscribe(asking(the)?);
+        let first = subscription.poll(session).await?.expect("an answer");
+        let held = rows(&first.asserted);
+        assert!(held == expected(the, length), "{the}");
+        live.push((the, subscription, held));
+    }
+    let lengths = [999, 1_000, 1_001, 1_002, 1_001, 1_000, 999, 998];
+    let mut before = length;
+    for length in lengths {
+        let mut link = Changes::new();
+        leads(&mut link, before.min(length), before.max(length))?;
+        let transaction = branch.transaction();
+        let transaction = if length > before {
+            transaction.assert(link)
+        } else {
+            transaction.retract(link)
+        };
+        transaction.commit().publish().perform(session).await?;
+        before = length;
+        for (the, subscription, held) in &mut live {
+            if let Some(next) = subscription.poll(session).await? {
+                for row in rows(&next.retracted) {
+                    assert!(held.remove(&row), "{the} {length} {row:?}");
+                }
+                held.extend(rows(&next.asserted));
+            }
+            assert!(*held == expected(the, length), "{the} {length}, live");
+            let afresh = branch
+                .query()
+                .select(asking(the)?)
+                .perform(session)
+                .try_vec()
+                .await?;
+            assert!(
+                rows(&afresh) == expected(the, length),
+                "{the} {length}, afresh"
+            );
+        }
+    }
+    for (the, subscription, _) in &live {
+        if *the != "l/marked" {
+            assert_eq!(subscription.recomputes(), 1, "{the} is carried on");
+        }
+    }
+    Ok(())
+}
+
+/// The most a count about one thing answers for is the same whichever order
+/// its rules and facts arrive in.
+async fn most_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for backwards in [false, true] {
+        for (most, answers) in [(999, true), (1_999, true), (2_000, false)] {
+            let repo = test_repo(session, peer).await;
+            let branch = repo.branch("main").open().perform(session).await?;
+            let mut bound = Changes::new();
+            let is = Value::UnsignedInt(most);
+            bound.associate("l/most".parse()?, link(0), is, Cardinality::Many);
+            let mut rules = counting_to_most();
+            if backwards {
+                rules.reverse();
+                arrive(&branch, session, bound).await?;
+                for rule in rules {
+                    let mut arrived = Changes::new();
+                    serde_json::from_value::<DeduceDescriptor>(rule)?
+                        .compile()?
+                        .assert(&mut arrived);
+                    arrive(&branch, session, arrived).await?;
+                }
+                arrive(&branch, session, chain(Vec::new(), 0)?).await?;
+            } else {
+                arrive(&branch, session, chain(rules, 0)?).await?;
+                arrive(&branch, session, bound).await?;
+            }
+            branch.refresh(session).await?;
+            let selected = branch
+                .query()
+                .select(asking("l/count")?)
+                .perform(session)
+                .try_vec()
+                .await;
+            if answers {
+                let expected = (0..=most).map(|at| (link(0).to_string(), at)).collect();
+                assert!(rows(&selected?) == expected, "{most} {backwards}");
+            } else {
+                assert!(
+                    matches!(selected, Err(EvaluationError::FixpointDivergence { .. })),
+                    "{most} {backwards}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_answers_alike_around_the_round_it_follows_from_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    threshold_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_answers_alike_around_the_round_it_follows_from_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_answers_alike_around_the_round_it_follows_from_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    threshold_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_counts_to_the_same_most_in_any_order_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    most_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_counts_to_the_same_most_in_any_order_on_a_volatile_branch` pins the
+/// same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_counts_to_the_same_most_in_any_order_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    most_scenario(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_follows_a_chain_of_any_length_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;

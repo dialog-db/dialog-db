@@ -4313,7 +4313,9 @@ link of a chain, so a chain of more than about 1,000 facts failed every read
 of what the rule derives. A recursion that only passes on the values facts
 hold ends by itself, and has no limit now. One that makes values, through a
 formula say, is refused only once more than 1,000 steps of one derivation came
-back to a place it was at: a row alike in everything but the values made.
+back to a place it was at: a row alike in everything but the values made. The
+steps are followed from the thousandth round on, so a recursion that ends
+before it pays nothing for the check.
 
 What this changes for you:
 
@@ -4321,10 +4323,14 @@ What this changes for you:
   chain of any length.
 - A recursion that counts without end, or that counts its steps round a cycle
   of facts, is refused as before with `EvaluationError::FixpointDivergence`.
-  Round a cycle of N facts that takes about N + 1,000 rounds, not 1,000.
-- A recursion that counts to a bound above 1,000 about one thing is still
-  refused where it is read afresh. A subscription that carries it on may
-  answer it.
+  That takes about 2,000 rounds, and round a cycle of N facts up to about
+  N + 2,000, not 1,000.
+- A recursion that counts up from 0 about one thing answers for a bound up to
+  1,999, and is still refused above it where it is read afresh. The exact bound
+  is no promise: a later release may move it. As before, a subscription whose
+  bound only grows, a higher one added beside the lower, may go on answering
+  past the limit where a fresh read is refused.
+  [#1375](https://github.com/dialog-db/dialog-db/issues/1375) is to end that.
 - A subscription to such a count no longer hangs when a commit, or a peer,
   replaces the bound with a far larger one. It counted on to the new bound,
   however far; it is now refused where a fresh read is, and answers again once

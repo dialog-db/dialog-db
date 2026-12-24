@@ -19,10 +19,17 @@
 //! was at makes new values about the same thing: it is stopped once more
 //! than [`MAX_REVISITS`] of its steps did ([`Derivations`]).
 //!
+//! A derivation takes a step a round, so none can have come back that often
+//! before as many rounds have run. The first [`ROUNDS_UNFOLLOWED`] rounds
+//! therefore note nothing, and most recursions end within them. One that
+//! does not is followed from the rows it holds by then, as if it had started
+//! with them. How many rounds have run follows from the facts and the rules
+//! alone, whatever order either is read in.
+//!
 //! That is what a recursion counting without end does, and one walking
 //! round a cycle of facts counting its steps. One that counts to a bound
-//! about a single thing does it too, and answers for a bound up to the
-//! limit.
+//! about a single thing does it too, and answers for a bound up to the two
+//! limits together.
 
 use crate::constraint::Constraint;
 use crate::parameters::Parameters;
@@ -41,6 +48,9 @@ use std::sync::Arc;
 /// How many steps of one derivation may come back to a place it was at,
 /// where the steps make new values, before the recursion is refused.
 pub const MAX_REVISITS: usize = 1000;
+
+/// How many rounds a recursion runs before its derivations are followed.
+pub(super) const ROUNDS_UNFOLLOWED: usize = 1000;
 
 /// A rule of a cycle: what [`growing`] reads of it.
 pub(super) struct Body<'r> {
@@ -289,7 +299,7 @@ pub(super) type RowKey = (usize, Vec<u8>);
 /// One row, in the derivation of a later one.
 struct Step {
     place: usize,
-    /// The row it was derived from, unless the recursion started with it.
+    /// The row it was derived from, unless it is followed from this one.
     from: Option<usize>,
     /// No fewer than the steps of its derivation that came back to a place
     /// the derivation was at.
@@ -297,8 +307,8 @@ struct Step {
 }
 
 /// How the rows of a recursion with growing operands were derived, back to
-/// what it started from: each as it was first. A row derived again, newer or
-/// in another layer, makes no new value.
+/// the rows they are followed from: each as it was first. A row derived
+/// again, newer or in another layer, makes no new value.
 #[derive(Default)]
 pub(super) struct Derivations {
     places: HashMap<RowKey, usize>,
@@ -311,6 +321,14 @@ pub(super) struct Derivations {
 }
 
 impl Derivations {
+    /// Follows the derivations from `rows` on, each row's key and its place:
+    /// all the rows found so far.
+    pub(super) fn from_rows(rows: BTreeMap<RowKey, RowKey>) -> Self {
+        let mut derivations = Self::default();
+        derivations.advance(rows);
+        derivations
+    }
+
     /// Starts a round over `rows`: each row's key and its place, the key of
     /// the row without its growing operands. Returns whether a derivation
     /// came back too often.
@@ -567,6 +585,25 @@ mod tests {
         );
         // Back a few times at first, and on to new places since.
         assert_eq!(stopped(5 * limit, |round| round.max(limit / 2)), None);
+    }
+
+    /// Rows held when the following starts have come back to no place,
+    /// however many share one, and derived again they do not count.
+    #[dialog_common::test]
+    fn it_follows_from_the_rows_held() {
+        let key = |number: usize| (0, number.to_be_bytes().to_vec());
+        let held = 3 * MAX_REVISITS;
+        let mut derivations =
+            Derivations::from_rows((0..held).map(|row| (key(row), key(0))).collect());
+        for row in 1..held {
+            derivations.derived(key(row), &key(row - 1), true);
+            assert!(!derivations.advance(BTreeMap::from([(key(row), key(0))])));
+        }
+        let over = (held..).find(|&row| {
+            derivations.derived(key(row), &key(row - 1), true);
+            derivations.advance(BTreeMap::from([(key(row), key(0))]))
+        });
+        assert_eq!(over, Some(held + MAX_REVISITS));
     }
 
     /// A round that derives rows known already, newer or in another layer,
