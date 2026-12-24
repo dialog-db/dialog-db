@@ -107,7 +107,7 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
 /// is `Error::Mistyped` at the check naming `float32` and the wider
 /// type, on every path: a record member, a keyed entry, a chain of `=`,
 /// arithmetic with one declared operand, a quotient of one, a concept's
-/// field, a variable also read as `any`, and a handler's send of a
+/// field whose claim says it, a variable also read as `any`, and a handler's send of a
 /// command member.
 #[dialog_common::test]
 async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Result<()> {
@@ -135,7 +135,8 @@ async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Resul
         "(deduce (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by 2} math/quotient ?q) ({:of ?q :with ?x} math/sum ?y))",
         "(deduce (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))",
-        "(concept (?p :c/v {:f ?x}) (?p :src/f ?x)) (deduce (?p :dst/f32 ?y) (?p :c/v {:f ?y}))",
+        "(claim (:c/v {:f float}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/f ?x)) \
+         (deduce (?p :dst/f32 ?y) (?p :c/v {:f ?y}))",
         r#"(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?y :t "a"})} "go"])
              (?p :src/f ?x) (?y = ?x))"#,
         r#"(induce {:when   #{(?p :src/f64 ?x)

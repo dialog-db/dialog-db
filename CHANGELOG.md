@@ -14,57 +14,118 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a check defines nothing until its document is on the branch
+### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
-[#1420](https://github.com/dialog-db/dialog-db/pull/1420), which fixes
-[#1167](https://github.com/dialog-db/dialog-db/issues/1167).
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
 
-A check of a document put what it defines in force in the `Analyzer` at
-once. Where the document was then not applied, or its commit failed, a later
-document that used the definition was accepted, and answered as if the
-concept held nothing: a select was empty, a rule reading it derived nothing,
-one reading it under `unless` derived rows it should not, and an effect on it
-never fired. Nothing was said of it, and the rule and the effect are stored.
-Now a check changes nothing, and the host says when a document has landed.
+A concept with no written claim says only the shape of its value to the
+rules that read it. The types its body gives stay on what its own body
+reads. Before, a reader took the types of whichever definition was read
+first, so one rule had several identities, and lost rows, depending on the
+order the definitions arrived in.
 
 What this changes for you:
 
-- After the commit of a document, tell the analyzer:
+- Two definitions of one concept may bind a member to different types.
+  Both are held and both answer; the second was refused, `Error::Unlike`.
+  Heads with different members are refused as before.
+- **Write the type** where a rule computes from what a concept binds:
+  `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
+  refused. A type written on a value nothing else types counts now.
+- A constant is asked as it is spelled: `{:m "t"}` of a concept of naturals
+  answers nothing, where it was refused, and `{:m 0.1}` of one that reads
+  a `float32` is not found; read it with `(float32 ?v)`. A number asked
+  of a member that its definition reads as two number types was refused,
+  `Error::Unsupported`, and is compared as it is spelled too.
+- `(option ?v)` of a concept's member with no type is a value or absent.
+- A concept whose claim is written takes the claim's type for a value its
+  body leaves open, as a `deduce` does. Where several claims of the name
+  would fit, it is refused: write the type.
+- A member that is always there fits a written claim that lets it be
+  missing, `{:s (option text)}`. It was refused, "no claim of … with its
+  record is declared".
+- A member read by several premises is typed alike in any order of them,
+  and is optional only where every one of them reads it as optional.
+- **A write is judged by written claims only.** A concept with no written
+  claim is read as `any` by a rule that writes what it binds, and by a
+  view's handler that sends it. What its definitions bind refuses nothing.
+  Where the ones known can never give the type written, the rule is taken
+  with a warning that names the type they give. A number of a wider type is
+  read as one of the type written, as from a claim of `any`: a `float` 0.1
+  into a `float32` is stored as the nearest `float32`, with that warning.
+- **A concept with no written claim cannot be written into a listing.** A
+  write of its value into `[:open :done]` is refused, `Error::Unlisted`,
+  even where every definition reads a listing: `any` need not be a case. It
+  is refused alike where it is asserted, retracted, written under a key or
+  sent by a view. For example:
 
-  ```rust
-  let checked = check(&analyzer, text);
-  apply(&branch, &checked, &env).await?;
-  analyzer.applied(&checked); // new
+  ```clj
+  (claim (:todo/state [:open :done]) :xyz.todo/state)
+  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
   ```
 
-  The same after `stage` and a commit of your own. A host that forgets is
-  refused where a later document uses the definition,
-  `Error::Undeclared`, and never answered wrong.
-- Opening a branch that already holds a document, check the document and
-  call `applied` without applying it. The analyzer does not read the branch:
-  what it is told is there must be.
-- `check`, `check_trees`, `check_forms` and `Analyzer::analyze` take the
-  analyzer by shared reference. A clone made to preview a document can go.
-  To define something from trees, call `check_trees` and then `applied`;
-  `analyze` no longer keeps what it reads.
-- Documents checked apart are both in force once both have landed, in either
-  order. A concept both define has both definitions. A relation both claim
-  for attributes of their own is refused as ambiguous (`Error::Several`) where
-  a use fits both; claim the attribute meant under another name to use it. Of
-  a word of the notation or a view's shape both define, the one landed last
-  stands, as before. Rules about syntax in conflict are to become an error
-  where a form uses them
-  ([#1234](https://github.com/dialog-db/dialog-db/issues/1234)).
+  The refusal says the claim to write before the concept,
+  `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
+  domain of your own; `Unlisted::claim` holds it. A session that has read
+  the concept already refuses that claim, `Error::Supplants`
+  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+- A definition that reads some of the cases a written claim lists derives
+  into that claim. It was refused, "no claim of … with its record is
+  declared".
+- A claim can be written for a concept of a plain value, `(claim (:k/w*
+  text) :app.k/w)` beside `(concept (?x :k/w* ?v) …)`. It was refused,
+  "no claim of … with its record is declared".
+- A type written on a member read out of a value typed `any`,
+  `(?t :c/any {:m (natural ?v)})`, is held against the claim the member is
+  written into: into a `text` it is refused, `Error::Mistyped`, where it
+  was taken.
+- A definition that reads its own concept says by its own text whether a
+  member may be missing. Beside a definition that always gives the member,
+  one that reads it through `(option …)` is refused, `Error::Unlike`,
+  whichever is written first.
+- A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
+  written into a listing is refused, `Error::Unlisted`, as the value is.
+- A value computed by `coalesce` and written into a type is stored only
+  where its source is of the type. A case that a listing does not list is
+  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
 
-Why: what a check accepts must run. A definition the branch does not hold
-made it accept documents that could not.
+Why: what a definition binds is a fact about that definition, and a peer
+may add another at any time. A type taken from it made a reader's identity
+and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten, and what a document compiles to is the same.
-  A rule or an effect accepted over a concept that never landed is still on
-  the branch: it answers once the concept is applied, and can be retracted
-  otherwise.
+- Nothing stored is rewritten and there is nothing to run. No release
+  stores a rule this changes. A branch written by an unreleased build may
+  hold the earlier form of a reader beside the new one: both answer, and
+  the earlier one keeps to the type it was given. Retract it by its
+  identity if it is not wanted.
+
+### A premise that reads a member of a record holds only where the record has it
+
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+
+A premise such as `(?t :todo/raw {:y ?y})` read a record without `:y` as well
+where another premise read the same variable as one that may be missing,
+`(?t :todo/flag (option ?y))`, and `:y` was written with no type. The rule
+then answered for a subject whose record does not hold what the premise asks.
+Now only a record a rule builds leaves out a member that is missing; one it
+reads has to hold the member, in whichever order the premises stand.
+
+What this changes for you:
+
+- **Results differ**: a rule with such a pair of premises no longer answers
+  for a subject whose record lacks the member. With `(text ?y)` in the record
+  it left the subject out before as well.
+- A record that is built, the head's or one a variable is set equal to, still
+  leaves out a member that is missing. For a rule that means "the record, with
+  or without the member", read the member as one that may be missing:
+  `{:y (option ?y)}`.
+
+Why: the two spellings of the member, with a type and without, answered
+differently, and the one without dropped a condition the author wrote.
 
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
@@ -1678,8 +1739,7 @@ the primary, since a layer is written inside the fact. It is now refused
 at the check. Retracting a rule the branch does not hold failed when the
 document was applied; it now takes nothing and says so. A rule that
 writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
-as mistyped, the value taken for a record, `{}`; it is now checked by the
-type the concept's body gives the value.
+as mistyped, the value taken for a record, `{}`; it is now taken.
 
 What this changes for you:
 
@@ -1698,9 +1758,9 @@ What this changes for you:
 - A rule may write, and a view's handler may send, what a concept's read
   binds, whole or as a record's member, whatever binds it in the
   concept's body: a claim, a fold, a formula or another concept. A value
-  the claim takes none of is refused as before, `Error::Mistyped`, which
-  now names the value's type. So is a value computed from a concept's,
-  `({:source ?u :fallback "none"} coalesce ?v)`.
+  the concept's written claim types as what the claim written into takes
+  none of is refused, `Error::Mistyped`; with no written claim it is
+  warned of (#1344).
 - Such a rule matches only the values of the type it writes, as one that
   reads a claim of `any` does, whichever definition gave them and whether
   it came before the rule, after it or from a peer: no value of another
@@ -1708,22 +1768,9 @@ What this changes for you:
   but an entity under a listing. A claim of a record is not among them: a
   write of a concept's plain value into one is accepted, as before, and
   puts the value there (#1280).
-- Such a write is checked by the concept's definitions held when it is
-  checked, whatever order they came in; one retracted has no part. A
-  document that retracts a definition, does not give it again, and holds
-  such a write is refused, as before. Where the definitions give the
-  value several types it is not refused, and each value is concluded
-  where it fits. Where they read it as cases of listings it is
-  a case of any of them, and is refused, `Error::Unlisted`, by a listing
-  without one of those cases. A definition that comes later, from a
-  document or a peer, is not checked against the writes already
-  installed, so a listing can come to hold a case it does not list, or
-  another entity (#1257).
-- Such a check knows a type of up to 1,000 members, those of records
+- The warning knows a type of up to 1,000 members, those of records
   within records counted. Of a larger one it knows the outer levels that
-  come to no more, and always the outermost: a record below them is
-  told as `{}`. A claim of text or a listing refuses it, as it would the
-  record, and a claim of a record takes it.
+  come to no more; a record below them is told as `{}`.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out
@@ -2404,15 +2451,16 @@ What this changes for you:
   refused, `Error::Disjoint`, as it would hold nothing.
 - A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
   read `?v` as a `keyword` and as a listing or an `entity`, is of the
-  narrower type, where it was of none. So what is written from it is
-  checked as it is without the concept, and writes that were accepted
-  are refused, `Error::Mistyped`: any write into a claim of `text` or of a
-  number; and a retraction, an assertion under a key and a view's send
-  into a listing without one of the cases. The retraction did work for a
-  case the claim lists, `(retract (?x :out/v* ?v))` of a `[:done :todo]`
-  from a `[:done]` for `:done`. To keep that, claim the narrower listing
-  over the attribute that is read, `(claim (:c/done [:done]) :xyz.c/a)`,
-  and add `(?x :c/done ?v)` to the concept or to the effect.
+  narrower type, where it was of none: that is the type of the claim to
+  write for it ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
+- Writes from such a concept that were accepted are refused: a retraction,
+  an assertion under a key and a view's send into a listing without one of
+  the cases. The retraction did work for a case the claim lists,
+  `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]` for
+  `:done`. To keep that, claim the narrower listing over the attribute that
+  is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add `(?x :c/done ?v)`
+  to the effect; or add it to the concept, and write the concept's claim,
+  `(claim (:k/w* [:done]) :app.k/w)`.
 - The message of `Error::Mistyped` no longer says that a rule would
   conclude nothing where some values it reads are of the claim's type: it
   names the cases the claim does not list, and says how to read the others.
@@ -6806,6 +6854,58 @@ What this changes for you:
 - Nothing stored changes: a set is the same value, however it is spelled.
 
 Why: one spelling a reader of edn knows, and the empty label that spelled a set's keys is gone from the notation.
+
+### Breaking: a check defines nothing until its document is on the branch
+
+[#1420](https://github.com/dialog-db/dialog-db/pull/1420), which fixes
+[#1167](https://github.com/dialog-db/dialog-db/issues/1167).
+
+A check of a document put what it defines in force in the `Analyzer` at
+once. Where the document was then not applied, or its commit failed, a later
+document that used the definition was accepted, and answered as if the
+concept held nothing: a select was empty, a rule reading it derived nothing,
+one reading it under `unless` derived rows it should not, and an effect on it
+never fired. Nothing was said of it, and the rule and the effect are stored.
+Now a check changes nothing, and the host says when a document has landed.
+
+What this changes for you:
+
+- After the commit of a document, tell the analyzer:
+
+  ```rust
+  let checked = check(&analyzer, text);
+  apply(&branch, &checked, &env).await?;
+  analyzer.applied(&checked); // new
+  ```
+
+  The same after `stage` and a commit of your own. A host that forgets is
+  refused where a later document uses the definition,
+  `Error::Undeclared`, and never answered wrong.
+- Opening a branch that already holds a document, check the document and
+  call `applied` without applying it. The analyzer does not read the branch:
+  what it is told is there must be.
+- `check`, `check_trees`, `check_forms` and `Analyzer::analyze` take the
+  analyzer by shared reference. A clone made to preview a document can go.
+  To define something from trees, call `check_trees` and then `applied`;
+  `analyze` no longer keeps what it reads.
+- Documents checked apart are both in force once both have landed, in either
+  order. A concept both define has both definitions. A relation both claim
+  for attributes of their own is refused as ambiguous (`Error::Several`) where
+  a use fits both; claim the attribute meant under another name to use it. Of
+  a word of the notation or a view's shape both define, the one landed last
+  stands, as before. Rules about syntax in conflict are to become an error
+  where a form uses them
+  ([#1234](https://github.com/dialog-db/dialog-db/issues/1234)).
+
+Why: what a check accepts must run. A definition the branch does not hold
+made it accept documents that could not.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and what a document compiles to is the same.
+  A rule or an effect accepted over a concept that never landed is still on
+  the branch: it answers once the concept is applied, and can be retracted
+  otherwise.
 
 ### A key that is not text is refused, in a rule and at commit
 

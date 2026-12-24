@@ -382,7 +382,10 @@ async fn it_knows_a_reopened_branch_once_told_what_it_holds() -> Result<()> {
     let write = r#"(assert (t:1 :task/open "x"))"#;
     let refused = refusals(&check(&kept.analyzer, write));
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(_)]),
+        matches!(
+            refused.as_slice(),
+            [Error::Derived(derived)] if derived.relation == ":task/open"
+        ),
         "known as a concept: {refused:?}"
     );
     Ok(())
@@ -424,5 +427,26 @@ async fn it_defines_nothing_in_the_example_host_until_a_send_lands() -> Result<(
         [r#"(t:1 :task/open "a")"#],
         "a branch that holds the document"
     );
+    Ok(())
+}
+
+/// A document taken with a warning lands as any other: what it defines is
+/// used by the documents after it.
+#[dialog_common::test]
+fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    analyzer.applied(&claims);
+    let document = "(concept (?t :task/open ?n) (?t :task/name ?n))
+        (deduce (?t :task/flag ?n) (?t :task/open ?n))";
+    let used = "(select (?t :task/open ?n))";
+    for checked in [check(&analyzer, document), check_forms(&analyzer, document)] {
+        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+        assert_eq!(checked.diagnostics().len(), 1, "one warning");
+        assert!(undeclared(&refusals(&check(&analyzer, used))));
+        let mut landed = analyzer.clone();
+        landed.applied(&checked);
+        assert_eq!(check(&landed, used).refusals().count(), 0);
+    }
     Ok(())
 }
