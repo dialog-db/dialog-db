@@ -49,9 +49,10 @@ Words used:
    derives from the content and every reader checks against it. Name
    facts. One source-map fact for each spelling. A rule, a concept and a
    rule about syntax have that shape today under `rule:<hash>`, with the
-   content in one body fact. A claim has it as the engine already stores
-   an attribute's declaration, under `the:<hash>`, with the content as
-   three to five small facts.
+   content in one body fact. A claim gets it under `claim:<hash>`, with
+   a content of its own in one fact: measured, the declaration the
+   engine stores for an attribute cannot hold what a claim says (part
+   2.7).
 2. **A rule about syntax is one stored rule for the one rule its author
    wrote.** Not the one to four rules it lowers to.
 3. **Its body is the engine's rule body, with one new kind of pattern: a
@@ -221,12 +222,14 @@ Every fact but the body is derived from the body, or is a name or a map.
 A reader checks each derived fact against the body: an index fact the
 body does not bear out is not used and is reported (part 6).
 
-A claim, on the entity `the:<reference of the attribute's descriptor>`:
-`dialog.attribute/identifier`, `/type`, `/cardinality`, `/among`,
-`/description` as the engine stores a declaration today
-(`ATTRIBUTE_STORAGE`, `tree.rs:1704-1710`), a name fact
-(`dialog.attribute/name`, **new**) for the short name it is written by,
-and `dialog.source/map`.
+A claim, on the entity `claim:<base58 of the reference of its content>`,
+all **new**:
+
+| attribute | value |
+|---|---|
+| `dialog.claim/source` | bytes: the content, dag-cbor, part 2.7 |
+| `dialog.claim/name` | the short name a use writes, as text, such as `todo/text` or `badge/tag*`; one fact for each name |
+| `dialog.source/map` | as for a rule |
 
 ### 2.3 The body
 
@@ -693,49 +696,107 @@ relations by their full names until the map gives the short ones.
 
 As written: `(claim (:todo/text text) :xyz.todo/text)`.
 
-It says two things. There is an attribute `xyz.todo/text`, of text, with
-one value. And the short name `todo/text` stands for it.
+It says three things. Facts are kept under the attribute
+`xyz.todo/text`. A cell holds one value, of text. And the short name
+`todo/text` stands for it.
 
 As stored today by the notation: nothing (measured, the laid-out
-document, part 2). As the engine stores the declaration when it is made
-through its API (`Transaction::declare`,
-`rust/dialog-repository/src/repository/branch/attributes.rs:605`), three
-facts and 241 bytes (`DESIGN claim`):
+document, part 2). The engine has a stored form for an attribute's
+declaration, written through its API (`Transaction::declare`,
+`rust/dialog-repository/src/repository/branch/attributes.rs:605`): for
+this claim, three facts and 241 bytes on
+`the:EDqtYycQXerUXH2PpX3F4TZ4pmt6umCqJKSTkQQYfuR1`,
+`dialog.attribute/identifier`, `/type` and `/cardinality`
+(`DESIGN claim`). The first draft of this document proposed to store a
+claim as exactly that.
 
-| entity | attribute | value | bytes |
-|---|---|---|---|
-| `the:EDqtYycQXerUXH2PpX3F4TZ4pmt6umCqJKSTkQQYfuR1` | `dialog.attribute/identifier` | `xyz.todo/text` | 88 |
-| same | `dialog.attribute/type` | `text:` | 74 |
-| same | `dialog.attribute/cardinality` | `one` | 79 |
+**That is refuted by a measurement.** A declaration holds an identifier,
+a cardinality, one of the engine's value types, listed values and a
+description (`ATTRIBUTE_STORAGE`,
+`rust/dialog-corpus/src/tree.rs:1704-1710`). A claim says more
+(`Type`, `rust/dialog-notation/src/phase/claim.rs:75-101`): a record and
+its members, a member that may be left out, a collection and the type of
+its key, and `keyword` apart from `entity`. The test declares, through
+the engine's API, the descriptor the notation compiles each claim to
+(`richer_claims_as_attribute_declarations`):
 
-**Proposed**: a claim is stored as exactly that, written by the
-notation's `claim` through the same API, with one name fact
-(`dialog.attribute/name`, `todo/text`) and a map. It has no body fact:
-its content is three to five values with no variable and no order in
-them, so there is nothing to spell canonically, and each is already a
-value a query reads. A rule about syntax that has to ask for a claim
-("Macros as data", criterion 4: "a macro refuses a payload whose type
-does not fit the command's declared claim, by asking for that claim")
-can then ask with ordinary premises over these facts, beside its
-pattern; how it is written is that milestone's open decision. Its
-identity is the reference of the declaration, as today. Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from
-the three facts and the name. The alternative, a body
-`{"format": N, "claim": {…}}` in the envelope of a rule, is in part 12.
+| claim | the engine's declaration | a content of its own |
+|---|---|---|
+| `(claim (:chat/say {:text text :at natural}) :xyz.chat/say)` | 2 facts, 166 bytes: identifier and cardinality, no type | 112 bytes |
+| `(claim (:chat/say {:text natural}) :xyz.chat/say)` | **the same entity and the same 2 facts** | 91 bytes |
+| `(claim (:grocery/card {:note (option text) :title text}) :xyz.grocery/card)` | 2 facts, 170 bytes, no type | 139 bytes |
+| `(claim (:account/status [:suspended :active]) :xyz.account/status)` | 3 facts, 248 bytes: type `entity:`, the two values not held | 103 bytes |
+| `(claim (:doc/index {text entity}) {:the :xyz.doc.index :cardinality :one})` | 3 facts, 252 bytes: identifier `xyz.doc.index/[symbol]`, type `entity:` | 87 bytes |
+| `(claim (:badge/tag* keyword) :xyz.badge/tag)` | 3 facts, 244 bytes: type `entity:` | 68 bytes |
+| `(claim (:badge/tag* entity) :xyz.badge/tag)` | **the same entity and the same 3 facts** | 67 bytes |
 
-**Where this is thin.** It is measured for a claim of one value of text.
-A claim can say more: a record, `(claim (:chat/say {:text text}) …)`; a
-list, `(list text)`; an option; listed values, `[:draft :published]`; a
-collection keyed by a value, `{text entity}`; a cardinality and a layer.
-The notation keeps all of that for a claim (`Claim`,
-`rust/dialog-notation/src/phase/claim.rs:509`) and compiles a read of it
-to the engine's descriptors (`rust/dialog-notation/src/declare.rs`),
-which for a record may be several. Whether the declarations the engine
-stores say everything a claim says, so that every claim prints back from
-them and is one entity in every spelling, was not checked here. If they
-do not, a claim needs a content of its own: the body of the alternative.
-That would be one more reason to read his words of 2026-12-23, "I don't
-think we should try and shape claims into attributes", as he wrote them
-(part 12, choice 7 and reading 2).
+So two claims that differ in what a record holds are one declaration,
+fact for fact, and neither prints back from it. Specification 001 has a
+compile start from "the stored rules and claims that are in force", so a
+stored claim has to be enough to check a form against, and the
+declaration is not.
+
+**Proposed: a claim has a content of its own**, in one fact, and its
+entity is the hash of that content:
+
+```
+{ "format": 7,
+  "claim": { "the": "xyz.chat/say",
+             "cardinality": "one",
+             "is": {"struct": [[{"word": "at"}, {"word": "natural"}],
+                               [{"entity:": "text:"}, {"word": "text"}]]} } }
+```
+
+`is` is the type as the form a claim writes it. The notation has that
+form already (`Type::form`, `claim.rs:114`) and names a claim by a
+reference taken of it today (`Claim::refers`, `claim.rs:546`). It is
+spelled in the nodes of part 2.3. No variable stands in it, so its
+canonical spelling is one rule: a record's members are sorted by their
+bytes. Listed values keep their order, which a ranking reads. Measured:
+the record written with its members in either order is one content, 112
+bytes; and each of the seven claims above, printed from its content and
+the name and checked again, is the same content.
+
+The short name is not in the content. It is a fact,
+`(claim:<h> dialog.claim/name "chat/say")`, as R67 says of every name.
+Today's `Claim::refers` takes its reference of a form that holds the
+name, so a claim renamed is another claim. The name is the one a use
+writes, star and all: `badge/tag*`.
+
+The content shares the format number of a rule's body, since it is
+spelled in the same nodes. A type the notation gains later (`(list
+text)` is refused today as "a later step") is a new format, as a new
+kind of pattern is (part 7).
+
+**What it costs.** One fact of 136 to 208 bytes for the seven claims
+above, a name fact and a map, where the notation stores nothing today.
+
+**What this design does not settle: the engine's declaration.** It
+stays what it is, the engine's record of an attribute, written through
+the engine's API. Whether a `claim` in a document also writes it is
+**proposed: no, as today**. A host that lists `Branch::attributes` sees
+what was declared through the API and not what documents claim. The
+alternative is to write both, the declaration derived from the claim: 2
+or 3 more facts for each claim, and one more thing a reader has to check
+against the content. What would make the proposal wrong: if something
+the engine does for a declared attribute (listing it, holding it
+revoked) has to apply to what a document claims. That was not read here.
+
+The other alternative is to grow the engine's declaration until it holds
+a record's members, an optional member, a key's type and `keyword`. That
+is shaping a claim into an attribute, which his words of 2026-12-23 set
+aside: "I don't think we should try and shape claims into attributes".
+
+A rule about syntax that has to ask for a claim ("Macros as data",
+criterion 4: "a macro refuses a payload whose type does not fit the
+command's declared claim, by asking for that claim") asks through a
+relation the engine answers from the content, as `dialog.rule/form` is
+for a rule (part 10, step 9). How it is written is that milestone's open
+decision.
+
+A claim's content that does not decode, does not hash to its entity, or
+is of a format the release does not read is set aside and reported, as a
+rule's body is (part 6).
 
 #### A concept
 
@@ -986,8 +1047,9 @@ rules of the operators that a source text applies, and the rules of the
 relations those rules read." The second half is a premise beside a
 pattern that reads a derived relation. Those rules are found as any
 rule's are, by `derives` for the relation (below). A claim in force is
-found by the short name a form writes: `dialog.attribute/name` read by
-its value is one range, as a rule's word is.
+found by the short name a form writes: `dialog.claim/name` read by its
+value is one range, as a rule's word is. A name fact on an entity that
+holds no content is not used and is reported.
 
 **A range is read whole or the compile fails.** The specification leaves
 open "a compile on a replica that cannot reach the rules it has not
@@ -1094,7 +1156,8 @@ happens:
 | 12 | A map that does not decode, or one of two replicas does not hold the map yet | the map | the definition means the same. It prints with stored names where the map is not used |
 | 13 | A replica that cannot reach the rules of a word it has not fetched | nothing differs | the compile is refused and names the word (part 5). It never goes on with the rules it happens to hold |
 | 14 | Two replicas each move one name from a rule to another, to two different rules | the name on both new rules, and on the old one no longer | the same on both, whichever arrived first: a name is a fact with many values and nothing reads the order. What two rules under one name mean is R14 |
-| 15 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
+| 15 | Two replicas claim one short name two ways, such as two records of other members | two entities, each with the name | both claims on both replicas, under one name: R14's case, and seen, where the engine's declaration would have held one fact for both (part 2.7) |
+| 16 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
 
 One more case is not about what is stored: **a rule whose expansion
 does not end** ("Macros as data", criterion 3: "A peer's macro that does
@@ -1126,6 +1189,15 @@ commits and syncs, and the refusal says what to do: upgrade, or retract
 the rule. So for the one word, convergence wins. For cases 6, 7, 10 and
 11 nothing is refused: every release agrees that the rule is not one, so
 setting it aside cannot make two replicas differ.
+
+**A claim is treated as a rule is.** Cases 6 to 9 hold of a claim's
+content with the short name in the place of the word: a content that is
+forged or does not decode is set aside on every release alike, and one
+of a format the release does not read is set aside and forms that use
+its short name are refused at the check, naming the claim. It is
+reported under `dialog.claim/invalid` and `dialog.claim/error`
+(**proposed**), answered when asked and never stored, with the codes a
+rule has.
 
 The alternatives: set aside only, which is what #1189 says today and
 lets two releases diverge without a sign; or refuse the whole compile,
@@ -1159,7 +1231,8 @@ that makes most sense for us and migrate everything to it".
 |---|---|---|
 | The envelope `{"format": N, "rule": …}` | none: it never changes. Anything else is `undecodable` in every release, for good | it does not |
 | The body, and with it the pattern language | `format` | a new number for each thing added |
-| An index fact, a name fact, a fact of a claim | the attribute's name | a changed meaning is a new attribute |
+| A claim's content | `format`, the same numbers as a rule's body | a new number for each type added |
+| An index fact, a name fact | the attribute's name | a changed meaning is a new attribute |
 | The source map | none | new keys, which an older reader passes over (#1185). A key never changes meaning |
 
 **What 0.6 migrates from v0.5.0.** What `Branch::upgrade_rules` migrates
@@ -1212,9 +1285,9 @@ old fact as a map of names alone. That is cheap and not owed.
    spelling" (`design/stored-definitions/plan.md`, step 3).
    `upgrade_rules` brings formats 0 to 5 to it.
 2. Rules about syntax: first stored in format 7. Nothing earlier exists.
-3. Claims: the notation's `claim` writes the declaration the engine
-   stores, with a name fact (part 10, step 7). Declarations of 0.5
-   migrate as they do today.
+3. Claims: first stored in format 7, each with a name fact (part 10,
+   step 7). Nothing earlier exists. The engine's declarations of 0.5 are
+   not claims, and migrate as they do today.
 4. Names: a fact for every named rule; an effect reinstalled if choice 6
    is taken.
 5. Maps: `dialog.source/map`.
@@ -1344,7 +1417,7 @@ the lengths in part 2.7.
 | (c) | 221 | lowered: 4 rules, 24 facts, 8,610 | 1 rule, 5 facts, 928 (body 485) | 1,128 |
 | ordinary rule | 46 | 4 facts, 546 (body 185) | the same | 320 |
 | concept | 78 | 5 facts, 808 (body 362) | the same | 419 |
-| claim | 40 | nothing from the notation; 3 facts, 241 through the engine's API | 3 facts, 241 | 295 for `(claim (:todo/state [:open :done]) :xyz.todo/state)` |
+| claim | 40 to 76 | nothing | 1 fact, 136 to 208 (content 67 to 139) | 295 for `(claim (:todo/state [:open :done]) :xyz.todo/state)` |
 
 A name fact is about 76 bytes where a definition is named. A map fact is
 66 bytes and the map: 234 to 498 for the three rules, as the laid-out
@@ -1361,7 +1434,7 @@ avoids" (`notation-requirements.md:1847-1859`). Against a rule as stored today:
 | ordinary rule from a document | 4 | 4, and a map where it adds something | 0 or 1 |
 | concept | 5 | 5, a name and a map | 2 |
 | rule about syntax | not stored; lowered it would be 5 to 24 | 5, a name where named, a map | |
-| claim | 0 | 3, a name and a map | |
+| claim | 0 | 1, a name and a map | |
 
 **Instructions to install.** Not measured: nothing is built. An
 estimate with its basis: an install of a rule about syntax is an install
@@ -1431,7 +1504,7 @@ stored before a release is owed a migration (R3).
 | 4 | **What a replica cannot read.** `newer` and `older` refuse forms of the word; the rest is set aside only | peer tests on the volatile and the filesystem provider, each asserting the variant with `matches!`, that nothing was written, and that another word compiles | choice 5 | no |
 | 5 | **The source map grown.** `order`, `refers`, `spans`, `expands`; printing back from the body and the map | milestone criteria 1 to 5 and 7 as tests; a test that deletes every map and compiles the same | #1185's code, which is on `feat/notation-integration`; #1198; choice 8 | `order` and `refers`, yes |
 | 6 | **The engine evaluates a form pattern itself.** The lowering moves below the notation, into the engine's planning | the differential test (193 cases, 447 parts) run through stored rules; a query outside a compile reads what a rule about syntax derives | #1407's gaps, #1465, #1466, #1421 | no |
-| 7 | **Claims and concepts.** The notation's `claim` writes the declaration and a name fact; a concept gets a name fact; the analyzer's definitions are rebuilt from the branch on open, pull and merge | a claim and a concept read back by a new analyzer and by a second replica | #1167; choice 7 | no |
+| 7 | **Claims and concepts.** The notation's `claim` writes its content and a name fact; a concept gets a name fact; the analyzer's definitions are rebuilt from the branch on open, pull and merge | a claim and a concept read back by a new analyzer and by a second replica | #1167; choice 7 | no |
 | 8 | **Migration and the changelog.** `upgrade_rules` covers step 3's effects; the compatibility entry | an upgrade test from a v0.5.0 store | steps 3 and 7 | no |
 | 9 | **Reading into a definition.** `dialog.rule/form`, answered from the body | a query that takes a stored rule apart with a form pattern | step 6 | no |
 | 10 | **Bodies under the word**, if chosen | the fetch test of part 5 on the real store | choice 9 | no |
@@ -1609,6 +1682,17 @@ Versions and migration:
     name a form writes, with no other claim fetched from another block.
 43. The file of stored bodies: each body of a format a release has
     written compiles each of its forms to the bytes the file holds.
+44. Two claims of one attribute that differ only in what a record holds,
+    or only in `keyword` against `entity`, are two entities. A record
+    with its members in another order is the same entity. A claim
+    written under another short name is the same entity with another
+    name fact.
+45. A claim printed from its content and its name, checked again, is the
+    same entity, for a record, an optional member, listed values, a
+    keyed collection and a starred name.
+46. A peer's claim in a format the release does not read is set aside
+    and reported, a form that uses its short name is refused at the
+    check and names the claim, and every other form compiles as before.
 
 ## 12. For the maintainer
 
@@ -1652,16 +1736,20 @@ Versions and migration:
    name; its trigger stays in (part 4). The alternative: as today. What
    changes: effects are reinstalled once by `upgrade_rules`, and two
    effects of one body under two names become one rule with two names.
-7. **A claim and a concept.** Chosen: a claim is the attribute's
-   declaration as the engine stores it, with a name fact and a map; a
-   concept is its rule, with a name fact and a map (part 2.7). The
-   alternative for a claim: a body `{"format": N, "claim": {…}}` in the
-   envelope of a rule. What changes: one loader and one quarantine path
-   for every definition, against three to five facts a query already
-   reads and a migration from 0.5 that exists. This is the choice this
-   document is least sure of: it is checked for a claim of one value,
-   and not for a claim of a record, a list or a keyed collection (part
-   2.7).
+7. **A claim and a concept.** Chosen: a claim has a content of its own
+   in one fact under `claim:<hash>`, with a name fact and a map, and
+   does not write the engine's declaration of the attribute; a concept
+   is its rule, with a name fact and a map (part 2.7). The first draft
+   chose the engine's declaration for a claim. A measurement refuted it:
+   two claims that differ in what a record holds are one declaration.
+   The alternatives: grow the engine's declaration until it holds all a
+   claim says; or write both, the declaration derived from the claim.
+   What changes: whether there is one stored thing for an attribute or
+   two, and whether `Branch::attributes` lists what documents claim.
+   This is still the part this document is least sure of: a claim's
+   content was built and printed back in a test, and never stored on a
+   branch; and what the engine does for a declared attribute was not
+   read.
 8. **The source map.** Chosen: synced; one fact a spelling on the
    definition's entity; a span counts lines from the first line of the
    definition's own form and names no document (part 3). The
@@ -1715,12 +1803,13 @@ Versions and migration:
 2. **"I don't think we should try and shape claims into attributes or
    rules into something else, what we should do is define a good
    canonical form that makes most sense for us and migrate everything to
-   it"** (2026-12-23). This design keeps a claim as an attribute's
-   declaration and migrates almost nothing: an ordinary rule keeps its
-   bytes. It reads "a good canonical form" as the form his plan of
-   2026-12-06 already names and format 6 already is, extended by one
-   kind of pattern. If he meant one new form for rule, claim and concept
-   alike, with everything migrated to it, that is vocabulary 3. Part 2.5
+   it"** (2026-12-23). This design gives a claim a content of its own
+   and does not shape it into an attribute's declaration (part 2.7). It
+   migrates almost nothing: an ordinary rule keeps its bytes. It reads
+   "a good canonical form" as the form his plan of 2026-12-06 already
+   names and format 6 already is, extended by one kind of pattern and by
+   a claim's content. If he meant one new form for rule, claim and
+   concept alike, with everything migrated to it, that is vocabulary 3. Part 2.5
    measured the part of it that the laid-out document thought dear, the
    canonical naming of a form's variables, and it is the engine's
    labelling given other atoms. What remains against it is the cost of a
@@ -1816,8 +1905,9 @@ must not happen.
 
 **It sidesteps the migration he asked for.** "Define a good canonical
 form … and migrate everything to it." This design migrates nothing,
-keeps claims as three loose facts, keeps a concept's name inside its
-body, and calls the result one shape. A reader of his words could fairly
+gives a claim a second envelope beside a rule's and leaves the engine's
+declaration of the same attribute standing next to it, keeps a concept's
+name inside its body, and calls the result one shape. A reader of his words could fairly
 say the question was answered by leaving everything where it was and
 adding a pattern kind.
 
@@ -1851,9 +1941,13 @@ may be right, and readings 1 and 2 of part 12 say so.
   10) is test code beside the crates: it shows that the body is enough
   to rebuild a rule that works and that it is found by its word on a
   second replica, not that the engine stores, checks or installs one.
-- **A claim that says more than one value's type** (a record, a list, an
-  option, listed values, a keyed collection) was not stored or printed
-  back. Only a claim of text was (part 2.7).
+- **A claim's content was built and printed back in a test, and never
+  stored on a branch.** Measured: seven claims (records, an optional
+  member, listed values, a keyed collection, `keyword` and `entity`,
+  starred names). Not covered: `(list …)`, which the check refuses
+  today; a layer; the claim a concept declares for itself, and whether
+  it is rebuilt from the concept's stored rule alone; what the engine
+  does for a declared attribute that a claim would then lack.
 - **The premises beside a pattern are spelled approximately** in the
   measured body of `app.do/induce` (703 bytes): format 6's own spelling
   of `distinct` and of typed variables was not reproduced. The bodies of

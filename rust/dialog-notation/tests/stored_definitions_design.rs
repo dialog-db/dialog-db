@@ -1068,6 +1068,225 @@ async fn a_claim_as_an_attribute_declaration() -> Result<()> {
     Ok(())
 }
 
+/// A content of its own for a claim: the attribute its facts are kept
+/// under, how many a cell holds, and its type as the form a claim writes
+/// it, in the nodes of the proposed body. No variable stands in it, so
+/// its canonical spelling is the order of a record's members by their
+/// bytes.
+fn claimed(claim: &dialog_notation::DeclaredClaim) -> Ipld {
+    let kind = spell(&node(&claim.claim.value.form()), &Naming::Holes);
+    map([
+        ("format", Ipld::Integer(7)),
+        (
+            "claim",
+            map([
+                ("the", Ipld::String(claim.claim.the.clone())),
+                (
+                    "cardinality",
+                    Ipld::String(format!("{:?}", claim.claim.cardinality).to_lowercase()),
+                ),
+                ("is", kind),
+            ]),
+        ),
+    ])
+}
+
+/// The one claim a text declares, if the check gives one.
+fn declared(text: &str) -> Result<Option<dialog_notation::DeclaredClaim>> {
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&mut analyzer, text);
+    Ok(match checked.declarations().first() {
+        Some(dialog_notation::Declaration::Claim(claim)) => Some(claim.clone()),
+        _ => {
+            println!(
+                "DESIGN claim: the check gave no declared claim for {text}: {:?}",
+                checked
+                    .diagnostics()
+                    .iter()
+                    .map(|diagnostic| diagnostic.message.clone())
+                    .collect::<Vec<_>>()
+            );
+            None
+        }
+    })
+}
+
+/// A claim printed from its content and the name it is written under.
+fn claim_printed(content: &Ipld, name: &str) -> Result<String> {
+    let claim = held(content, "claim")?;
+    let text = |key: &str| -> Result<String> {
+        match held(claim, key)? {
+            Ipld::String(text) => Ok(text.clone()),
+            other => Err(anyhow::anyhow!("{key} is not text: {other:?}")),
+        }
+    };
+    // A collection keyed by a type is written with the type bare,
+    // `{text entity}`, and a record's member as a label, `{:title text}`.
+    // The notation gives a member named as a type word as a keyword
+    // (`Type::form`), so a key that is one of the three key types as a
+    // word is always a collection's.
+    let kind = held(claim, "is")?;
+    let keyed = match kind {
+        Ipld::Map(kind) => match kind.get("struct") {
+            Some(Ipld::List(entries)) => match entries.as_slice() {
+                [Ipld::List(pair)] => match &pair[0] {
+                    Ipld::Map(key) => match key.get("word") {
+                        Some(Ipld::String(word))
+                            if ["text", "keyword", "position"].contains(&word.as_str()) =>
+                        {
+                            Some(format!("{{{word} {}}}", said(&pair[1])?))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let kind = match keyed {
+        Some(keyed) => keyed,
+        None => said(kind)?,
+    };
+    Ok(format!(
+        "(claim (:{name} {kind}) {{:the :{} :cardinality :{}}})",
+        text("the")?,
+        text("cardinality")?
+    ))
+}
+
+/// What the engine stores for claims that say more than one value's
+/// type, beside a content of the claim's own. Each claim is checked and
+/// its descriptor declared through the engine's API on a branch of its
+/// own, and every fact is printed. Then:
+///
+/// - two claims that differ in what a record holds, and two that differ
+///   in `keyword` against `entity`, are one declaration fact for fact,
+///   and two contents;
+/// - a record's members in either order are one content;
+/// - a claim printed from its content, checked again, is that content.
+#[tokio::test]
+async fn richer_claims_as_attribute_declarations() -> Result<()> {
+    let mut stored: BTreeMap<&str, (Vec<u8>, BTreeSet<String>)> = BTreeMap::new();
+    for (label, text) in [
+        (
+            "record",
+            "(claim (:chat/say {:text text :at natural}) :xyz.chat/say)",
+        ),
+        (
+            "record-reordered",
+            "(claim (:chat/say {:at natural :text text}) :xyz.chat/say)",
+        ),
+        (
+            "record-other",
+            "(claim (:chat/say {:text natural}) :xyz.chat/say)",
+        ),
+        (
+            "list",
+            "(claim (:grocery/aisles (list text)) {:the :xyz.grocery/aisles :cardinality :one})",
+        ),
+        (
+            "option",
+            "(claim (:grocery/card {:note (option text) :title text}) :xyz.grocery/card)",
+        ),
+        (
+            "listed",
+            "(claim (:account/status [:suspended :active]) :xyz.account/status)",
+        ),
+        (
+            "keyed",
+            "(claim (:doc/index {text entity}) {:the :xyz.doc.index :cardinality :one})",
+        ),
+        ("keyword", "(claim (:badge/tag* keyword) :xyz.badge/tag)"),
+        ("entity", "(claim (:badge/tag* entity) :xyz.badge/tag)"),
+    ] {
+        let Some(claim) = declared(text)? else {
+            continue;
+        };
+        let content = claimed(&claim);
+        let mut said = String::new();
+        shown(&content, &mut said);
+        // As one fact: an entity `claim:` and a reference in base58 (50
+        // bytes, as a rule's is 49 under `rule:`), the attribute, and
+        // the content.
+        println!(
+            "DESIGN claim {label} content, {} bytes, {} as one fact under dialog.claim/source: {said}",
+            bytes(&content).len(),
+            50 + "dialog.claim/source".len() + bytes(&content).len()
+        );
+        println!(
+            "DESIGN claim {label} is called {} by the notation today, under the name {}",
+            claim.claim.refers(),
+            claim.claim.name
+        );
+        let back = claim_printed(&content, &claim.claim.name)?;
+        match declared(&back)? {
+            Some(again) => {
+                assert_eq!(
+                    bytes(&claimed(&again)),
+                    bytes(&content),
+                    "{label}: printed back as {back}"
+                );
+                println!(
+                    "DESIGN claim {label} printed from its content and checked again is that content: {back}"
+                );
+            }
+            None => println!("DESIGN claim {label} printed from its content is refused: {back}"),
+        }
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .declare(&claim.descriptor)?
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let facts: Vec<Fact> = branch
+            .claims()
+            .select(Selector::new().the_starting_with("dialog.attribute/"))
+            .to_owned()
+            .perform(&operator)
+            .await?
+            .try_collect()
+            .await?;
+        let mut total = 0;
+        let mut declaration = BTreeSet::new();
+        for fact in &facts {
+            let (of, the) = (fact.of.to_string(), fact.the.to_string());
+            total += of.len() + the.len() + fact.is.to_bytes().len();
+            println!("DESIGN claim {label} fact ({the} {:?})", fact.is);
+            declaration.insert(format!("{of} {the} {:?}", fact.is));
+        }
+        println!(
+            "DESIGN claim {label}: {text} is {} facts, {total} bytes once",
+            facts.len()
+        );
+        stored.insert(label, (bytes(&content), declaration));
+    }
+    for (one, other) in [("record", "record-other"), ("keyword", "entity")] {
+        let (one_content, one_declaration) = &stored[one];
+        let (other_content, other_declaration) = &stored[other];
+        assert_eq!(
+            one_declaration, other_declaration,
+            "{one} and {other} are one declaration"
+        );
+        assert_ne!(
+            one_content, other_content,
+            "{one} and {other} say two things"
+        );
+        println!(
+            "DESIGN claims {one} and {other} are one declaration as the engine stores it, entity and facts alike, and two contents"
+        );
+    }
+    assert_eq!(stored["record"].0, stored["record-reordered"].0);
+    println!("DESIGN claims record and record-reordered are one content");
+    Ok(())
+}
+
 /// The claims of the relations the port's rules read beside the form.
 const PORT_CLAIMS: &str = r#"
 (claim (:app.do/assert* any) :app.do.form/assert)

@@ -119,6 +119,64 @@ DESIGN read back b: stored again it is the same 385 bytes; it expands (app/asser
 DESIGN read back c: (deduce (?v1 :syntax/expansion `(app/do {:when #{... ?v0} :effect #{... (assert ?v4)} ... {?v3 ?v2}})) (?v1 :syntax/form `(app/assert-each #{... ?v4} ... {?v3 ?v2} ... ?v0)))
 DESIGN read back c: stored again it is the same 485 bytes; it expands (app/assert-each #{(?t :todo/done true)} :name :app/x (?t :todo/text ?x)) to ["(app/do effect: #{(assert (?t :todo/done true))} name: :app/x when: #{(?t :todo/text ?x)})"], as the rule as written does
 
+# richer_claims_as_attribute_declarations
+DESIGN claim record content, 112 bytes, 181 as one fact under dialog.claim/source: {"claim": {"cardinality": "one", "is": {"struct": [[{"word": "at"}, {"word": "natural"}], [{"entity:": "text:"}, {"word": "text"}]]}, "the": "xyz.chat/say"}, "format": 7}
+DESIGN claim record is called claim:cmvw3LcActRhzjvRSFtzQYVAhrbm1qyiHU8ggCQCA1x by the notation today, under the name chat/say
+DESIGN claim record printed from its content and checked again is that content: (claim (:chat/say {:at natural :text text}) {:the :xyz.chat/say :cardinality :one})
+DESIGN claim record fact (dialog.attribute/cardinality String("one"))
+DESIGN claim record fact (dialog.attribute/identifier String("xyz.chat/say"))
+DESIGN claim record: (claim (:chat/say {:text text :at natural}) :xyz.chat/say) is 2 facts, 166 bytes once
+DESIGN claim record-reordered content, 112 bytes, 181 as one fact under dialog.claim/source: {"claim": {"cardinality": "one", "is": {"struct": [[{"word": "at"}, {"word": "natural"}], [{"entity:": "text:"}, {"word": "text"}]]}, "the": "xyz.chat/say"}, "format": 7}
+DESIGN claim record-reordered is called claim:cmvw3LcActRhzjvRSFtzQYVAhrbm1qyiHU8ggCQCA1x by the notation today, under the name chat/say
+DESIGN claim record-reordered printed from its content and checked again is that content: (claim (:chat/say {:at natural :text text}) {:the :xyz.chat/say :cardinality :one})
+DESIGN claim record-reordered fact (dialog.attribute/cardinality String("one"))
+DESIGN claim record-reordered fact (dialog.attribute/identifier String("xyz.chat/say"))
+DESIGN claim record-reordered: (claim (:chat/say {:at natural :text text}) :xyz.chat/say) is 2 facts, 166 bytes once
+DESIGN claim record-other content, 91 bytes, 160 as one fact under dialog.claim/source: {"claim": {"cardinality": "one", "is": {"struct": [[{"entity:": "text:"}, {"word": "natural"}]]}, "the": "xyz.chat/say"}, "format": 7}
+DESIGN claim record-other is called claim:7qc6dxfTkmvcP1dTh8Wdd6Vs4DPk6M9NAbN4JLxgzEhJ by the notation today, under the name chat/say
+DESIGN claim record-other printed from its content and checked again is that content: (claim (:chat/say {:text natural}) {:the :xyz.chat/say :cardinality :one})
+DESIGN claim record-other fact (dialog.attribute/cardinality String("one"))
+DESIGN claim record-other fact (dialog.attribute/identifier String("xyz.chat/say"))
+DESIGN claim record-other: (claim (:chat/say {:text natural}) :xyz.chat/say) is 2 facts, 166 bytes once
+DESIGN claim: the check gave no declared claim for (claim (:grocery/aisles (list text)) {:the :xyz.grocery/aisles :cardinality :one}): ["not supported yet: the list (list text): a value typed `(list …)` is a later step"]
+DESIGN claim option content, 139 bytes, 208 as one fact under dialog.claim/source: {"claim": {"cardinality": "one", "is": {"struct": [[{"word": "note"}, {"apply": {"word": "option"}, "items": [{"word": "text"}]}], [{"word": "title"}, {"word": "text"}]]}, "the": "xyz.grocery/card"}, "format": 7}
+DESIGN claim option is called claim:GDC992bGGewomWM4VB6EznYF1PmKAY1Tp5hEk5EKwkPN by the notation today, under the name grocery/card
+DESIGN claim option printed from its content and checked again is that content: (claim (:grocery/card {:note (option text) :title text}) {:the :xyz.grocery/card :cardinality :one})
+DESIGN claim option fact (dialog.attribute/cardinality String("one"))
+DESIGN claim option fact (dialog.attribute/identifier String("xyz.grocery/card"))
+DESIGN claim option: (claim (:grocery/card {:note (option text) :title text}) :xyz.grocery/card) is 2 facts, 170 bytes once
+DESIGN claim listed content, 103 bytes, 172 as one fact under dialog.claim/source: {"claim": {"cardinality": "one", "is": {"tuple": [{"entity:": "suspended:"}, {"entity:": "active:"}]}, "the": "xyz.account/status"}, "format": 7}
+DESIGN claim listed is called claim:ehrQaBTsw77MAHfNooiKZ4cYQH9k42fDerKLHtiv7Pe by the notation today, under the name account/status
+DESIGN claim listed printed from its content and checked again is that content: (claim (:account/status [:suspended :active]) {:the :xyz.account/status :cardinality :one})
+DESIGN claim listed fact (dialog.attribute/cardinality String("one"))
+DESIGN claim listed fact (dialog.attribute/identifier String("xyz.account/status"))
+DESIGN claim listed fact (dialog.attribute/type String("entity:"))
+DESIGN claim listed: (claim (:account/status [:suspended :active]) :xyz.account/status) is 3 facts, 248 bytes once
+DESIGN claim keyed content, 87 bytes, 156 as one fact under dialog.claim/source: {"claim": {"cardinality": "one", "is": {"struct": [[{"word": "text"}, {"word": "entity"}]]}, "the": "xyz.doc.index"}, "format": 7}
+DESIGN claim keyed is called claim:GRRcgFVyrBfrzZCyLVRC54mJLnmVJdMFWP6hRqeY8vde by the notation today, under the name doc/index
+DESIGN claim keyed printed from its content and checked again is that content: (claim (:doc/index {text entity}) {:the :xyz.doc.index :cardinality :one})
+DESIGN claim keyed fact (dialog.attribute/cardinality String("one"))
+DESIGN claim keyed fact (dialog.attribute/identifier String("xyz.doc.index/[symbol]"))
+DESIGN claim keyed fact (dialog.attribute/type String("entity:"))
+DESIGN claim keyed: (claim (:doc/index {text entity}) {:the :xyz.doc.index :cardinality :one}) is 3 facts, 252 bytes once
+DESIGN claim keyword content, 68 bytes, 137 as one fact under dialog.claim/source: {"claim": {"cardinality": "many", "is": {"word": "keyword"}, "the": "xyz.badge/tag"}, "format": 7}
+DESIGN claim keyword is called claim:3YbXKgyEKK8mTq8TcsQEEzK68mp3qjnomY7oNmtNfryV by the notation today, under the name badge/tag*
+DESIGN claim keyword printed from its content and checked again is that content: (claim (:badge/tag* keyword) {:the :xyz.badge/tag :cardinality :many})
+DESIGN claim keyword fact (dialog.attribute/cardinality String("many"))
+DESIGN claim keyword fact (dialog.attribute/identifier String("xyz.badge/tag"))
+DESIGN claim keyword fact (dialog.attribute/type String("entity:"))
+DESIGN claim keyword: (claim (:badge/tag* keyword) :xyz.badge/tag) is 3 facts, 244 bytes once
+DESIGN claim entity content, 67 bytes, 136 as one fact under dialog.claim/source: {"claim": {"cardinality": "many", "is": {"word": "entity"}, "the": "xyz.badge/tag"}, "format": 7}
+DESIGN claim entity is called claim:4JFwVEjmFP38bfwmBeCoMa4PgBF1VWBXbkW8PFu3yrpY by the notation today, under the name badge/tag*
+DESIGN claim entity printed from its content and checked again is that content: (claim (:badge/tag* entity) {:the :xyz.badge/tag :cardinality :many})
+DESIGN claim entity fact (dialog.attribute/cardinality String("many"))
+DESIGN claim entity fact (dialog.attribute/identifier String("xyz.badge/tag"))
+DESIGN claim entity fact (dialog.attribute/type String("entity:"))
+DESIGN claim entity: (claim (:badge/tag* entity) :xyz.badge/tag) is 3 facts, 244 bytes once
+DESIGN claims record and record-other are one declaration as the engine stores it, entity and facts alike, and two contents
+DESIGN claims keyword and entity are one declaration as the engine stores it, entity and facts alike, and two contents
+DESIGN claims record and record-reordered are one content
+
 # cargo test -p dialog-notation --features integration-tests --test stored_definitions_design -- --nocapture --test-threads=1 it_syncs
 DESIGN synced: 4 rules about syntax stored on one replica as their proposed bodies with an index fact each; a second replica that held no block found 3 index facts for `app/overdue`, set aside 2 that no body bears out, read 1 body back in 2 requests and compiled (app/overdue :thing/one) to ["(:thing/one :todo/overdue true)"]
 
