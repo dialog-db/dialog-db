@@ -11,7 +11,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-    (claim (:m/go* text) :xyz.m/go)
+    (claim (:m/go text) :xyz.m/go)
     (claim (:m/a* any) :xyz.m/a)
     (claim (:m/c* any) :xyz.m/c)
     (claim (:m/n natural) :xyz.m/n)
@@ -39,13 +39,13 @@ const FACTS: &str = r#"
 "#;
 
 const GO: &str = r#"
-    (assert (t:1 :m/go* "k")) (assert (t:2 :m/go* "k")) (assert (t:3 :m/go* "k"))
+    (assert (t:1 :m/go "k")) (assert (t:2 :m/go "k")) (assert (t:3 :m/go "k"))
 "#;
 
 /// The forms that hold premises: what each is written as over `unless`, and
 /// what asks for the subjects it finds.
 fn forms(unless: &str) -> [(&'static str, String, String); 5] {
-    let body = format!(r#"(?x :m/go* "k") (unless {unless})"#);
+    let body = format!(r#"(?x :m/go "k") (unless {unless})"#);
     let asked = |name: &str| format!("(select (?x :out/{name}* true))");
     [
         ("select", String::new(), format!("(select {body})")),
@@ -56,13 +56,13 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         ),
         (
             "concept",
-            format!("(concept (?x :out/found {{:go ?g}}) (?x :m/go* ?g) {body})"),
+            format!("(concept (?x :out/found {{:go ?g}}) (?x :m/go ?g) {body})"),
             "(select (?x :out/found {:go _}))".into(),
         ),
         (
             "effect",
             format!(
-                r#"(effect (?x :m/go* "k") :name :app/e (unless {unless}) (assert (?x :out/effect* true)))"#
+                r#"(effect (?x :m/go "k") :name :app/e (unless {unless}) (assert (?x :out/effect* true)))"#
             ),
             asked("effect"),
         ),
@@ -162,7 +162,7 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
     notebook.submit(CLAIMS).await?;
     notebook
         .submit(
-            r#"(concept (?x :out/found {:go ?g}) (?x :m/go* ?g) (unless (?x :m/a* 5 :m/c* 3)))"#,
+            r#"(concept (?x :out/found {:go ?g}) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))"#,
         )
         .await?;
     notebook.submit(FACTS).await?;
@@ -206,7 +206,7 @@ async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         let mut facts = String::new();
         for at in 0..count {
-            facts.push_str(&format!(r#"(assert (t:{at} :m/go* "k"))"#));
+            facts.push_str(&format!(r#"(assert (t:{at} :m/go "k"))"#));
             if at % 2 == 0 {
                 facts.push_str(&format!("(assert (t:{at} :m/a* 5))"));
             }
@@ -221,7 +221,7 @@ async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
             .collect();
         for unless in ["(?x :m/a* 5 :m/c* 3)", "(?x :d/c* 3 :d/a* 5)"] {
             let (report, _) = notebook
-                .submitted(&format!(r#"(select (?x :m/go* "k") (unless {unless}))"#))
+                .submitted(&format!(r#"(select (?x :m/go "k") (unless {unless}))"#))
                 .await?;
             assert_eq!(subjects(&report), expected, "{count}: {unless}");
         }
@@ -239,7 +239,7 @@ async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
         "(?x :m/c* 3 :m/a* 5 :o/a* 5)",
     ] {
         let rule =
-            format!(r#"{CLAIMS} (deduce (?x :out/rule* true) (?x :m/go* "k") (unless {unless}))"#);
+            format!(r#"{CLAIMS} (deduce (?x :out/rule* true) (?x :m/go "k") (unless {unless}))"#);
         let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &rule);
         assert!(checked.refusals().next().is_none(), "{unless}");
         let rules: Vec<String> = checked
