@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### Branches of two storage formats read together answer the newest claim
+
+[#1282](https://github.com/dialog-db/dialog-db/issues/1282).
+
+A read over a branch v0.2.0 or an earlier release wrote, not yet migrated,
+and one in the format every release since v0.3.0 writes could keep an
+older copy of a claim and drop the newer one, so a relation of one value
+answered a value that had been replaced. The two formats order the numbers
+of a cell differently, and the merge compared copies as if both ran in one
+order.
+
+What this changes for you:
+
+- A query over joined branches, or over the layers of a stack, answers the
+  same whichever of them is migrated and in whichever order they are
+  joined.
+- Where formats differ, the numbers, symbols and records of one cell of a
+  branch in the other format are held together while they are put in order,
+  so a read that stops within them has read all of them. Text and entities
+  are not, and a read over branches of one format is unchanged.
+
+Why: branches are migrated one at a time, so a space from v0.2.0 or before
+is read in both formats until the last of them is.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -97,6 +121,9 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
+- Reading a migrated branch beside one that is not yet migrated answers
+  rightly (#1282). Nothing is rewritten, and there is nothing to run. An
+  older release reading such a mix still answers as it did.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and

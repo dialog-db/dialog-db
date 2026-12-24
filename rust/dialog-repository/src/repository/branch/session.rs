@@ -49,7 +49,10 @@ use tokio::sync::OnceCell;
 
 use crate::CommitError;
 use crate::REGISTRY;
-use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
+use crate::layer::{
+    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in, order_alike,
+    runs_in_order,
+};
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
@@ -892,8 +895,9 @@ struct SessionLayers {
 /// manifests are still read together rather than refused: each line's rows
 /// are filtered with tombstones keyed under its own manifest, and the merge
 /// derives every row's key from its fields under the first line's
-/// ([`MergeKeys::Fields`]), a slower path that keeps retracts and dedup
-/// exact across formats.
+/// ([`MergeKeys::Fields`]), with each run of a line under another manifest
+/// put in its order ([`Format::aligned`]): a slower path that keeps
+/// retracts, dedup and which copy of a claim is newest exact across formats.
 struct Format {
     /// The manifest overlay rows and merge keys are taken under: the lines'
     /// shared manifest, or the first line's when they differ.
@@ -911,6 +915,19 @@ struct Format {
     /// any memory layer, so a read that hides nothing there allocates
     /// nothing for it.
     memories: Vec<Hidden>,
+}
+
+impl Format {
+    /// `rows`, read from `line` or its overlay in `order`, as the merge
+    /// takes them: as they are where the line's tree orders values as the
+    /// merge does, and otherwise with each run put in its order
+    /// ([`runs_in_order`]).
+    fn aligned<'a>(&self, rows: FactStream<'a>, line: &LineFormat, order: Order) -> FactStream<'a> {
+        if order_alike(&line.manifest, &self.manifest) {
+            return rows;
+        }
+        runs_in_order(rows, &line.manifest, self.manifest.clone(), order)
+    }
 }
 
 /// One line's manifest and the tombstone sets its streams are filtered
@@ -2057,6 +2074,7 @@ impl<'a> QueryEnv<'a> {
                     hidden = hidden.facts(hidden_in(index, &line.manifest));
                 }
                 let rows = filter_hidden(raw, hidden, line.manifest.clone());
+                let rows = format.aligned(rows, line, order);
                 // A read naming no layer reads every line as one stream,
                 // and a row of a durable layer says which it came from,
                 // so what is deduced from it lies there too. The primary's
@@ -2111,11 +2129,8 @@ impl<'a> QueryEnv<'a> {
                         .into_iter()
                         .map(move |row| Ok(session_row(row, stamp.as_ref()))),
                 ));
-                sessions.push(filter_hidden(
-                    rows,
-                    line.staged.clone(),
-                    line.manifest.clone(),
-                ));
+                let rows = filter_hidden(rows, line.staged.clone(), line.manifest.clone());
+                sessions.push(format.aligned(rows, line, order));
                 layers.extend(layer.map(|layer| (Group::Sessions, layer)));
             }
 

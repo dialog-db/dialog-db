@@ -33,7 +33,8 @@ use std::sync::Arc;
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey, sort_key,
+    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey,
+    ValueDataType, sort_key,
 };
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
@@ -90,8 +91,9 @@ use futures_util::{Stream, StreamExt, stream};
 /// fields under `manifest` instead: slower (each row's value is
 /// materialized), but the dedup fingerprint then identifies a claim across
 /// formats. Each input stays grouped by `(the, of)` whatever its format, so
-/// runs still merge whole; only the order of values within a run may differ
-/// from a single tree's.
+/// runs still merge whole; an input written under another manifest may order
+/// the values of a run otherwise, and [`runs_in_order`] puts them in the
+/// merge's order first.
 ///
 /// # Order
 ///
@@ -107,11 +109,9 @@ use futures_util::{Stream, StreamExt, stream};
 /// claim at its newest version. Among copies that stand equal it is the one
 /// of the first input.
 ///
-/// This holds where the inputs order a run alike, as inputs under one
-/// manifest do. Under [`MergeKeys::Fields`] an input may order the values of
-/// a run otherwise, and copies are compared only while each stands at the
-/// head of its input: a copy that comes to the head later is dropped,
-/// however high it stands.
+/// Copies are compared while each stands at the head of its input, so this
+/// takes inputs that order a run alike, as inputs under one manifest do, and
+/// as [`runs_in_order`] makes one under another manifest do.
 #[inline]
 pub(crate) fn merge_grouped<'a>(
     streams: Vec<FactStream<'a>>,
@@ -313,6 +313,88 @@ where
             }
         }
     }
+}
+
+/// Whether trees written under `one` and `other` order the values of a
+/// `(the, of)` run alike: whether they key a value in the same bytes. The
+/// other fields of a manifest shape the tree and not its keys.
+pub(crate) fn order_alike(one: &Manifest, other: &Manifest) -> bool {
+    one.value_encoding == other.value_encoding && spill_alike(one, other)
+}
+
+/// Whether `one` and `other` keep the same values whole in a key.
+fn spill_alike(one: &Manifest, other: &Manifest) -> bool {
+    one.inline_n == other.inline_n && one.spill_prefix == other.spill_prefix
+}
+
+/// `rows`, read from a tree written under `from`, with each `(the, of)` run
+/// in the order `manifest` gives it, or in its reverse: what
+/// [`merge_grouped`] takes from every input. Trees of different formats
+/// group runs alike and order the values of one differently: up to v0.2.0
+/// the naturals, the integers and the floats of a run were each apart.
+///
+/// Of two rows that are one claim under `manifest`, the one that stands
+/// higher goes first, and the merge drops the other.
+///
+/// Only the rows that may change places are held to be put in order: the
+/// types from the naturals to the number band ([`moves`]). Text, entities,
+/// booleans and bytes go through as they are read, so a reader that stops
+/// within a long list of them has read no more of it. One that stops within
+/// a run of numbers has read all of them.
+pub(crate) fn runs_in_order<'a>(
+    mut rows: FactStream<'a>,
+    from: &Manifest,
+    manifest: Manifest,
+    order: Order,
+) -> FactStream<'a> {
+    let whole = !spill_alike(from, &manifest);
+    Box::pin(async_stream::try_stream! {
+        let mut group: Option<(Vec<u8>, Vec<u8>)> = None;
+        let mut held: Vec<(Vec<u8>, FactView)> = Vec::new();
+        while let Some(row) = rows.next().await {
+            let view = row?;
+            let (the, of, tail) = MergeKeys::Fields.of(&view, &manifest)?;
+            let same = group.as_ref().is_some_and(|(a, b)| *a == the && *b == of);
+            let holds = whole || moves(&tail);
+            if !same || !holds {
+                for view in taken_in_order(&mut held, order) {
+                    yield view;
+                }
+            }
+            if !same {
+                group = Some((the, of));
+            }
+            match holds {
+                true => held.push((tail, view)),
+                false => yield view,
+            }
+        }
+        for view in taken_in_order(&mut held, order) {
+            yield view;
+        }
+    })
+}
+
+/// Whether a value of the key tail `tail` may stand elsewhere among the
+/// values of its run in a tree of the other `value_encoding`. Its first
+/// byte is the value's type. The number types keyed apart and the one band
+/// they are keyed in lie at two ends of a span of types, with records and
+/// symbols between them; every type outside the span keeps its place.
+fn moves(tail: &[u8]) -> bool {
+    let span = u8::from(ValueDataType::UnsignedInt)..=u8::from(ValueDataType::Number);
+    tail.first().is_some_and(|kind| span.contains(kind))
+}
+
+/// The rows of `held`, each by its key tail, taken out of it in `order`.
+fn taken_in_order(held: &mut Vec<(Vec<u8>, FactView)>, order: Order) -> Vec<FactView> {
+    held.sort_by(|(tail, view), (other, beside)| {
+        let goes = match order {
+            Order::Ascending => tail.cmp(other),
+            Order::Descending => other.cmp(tail),
+        };
+        goes.then_with(|| beside.standing().cmp(&view.standing()))
+    });
+    held.drain(..).map(|(_, view)| view).collect()
 }
 
 /// Where [`merge_grouped`] reads each row's [`SortKey`] from.
@@ -544,6 +626,71 @@ mod tests {
                     kept,
                     [(Some(Edition::new(3)), Some("memory:z".to_string()))]
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// An input written under another manifest runs a cell's values in
+    /// another order. Put in the merge's order, the copy that stands highest
+    /// comes out all the same, in either order and with either input first
+    /// (#1282).
+    #[dialog_common::test]
+    async fn it_keeps_the_highest_copy_of_an_input_in_another_order() -> anyhow::Result<()> {
+        // Another manifest, so that text too may stand elsewhere.
+        let from = Manifest {
+            inline_n: 1,
+            ..Manifest::default()
+        };
+        let row = |value: &str, edition: u64| {
+            FactView::pending(fact("id:a", "test/tag", value), Edition::new(edition))
+        };
+        for order in [Order::Ascending, Order::Descending] {
+            for held in [
+                [("y", 3), ("x", 5)],
+                [("x", 5), ("y", 3)],
+                [("x", 3), ("y", 5)],
+                [("y", 5), ("x", 3)],
+            ] {
+                for other in ["x", "y"] {
+                    for foreign_first in [false, true] {
+                        let foreign = runs_in_order(
+                            Box::pin(stream::iter(
+                                held.map(|(value, edition)| Ok(row(value, edition))),
+                            )),
+                            &from,
+                            Manifest::default(),
+                            order,
+                        );
+                        let plain: FactStream<'static> =
+                            Box::pin(stream::iter([Ok(row(other, 1))]));
+                        let streams = match foreign_first {
+                            true => vec![foreign, plain],
+                            false => vec![plain, foreign],
+                        };
+                        let rows: Vec<FactView> =
+                            merge_grouped(streams, Manifest::default(), MergeKeys::Fields, order)
+                                .collect::<Vec<_>>()
+                                .await
+                                .into_iter()
+                                .collect::<Result<_, _>>()?;
+                        let mut found = Vec::new();
+                        for row in &rows {
+                            let edition = row.standing().map(|(edition, _)| edition);
+                            found.push((row.to_owned()?.is, edition));
+                        }
+                        let mut expected = held
+                            .map(|(value, edition)| {
+                                (Value::String(value.into()), Some(Edition::new(edition)))
+                            })
+                            .to_vec();
+                        expected.sort_by_key(|(value, _)| format!("{value:?}"));
+                        if order == Order::Descending {
+                            expected.reverse();
+                        }
+                        assert_eq!(found, expected, "{held:?} beside {other}, {order:?}");
+                    }
+                }
             }
         }
         Ok(())
