@@ -95,9 +95,10 @@ fn analyzer() -> Result<Analyzer> {
 /// The inductive rules `text` compiles to, checked after `CLAIMS`.
 fn induced(text: &str) -> Result<Vec<dialog_query::InductiveRule>> {
     let mut analyzer = analyzer()?;
-    let claims = check(&mut analyzer, CLAIMS);
+    let claims = check(&analyzer, CLAIMS);
+    analyzer.applied(&claims);
     assert!(claims.refusals().next().is_none());
-    let checked = check(&mut analyzer, text);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text} is refused: {}", refused.message);
     }
@@ -122,8 +123,8 @@ fn one_induced(text: &str) -> Result<dialog_query::InductiveRule> {
 /// What the check refuses `text` with, after `CLAIMS`.
 fn refusal(text: &str) -> Result<Error> {
     let mut analyzer = analyzer()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    let checked = check(&analyzer, text);
     let refused = checked
         .refusals()
         .next()
@@ -174,6 +175,90 @@ async fn an_effect_fires_as_the_induce_it_expands_to() -> Result<()> {
         notebook.submit("(:todo/toggle! {:item todo:1})").await?;
         let (rows, _) = notebook.submit("(select (todo:1 :todo/status ?s))").await?;
         assert_eq!(rows, vec!["(todo:1 :todo/status false)"], "{rule}");
+    }
+    Ok(())
+}
+
+/// An effect whose head reads an entry of a collection is refused as one,
+/// whether its key is written or a variable, and not as one whose trigger
+/// no premise reads. What the refusal says to write instead is taken, and
+/// fires on the entries it reads and on no other.
+#[dialog_common::test]
+async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
+    const TAGS: &str = "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)";
+    let mut analyzer = analyzer()?;
+    let claims = check(&analyzer, TAGS);
+    assert!(claims.refusals().next().is_none());
+    analyzer.applied(&claims);
+    for (key, fired) in [("\"home\"", vec!["1"]), ("?k", vec!["1", "2"])] {
+        let head = format!("(?x :todo/tags* {{{key} ?v}})");
+        let effect = format!("(effect {head} @name :app.todo/home (assert (?x :todo/home* ?v)))");
+        let checked = check(&analyzer, &effect);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":todo/tags*"),
+            "{effect}: {refused:?}"
+        );
+
+        // The entry named in full is one the premise reads as well.
+        let full = format!(
+            "(induce {{:when #{{{head}}} :on :app.todo.tags/home :assert \
+             #{{(?x :todo/home* ?v)}}}} @name :app.todo/home)"
+        );
+        let checked = check(&analyzer, &full);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":app.todo.tags/home"),
+            "{full}: {refused:?}"
+        );
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(TAGS).await?;
+        notebook
+            .submit(&format!(
+                "(induce {{:when #{{{head}}} :assert #{{(?x :todo/home* ?v)}}}})"
+            ))
+            .await?;
+        for write in [r#"{"home" 1}"#, r#"{"away" 2}"#] {
+            notebook
+                .submit(&format!("(assert (todo:1 :todo/tags* {write}))"))
+                .await?;
+        }
+        let (mut rows, _) = notebook.submit("(select (todo:1 :todo/home* ?v))").await?;
+        rows.sort();
+        let fired: Vec<String> = fired
+            .iter()
+            .map(|value| format!("(todo:1 :todo/home* {value})"))
+            .collect();
+        assert_eq!(rows, fired, "{key}");
+    }
+    Ok(())
+}
+
+/// An entry its premise does not read, and one of another collection, are
+/// refused as a trigger no premise reads.
+#[dialog_common::test]
+async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    let claims = check(
+        &analyzer,
+        "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)",
+    );
+    assert!(claims.refusals().next().is_none());
+    analyzer.applied(&claims);
+    for on in [":app.todo.tags/away", ":app.todo.notes/home"] {
+        let induce = format!(
+            "(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :on {on} \
+             :assert #{{(?x :todo/home* ?v)}}}} @name :app.todo/home)"
+        );
+        let checked = check(&analyzer, &induce);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::Untriggered(named)) if named == on),
+            "{induce}: {refused:?}"
+        );
     }
     Ok(())
 }
@@ -251,7 +336,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
                        :assert #{{(?todo :todo/seen true)}} :on {on}}})"
         ))?;
         assert!(
-            matches!(&unnamed, Error::Unnamed(said) if said == on),
+            matches!(&unnamed, Error::Unnamed(key, said) if key == "on" && said == on),
             "{on}: {unnamed:?}"
         );
     }
@@ -314,9 +399,9 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
 #[dialog_common::test]
 fn a_deductions_name_is_still_taken() -> Result<()> {
     let mut analyzer = analyzer()?;
-    check(&mut analyzer, CLAIMS);
+    analyzer.applied(&check(&analyzer, CLAIMS));
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         "(deduce {:when #{(?todo :todo/status ?s)} :assert #{(?todo :todo/seen ?s)}
                   :name :app.todo/seen})",
     );
@@ -403,11 +488,12 @@ where
 
     /// `text` applied: what each form did, and the rows it answered.
     async fn apply(&mut self, text: &str) -> Result<(Vec<Did>, Vec<String>)> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} is refused: {}", refused.message);
         }
-        let applied = match apply(&self.branch, &checked, &self.operator).await {
+        let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
+        {
             Ok(applied) => applied,
             Err(ApplyError::Refused(refused)) => anyhow::bail!("{}", refused.message),
             Err(error) => return Err(error.into()),
@@ -733,7 +819,7 @@ where
         );
         assert_eq!(desk.stored(&flip, "source").await?.len(), 1, "{texts:?}");
         desk.apply("(assert (todo:1 :todo/status false))").await?;
-        let sent = check(&mut desk.analyzer, "(:todo/toggle! {:item todo:1})");
+        let sent = check(&desk.analyzer, "(:todo/toggle! {:item todo:1})");
         assert!(sent.diagnostics().is_empty(), "{:?}", sent.diagnostics());
         desk.apply("(:todo/toggle! {:item todo:1})").await?;
         assert_eq!(
@@ -1247,7 +1333,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
     let before = desk.branch.revision();
     let text = "(assert (todo:1 :todo/status false))
                 (assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
-    let checked = check(&mut desk.analyzer.clone(), text);
+    let checked = check(&desk.analyzer, text);
     assert!(
         checked.steps().is_empty(),
         "a refused document keeps nothing"
@@ -1397,8 +1483,8 @@ fn it_warns_of_a_name_on_a_rule_with_no_trigger() -> Result<()> {
         let mut all = Vec::new();
         for check in [check, dialog_notation::check_forms] {
             let mut analyzer = analyzer()?;
-            check(&mut analyzer, CLAIMS);
-            let checked = check(&mut analyzer, text);
+            analyzer.applied(&check(&analyzer, CLAIMS));
+            let checked = check(&analyzer, text);
             assert_eq!(checked.refusals().next(), None);
             let said = checked.diagnostics().iter();
             let said: Vec<String> = said
@@ -1486,6 +1572,101 @@ async fn two_replicas_agree_on_an_effect_renamed_and_revoked_at_once() -> Result
             );
         }
     }
+    Ok(())
+}
+
+/// Two replicas each revoke one of an effect's two names, and neither has
+/// heard of the other. Each leaves the effect the name it does not revoke, so
+/// once merged it has none and fires on, on both. A select lists it, and
+/// `@name _` takes it.
+#[dialog_common::test]
+async fn an_effect_two_replicas_took_a_name_of_each_has_none_and_stands() -> Result<()> {
+    let nameless = "(select (?r :rule/trigger* ?t) (unless (?r :rule/name* _)))";
+    let (operator, profile) = dialog_peer::helpers::test_session_with_peer().await;
+    let repo = dialog_peer::helpers::test_repo(&operator, &profile).await;
+    let here = repo.branch("here").open().perform(&operator).await?;
+    let there = repo.branch("there").open().perform(&operator).await?;
+    here.set_upstream(&there).perform(&operator).await?;
+    there.set_upstream(&here).perform(&operator).await?;
+    let mut ours = Desk::new(operator.clone(), here.clone())?;
+    let mut theirs = Desk::new(operator.clone(), there.clone())?;
+    ours.apply(CLAIMS).await?;
+    let flip = ours.install(FLIP).await?;
+    ours.apply(&FLIP.replace(":app.todo/flip", ":app.todo/invert"))
+        .await?;
+    there
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    theirs.apply(CLAIMS).await?;
+
+    for (desk, name) in [(&mut ours, "flip"), (&mut theirs, "invert")] {
+        let (did, _) = desk
+            .apply(&format!(
+                "(retract (effect :todo/toggle! @name :app.todo/{name}))"
+            ))
+            .await?;
+        assert_eq!(kept(&did), vec![flip.clone()], "{name}");
+        assert!(desk.rows(nameless).await?.is_empty(), "{name}");
+    }
+    for branch in [&here, &there] {
+        branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&operator)
+            .await?;
+    }
+    for desk in [&mut ours, &mut theirs] {
+        assert!(desk.stored(&flip, "name").await?.is_empty());
+        assert_eq!(
+            desk.rows(nameless).await?,
+            vec![format!("({flip} :rule/trigger* app.todo/toggle)")]
+        );
+        desk.apply(r#"(assert (todo:1 :todo/status false))"#)
+            .await?;
+        desk.apply("(:todo/toggle! {:item todo:1})").await?;
+        assert_eq!(
+            desk.rows("(select (todo:1 :todo/status ?s))").await?,
+            vec!["(todo:1 :todo/status true)".to_string()],
+            "it fires on"
+        );
+        let (did, _) = desk
+            .apply("(retract (effect :todo/toggle! @name _))")
+            .await?;
+        assert_eq!(revoked(&did), vec![flip.clone()]);
+        assert!(desk.stored(&flip, "source").await?.is_empty());
+    }
+    Ok(())
+}
+
+/// The names of an effect are in force with it once its document landed: an
+/// analyzer told of each document, with no branch to read, holds an effect of
+/// two names until its last is revoked. A command nothing kept reads is warned
+/// of, which says when.
+#[dialog_common::test]
+fn an_analyzer_told_of_two_names_holds_the_effect_until_the_last() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    let mut land = |text: &str| -> Result<bool> {
+        let checked = check(&analyzer, text);
+        assert!(checked.refusals().next().is_none(), "{text}");
+        analyzer.applied(&checked);
+        let sent = check(&analyzer, "(:todo/toggle! {:item todo:1})");
+        assert!(sent.refusals().next().is_none(), "{text}");
+        Ok(sent.diagnostics().is_empty())
+    };
+    let revoke = |name: &str| format!("(retract (effect :todo/toggle! @name :app.todo/{name}))");
+    assert!(!land(CLAIMS)?, "nothing reads it yet");
+    assert!(land(FLIP)?);
+    assert!(land(&FLIP.replace(":app.todo/flip", ":app.todo/invert"))?);
+    assert!(land(&revoke("flip"))?, "it goes by the other name");
+    assert!(land(&revoke("flip"))?, "a name it no longer has");
+    assert!(!land(&revoke("invert"))?, "it went with its last");
+    // One retracted by its entity takes its names with it.
+    let flip = one_induced(FLIP)?.this();
+    assert!(land(FLIP)?);
+    assert!(!land(&format!("(retract {flip})"))?);
+    assert!(land(&FLIP.replace(":app.todo/flip", ":app.todo/invert"))?);
+    assert!(land(&revoke("flip"))?);
+    assert!(!land(&revoke("invert"))?);
     Ok(())
 }
 

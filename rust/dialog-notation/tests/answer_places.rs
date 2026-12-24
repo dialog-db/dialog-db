@@ -96,9 +96,9 @@ async fn a_subscription_over_several_relations_with_a_pattern_answers_as_the_sel
     let mut notebook = holding(&definitions).await?;
     let plain = plain(&mut notebook).await?;
 
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::check(
-        &mut analyzer,
+        &analyzer,
         &format!("{CLAIMS} {definitions} (select (?x :t/card ?c))"),
     );
     let subscription = checked

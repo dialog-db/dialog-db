@@ -149,8 +149,8 @@ fn documents() -> Vec<(&'static str, String)> {
 /// The entities of the rules `text` compiles to, in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);
     }
@@ -329,8 +329,8 @@ fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()>
             .iter()
             .find(|(fixture, _)| fixture == name)
             .ok_or_else(|| anyhow::anyhow!("no fixture {name}"))?;
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, text);
         anyhow::ensure!(
             checked.refusals().next().is_none(),
             "{name}: {:?}",

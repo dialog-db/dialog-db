@@ -63,11 +63,12 @@ const WRITES: [(&str, &str); 7] = [
 /// What `write` is refused with beside `claims`; `None` where it is taken.
 fn refusal(claims: &str, write: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let declared = check(&mut analyzer, claims);
+    let declared = check(&analyzer, claims);
     if let Some(refused) = declared.refusals().next() {
         return Err(anyhow!("{claims}: {}", refused.message));
     }
-    let checked = check(&mut analyzer, write);
+    analyzer.applied(&declared);
+    let checked = check(&analyzer, write);
     checked
         .refusals()
         .next()
@@ -150,9 +151,9 @@ fn it_makes_one_rule_however_a_listing_is_written() -> Result<()> {
         for from in listings(&[":done", ":todo"]) {
             for into in listings(&[":done", ":todo"]) {
                 let mut analyzer = Analyzer::new()?;
-                check(&mut analyzer, &claims(&from, &into));
-                check(&mut analyzer, &concept(&from));
-                let checked = check(&mut analyzer, write);
+                analyzer.applied(&check(&analyzer, &claims(&from, &into)));
+                analyzer.applied(&check(&analyzer, &concept(&from)));
+                let checked = check(&analyzer, write);
                 assert_eq!(checked.refusals().count(), 0, "{write} {from} {into}");
                 let rules: Vec<String> = checked
                     .steps()
@@ -340,7 +341,8 @@ fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
                 .chain(order.iter().map(String::as_str))
                 .chain([write])
             {
-                let checked = check(&mut analyzer, document);
+                let checked = check(&analyzer, document);
+                analyzer.applied(&checked);
                 let refused = checked.refusals().next().map(|refused| &refused.message);
                 assert!(
                     refused.is_none(),
@@ -610,7 +612,7 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
                 "{claims} (concept (?x :k/r* {{:a ?v}}) {reads})
                  (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
             );
-            let checked = check(&mut Analyzer::new()?, &document);
+            let checked = check(&Analyzer::new()?, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
             Ok(checked
                 .steps()
@@ -756,7 +758,10 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
         assert!(message.contains(said), "{from} {into}: {message}");
         assert_eq!(message.contains(nothing), said == nothing, "{message}");
         assert_eq!(
-            message.contains(&format!("read ?v through a claim of `{into}` over")),
+            message.contains(&match into.starts_with('[') {
+                true => format!("read ?v as the cases where it is read, `({into} ?v)`"),
+                false => format!("read ?v through a claim of `{into}` over"),
+            }),
             said != nothing,
             "{message}"
         );
@@ -800,7 +805,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
             };
             let message = refused.to_string();
             assert!(
-                message.contains("read ?v through a claim of `[:done]` over the attribute"),
+                message.contains("read ?v as the cases where it is read, `([:done] ?v)`"),
                 "{message}"
             );
             assert!(!message.contains("premise `"), "{message}");
@@ -809,6 +814,8 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let narrower = "(?x :c/done ?v)";
     for effect in [
         program(None, narrower),
+        // As the refusal says to read it.
+        "(effect (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
         program(Some(""), narrower),
         // The claim is the one a refusal without it says to write.
         format!(
@@ -892,15 +899,17 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
                 // A premise in the concept alone changes nothing here.
                 let message = refused.map(|refused| refused.to_string());
                 assert_eq!(
-                    message.is_some_and(|message| message.ends_with(
-                        "read ?v through a claim of `[:done :todo]` over the attribute it is \
-                         read from, in a premise beside this write"
-                    )),
+                    message.is_some_and(|message| message
+                        .ends_with("read ?v as the cases where it is read, `([:done :todo] ?v)`")),
                     said.is_none(),
                     "{program}"
                 );
                 for listed in [
                     format!("{read} (?t :c/v ?v)"),
+                    // As the refusal says, where a fact reads it.
+                    read.replace(":k/w ?v", ":k/w ([:done :todo] ?v)")
+                        .replace(":k/w ?w", ":k/w ([:done :todo] ?w)")
+                        .replace("{:a ?v}", "{:a ([:done :todo] ?v)}"),
                     format!("{read} (?v = :done)"),
                     format!("(?u = :done) (?v = ?u) {read}"),
                 ] {

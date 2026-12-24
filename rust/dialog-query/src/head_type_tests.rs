@@ -224,9 +224,10 @@ async fn a_head_of_a_type_concludes_only_the_values_of_that_type_an_untyped_body
 }
 
 /// A head declared `integer:` whose variable the body sets equal to the
-/// text `"hello"` compiles: inference types each side of an equality on
-/// its own, so the variable is open, and the head narrows it to an
-/// integer. The rule then concludes nothing, as no integer is `"hello"`.
+/// text `"hello"`, itself or through a second variable, compiles: a
+/// constant narrows a variable the types leave open and conflicts with
+/// none, and the head types this one an integer. The rule then concludes
+/// nothing, as no integer is `"hello"`.
 #[dialog_common::test]
 async fn a_head_set_equal_to_a_constant_of_another_type_concludes_nothing() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -239,20 +240,23 @@ async fn a_head_set_equal_to_a_constant_of_another_type_concludes_nothing() -> a
         .publish()
         .perform(&operator)
         .await?;
-    let rule = compile(
-        "integer:",
-        serde_json::json!([
-            {
-                "assert": { "with": { "flag": field("source/flag", None) } },
-                "where": { "this": var("this"), "flag": var("flag") }
-            },
-            { "assert": "==", "where": { "this": var("value"), "is": "hello" } }
-        ]),
-    )?;
-    let mut registry = RuleRegistry::new();
-    registry.register(rule)?;
-    let source = TestEnv::new(&branch, &operator, registry);
-    assert_eq!(concluded(&source).await?, Vec::<Value>::new());
+    let tied = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
+    for ties in [
+        vec![tied("value", "hello".into())],
+        vec![tied("value", var("other")), tied("other", "hello".into())],
+        vec![tied("other", "hello".into()), tied("other", var("value"))],
+    ] {
+        let mut when = vec![serde_json::json!({
+            "assert": { "with": { "flag": field("source/flag", None) } },
+            "where": { "this": var("this"), "flag": var("flag") }
+        })];
+        when.extend(ties);
+        let rule = compile("integer:", when.into())?;
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let source = TestEnv::new(&branch, &operator, registry);
+        assert_eq!(concluded(&source).await?, Vec::<Value>::new());
+    }
     Ok(())
 }
 

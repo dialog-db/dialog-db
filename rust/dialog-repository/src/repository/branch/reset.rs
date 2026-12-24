@@ -19,7 +19,9 @@ use crate::{Branch, PublishError, Revision};
 /// branch's head, as a head established elsewhere does (a push, a pull on
 /// another handle). A reset to a revision that does not hold the head is
 /// refused with [`PublishError::Rejected`] carrying
-/// [`Rejection::Unsupported`], and the head does not move.
+/// [`Rejection::Unsupported`], and the head does not move. So is a reset to
+/// a revision at a format level past what this release reads
+/// ([`Revision::readable`]).
 ///
 /// Moving a branch back, or onto another writer's line that lacks this
 /// writer's commits, and then committing, breaks what every causal context
@@ -78,6 +80,12 @@ impl Reset<'_> {
             + ConditionalSync
             + 'static,
     {
+        // Checked before the revision's tree is read.
+        self.revision.readable().map_err(|error| {
+            PublishError::Rejected(Rejection::Unsupported {
+                reason: format!("branch {} cannot be reset: {error}", self.branch.name()),
+            })
+        })?;
         let writer = self.branch.writer();
         let _writing = writer.lock().await;
         if let Some(head) = self.branch.revision()
@@ -196,6 +204,8 @@ mod tests {
     /// path is covered with sessions in `pull::sync_base_tests`.
     #[dialog_common::test]
     async fn it_sets_revision() -> Result<()> {
+        use dialog_capability::identity::Fields;
+
         let provider = Volatile::new();
         let subject = Subject::from(did!("key:zBranchResetTest"));
 
@@ -210,6 +220,7 @@ mod tests {
             context: None,
             region: false,
             count: None,
+            format: Fields::default(),
             signature: Vec::new(),
         };
         branch

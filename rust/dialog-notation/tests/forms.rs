@@ -41,8 +41,8 @@ const CLAIMS: &str = r#"
 
 /// The refusals `text`, after `CLAIMS`, meets.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -210,8 +210,8 @@ fn it_refuses_a_starred_write_and_a_head_that_is_no_fact() -> Result<()> {
 /// The rules `text` compiles to, by their entities, after `CLAIMS`, and
 /// how many facts it writes beside them.
 fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -487,8 +487,8 @@ fn it_refuses_a_relation_named_by_a_variable() -> Result<()> {
 fn accepted_forms() -> Result<String> {
     let text = include_str!("fixtures/haiku-todo.clj");
     let parsed = parse_document(text);
-    let mut analyzer = Analyzer::new()?;
-    let checked = check_forms(&mut analyzer, text);
+    let analyzer = Analyzer::new()?;
+    let checked = check_forms(&analyzer, text);
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = String::new();
     for (at, _) in parsed.trees.iter().enumerate() {

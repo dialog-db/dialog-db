@@ -21,6 +21,7 @@
 //! stored under and treats mismatched entries as inert.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use crate::attribute::The;
 use crate::corpus::{Entity, Value};
@@ -34,12 +35,14 @@ use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 /// Shared by both rule kinds — hydration dispatches on the decoded
 /// descriptor's head field.
 pub fn source_attr() -> CorpusRelation {
-    the!("dialog.rule/source").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/source").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/conclusion` index attribute, validated at compile time.
 pub fn conclusion_attr() -> CorpusRelation {
-    the!("dialog.rule/conclusion").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/conclusion").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/induces` index attribute: one claim per relation an
@@ -48,7 +51,8 @@ pub fn conclusion_attr() -> CorpusRelation {
 /// deductive resolution never hydrates (and discards) an inductive
 /// rule.
 pub fn induces_attr() -> CorpusRelation {
-    the!("dialog.rule/induces").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/induces").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/on` trigger-index attribute: one claim per attribute an
@@ -57,7 +61,8 @@ pub fn induces_attr() -> CorpusRelation {
 /// effect is under every attribute it reads, as any rule is, and fires on
 /// its [trigger](trigger_attr) alone, which dispatch reads from its body.
 pub fn on_attr() -> CorpusRelation {
-    the!("dialog.rule/on").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/on").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/name` attribute: what an effect was called, a symbol,
@@ -66,7 +71,8 @@ pub fn on_attr() -> CorpusRelation {
 /// read so that an effect stored so is found by its name, and moved with
 /// it by an upgrade.
 pub fn name_attr() -> CorpusRelation {
-    the!("dialog.rule/name").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/name").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
@@ -74,7 +80,8 @@ pub fn name_attr() -> CorpusRelation {
 /// body, which holds it too. A writer finds an effect to revoke by it
 /// and the name beside it.
 pub fn trigger_attr() -> CorpusRelation {
-    the!("dialog.rule/trigger").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/trigger").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/reads` reverse index for *deductive* rules: one claim
@@ -85,7 +92,8 @@ pub fn trigger_attr() -> CorpusRelation {
 /// supports. Per-rule and derived from the rule's own immutable body,
 /// so an entry is never stale; the closure itself is never stored.
 pub fn reads_attr() -> CorpusRelation {
-    the!("dialog.rule/reads").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/reads").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/derives` head index for *deductive* rules: one claim
@@ -94,7 +102,8 @@ pub fn reads_attr() -> CorpusRelation {
 /// is found by every concept selecting any attribute it derives, not
 /// only by the concept it was written against.
 pub fn derives_attr() -> CorpusRelation {
-    the!("dialog.rule/derives").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/derives").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/quarantined` attribute: a rule the program analysis
@@ -102,7 +111,8 @@ pub fn derives_attr() -> CorpusRelation {
 /// stored: a branch answers it from the rules its layers hold, so it
 /// moves as rules are installed and retracted.
 pub fn quarantined_attr() -> CorpusRelation {
-    the!("dialog.rule/quarantined").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/quarantined").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/invalid` attribute: a stored rule body a branch does
@@ -113,7 +123,8 @@ pub fn quarantined_attr() -> CorpusRelation {
 /// is evaluated, and no query fails over one. Never stored: a branch
 /// answers it from the rule bodies its layers hold.
 pub fn invalid_attr() -> CorpusRelation {
-    the!("dialog.rule/invalid").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/invalid").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/dormant` attribute: an effect a branch holds that
@@ -123,7 +134,8 @@ pub fn invalid_attr() -> CorpusRelation {
 /// it from the revocations, the declarations and the effects it holds,
 /// so a peer's revocation or declaration moves it as it arrives.
 pub fn dormant_attr() -> CorpusRelation {
-    the!("dialog.rule/dormant").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/dormant").into());
+    THE.clone()
 }
 
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
@@ -133,7 +145,8 @@ pub fn dormant_attr() -> CorpusRelation {
 /// as one kind of thing: a rule that did not compile here. Never stored:
 /// a branch answers it from the rules its layers hold.
 pub fn error_attr() -> CorpusRelation {
-    the!("dialog.rule/error").into()
+    static THE: LazyLock<CorpusRelation> = LazyLock::new(|| the!("dialog.rule/error").into());
+    THE.clone()
 }
 
 /// The `on:<domain>/<name>` trigger-index entity for an attribute.
@@ -169,6 +182,15 @@ pub enum Reach {
     },
 }
 
+/// What the rule indexes call the half of a domain whose names have
+/// `shape`: no stored name begins so.
+pub(crate) fn half_name(shape: NameShape) -> &'static str {
+    match shape {
+        NameShape::Position => "_position",
+        NameShape::Symbol => "_symbol",
+    }
+}
+
 impl Reach {
     /// The reach of a concept field.
     pub fn of(relation: &The) -> Reach {
@@ -183,11 +205,7 @@ impl Reach {
 
     /// The cover key for one half of a domain.
     fn cover_entity(domain: &str, shape: NameShape) -> Option<Entity> {
-        let half = match shape {
-            NameShape::Position => "_position",
-            NameShape::Symbol => "_symbol",
-        };
-        format!("on:{domain}/{half}").parse().ok()
+        format!("on:{domain}/{}", half_name(shape)).parse().ok()
     }
 
     /// Whether `attribute` is inside this reach.

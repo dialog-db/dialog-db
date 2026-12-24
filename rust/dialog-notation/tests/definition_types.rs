@@ -210,6 +210,14 @@ const CONSTANTS: [&[&str]; 8] = [
     ],
 ];
 
+/// Check `text` and tell `analyzer` it is on the branch, as a host does once
+/// it is applied: a later document is read beside what it defines.
+fn landed(analyzer: &mut Analyzer, text: &str) -> Checked {
+    let checked = check(analyzer, text);
+    analyzer.applied(&checked);
+    checked
+}
+
 /// The identity of each rule `checked` installs, in the order written.
 fn identities(checked: &Checked) -> Vec<String> {
     checked
@@ -267,7 +275,7 @@ async fn outcome(
     documents: &[Vec<usize>],
 ) -> Result<Option<(Vec<String>, Vec<String>)>> {
     let mut analyzer = Analyzer::new()?;
-    assert_eq!(check(&mut analyzer, BASE).refusals().count(), 0);
+    assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
     let mut notebook = Notebook::open().await?;
     notebook.submit(BASE).await?;
     // A number two types read.
@@ -278,7 +286,7 @@ async fn outcome(
     for document in documents {
         let written: Vec<&str> = document.iter().map(|at| set[*at].as_str()).collect();
         let text = written.join("\n");
-        let checked = check(&mut analyzer, &text);
+        let checked = landed(&mut analyzer, &text);
         if let Some(refused) = checked.refusals().next() {
             let refused = &refused.refusal;
             assert!(
@@ -297,7 +305,7 @@ async fn outcome(
         notebook.submit(&text).await?;
     }
     for (definition, identity) in set.iter().zip(&held) {
-        let again = identities(&check(&mut analyzer.clone(), definition));
+        let again = identities(&check(&analyzer, definition));
         assert_eq!(&again, std::slice::from_ref(identity), "{definition}");
     }
     notebook.submit(FIRES).await?;
@@ -438,10 +446,11 @@ fn it_warns_of_a_definition_of_other_members() -> Result<()> {
     let one = "(concept (?x :k/b {:m ?v}) (?x :c/i ?v))";
     let plain = "(concept (?x :k/b ?v) (?x :c/i ?v))";
     let same = "(concept (?x :k/b {:m ?v}) (?x :c/k ?v))";
-    type Check = fn(&mut Analyzer, &str) -> Checked;
+    type Check = fn(&Analyzer, &str) -> Checked;
     for run in [check as Check, dialog_notation::check_forms] {
         let told = |analyzer: &mut Analyzer, text: &str| -> Vec<String> {
             let checked = run(analyzer, text);
+            analyzer.applied(&checked);
             assert_eq!(checked.refusals().count(), 0, "{text}");
             let said = checked.diagnostics().iter();
             said.map(|said| said.message.clone()).collect()
@@ -451,7 +460,7 @@ fn it_warns_of_a_definition_of_other_members() -> Result<()> {
             told(&mut analyzer, BASE);
             analyzer
         };
-        let rule = |text: &str| identities(&check(&mut base.clone(), text)).remove(0);
+        let rule = |text: &str| identities(&check(&base, text)).remove(0);
         for (first, second) in [(wide, one), (one, wide), (plain, one), (one, plain)] {
             let mut analyzer = base.clone();
             assert!(told(&mut analyzer, first).is_empty());
@@ -491,29 +500,29 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
     ] {
         for together in [false, true] {
             let mut analyzer = Analyzer::new()?;
-            assert_eq!(check(&mut analyzer, BASE).refusals().count(), 0);
+            assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
             let mut fresh = analyzer.clone();
-            let rule = identities(&check(&mut analyzer, first)).remove(0);
+            let rule = identities(&landed(&mut analyzer, first)).remove(0);
             let retract = format!("(retract {rule})");
             let documents = match together {
                 true => vec![format!("{retract} {second}")],
                 false => vec![retract, second.to_string()],
             };
             for document in &documents {
-                let said: Vec<_> = check(&mut analyzer, document)
+                let said: Vec<_> = landed(&mut analyzer, document)
                     .refusals()
                     .map(|said| said.refusal.clone())
                     .collect();
                 assert!(said.is_empty(), "{document}: {said:?}");
             }
-            assert_eq!(check(&mut fresh, second).refusals().count(), 0);
+            assert_eq!(landed(&mut fresh, second).refusals().count(), 0);
             for read in [
                 refused,
                 "(select (?x :k/b {:m ?v}))",
                 "(select (?x :k/b ?v))",
             ] {
                 let verdict = |analyzer: &Analyzer| -> Vec<String> {
-                    check(&mut analyzer.clone(), read)
+                    check(analyzer, read)
                         .refusals()
                         .map(|said| format!("{:?}", said.refusal))
                         .collect()
@@ -523,6 +532,41 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
                 assert_eq!(said.is_empty(), read != refused, "{read}: {said:?}");
             }
         }
+    }
+    Ok(())
+}
+
+/// A concept named in full keeps its attribute however many definitions it
+/// has: given one by one or in one document, each answers, to an analyzer
+/// that opens the branch again too, and so does the one left once the other
+/// is retracted.
+#[dialog_common::test]
+async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
+    let first = "(concept (?x :demo.k/entry {:m ?v}) (?x :c/i ?v))";
+    let second = "(concept (?x :demo.k/entry {:m ?v :n ?v}) (?x :c/k ?v))";
+    let read = "(select (?x :demo.k/entry {:m ?v}))";
+    let both = [
+        "(c:1 :demo.k/entry {:m 1})",
+        "(c:2 :demo.k/entry {:m :kk :n :kk})",
+    ];
+    for together in [false, true] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(BASE).await?;
+        if together {
+            notebook.submit(&format!("{first} {second}")).await?;
+        } else {
+            notebook.submit(first).await?;
+            assert_eq!(notebook.submit(read).await?.0, both[..1]);
+            notebook.submit(second).await?;
+        }
+        assert_eq!(notebook.submit(read).await?.0, both, "{together}");
+        notebook.reopen(&[BASE, first, second])?;
+        assert_eq!(notebook.submit(read).await?.0, both, "{together}, reopened");
+        let mut base = Analyzer::new()?;
+        landed(&mut base, BASE);
+        let rule = identities(&check(&base, second)).remove(0);
+        notebook.submit(&format!("(retract {rule})")).await?;
+        assert_eq!(notebook.submit(read).await?.0, both[..1], "{together}");
     }
     Ok(())
 }
@@ -566,7 +610,7 @@ const TYPES: [&str; 11] = [
 /// What `text` comes to after `before`: its identities, or its refusals'
 /// kinds.
 fn verdict(before: &Analyzer, text: &str) -> Vec<String> {
-    let checked = check(&mut before.clone(), text);
+    let checked = check(before, text);
     let mut refused: Vec<String> = checked
         .refusals()
         .map(|diagnostic| match &diagnostic.refusal {
@@ -603,7 +647,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> 
         .collect();
     let concepts = "(concept (?x :k/g* {:m ?v}) (?x :c/t1* ?v))";
     assert!(!verdict(&base, &format!("{claims}{concepts}")).contains(&"refused".to_string()));
-    check(&mut base, &format!("{claims}{concepts}"));
+    landed(&mut base, &format!("{claims}{concepts}"));
 
     type Read = fn(usize) -> String;
     let whole: Read = |at| format!("(?x :c/t{at}* ?v)");
@@ -628,7 +672,7 @@ fn types_a_member_alike_in_either_order_of_its_premises(declared: [&str; 4]) -> 
         let mut analyzer = base.clone();
         if !kind.is_empty() {
             let claim = format!("(claim (:k/p* {{:m {kind}}}) :xyz.k/p)");
-            assert_eq!(check(&mut analyzer, &claim).refusals().count(), 0);
+            assert_eq!(landed(&mut analyzer, &claim).refusals().count(), 0);
         }
         for (first, second) in reads {
             for left in 0..TYPES.len() {
@@ -670,7 +714,7 @@ async fn answers_a_peers_reader_once_its_member_is_defined<E: Writer>(
     const READER: &str = "(deduce (?x :out/a* ?v) (?x :k/b {:n ?v}))";
     const SELECT: &str = "(select (?t :out/a* ?v))";
     let rules = |analyzer: &mut Analyzer, text: &str| -> (Vec<String>, Changes) {
-        let checked = check(analyzer, text);
+        let checked = landed(analyzer, text);
         let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         assert!(said.is_empty(), "{text}: {said:?}");
         let mut changes = Changes::new();
@@ -775,10 +819,10 @@ async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E
     assert_eq!(notebook.submit(select).await?.0, rows);
 
     let mut theirs = Analyzer::new()?;
-    check(&mut theirs, BASE);
-    check(&mut theirs, DEFINED);
-    let new = identities(&check(&mut theirs.clone(), NEW));
-    let checked = check(&mut theirs, OLD);
+    landed(&mut theirs, BASE);
+    landed(&mut theirs, DEFINED);
+    let new = identities(&check(&theirs, NEW));
+    let checked = landed(&mut theirs, OLD);
     assert_eq!(checked.refusals().count(), 0);
     assert_ne!(identities(&checked), new, "two rules");
     let mut changes = Changes::new();
@@ -848,16 +892,16 @@ async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
 #[dialog_common::test]
 fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, BASE);
-    check(
+    landed(&mut analyzer, BASE);
+    landed(
         &mut analyzer,
         "(concept (?x :k/b* {:m ?v}) (?x :c/t ?v)) (claim (:k/w* {:m text}) :app.k/w)",
     );
     let concept = "(concept (?x :k/w* {:m ?v}) (?x :k/b* {:m ?v}))";
-    assert_eq!(check(&mut analyzer.clone(), concept).refusals().count(), 0);
-    let second = check(&mut analyzer, "(claim (:k/w* {:m natural}) :app.k/other)");
+    assert_eq!(check(&analyzer, concept).refusals().count(), 0);
+    let second = landed(&mut analyzer, "(claim (:k/w* {:m natural}) :app.k/other)");
     assert_eq!(second.refusals().count(), 0);
-    let checked = check(&mut analyzer, concept);
+    let checked = landed(&mut analyzer, concept);
     let refused: Vec<_> = checked.refusals().collect();
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(checked.steps().is_empty());
@@ -885,13 +929,13 @@ fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Resul
                 for claim in ["", "(claim (:k/b* VALUE) :xyz.k/b)"] {
                     let claim = claim.replace("VALUE", &head.replace("?v", "any"));
                     let mut analyzer = Analyzer::new()?;
-                    assert_eq!(check(&mut analyzer, BASE).refusals().count(), 0);
+                    assert_eq!(landed(&mut analyzer, BASE).refusals().count(), 0);
                     let program = format!(
                         "(claim (:out/w* {into}) :xyz.out/w) {claim}
                          (concept (?x :k/b* {head}) (?x :c/any ?v))
                          (deduce (?x :out/w* ?v) (?x :k/b* {read}))"
                     );
-                    let checked = check(&mut analyzer, &program);
+                    let checked = landed(&mut analyzer, &program);
                     let refused: Vec<_> = checked
                         .refusals()
                         .map(|refused| match &refused.refusal {

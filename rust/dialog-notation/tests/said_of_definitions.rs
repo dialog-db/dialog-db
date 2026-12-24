@@ -35,7 +35,7 @@ async fn submit<E: Writer>(
     text: &str,
 ) -> Result<Vec<String>, ApplyError> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
@@ -49,14 +49,15 @@ async fn submit<E: Writer>(
 /// An analyzer that read [`CLAIMS`].
 fn analyzer() -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, CLAIMS);
+    let checked = check(&analyzer, CLAIMS);
     assert_eq!(checked.refusals().next(), None);
+    analyzer.applied(&checked);
     Ok(analyzer)
 }
 
 /// The rules `text` installs, as a row names each.
 fn rules(text: &str) -> Result<Vec<String>> {
-    Ok(check(&mut analyzer()?, text)
+    Ok(check(&analyzer()?, text)
         .steps()
         .iter()
         .filter_map(|step| match step {
@@ -69,7 +70,7 @@ fn rules(text: &str) -> Result<Vec<String>> {
 
 /// The refusals of `text`, each with the text it is said at.
 fn refused(text: &str) -> Result<Vec<(Error, String)>> {
-    let checked = check(&mut analyzer()?, text);
+    let checked = check(&analyzer()?, text);
     assert!(checked.steps().is_empty(), "nothing of it is kept");
     Ok(checked
         .refusals()
@@ -116,7 +117,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let two = "(induce {:when   #{(?t :todo/title ?x)}
                         :assert #{(?t :todo/seen ?x) (?t :todo/loud ?x)}} @name :todo/both)";
     let count = |text: &str| -> Result<usize> {
-        let checked = check(&mut analyzer()?, text);
+        let checked = check(&analyzer()?, text);
         assert_eq!(checked.refusals().next(), None);
         Ok(checked
             .steps()
@@ -128,7 +129,7 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
     let concept = "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
-    let checked = check(&mut analyzer()?, concept);
+    let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
         .steps()
         .iter()
@@ -242,13 +243,9 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
         assert_eq!(refusals.len(), 1, "{text}: {refusals:?}");
         assert_eq!(refusals[0].0, error, "{text}");
         assert!(!refusals[0].1.is_empty(), "{text} is refused at a place");
-        let apart = check_forms(&mut analyzer()?, text);
+        let apart = check_forms(&analyzer()?, text);
         let place = |checked: &Checked| checked.refusals().next().and_then(|said| said.span);
-        assert_eq!(
-            place(&apart),
-            place(&check(&mut analyzer()?, text)),
-            "{text}"
-        );
+        assert_eq!(place(&apart), place(&check(&analyzer()?, text)), "{text}");
     }
     // The two relations the notation has take a value of one type each.
     for (key, value) in [
@@ -266,10 +263,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
             "@{key} {value}: {refusals:?}"
         );
     }
-    let described = check(
-        &mut analyzer()?,
-        &format!("{DEDUCE} @description \"Loud.\")"),
-    );
+    let described = check(&analyzer()?, &format!("{DEDUCE} @description \"Loud.\")"));
     assert_eq!(described.refusals().next(), None);
     assert!(
         matches!(described.steps(), [Step::Deduce(_), Step::Relate(said)]
@@ -302,7 +296,7 @@ fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
         "{DEDUCE} @my/tag* :a/b)
          (deduce (?t :todo/seen ?x) (?t :todo/title ?x) @my/unclaimed 1)"
     );
-    let checked = check_forms(&mut analyzer()?, &text);
+    let checked = check_forms(&analyzer()?, &text);
     assert_eq!(checked.refusals().count(), 1);
     assert_eq!(checked.step_forms(), [0, 0]);
     assert!(matches!(
@@ -315,10 +309,11 @@ fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
     let assert = "(assert (x:1 :q/a \"s\"))";
     for text in [format!("{claim} {assert}"), format!("{assert} {claim}")] {
         let mut analyzer = analyzer()?;
-        let checked = check_forms(&mut analyzer, &text);
+        let checked = check_forms(&analyzer, &text);
         assert!(checked.steps().is_empty(), "{text}: {:?}", checked.steps());
         assert_eq!(checked.refusals().count(), 2, "{text}");
-        assert!(check(&mut analyzer, assert).refusals().next().is_some());
+        analyzer.applied(&checked);
+        assert!(check(&analyzer, assert).refusals().next().is_some());
     }
     Ok(())
 }
@@ -354,10 +349,7 @@ fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
     let text = format!("{loud} {seen} (retract {rule})");
-    for checked in [
-        check(&mut analyzer()?, &text),
-        check_forms(&mut analyzer()?, &text),
-    ] {
+    for checked in [check(&analyzer()?, &text), check_forms(&analyzer()?, &text)] {
         assert_eq!(checked.refusals().next(), None);
         let said: Vec<usize> = checked
             .steps()
@@ -426,7 +418,7 @@ fn refuses_a_chain(length: usize) -> Result<()> {
             "\n(claim (:c/n{at} text) :xyz.c/n{at} @c/n{before} \"v\")"
         ));
     }
-    let checked = check_forms(&mut analyzer()?, &text);
+    let checked = check_forms(&analyzer()?, &text);
     assert_eq!(checked.refusals().count(), length);
     assert!(checked.steps().is_empty());
     let undeclared = checked

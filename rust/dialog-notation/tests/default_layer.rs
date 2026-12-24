@@ -318,7 +318,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
                (assert (todo:9 :todo/note "beside"))"#
         );
         let checked = check(
-            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
         assert!(
@@ -400,7 +400,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
           (?item :grocery/name ?name :grocery/done ?done))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{CLAIMS}
                  (induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
@@ -538,7 +538,7 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
           (?t :todo/tag* (count ?n))
           (assert (?t :todo/counted ?n)))"#;
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
     );
     assert!(
@@ -588,7 +588,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
                {read}"#
         );
         let checked = check(
-            &mut Analyzer::new()?.with_policies(session::renderers()),
+            &Analyzer::new()?.with_policies(session::renderers()),
             &document,
         );
         assert!(

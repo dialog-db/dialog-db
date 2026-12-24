@@ -1322,6 +1322,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "base58",
+ "bijoux",
  "blake3",
  "convert_case 0.6.0",
  "dialog-common",

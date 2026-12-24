@@ -1003,6 +1003,7 @@ fn lift_head(
             declared: claim.value.form().to_string(),
             bound: unfit,
             folds: true,
+            given: None,
         }))));
     }
     // Arithmetic making `out` of another kind than the head's claim is
@@ -1651,9 +1652,10 @@ mod tests {
         const TIES: usize = 40;
         let mut analyzer = Analyzer::new().unwrap();
         let checked = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:c/v* integer) :xyz.c/v) (claim (:out/m integer) :xyz.out/m)",
         );
+        analyzer.applied(&checked);
         assert_eq!(checked.refusals().count(), 0);
         let ties: String = (0..TIES).map(|at| format!(" (?a = ?b{at})")).collect();
         let select = format!("(select (?h :out/m (max ?n)) (?h :c/v* ?n){ties})");
