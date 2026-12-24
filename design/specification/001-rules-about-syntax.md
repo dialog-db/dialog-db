@@ -101,9 +101,17 @@ asked whether one node only after a backtick would do: "Everywhere". The
 reason is the last paragraph of this section: the members of a set are kept by
 their content, so a `...` and the form after it, as two members, would part.
 
-Open: the fields of the rest node and its row in the table above. Open: what a
-`...` with nothing after it reads as. Open: whether `...` among the entries of
-a map stays a key with its value.
+As built, each taken by an agent and open until Irakli confirms it:
+
+- The rest node is an application whose operator is the reference `...`, with
+  the form after it as its one operand: `... ?premises` and `(... ?premises)`
+  are one node. No form is named `...`, so nothing else is written that way.
+- A `...` with nothing after it, before a closing bracket, a label or the end,
+  takes a blank: `(todo ?t ...)` reads as `(todo ?t ... _)`, and is printed so.
+- Among the entries of a map, `...` stays a key with its value, as in
+  `{:author ?who ... ?rest}`. An entry is one unit already, and a map is
+  matched by key.
+- As the operator of an application, `...` is the word alone.
 
 For example, the reader reads `(app/greet person:ada "Hello")` as this tree:
 
