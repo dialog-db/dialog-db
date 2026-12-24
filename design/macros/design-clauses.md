@@ -1398,6 +1398,15 @@ A concept premise in the canonical form: the question was about the wrong thing 
 - What this says of the spike's proof: nearly all of its corpus is rules of the old interface, so "26 constructs" counts what the engine has, not what the notation writes. Asked of it: the table split by which constructs a rule compiled from the notation can hold.
 - Asked of the 0.6 side: which constructs of the engine 0.6 means to replace, so that the first version fixes none of them.
 
+Ties in the numbering, as the spike found them (2026-12-24, 22:25Z; `spike/core-form-names-a-rule` at `82200feb`, part 12 of `design/macros/core-form-spike.md`, `number.rs`; the author's account, 25 tests, not rerun here). He had said: find the ties first.
+- Of 24,896 rules, 14,594 of more than one variable: the places a variable stands number all but 49; one more round of refinement numbers 38 of those; 11 are left with variables alike, and in all 11 every choice gives the same value. In none does a choice change the value.
+- Two rules built for it do need a comparison of wholes: a ring of two beside a ring of three over one relation, `(?a :next ?b) (?b :next ?a) (?c :next ?d) (?d :next ?e) (?e :next ?c)`. Without the comparison the author's names would decide.
+- Cost: nothing in the numbering dominates; the 381 and 420 microseconds reported before were wrong (the loop also wrote and read each rule).
+- A statement in nine steps over the value alone gives the engine's numbering for every rule of the corpus. It replaces the engine's keeping of symmetries (about 450 lines) by a rule of mirrors (about 70) that is new, reasoned and not proven by use.
+- To weigh, the author's: the rule of mirrors may see less symmetry than the engine's search and so refuse a rule the engine names; the bound counts wholes tried, not spellings found; a variable that is a struct's key or inside a set within a premise has no place and is refused, and a fold's `reduce` holds one.
+- A caution of this session: the corpus is mostly rules of the old interface (the entry above), so the counts are of that population.
+- Not decided: which hashing of colours the first version takes (9,617 rules are numbered otherwise between the two), and whether the rule of mirrors is taken.
+
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
