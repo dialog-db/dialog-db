@@ -1644,8 +1644,7 @@ async fn it_refuses_a_value_computed_from_a_concepts() -> Result<()> {
                  ({{:source ?u :fallback "none"}} coalesce ?v))"#
         )
     };
-    let error = refused(&write(":out/text*"))?;
-    assert!(matches!(&error, Some(Error::Mistyped(_))), "{error:?}");
+    assert!(refused(&write(":out/text*"))?.is_none());
     assert!(refused(&write(":out/any*"))?.is_none());
     Ok(())
 }

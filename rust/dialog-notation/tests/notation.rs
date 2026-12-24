@@ -2259,8 +2259,8 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
                  (?p < 10))
 
                (concept (?a :shop/pair* {:with ?b :total ?t})
-                 (?a :shop/offer {:price ?p})
-                 (?b :shop/offer {:price ?q})
+                 (?a :shop/offer {:price (natural ?p)})
+                 (?b :shop/offer {:price (natural ?q)})
                  (?p < ?q)
                  ({:of ?p :with ?q} math/sum ?t))"#,
         )

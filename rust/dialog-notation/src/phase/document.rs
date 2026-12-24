@@ -774,9 +774,19 @@ fn declare_concept(
             .map_err(|(_, error)| error),
         // No claim declares its name: it infers its own.
         None if relations.declared(name).iter().all(|claim| claim.concept) => {
+            // What it says to the rules that read it is the shape of its
+            // head: a type its body gives a variable is its own, and one
+            // another definition has is none of a reader's.
+            let value = Type::Record(members);
+            let value = match super::fact_parts(&head.form) {
+                Some((_, _, concluded)) => {
+                    resolve::concluded_type(&concluded, &value, &|_| Type::Any)
+                }
+                None => value,
+            };
             let mut claim = Claim::inferred(
                 name,
-                Type::Record(members),
+                value,
                 match name.ends_with('*') {
                     true => Cardinality::Many,
                     false => Cardinality::One,

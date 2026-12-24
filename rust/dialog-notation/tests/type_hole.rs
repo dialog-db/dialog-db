@@ -272,7 +272,7 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     ] {
         answered(&mut notebook, concept).await?;
         for read in [
-            format!("(select (?p {name} {{:x 0.1}}))"),
+            format!("(select (?p {name} {{:x (float32 ?x)}}) (?x = 0.1))"),
             format!("(select (?p {name} {{:x ?x}}) (?x = 0.1))"),
         ] {
             let document = format!("{concept} {read}");
