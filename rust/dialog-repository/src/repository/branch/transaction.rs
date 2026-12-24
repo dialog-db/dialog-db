@@ -584,6 +584,7 @@ impl TransactionCommit<&Snapshot> {
                     revision,
                     record,
                     context,
+                    replaced: _,
                 } = *minted;
                 snapshot.advance(&previous, revision.clone(), lineage)?;
                 // Seed the memos once the head has moved: the next
