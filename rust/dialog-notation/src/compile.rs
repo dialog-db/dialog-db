@@ -2269,8 +2269,9 @@ fn shape(
                 // A record a query reports its row as holds a column only
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of
-                // any type, and left out where the column is absent.
-                if let (Syntax::Variable(variable), false) = (inner, open) {
+                // any type, and left out where the column is absent. One a
+                // read takes apart with no type is a value or absent.
+                if let Syntax::Variable(variable) = inner {
                     let Variable::Variable {
                         name: Some(named), ..
                     } = name(Some(variable))
