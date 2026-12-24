@@ -164,6 +164,40 @@ fn partition(of: Syntax, by: Syntax, matched: Syntax, rest: Syntax) -> Syntax {
     )
 }
 
+/// `pattern` with the empty map where a variable of `names` stands:
+/// the named parts of a call that has none.
+fn termless(pattern: &Syntax, names: &BTreeSet<String>) -> Syntax {
+    match pattern {
+        Syntax::Variable(name) if names.contains(name) => Syntax::Map(Vec::new()),
+        Syntax::Application(..) if pattern.applies() == Some(QUOTE) => pattern.clone(),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(termless(operator, names)),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| termless(item, names))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (label.clone(), termless(term, names)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (termless(key, names), termless(value, names)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| termless(item, names)).collect())
+        }
+        _ => pattern.clone(),
+    }
+}
+
 /// `pattern` with a blank where a variable stands: what tells the
 /// members of a part of a set says what fits, and binds nothing. A
 /// variable written twice says two parts are alike, so it is kept, and
@@ -586,7 +620,7 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
         )));
     }
     let mut made = Vec::new();
-    for choice in 0..(1usize << optional.len()) {
+    'choices: for choice in 0..(1usize << optional.len()) {
         let mut core = rule.clone();
         let mut absent = Vec::new();
         for (bit, (at, key, rest)) in optional.iter().enumerate() {
@@ -613,6 +647,18 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             // What took its members is nothing, wherever a template
             // writes it as the parts not named.
             if let Some(rest) = rest {
+                // A premise that reads a member of what took them has
+                // none to read where the key is left out: the rule
+                // concludes nothing of such a form.
+                if core.when.iter().enumerate().any(|(index, member)| {
+                    index != *at
+                        && matches!(
+                            phase::formula_parts(&member.form),
+                            Some((Syntax::Variable(name), "collection/member", _)) if name == rest
+                        )
+                }) {
+                    continue 'choices;
+                }
                 for (index, member) in core.when.iter().enumerate() {
                     if index != *at && names(&member.form, rest) {
                         return Err(unsupported(format!(
@@ -1509,15 +1555,34 @@ impl Lowering {
                             }
                             let member = member?;
                             // What tells the members of a part is one
-                            // pattern: a member whose own pattern needs
-                            // premises beside it cannot be told by it.
-                            if self.added.len() != before {
-                                return Err(unsupported(format!(
-                                    "{node}: `{}`, a part of a set told by more than one pattern \
-                                     over a member (a set or a map inside it),",
-                                    part.pattern
-                                )));
+                            // pattern. A call in it says its named
+                            // parts are none by a premise beside it,
+                            // which the pattern says by an empty map;
+                            // a member whose pattern needs any other
+                            // premise cannot be told by it.
+                            let mut nothing = BTreeSet::new();
+                            for premise in &self.added[before..] {
+                                match phase::formula_parts(premise) {
+                                    Some((Syntax::Variable(name), "=", none))
+                                        if {
+                                            let mut held = Vec::new();
+                                            none.variables(&mut held);
+                                            held.is_empty()
+                                        } =>
+                                    {
+                                        nothing.insert(name.clone());
+                                    }
+                                    _ => {
+                                        return Err(unsupported(format!(
+                                            "{node}: `{}`, a part of a set told by more than \
+                                             one pattern over a member (a set or a map inside \
+                                             it),",
+                                            part.pattern
+                                        )));
+                                    }
+                                }
                             }
+                            let by = unnamed(&termless(&member, &nothing));
                             let taken = self.fresh("members");
                             let next = match (place + 1 == told.len(), &others) {
                                 (true, Some((_, others))) => others.clone(),
@@ -1525,7 +1590,7 @@ impl Lowering {
                             };
                             reads.push(partition(
                                 left,
-                                list(vec![Syntax::Blank, unnamed(&member)], None),
+                                list(vec![Syntax::Blank, by], None),
                                 taken.clone(),
                                 next.clone(),
                             ));

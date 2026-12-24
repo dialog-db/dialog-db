@@ -163,18 +163,18 @@ fn node(next: &Syntax) -> Option<Syntax> {
 
 /// Whether `next`, a map written after `...` in a tuple, is a record
 /// each item of a list is matched by, `[... {:sku ?skus}]`, and no
-/// spread of rows: it has an entry, and every key of it is written out.
+/// spread of rows: every key of it is written out, the empty record's
+/// among them.
 /// A map a variable keys and a set stay the view's, a spread of rows.
 fn each(next: &Syntax) -> bool {
     let Syntax::Map(entries) = next else {
         return false;
     };
-    !entries.is_empty()
-        && entries.iter().all(|(key, _)| match key {
-            Syntax::Variable(_) | Syntax::Blank => false,
-            Syntax::Reference(name) => !name.is_empty(),
-            other => crate::pattern::rest_of(other).is_none(),
-        })
+    entries.iter().all(|(key, _)| match key {
+        Syntax::Variable(_) | Syntax::Blank => false,
+        Syntax::Reference(name) => !name.is_empty(),
+        other => crate::pattern::rest_of(other).is_none(),
+    })
 }
 
 /// The spread a repeat node is, as an author writes it: `... {?at ROW}`
@@ -323,7 +323,11 @@ mod tests {
 
     #[test]
     fn it_leaves_a_record_each_item_matches_where_it_is() {
-        for text in ["[... {:sku ?skus}]", "[?first ... {:sku ?skus :n 2}]"] {
+        for text in [
+            "[... {:sku ?skus}]",
+            "[?first ... {:sku ?skus :n 2}]",
+            "[... {}]",
+        ] {
             assert_eq!(collapsed(&one(text)).unwrap(), one(text), "{text}");
         }
     }

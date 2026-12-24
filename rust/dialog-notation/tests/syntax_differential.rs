@@ -227,7 +227,20 @@ const OWN: &[(&str, &str, &[&str])] = &[
     (
         "parted/runs-open-other-order",
         "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] [... ?x]))
-           (?f :syntax/form `(app/part #{... ... (?op ?x) ... (assert ?a)})))",
+           (?f :syntax/form `(app/part #{... (?op ?x) ... (assert ?a) ...})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(assert 1) 5 (retract 2) :six})",
+            "(app/part #{5})",
+            "(app/part #{})",
+        ],
+    ),
+    // `...` alone is written last, since before a pattern it is that
+    // pattern's; `... _` says the same anywhere.
+    (
+        "parted/runs-open-blank-first",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] [... ?x]))
+           (?f :syntax/form `(app/part #{... _ ... (?op ?x) ... (assert ?a)})))",
         &[
             "(app/part #{(assert 1) (retract 2) (assert 3)})",
             "(app/part #{(assert 1) 5 (retract 2) :six})",
@@ -511,12 +524,6 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// The members a set pattern takes, or the entries of a map, written
-/// as the parts of a call or a list: the value keeps them as pairs of
-/// a key and a member, the empty set as one pair of a blank, and the
-/// parts are the members alone, none for the empty set.
-const SET_REST_READ: &str = "3. the members of a set written as parts in order";
-
 /// A key a form may leave out: more than three of them in one rule,
 /// what took its members read by a premise, or one of a form inside the
 /// form read. Nothing says "this field, or nothing where the record has
@@ -605,7 +612,6 @@ const GAPS: &[(&str, &str)] = &[
     ),
     ("what_the_engine_could_not_say_is_said#1", KEYWORD_PAIRS),
     ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
-    ("what_the_engine_could_not_say_is_said#3", SET_REST_READ),
     ("what_the_engine_could_not_say_is_said#6", MAP_KEY_VARIABLE),
     ("what_the_engine_could_not_say_is_said#7", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#8", KEY_LEFT_OUT),
@@ -777,6 +783,15 @@ const PARTED: &[(&str, &[Option<&str>])] = &[
     ),
     (
         "parted/runs-open-other-order",
+        &[
+            Some("(app/parted [1 3] [retract] [2])"),
+            Some("(app/parted [1] [retract] [2])"),
+            Some("(app/parted [] [] [])"),
+            Some("(app/parted [] [] [])"),
+        ],
+    ),
+    (
+        "parted/runs-open-blank-first",
         &[
             Some("(app/parted [1 3] [retract] [2])"),
             Some("(app/parted [1] [retract] [2])"),
