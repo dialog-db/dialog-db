@@ -1,0 +1,4 @@
+(?p :z/title _) (?p :z/has* ?s) (?s :z/to* ?m) (?i :z/inside ?s) (?view = [:main [:ul ... #{[:li {:of ?m}]}] [:ul ... #{[:li {:of ?i}]}]])
+(?p :z/title _) (?p :z/has* ?s) (?s :z/to* ?m) (?m :z/name ?n) (?i :z/inside ?s) (?i :z/name ?x) (?view = [:main [:ul ... #{[:li ?n]}] [:ul ... #{[:li ?x]}]])
+(?p :z/title _) (?p :z/has* ?s) (?s :z/to* ?m) (?s :z/tag* ?t) (?view = [:main [:ul ... #{[:li {:of ?m}]}] [:ul ... #{[:li ?t]}]])
+(?p :z/title _) (?p :z/has* ?s) (?s :z/to* ?m) (?view = [:main [:ul ... #{[:li {:of ?s}]}] [:ul ... #{[:li {:of ?m}]}]])

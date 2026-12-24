@@ -1,0 +1,3 @@
+(?p :z/title _) (?p :z/has* ?a) (?p :z/to* ?b) (?view = [:main [:ul ... #{[:li {:of ?a}]}] [:ol ... #{[:li [:b {:of ?b}]]}]])
+(assert (page:1 :z/title "T")) (assert (page:1 :z/one e:0)) (assert (e:0 :z/has* e:5)) (assert (page:1 :z/has* e:5)) (assert (e:5 :z/name "x"))
+(retract (page:1 :z/has* e:5)) (assert (page:1 :z/to* e:5))

@@ -1,0 +1,3 @@
+(?p :z/title _) (?p :z/to* ?c) (?c :z/has* ?m) (?m :z/name ?n) (?m :z/to* ?t) (?view = [:main [:ul ... #{[:li {:of ?c} [:ul ... #{[:li {:onclick (:z/open! {:item ?m :list ?c :why "a"})} ?n [:ul ... #{[:li {:of ?t}]}]]}]]}]])
+(assert (page:1 :z/title "T")) (assert (page:1 :z/to* e:1)) (assert (page:1 :z/to* e:2)) (assert (e:1 :z/has* e:4)) (assert (e:4 :z/name "x")) (assert (e:4 :z/to* e:0))
+(retract (e:1 :z/has* e:4)) (assert (e:2 :z/has* e:4))

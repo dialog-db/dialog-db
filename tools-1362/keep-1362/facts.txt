@@ -1,0 +1,4 @@
+(assert (page:1 :z/title "T")) (assert (page:1 :z/one e:0)) (assert (page:1 :z/log {"a" e:1})) (assert (page:1 :z/log {"b" e:2})) (assert (page:1 :z/log {"c" e:1}))
+(assert (page:1 :z/has* e:1)) (assert (page:1 :z/has* e:2)) (assert (page:1 :z/has* e:3)) (assert (e:1 :z/has* e:4)) (assert (e:1 :z/has* e:5)) (assert (e:2 :z/has* e:4))
+(assert (e:1 :z/log {"x" e:4})) (assert (e:1 :z/log {"y" e:5})) (assert (e:2 :z/log {"x" e:4}))
+(assert (e:1 :z/name "one")) (assert (e:2 :z/name "two")) (assert (e:3 :z/name "three")) (assert (e:4 :z/name "four")) (assert (e:5 :z/name "five")) (assert (e:1 :z/note "n1")) (assert (e:4 :z/note "n4")) (assert (e:2 :z/hide "h"))

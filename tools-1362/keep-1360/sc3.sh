@@ -1,0 +1,1 @@
+S=${S:?the directory of the worktrees}; for t in wb wh; do echo "== $t size $1"; cd $S/$t/rust/dialog-notation; LISTS=$5 SIZE=$1 ONLY=$2 LAYERS=$3 SCRIPT="$4" $S/z-$t zz_walk --nocapture 2>&1 | grep -E "^S |INIT|WRONG|SKIP|ERR|refus" | sed -E 's/set.*same/same/' | cut -c1-170; done

@@ -1,0 +1,4 @@
+(?p :z/title _) (?p :z/log {?k ?m}) (?view = [:main [:ul ... #{[:li {:of ?m}]}]])
+(assert (page:1 :z/title "T")) (assert (page:1 :z/log {"a" e:4})) (assert (page:1 :z/log {"c" e:4}))
+(retract (page:1 :z/log {"a" e:4}))
+(retract (page:1 :z/log {"c" e:4}))

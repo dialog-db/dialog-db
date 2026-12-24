@@ -1,0 +1,3 @@
+(?p :z/title ?h) (?p :z/one ?c) (?m1 :z/inside ?c) (?c :z/log {?k2 ?m2}) (?view = [:main [:ul ... #{[:li {:of ?m1}]}] [:ol ... {?k2 [:li {:of ?m2} [:s ?k2]]}]])
+(assert (page:1 :z/title "T")) (assert (e:5 :z/inside e:3)) (assert (e:1 :z/log {"a" e:5})) (assert (page:1 :z/one e:3))
+(assert (page:1 :z/one e:1))

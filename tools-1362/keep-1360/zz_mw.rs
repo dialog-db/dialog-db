@@ -1,0 +1,329 @@
+#![allow(deprecated)]
+use anyhow::Result;
+use dialog_html::StringHost;
+use dialog_notation::apply::Writer;
+use dialog_notation::live::Live;
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::{Analyzer, Step, check, stage};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_query::ConceptConclusion;
+use dialog_repository::{LayerDeclaration, LayerType, Stack, Branch};
+
+struct R(u64);
+impl R { fn n(&mut self, n: u64) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 11) % n } }
+
+const CLAIMS: &str = r#"
+(claim (:i/key natural) :x.i/key)
+(claim (:i/body text) :x.i/body)
+(claim (:i/note text) :x.i/note)
+(claim (:i/hide text) :x.i/hide)
+(claim (:i/tag* text) :x.i/tag)
+(claim (:i/list entity) :x.i/list)
+(claim (:i/a natural) :x.i/a)
+(claim (:i/b natural) :x.i/b)
+(claim (:i/v text) :x.i/v)
+(claim (:i/c natural) :x.i/bb)
+(claim (:i/v2 any) :x.i/v)
+(claim (:w/lo natural) :x.w/lo)
+(claim (:w/hi natural) :x.w/hi)
+(claim (:w/pre text) :x.w/pre)
+(claim (:w/alt* text) :x.w/alt)
+(claim (:w/list entity) :x.w/list)
+(claim (:w/next entity) :x.w/next)
+(claim (:l/item* {text entity}) :x.l.item)
+(claim (:w/from text) :x.w/from)
+(claim (:w/to text) :x.w/to)
+(claim (:o/shown text) :x.o/shown)
+(claim (:o/many* text) :x.o/many)
+(claim (:o/fix* entity) :x.o/fix)
+(claim (:o/fixn* text) :x.o/fixn)
+(claim (:o/top natural) :x.o/top)
+(claim (:l/rank natural) :x.l/rank)
+(claim (:v/page {:html any}) :x.v/page)
+"#;
+
+const WIN: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi)";
+fn shapes() -> Vec<(&'static str, String, String)> {
+    let w = WIN;
+    let c = |body: &str| format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {body})");
+    let sel = "(select (?i :o/row* {:k ?k :b ?b}))".to_string();
+    vec![
+        ("win", c(&format!("{w} (?i :i/body ?b)")), sel.clone()),
+        ("winvar", format!("(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo) (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"), "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))".into()),
+        ("keyed", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/list ?l) (w:1 :w/from ?lo) (w:1 :w/to ?hi) (?l :l/item* {?k ?i}) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))".into(), sel.clone()),
+        ("opt", format!("(concept (?i :o/row* {{:k ?k :b ?b :n ?n}}) {w} (?i :i/body ?b) (?i :i/note (option ?n)))"), "(select (?i :o/row* ?v))".into()),
+        ("optcell", "(concept (?i :o/row* {:k ?k :b ?b :n ?n}) (?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre (option ?n)))".into(), "(select (?i :o/row* ?v))".into()),
+        ("unless", c(&format!("{w} (?i :i/body ?b) (unless (?i :i/hide _))")), sel.clone()),
+        ("unlesscell", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre ?p) (unless (w:1 :w/pre ?b))"), sel.clone()),
+        ("onlyunless", c("(?i :i/key ?k) (?i :i/body ?b) (unless (w:1 :w/pre \"dark\"))"), sel.clone()),
+        ("many", format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {w} (?i :i/tag* ?b))"), sel.clone()),
+        ("manycell", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/alt* ?b)"), sel.clone()),
+        ("const", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre \"dark\")"), sel.clone()),
+        ("cellval", c("(?i :i/key ?k) (?i :i/body ?b) (w:1 :w/pre ?b)"), sel.clone()),
+        ("join", format!("(concept (?i :o/row* {{:k ?k :b ?b :l ?c}}) {w} (?i :i/body ?b) (?i :i/list ?l) (?l :i/body ?c))"), "(select (?i :o/row* ?v))".into()),
+        ("chain", format!("(deduce (?i :o/shown ?b) {w} (?i :i/body ?b)) {}", c("(?i :o/shown ?b) (?i :i/key ?k)")), sel.clone()),
+        ("tworules", format!("(deduce (?i :o/shown ?b) {w} (?i :i/body ?b)) (deduce (?i :o/shown ?b) (?i :i/note ?b)) {}", c("(?i :o/shown ?b) (?i :i/key ?k)")), sel.clone()),
+        ("twowhole", format!("(deduce (?i :o/many* ?b) {w} (?i :i/body ?b)) (deduce (?i :o/many* ?p) (?i :i/key _) (w:1 :w/pre ?p))"), "(select (?i :o/many* ?b))".into()),
+        ("max", format!("(concept (?l :o/row* {{:k (max ?k) :b ?b}}) {w} (?i :i/body ?b) (?i :i/list ?l))"), sel.clone()),
+        ("min", format!("(concept (?l :o/row* {{:k (min ?k) :b ?b}}) {w} (?i :i/body ?b) (?i :i/list ?l))"), sel.clone()),
+        ("count", format!("(concept (?l :o/row* {{:n (count ?i)}}) (?l :i/body _) {w} (?i :i/list ?l))"), "(select (?l :o/row* ?v))".into()),
+        ("distinct", format!("(concept (?l :o/row* {{:n (distinct ?b)}}) (?l :i/body _) {w} (?i :i/body ?b) (?i :i/list ?l))"), "(select (?l :o/row* ?v))".into()),
+        ("fixed", format!("(deduce (p:1 :o/fix* ?i) {w} (?i :i/body _))"), "(select (?p :o/fix* ?i))".into()),
+        ("fixsum", "(deduce (p:1 :o/fix* ?i) (?i :i/a ?a) (?i :i/b ?b) ({:of ?a :with ?b} math/sum ?s) (w:1 :w/lo ?lo) (?s < ?lo))".into(), "(select (?p :o/fix* ?i))".into()),
+        ("fixeq", format!("(deduce (?p :o/fixn* ?b) (?q = p:1) (?p = ?q) {w} (?i :i/body ?b) (unless (?i :i/hide _)))"), "(select (?p :o/fixn* ?b))".into()),
+        ("fixopt", format!("(concept (p:1 :o/row* {{:b ?b :n ?n}}) {w} (?i :i/body ?b) (?i :i/note (option ?n)))"), "(select (?p :o/row* ?v))".into()),
+        ("fixtwo", format!("(deduce (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (deduce (p:2 :o/fixn* ?b) {w} (?i :i/note ?b)) (deduce (?i :o/fixn* ?b) (?i :i/key ?k) (w:1 :w/pre ?b))"), "(select (?p :o/fixn* ?b))".into()),
+        ("fixchain", format!("(deduce (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (concept (?i :o/row* {{:k ?k :b ?b}}) (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))"), sel.clone()),
+        ("fixchain2", format!("(deduce (p:1 :o/fixn* ?b) {w} (?i :i/body ?b)) (concept (?i :o/row* {{:k ?k :b ?b}}) (?i :i/key ?k) (?i :i/note ?b) (p:1 :o/fixn* ?b))"), sel.clone()),
+        ("derivedcell", format!("(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math/sum ?t)) {}", c("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")), sel.clone()),
+        ("cursor", c("(w:1 :w/next ?i) (?i :i/key ?k) (?i :i/body ?b)"), sel.clone()),
+        ("twowindows", format!("(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (w:1 :w/pre ?p) (?w :w/lo ?lo) (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"), "(select (?i :o/row* ?v))".into()),
+        ("twoover", "(deduce (?i :i/v ?b) (w:1 :w/pre ?b) (?i :i/hide _)) (deduce (?i :i/v2 ?b) (?i :i/key ?k) (?i :i/body ?b)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/v2 ?b))".into(), sel.clone()),
+        ("twoover2", "(deduce (?i :i/v ?b) (w:1 :w/pre ?b) (?i :i/hide _)) (deduce (?i :i/v2 ?b) (?i :i/key ?k) (?i :i/body ?b)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/v ?b))".into(), sel.clone()),
+        ("storedbeside", format!("(deduce (?i :o/shown ?b) {w} (?i :i/body ?b))"), "(select (?i :o/shown ?b))".into()),
+        ("record", c(&format!("{w} (?i :i/body ?b) (w:1 :w/pre ?p) (unless (?p = ?b))")), sel.clone()),
+        ("pin1", c("(w:1 :w/lo 1) (?i :i/key ?k) (?i :i/body ?b)"), sel.clone()),
+        ("free1", c("(w:1 :w/lo ?k) (?i :i/key ?k) (?i :i/body ?b)"), sel.clone()),
+        ("tagpage", "(deduce (p:1 :o/fix* ?i) (?i :i/key ?k) (?i :i/tag* \"t9\"))".into(), "(select (?p :o/fix* ?i))".into()),
+        ("board", "(deduce (p:1 :o/fixn* ?b) (l:1 :i/list ?l) (?i :i/list ?l) (?i :i/body ?b)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))".into(), sel.clone()),
+        ("outer", "(deduce (?l :o/shown ?t) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t)) (concept (?i :o/row* {:k ?k :b ?t}) (?i :i/key ?k) (?i :i/list ?l) (?l :o/shown ?t))".into(), sel.clone()),
+        ("outer2", "(deduce (?l :o/shown ?t) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t)) (concept (?i :o/row* {:k ?k :b ?t :n ?n}) (?i :i/body ?t2) (?i :i/key ?k) (?i :i/a ?n) (?i :i/list ?l) (?l :o/shown ?t))".into(), "(select (?i :o/row* ?v))".into()),
+        ("listwin", "(concept (?i :o/row* {:k ?k :b ?t}) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?l :l/rank ?r) (?lo <= ?r) (?r < ?hi) (?l :i/body ?t) (?i :i/list ?l) (?i :i/key ?k))".into(), sel.clone()),
+        ("curlist", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/list ?l) (?i :i/list ?l) (?i :i/key ?k) (?i :i/body ?b))".into(), sel.clone()),
+        ("curflag", "(concept (?i :o/row* {:k ?k :b ?b}) (?i :i/v \"on\") (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))".into(), sel.clone()),
+        ("selflag", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))".into(), "(select (?i :o/row* {:k ?k :b ?b}) (?i :i/v \"on\"))".into()),
+        ("selunless", "(concept (?i :o/row* {:k ?k :b ?b}) (w:1 :w/pre ?p) (?i :i/v \"on\") (?i :i/key ?k) (?i :i/body ?b))".into(), "(select (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))".into()),
+        ("neverwhole", "(deduce (?i :o/shown ?p) (?i :i/v \"on\") (w:1 :w/pre ?p)) (concept (?i :o/row* {:k ?k :b ?b}) (?i :i/key ?k) (?i :i/body ?b) (?i :o/shown ?p))".into(), sel.clone()),
+        ("count1", "(concept (?l :o/row* {:n (count ?i)}) (?l :l/rank ?r) (w:1 :w/lo ?lo) (?r = ?lo) (?i :i/list ?l))".into(), "(select (?l :o/row* {:n ?n}))".into()),
+        ("premcount", c(&format!("(w:1 :w/pre ?b) (?i :i/tag* (count ?k)) (?i :i/key _)")), sel.clone()),
+    ]
+}
+fn views() -> Vec<(&'static str, String)> {
+    vec![
+        ("vflat", "(view/html (?i :v/page ?h) (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b) (?h = [:p ?b]))".into()),
+        ("vlist", "(view/html (?w :v/page ?h) (?w :w/list _) (?w :w/list ?l) (?w :w/from ?lo) (?w :w/to ?hi) (?l :l/item* {?k ?i}) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b) (?h = [:ol ... {?k [:li ?b]}]))".into()),
+        ("vset", "(view/html (?l :v/page ?h) (?l :i/body ?lb) (?i :i/list ?l) (?i :i/key ?k) (w:1 :w/lo ?lo) (?lo <= ?k) (?i :i/body ?b) (?h = [:ul {:title ?lb} ... #{[:li ?b]}]))".into()),
+        ("vcount", "(view/html (?l :v/page ?h) (?l :i/body ?lb) (?i :i/list ?l) (?i :i/key ?k) (w:1 :w/lo ?lo) (?lo <= ?k) (?h = [:p ?lb (count ?i)]))".into()),
+        ("vtags", "(view/html (?l :v/page ?h) (?l :i/body ?lb) (?i :i/list ?l) (?i :i/body ?b) (w:1 :w/pre ?p) (?i :i/tag* ?t) (?h = [:ul {:title ?p} ... #{[:li ?b ... #{[:b ?t]}]}]))".into()),
+    ]
+}
+
+async fn put<E: Writer>(an: &mut Analyzer, br: &Branch, st: &Stack, op: &E, text: &str) -> Result<()> {
+    let checked = check(an, text);
+    if let Some(r) = checked.refusals().next() { anyhow::bail!("{text}\n   refused: {}", r.message); }
+    let (t, _) = stage(st.transaction(), &checked, op).await?;
+    t.commit().publish().perform(op).await?;
+    br.refresh(op).await?;
+    Ok(())
+}
+fn listed(q: &dialog_notation::Query, rows: &[ConceptConclusion]) -> Vec<String> {
+    rows.iter().map(|r| match q.row(r) { Ok(v) => v.to_string(), Err(e) => format!("!{e:?}") }).collect()
+}
+fn h(x: &[String]) -> u64 { use std::hash::*; let mut d = std::collections::hash_map::DefaultHasher::new(); for s in x { s.hash(&mut d); } d.finish() % 100000 }
+fn key(k: u64) -> String { format!("k{k:04}") }
+
+struct Gen { held: std::collections::HashMap<(String, String, String), String>, r: R, size: u64, lo: u64, layers: u64, step: u64 }
+impl Gen {
+    /// One fact a form, each in its layer; a `?x` is the value last written there.
+    fn norm(&mut self) -> String {
+        let text = self.op();
+        let mut out = Vec::new();
+        let toks: Vec<String> = { // tokens, a quoted text one token, braces one token
+            let mut v = Vec::new(); let mut cur = String::new(); let mut depth = 0;
+            for ch in text.chars() { match ch { '{' => { depth += 1; cur.push(ch) } '}' => { depth -= 1; cur.push(ch) } '(' | ')' if depth == 0 => { if !cur.is_empty() { v.push(std::mem::take(&mut cur)); } v.push(ch.to_string()); } ' ' if depth == 0 => if !cur.is_empty() { v.push(std::mem::take(&mut cur)); }, _ => cur.push(ch) } }
+            v };
+        let mut at = 0;
+        while at < toks.len() {
+            let verb = toks[at + 1].clone(); let e = toks[at + 3].clone(); at += 4;
+            let mut facts = Vec::new(); let mut layer = String::new();
+            while toks[at] != ")" { if toks[at] == ":in" { layer = format!(" :in {}", toks[at + 1]); } else { facts.push((toks[at].clone(), toks[at + 1].clone())); } at += 2; }
+            at += 2;
+            for (k, v) in facts {
+                let slot = (layer.clone(), e.clone(), k.clone());
+                let v = if v == "?x" { match self.held.remove(&slot) { Some(v) => v, None => continue } } else { if verb == "assert" { self.held.insert(slot, v.clone()); } v };
+                out.push(format!("({verb} ({e} {k} {v}{layer}))"));
+            }
+        }
+        out.join(" ")
+    }
+    fn at(&mut self) -> String {
+        match self.r.n(3).min(self.layers) * u64::from(self.layers > 0) {
+            0 => String::new(),
+            1 => " :in :session".into(),
+            _ => format!(" :in memory:{}", ["a", "b"][self.r.n(2) as usize]),
+        }
+    }
+    fn item(&mut self) -> u64 { if self.r.n(3) > 0 { self.lo + self.r.n(6) } else { self.r.n(self.size.max(1)) } }
+    fn mv(&mut self) -> String {
+        let n = self.size;
+        self.lo = match self.r.n(6) { 0 => 0, 1 => n + 5, 2 => self.lo.saturating_sub(self.r.n(8)), 3 => self.lo + 1, 4 => self.r.n(n), _ => self.lo + self.r.n(5) };
+        let wd = [6, 6, 6, 0, 1, 15][self.r.n(6) as usize];
+        let (a, lo, hi) = (self.at(), self.lo, self.lo + wd);
+        match self.r.n(5) {
+            0 => format!("(assert (w:1 :w/lo {lo} :w/from \"{}\"{a}))", key(lo)),
+            1 => format!("(assert (w:1 :w/hi {hi} :w/to \"{}\"{a}))", key(hi)),
+            _ => format!("(assert (w:1 :w/lo {lo} :w/hi {hi} :w/from \"{}\" :w/to \"{}\"{a}))", key(lo), key(hi)),
+        }
+    }
+    fn op(&mut self) -> String {
+        let s = self.step; let a = self.at(); let i = self.item();
+        match self.r.n(26) {
+            0..=5 => self.mv(),
+            6 | 7 => format!("(assert (i:{i} :i/body \"e{s}\"{a}))"),
+            8 => format!("(assert (i:{i} :i/body \"b{}\"{a}))", self.r.n(4)),
+            9 => format!("(retract (i:{i} :i/body ?x{a}))"),
+            10 => { let n = self.size; self.size += 1; format!("(assert (i:{n} :i/key {n} :i/body \"n{s}\" :i/list l:{} :i/tag* \"t1\" :i/a {} :i/b 3{a})) (assert (l:1 :l/item* {{\"{}\" i:{n}}}{a}))", n % 3, n % 9, key(n)) }
+            11 => format!("(retract (i:{i} :i/key ?x{a}))"),
+            12 => { let k = self.r.n(self.size); format!("(assert (i:{i} :i/key {k}{a}))") }
+            13 => format!("(assert (i:{i} :i/hide \"h{}\"{a}))", self.r.n(3)),
+            14 => format!("(retract (i:{i} :i/hide ?x{a}))"),
+            15 => format!("(assert (i:{i} :i/note \"b{}\"{a}))", self.r.n(4)),
+            16 => format!("(retract (i:{i} :i/note ?x{a}))"),
+            17 => format!("(assert (i:{i} :i/tag* \"t{}\"{a}))", self.r.n(4)),
+            18 => format!("(retract (i:{i} :i/tag* \"t{}\"{a}))", self.r.n(4)),
+            19 => format!("(assert (w:1 :w/pre \"{}\"{a}))", ["dark", "light", "b1", "b2"][self.r.n(4) as usize]),
+            20 => { let f = ["pre", "lo", "hi", "list", "next"][self.r.n(5) as usize]; format!("(retract (w:1 :w/{f} ?x{a}))") },
+            21 => format!("(assert (w:1 :w/list l:{} :w/next i:{i}{a}))", 1 + self.r.n(2)),
+            22 => format!("(assert (w:1 :w/alt* \"b{}\"{a}))", self.r.n(4)),
+            23 => format!("(retract (w:1 :w/alt* \"b{}\"{a}))", self.r.n(4)),
+            24 => format!("(assert (i:{i} :i/list l:{} :i/a {}{a}))", self.r.n(3), self.r.n(12)),
+            _ => match self.r.n(4) {
+                0 => format!("(assert (i:{i} :o/shown \"s{s}\"{a}))"),
+                1 => format!("(retract (i:{i} :o/shown ?x{a}))"),
+                2 => format!("(assert (w:2 :w/lo {} :w/hi {}{a}))", self.lo + 2, self.lo + 5),
+                _ => format!("(assert (l:1 :i/body \"L{s}\"{a}))"),
+            },
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_walk() -> Result<()> {
+    let seeds: u64 = std::env::var("SEEDS").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
+    let steps: u64 = std::env::var("STEPS").ok().and_then(|x| x.parse().ok()).unwrap_or(40);
+    let size: u64 = std::env::var("SIZE").ok().and_then(|x| x.parse().ok()).unwrap_or(30);
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let mut all: Vec<(String, String, Option<String>)> = shapes().into_iter().map(|(n, d, s)| (n.to_string(), d, Some(s))).collect();
+    all.extend(views().into_iter().map(|(n, d)| (n.to_string(), d, None)));
+    let (mut wrong, mut n) = (0, 0);
+    for layers in [0u64, 1, 2] {
+        if std::env::var("LAYERS").is_ok_and(|l| !l.contains(&layers.to_string())) { continue; }
+        for (name, doc, sel) in &all {
+            if !only.is_empty() && !only.split(',').any(|o| o == name) { continue; }
+            for seed in 1..=seeds {
+                match walk(name, doc, sel.as_deref(), layers, seed, steps, size).await {
+                    Ok((w, k)) => { wrong += w; n += k; }
+                    Err(e) => println!("ERR {name} {layers} {seed}: {}", format!("{e:#}").chars().take(400).collect::<String>()),
+                }
+            }
+        }
+    }
+    println!("TOTAL steps {n} wrong {wrong}");
+    Ok(())
+}
+
+async fn walk(name: &str, doc: &str, sel: Option<&str>, layers: u64, seed: u64, steps: u64, size: u64) -> Result<(usize, usize)> {
+    let (op, profile) = test_session_with_peer().await;
+    let repo = test_repo(&op, &profile).await;
+    let br = repo.branch("main").open().perform(&op).await?;
+    let mut an = Analyzer::new()?.with_policies(dialog_html::policies());
+    if layers == 2 {
+        br.transaction()
+            .assert(LayerDeclaration::new("memory:a".parse()?, LayerType::Branch))
+            .assert(LayerDeclaration::new("memory:b".parse()?, LayerType::Branch))
+            .commit().publish().perform(&op).await?;
+        br.refresh(&op).await?;
+    }
+    let st = br.stack().perform(&op).await?;
+    let lists: u64 = std::env::var("LISTS").ok().and_then(|x| x.parse().ok()).unwrap_or(3);
+    let mut seedtext = String::from(CLAIMS);
+    for i in 0..size {
+        seedtext += &format!("(assert (i:{i} :i/key {i} :i/body \"b{}\" :i/list l:{} :i/tag* \"t{}\" :i/a {} :i/b {}))\n(assert (l:1 :l/item* {{\"{}\" i:{i}}}))\n", i % 7, i % lists, i % 4, i % 9, i % 5, key(i));
+        if i % 4 == 0 { seedtext += &format!("(assert (i:{i} :i/note \"b{}\"))", i % 5); }
+        if i % 5 == 0 { seedtext += &format!("(assert (i:{i} :i/hide \"h\"))"); }
+        if i % 2 == 0 { seedtext += &format!("(assert (l:2 :l/item* {{\"{}\" i:{i}}}))", key(i)); }
+    }
+    for l in 0..lists { seedtext += &format!("(assert (l:{l} :i/body \"list{l}\" :l/rank {l}))"); }
+    for i in [3u64, 8] { seedtext += &format!("(assert (i:{i} :i/v \"on\"))"); }
+    seedtext += "(assert (w:1 :w/lo 5 :w/hi 11 :w/pre \"dark\" :w/alt* \"b1\" :w/list l:1 :w/next i:3 :w/from \"k0005\" :w/to \"k0011\"))";
+    put(&mut an, &br, &st, &op, &seedtext).await?;
+    put(&mut an, &br, &st, &op, doc).await?;
+    let mut g = Gen { held: Default::default(), r: R(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), size, lo: 5, layers, step: 0 };
+    for i in 0..size { for (k, v) in [("key", i.to_string()), ("body", format!("\"b{}\"", i % 7)), ("list", format!("l:{}", i % lists))] { g.held.insert((String::new(), format!("i:{i}"), format!(":i/{k}")), v); }
+        if i % 4 == 0 { g.held.insert((String::new(), format!("i:{i}"), ":i/note".into()), format!("\"b{}\"", i % 5)); }
+        if i % 5 == 0 { g.held.insert((String::new(), format!("i:{i}"), ":i/hide".into()), "\"h\"".into()); } }
+    for (k, v) in [("lo", "5"), ("hi", "11"), ("pre", "\"dark\""), ("list", "l:1"), ("next", "i:3")] { g.held.insert((String::new(), "w:1".into(), format!(":w/{k}")), v.into()); }
+    let live = Live::over(st.clone());
+    let (mut wrong, mut n) = (0, 0);
+    if let Some(sel) = sel {
+        let checked = check(&mut an.clone(), sel);
+        if let Some(r) = checked.refusals().next() { anyhow::bail!("select refused {}", r.message); }
+        let q = checked.steps().iter().find_map(|s| match s { Step::Query(q) => Some((**q).clone()), _ => None }).ok_or_else(|| anyhow::anyhow!("no query"))?;
+        let _held = live.standing(&q)?;
+        let mut kept = st.subscription(q.select.clone()).counting();
+        let first = kept.poll(&op).await?.map(|d| d.asserted.len());
+        println!("INIT {name} {layers} {seed} rows {:?} read {:?}", first, kept.rows_read());
+        // A receiver of the deltas alone.
+        let mut told = listed(&q, kept.results()); told.sort();
+        let script: Vec<String> = std::env::var("SCRIPT").ok().map(|s| s.split('|').map(str::to_string).collect()).unwrap_or_default();
+        let steps = if script.is_empty() { steps } else { script.len() as u64 };
+        for step in 0..steps {
+            g.step = step;
+            let two = g.r.n(4) == 0;
+            let mut text = g.norm();
+            if two { text += " "; text += &g.norm(); }
+            if let Some(s) = script.get(step as usize) { text = s.clone(); }
+            if text.trim().is_empty() { continue; }
+            if let Err(e) = put(&mut an, &br, &st, &op, &text).await { println!("SKIP {name} {layers} {seed} {step}: {}", format!("{e:#}").replace('\n', " ").chars().take(200).collect::<String>()); continue; }
+            let was = kept.rows_read().unwrap_or(0); let rc = kept.recomputes();
+            let d = kept.poll(&op).await?;
+            let read = kept.rows_read().unwrap_or(0) - was;
+            if let Some(d) = d {
+                for x in listed(&q, &d.retracted) { match told.iter().position(|y| *y == x) { Some(p) => { told.remove(p); } None => { wrong += 1; println!("WRONG {name} {layers} {seed} {step} retracts what it did not say {x}"); } } }
+                told.extend(listed(&q, &d.asserted)); told.sort();
+            }
+            let mut fresh = st.subscription(q.select.clone()).counting();
+            fresh.poll(&op).await?;
+            let (a, b) = (listed(&q, kept.results()), listed(&q, fresh.results()));
+            let (mut sa, mut sb) = (a.clone(), b.clone()); sa.sort(); sb.sort();
+            n += 1;
+            if sa != sb || told != sa { wrong += 1; println!("WRONG {name} {layers} {seed} {step} {text}\n  kept {sa:?}\n  fresh {sb:?}\n told==kept {}", told == sa); }
+            if std::env::var("ORD").is_ok() { println!("O {step} {a:?}"); }
+            println!("S {name} {layers} {seed} {step} n{} full{} set{} ord{} ford{} same{} read{read} fread{} | {text}", a.len(), kept.recomputes() - rc, h(&sa), h(&a), h(&b), u8::from(a == b), fresh.rows_read().unwrap_or(0));
+        }
+    } else {
+        let sel = "(select (?t :v/page {:html ?h}))";
+        let checked = check(&mut an.clone(), sel);
+        if let Some(r) = checked.refusals().next() { anyhow::bail!("select refused {}", r.message); }
+        let sub = checked.steps().iter().find_map(|s| match s { Step::Subscribed(q) => Some((**q).clone()), _ => None }).ok_or_else(|| anyhow::anyhow!("no view"))?;
+        let mk = || -> Result<_> {
+            let l = live.watch(&sub)?;
+            let m = Mount::new(l.chains().to_vec())?;
+            let p = dialog_html::HtmlMount::new(StringHost::default(), Places::shaped(&sub.shaped, &dialog_html::policies())?)?;
+            Ok((l, m, p))
+        };
+        let mut k = mk()?;
+        let e = k.1.apply(k.0.poll(&op).await?)?; k.2.apply(&e)?;
+        println!("INIT {name} {layers} {seed} {}", k.2.host().html().len());
+        let script: Vec<String> = std::env::var("SCRIPT").ok().map(|s| s.split('|').map(str::to_string).collect()).unwrap_or_default();
+        let steps = if script.is_empty() { steps } else { script.len() as u64 };
+        for step in 0..steps {
+            g.step = step;
+            let two = g.r.n(4) == 0;
+            let mut text = g.norm();
+            if two { text += " "; text += &g.norm(); }
+            if let Some(s) = script.get(step as usize) { text = s.clone(); }
+            if text.trim().is_empty() { continue; }
+            if let Err(e) = put(&mut an, &br, &st, &op, &text).await { println!("SKIP {name} {layers} {seed} {step}: {}", format!("{e:#}").replace('\n', " ").chars().take(200).collect::<String>()); continue; }
+            let e = k.1.apply(k.0.poll(&op).await?)?; k.2.apply(&e)?;
+            let mut f = mk()?;
+            let e2 = f.1.apply(f.0.poll(&op).await?)?; f.2.apply(&e2)?;
+            let (a, b) = (k.2.host().html(), f.2.host().html());
+            n += 1;
+            if a != b { wrong += 1; println!("WRONG {name} {layers} {seed} {step} {text}\n  kept {a}\n  fresh {b}"); }
+            println!("S {name} {layers} {seed} {step} len{} edits{} set{} | {text}", b.len(), e.len(), h(&[a]));
+        }
+    }
+    Ok((wrong, n))
+}
