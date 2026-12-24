@@ -389,9 +389,11 @@ struct's entries in another order. Every pair is one body, byte for
 byte. The 400 rules give 370 different bodies, 7 needed a search, the
 most bodies the search spelled for one rule was 3, and none was refused
 (`DESIGN generated`). The generator does not keep its rules meaningful:
-the property is of the labelling and the spelling. It does not show the
-other direction, that two rules that differ in meaning never share a
-body. That rests on the labelling's own argument and on the cases below.
+the property is of the labelling and the spelling. The other direction,
+that two rules that differ never share a body, needs no search for a
+counterexample: the body is a spelling from which the rule is read back,
+whole but for the names of its variables and the order of parts that
+have none. Two rules that share a body are read back as one rule.
 
 **Two members alike but for their variables.** Three cases, all
 measured:
@@ -1784,9 +1786,10 @@ may be right, and readings 1 and 2 of part 12 say so.
 
 - **Nothing of the proposed body is built.** Its bytes and its labelling
   are measured by a test that builds them from text, for the rules of
-  part 2 and for 400 generated ones. That two rules of different meaning
-  never share a body is asserted for three hand-picked pairs and is not
-  shown in general. Its reference, and
+  part 2 and for 400 generated ones. The generator covers calls, tuples,
+  sets, structs and a rest in a set, two levels deep. It does not cover
+  a rest in a call or a struct, a variable as a struct's key, premises
+  beside the pattern, or several conclusions. Its reference, and
   so any entity, is not computed. No install, no load and no sync of it
   was run.
 - **The premises beside a pattern are spelled approximately** in the
