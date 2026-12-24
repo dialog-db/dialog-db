@@ -838,8 +838,8 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
-/// Whether `tree` equates a list written out to a variable with the
-/// list on the left, `([:h1 ?t] = ?h)`, outside what is quoted: what
+/// Whether `tree` equates a list or a record written out to a variable with
+/// it on the left, `([:h1 ?t] = ?h)`, outside what is quoted: what
 /// [`equated_right`] rewrites, asked first so a tree with none, nearly
 /// every one, is not copied.
 fn equates_left(tree: &Syntax) -> bool {
@@ -850,7 +850,8 @@ fn equates_left(tree: &Syntax) -> bool {
             }
             let left = matches!(
                 (&**operator, operand.items.as_slice()),
-                (Syntax::Tuple(_), [Syntax::Reference(equal), Syntax::Variable(_)]) if equal == "="
+                (Syntax::Tuple(_) | Syntax::Map(_), [Syntax::Reference(equal), Syntax::Variable(_)])
+                    if equal == "="
             );
             left || equates_left(operator)
                 || operand
@@ -867,8 +868,8 @@ fn equates_left(tree: &Syntax) -> bool {
     }
 }
 
-/// `tree` with each list equated to a variable, `([:h1 ?t] = ?h)`, the
-/// equality written the other way round, `(?h = [:h1 ?t])`. What is
+/// `tree` with each list or record equated to a variable, `([:h1 ?t] = ?h)`,
+/// the equality written the other way round, `(?h = [:h1 ?t])`. What is
 /// quoted, or a template, is as written.
 fn equated_right(tree: &Syntax) -> Syntax {
     match tree {
@@ -876,8 +877,10 @@ fn equated_right(tree: &Syntax) -> Syntax {
             if matches!(tree.applies(), Some("syntax" | "quote")) {
                 return tree.clone();
             }
-            if let (Syntax::Tuple(_), [Syntax::Reference(equal), variable @ Syntax::Variable(_)]) =
-                (&**operator, operand.items.as_slice())
+            if let (
+                Syntax::Tuple(_) | Syntax::Map(_),
+                [Syntax::Reference(equal), variable @ Syntax::Variable(_)],
+            ) = (&**operator, operand.items.as_slice())
                 && equal == "="
                 && operand.terms.is_empty()
             {
@@ -1069,11 +1072,18 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(error) = super::closure::self_held(&premises) {
+        // What an effect or an `induce` reads is not closed, so a constant
+        // tied to a variable of another type is refused here.
+        let mistyped = || match tree.applies() {
+            Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
+            _ => None,
+        };
+        let error = super::closure::self_held(&premises).err().or_else(mistyped);
+        if let Some(error) = error {
             refused.push((at, (Vec::new(), error)));
         }
     }
-    // A list equated to a variable, `([:h1 ?t] = ?h)`, is read as the
+    // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the
     // equality written the other way round, `(?h = [:h1 ?t])`, which is
     // what every later phase reads.
     for (at, tree) in trees.iter_mut().enumerate() {
@@ -1269,6 +1279,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             && let [entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))] =
                 operand.items.as_slice()
         {
+            // A name, `(retract :k/w)`, is no rule's entity.
+            if let Some(name) = entity.as_label() {
+                let error = crate::Error::ByName(name.to_string(), relations.rules_named(name));
+                phased.refuse(at, tree, (vec![Segment::Item(0)], error));
+                continue;
+            }
             phased.primitive.insert(
                 at,
                 vec![super::apply(crate::compile::UNRULED, vec![entity.clone()])],
