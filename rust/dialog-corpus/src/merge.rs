@@ -64,6 +64,7 @@ use futures_util::future::try_join_all;
 
 use crate::Value;
 use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
+use crate::key::value_reference;
 use crate::key::varkey::{ValueRef, parse_key, parse_key_ref};
 use crate::model::decode_value;
 use crate::tree::Corpus;
@@ -416,19 +417,6 @@ where
 /// the tag and the version. From there on it is, byte for byte, what the
 /// entity-ordered key of the claim holds after its tag.
 const RECORDED_CLAIM: usize = 1 + VERSION_LENGTH;
-
-/// The hash of the value a key holds, read off the key: `None` when the key
-/// or an inline value of it does not parse.
-fn value_reference(key: &Key) -> Option<[u8; 32]> {
-    let parts = parse_key_ref(key.as_ref())?;
-    match parts.value {
-        ValueRef::Spilled { hash, .. } => hash.try_into().ok(),
-        ValueRef::Inline(bytes) => {
-            let (value, rest) = decode_value(parts.value_type, bytes)?;
-            rest.is_empty().then(|| value.to_reference())
-        }
-    }
-}
 
 /// The claims retracted in the cell of the coverage record at `key` by the
 /// revision that made it, each as the bytes its keys share

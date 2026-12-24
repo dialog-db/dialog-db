@@ -104,14 +104,23 @@ What this changes for you:
   attribute that both stand and a cardinality one write then replaces one of
   them, a merge can still take out both. The record of a replacement does not
   say which value it replaced. Written in two commits, both are safe.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
 - A value already lost does not come back: assert it again.
 
 Why: nobody retracted the other value.
 
 #### Compatibility and migration
 
-- What a replica stores and syncs keeps its form, and nothing is rewritten.
-  The retractions already stored are read the new way too.
+- What a replica stores and syncs keeps its form, and nothing is rewritten: the
+  retraction a commit now adds is one like any other, which 0.5.0 reads. The
+  retractions already stored are read the new way too.
+- A commit of 0.5.0 that replaced a value and took the new one out again has no
+  such retraction. When one earlier commit had written both values, the
+  replaced one can come back: retract it again.
 
 ### Writing the number an attribute already answers with changes nothing, whatever other number stands beside it
 
