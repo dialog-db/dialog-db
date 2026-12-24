@@ -2086,7 +2086,11 @@ where
                             // holds that number, in whatever type: the
                             // integer 4 asserted over a stored 4.0 is
                             // held, over a stored 4.3 it is not (#1145).
-                            if current.is.reads_as(&fact.is) {
+                            // Several rows may hold it; its own is the
+                            // one the write lands on.
+                            if current.is.reads_as(&fact.is)
+                                && (held.is_none() || current.is == fact.is)
+                            {
                                 held = Some(priors.len());
                             }
                             let versions: Vec<Version> =
@@ -2115,7 +2119,7 @@ where
                 // A read returns the written value already: nothing to
                 // succeed, and a fresh record would fork the claim's
                 // lineage away from the version the standing datum carries.
-                if held.is_some() && elected == held {
+                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
                     continue;
                 }
                 changed = true;

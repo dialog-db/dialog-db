@@ -17,7 +17,7 @@ use super::{Corpus, CorpusExt as _, SpillCache};
 use crate::selector::Constrained;
 use crate::{
     ArchiveDelta, Cardinality, Entity, Fact, Instruction, NUMBER_BAND, Relation, Selector, Value,
-    encode_key_value_owned,
+    ValueDataType, encode_key_value_owned,
 };
 
 const TWO_POW_53: u128 = 1 << 53;
@@ -841,6 +841,57 @@ async fn it_reads_a_rekeyed_band_as_a_native_one() -> anyhow::Result<()> {
             scan(&rekeyed, &legacy_store, selector).await?,
             expected,
             "{claim}"
+        );
+    }
+    Ok(())
+}
+
+/// A write under cardinality one of the number a read of the cell returns
+/// writes nothing, whichever of the rows that hold it is the one returned:
+/// one number written as two types where each type has a band of its own, or
+/// two decimals that read as the written one through its places.
+#[dialog_common::test]
+async fn it_writes_nothing_over_the_number_a_cell_reads_as() -> anyhow::Result<()> {
+    let places = ValueDataType::DecimalPlaces(2);
+    let mut cells = Vec::new();
+    for n in 1..=8u8 {
+        let rows = [natural(n.into()), float(n.into())];
+        for written in rows.clone() {
+            cells.push((0, rows.clone(), written));
+        }
+        let decimal = |digits: &str| -> anyhow::Result<Value> {
+            Ok(Value::Decimal(format!("{n}.36{digits}").parse()?))
+        };
+        let written = decimal("")?.viewed_as(places);
+        cells.push((
+            NUMBER_BAND,
+            [decimal("1")?, decimal("9")?],
+            written.expect("two places"),
+        ));
+    }
+    for (encoding, rows, written) in cells {
+        let of = Entity::new()?;
+        let fact = |is: &Value| Fact {
+            the: size(),
+            of: of.clone(),
+            is: is.clone(),
+        };
+        let added = rows
+            .iter()
+            .map(|row| Instruction::Assert(fact(row), Cardinality::Many))
+            .collect();
+        let (mut tree, store) = tree(encoding, added).await?;
+        let held = scan(&tree, &store, the_size()).await?;
+        assert_eq!(held.len(), 2, "{rows:?} are two rows");
+        let mut delta = ArchiveDelta::zero();
+        let write = Instruction::Assert(fact(&written), Cardinality::One);
+        tree.apply(&store, &mut delta, stream::iter([write]))
+            .await?;
+        delta.flush_into(&store);
+        assert_eq!(
+            scan(&tree, &store, the_size()).await?,
+            held,
+            "{written:?} over {rows:?}"
         );
     }
     Ok(())
