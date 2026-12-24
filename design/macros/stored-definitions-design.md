@@ -1132,10 +1132,13 @@ old fact as a map of names alone. That is cheap and not owed.
 order (the reader today: `(app/call 1 :k 3)` is three parts), named
 parts, or facts about the form.
 
-The stored body of (c) is the 485 bytes of part 2.7 **under all three**.
-Its pattern writes no pair. It writes `... {?key ?value}`, a rest over a
-struct of one entry, and that is the same tree whichever way a pair is
-found in a form. What differs between the three is how the engine
+The stored body of (c) is the 485 bytes of part 2.7 **under all three**,
+so long as a pattern still asks for pairs as it does today. Its pattern
+writes no pair. It writes `... {?key ?value}`, a rest over a struct of
+one entry, and that is the same tree whichever way a pair is found in a
+form. #1464 as filed decides what a form's pairs are, not how a pattern
+asks for them. If it also changed how a pattern is written, the stored
+pattern would follow the reader, as the next paragraph says of (a). What differs between the three is how the engine
 evaluates that node against a form: two parts at a time, the named
 parts, or facts. That is planning. Under stored lowered rules, (c) is
 four rules of 8,610 bytes that read `syntax.form/keyed` (`STORED c`),
@@ -1186,6 +1189,15 @@ the bound on a match (#1466).** Independent for what is stored: none of
 named members is in a stored body. They decide which patterns a release
 can evaluate, and so which it writes (part 2.3), not how any is
 written.
+
+For #1465 this has a consequence he may want. Specification 001 lists
+the three as "features added to rules to get there, each open until
+Irakli confirms it as a feature of rules". Under this design no stored
+rule about syntax holds any of them, so they can stay how the engine
+evaluates a form pattern, and none has to be confirmed as something a
+rule may write for rules about syntax to be stored and run. Whether a
+rule may write them over lists and collections of data is then a
+question about data alone.
 
 ## 9. What it costs
 
@@ -1600,6 +1612,13 @@ number. The engine, which knew values, now knows syntax. That is the
 coupling the split between `dialog-query` and `dialog-notation` exists
 to prevent.
 
+**It gives the engine two pattern languages.** One over values, which
+has maps and lists and, if #1465 is confirmed, a rest. One over forms,
+which has applications, sets, structs and a rest of its own. His words
+were that a need found in a syntax rule is probably a need of regular
+rules. The honest reading of that is one pattern language that grows,
+not a second one beside it for the one kind of value that is a form.
+
 **It does not store the compiled form.** R66 is plain: "the form
 cheapest to evaluate". This design stores a pattern nothing can evaluate
 as stored, and every replica translates it at every load. Measured here,
@@ -1647,7 +1666,9 @@ that is never synced.
 
 **What this document says back, briefly.** The second spelling exists
 because a pattern is not a value (part 2.1), and its nine kinds are the
-reader's own tree and no more. The load cost is real and is the price of
+reader's own tree and no more. Two pattern languages are what the
+notation has today, one for data and the backtick for forms; this design
+stores the second as it is written and does not add one. The load cost is real and is the price of
 storing what is specified, not what one translator produced; the path
 that matches before the engine does not pay it. Case 4 exists under
 every design in which two releases run different code. The partition by
