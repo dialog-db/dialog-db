@@ -149,7 +149,7 @@ fn entry_row(tokens: &mut Draft<'_>, key: &[u8], datum: Option<&State<Datum>>) -
         row[1 + slot] = if Some(slot) == value {
             // Whether the value spilled is read off the key only for a
             // composite, the one value a packed token stands for.
-            let spilled = token.first() == Some(&(ValueDataType::Composite as u8))
+            let spilled = token.first() == Some(&(ValueDataType::Composite.byte()))
                 && key_value_is_spilled(key);
             intern_value(tokens, token, spilled)
         } else {
@@ -818,7 +818,6 @@ pub(crate) mod tests {
                 the: Relation::from_str(&format!("test/attribute-{}", at % 3))?,
                 of: Entity::from_str(&format!("test:entity-{}", at % 4))?,
                 is,
-                cause: None,
             });
         }
         Ok(facts)
@@ -854,13 +853,11 @@ pub(crate) mod tests {
             .enumerate()
             .map(|(at, key)| Entry {
                 key,
-                value: State::Added(Datum {
-                    cause: None,
-                    blob: (at % 2 == 0).then(|| vec![at as u8; 3]),
-                    version: Some(version(at as u64)),
-                    collapsed: Vec::new(),
-                    supersedes: Vec::new(),
-                    retraction: false,
+                value: State::Added({
+                    let mut datum = Datum::default();
+                    datum.blob = (at % 2 == 0).then(|| vec![at as u8; 3]);
+                    datum.version = Some(version(at as u64));
+                    datum
                 }),
             })
             .collect()

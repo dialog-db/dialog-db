@@ -82,7 +82,6 @@ async fn store(
             the: the!("note/value"),
             of,
             is: value.clone(),
-            cause: None,
             cardinality: None,
         });
     }

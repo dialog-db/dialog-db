@@ -40,7 +40,6 @@ fn fact(the: &str, of: &Entity, is: Value) -> AttributeStatement {
         the: Relation::from(the.parse::<dialog_corpus::Relation>().expect("a relation")),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: None,
     }
 }

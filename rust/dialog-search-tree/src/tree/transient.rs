@@ -38,7 +38,7 @@ use rkyv::{
     validation::{Validator, archive::ArchiveValidator, shared::SharedValidator},
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     marker::PhantomData,
     ops::{Bound, RangeBounds, RangeInclusive},
 };
@@ -362,29 +362,76 @@ where
             // The first entry of an empty tree becomes a lone segment wrapped in
             // a single-child index, matching the canonical root invariant that
             // the root is always an index.
-            None => {
-                // The first segment of a tree sits at the global leftmost
-                // seam. Its separator is seeded through the distribution's
-                // own rule (re-derived over the empty floor) rather than
-                // hardcoded: later min-moves refresh it with `reseparate`,
-                // and a seed the rule would not itself reproduce makes the
-                // tree's bytes depend on edit history. Under the production
-                // rule the empty floor is a fixed point, so this IS the
-                // empty separator there.
-                let separator = D::reseparate(entry.key.as_ref(), &[]);
-                TransientNode::Index(TransientIndex {
-                    children: vec![Node::Transient(TransientNode::Segment(
-                        TransientSegment::new(vec![entry], separator),
-                    ))],
-                    novelty: Novelty::new(),
-                })
-            }
+            None => Self::seed(entry),
             Some(root) => Edit::Upsert(entry)
-                .apply::<Env, D>(root, env, reading, &manifest)
+                .apply::<Env, D>(root, env, reading, &manifest, &mut Upcoming::none())
                 .await?
                 .expect("an insert never empties the tree"),
         };
         self.root = TransientRoot::Loaded(node);
+        Ok(self)
+    }
+
+    /// Applies a batch of buffered ops in order, last write winning per key:
+    /// what a run of [`insert`](Self::insert) and [`delete`](Self::delete)
+    /// calls does, producing the same tree byte for byte.
+    ///
+    /// The difference is cost. An op is handed the ops after it, so when
+    /// several of them land on the same force-split run the run is merged
+    /// once, takes them all, and is re-shaped once, where a call per op
+    /// re-checks, merges and re-shapes the whole run for each (see
+    /// [`Edit::apply`]).
+    pub(crate) async fn replay<Env>(
+        mut self,
+        ops: Vec<NoveltyEntry<Value>>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut upcoming = Upcoming::new(ops);
+        while let Some(edit) = upcoming.pop_front()? {
+            self = self.apply_one(edit, &mut upcoming, storage).await?;
+        }
+        Ok(self)
+    }
+
+    /// Applies one edit of a batch, handing it the edits after it.
+    ///
+    /// Its own future, rather than inline in [`replay`](Self::replay)'s
+    /// loop, so the loop's future holds the queue and this one, not every
+    /// local of an edit's path. A write that replays nothing still sets up
+    /// the future of a write that could, and a smaller one costs it less.
+    async fn apply_one<Env>(
+        mut self,
+        edit: Edit<Key, Value>,
+        ahead: &mut Upcoming<Key, Value>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let (env, reading) = (storage, &self.reading);
+        let (loaded, manifest) = Self::load(self.root, env, reading, self.manifest.take()).await?;
+        self.manifest = Some(manifest.clone());
+        self.root = match (loaded, edit) {
+            // The first entry of an empty tree: the lone segment
+            // `insert` seeds.
+            (None, Edit::Upsert(entry)) => TransientRoot::Loaded(Self::seed(entry)),
+            // Deleting from an empty tree leaves it empty.
+            (None, Edit::Delete(_)) => TransientRoot::Empty,
+            (Some(root), edit) => match edit
+                .apply::<Env, D>(root, env, reading, &manifest, ahead)
+                .await?
+            {
+                Some(node) => TransientRoot::Loaded(node),
+                None => TransientRoot::Empty,
+            },
+        };
         Ok(self)
     }
 
@@ -410,7 +457,7 @@ where
             return Ok(self);
         };
         let edited = Edit::Delete(key.clone())
-            .apply::<Env, D>(root, env, reading, &manifest)
+            .apply::<Env, D>(root, env, reading, &manifest, &mut Upcoming::none())
             .await?;
         self.root = match edited {
             Some(node) => TransientRoot::Loaded(node),
@@ -418,6 +465,27 @@ where
             None => TransientRoot::Empty,
         };
         Ok(self)
+    }
+
+    /// The root a tree's first entry makes: a lone segment wrapped in a
+    /// single-child index, matching the canonical root invariant that the
+    /// root is always an index.
+    fn seed(entry: SegmentEntry<Key, Value>) -> TransientNode<Key, Value> {
+        // The first segment of a tree sits at the global leftmost
+        // seam. Its separator is seeded through the distribution's
+        // own rule (re-derived over the empty floor) rather than
+        // hardcoded: later min-moves refresh it with `reseparate`,
+        // and a seed the rule would not itself reproduce makes the
+        // tree's bytes depend on edit history. Under the production
+        // rule the empty floor is a fixed point, so this IS the
+        // empty separator there.
+        let separator = D::reseparate(entry.key.as_ref(), &[]);
+        TransientNode::Index(TransientIndex {
+            children: vec![Node::Transient(TransientNode::Segment(
+                TransientSegment::new(vec![entry], separator),
+            ))],
+            novelty: Novelty::new(),
+        })
     }
 
     /// Whether this tree is empty and unedited — the bulk-load
@@ -614,7 +682,87 @@ where
     /// fully persistent: each streams through the same [`TreeWalker`] path
     /// [`PersistentTree::stream_range`] uses. Only the edited
     /// [`Node::Transient`] spine is traversed in memory.
+    ///
+    /// The ops the spine's index nodes buffer are merged over what the
+    /// leaves and subtrees below them hold, as [`get`](Self::get) resolves
+    /// them for one key: a write lands in a node's buffer and reaches a leaf
+    /// only when the buffer overflows, so a scan blind to the buffers would
+    /// read an entry a buffered op has replaced or retracted, and miss one
+    /// it has added. For any key the op nearest the root is the newest.
     pub fn stream_range<R, Env>(
+        &self,
+        range: R,
+        storage: &Env,
+    ) -> impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend
+    where
+        R: RangeBounds<Key> + ConditionalSend,
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let bounds = (range.start_bound().cloned(), range.end_bound().cloned());
+        // The winning buffered op per key across the spine, in key order,
+        // collected up front so the stream borrows nothing from `self`. A
+        // malformed sealed buffer surfaces as the stream's first item.
+        let mut pending: Vec<NoveltyEntry<Value>> = Vec::new();
+        let collected: Result<(), DialogSearchTreeError> = match &self.root {
+            TransientRoot::Loaded(node) => {
+                crate::hitchhiker::collect_novelty_in_range::<Key, Value, _>(
+                    node,
+                    &bounds,
+                    &mut pending,
+                )
+                .map(|_| {
+                    // Pushed root-most first and sorted stably, so the first
+                    // op for a key is the newest.
+                    pending.sort_by(|left, right| left.key.cmp(&right.key));
+                    pending.dedup_by(|later, earlier| later.key == earlier.key);
+                })
+            }
+            TransientRoot::Empty | TransientRoot::Unloaded(_) => Ok(()),
+        };
+        let base = self.stored_range(bounds, storage);
+        try_stream! {
+            futures_util::pin_mut!(base);
+            collected?;
+            let mut buffered = pending.into_iter().peekable();
+            let mut stored = base.next().await.transpose()?;
+            loop {
+                // Whichever side is next in key order; on a shared key the
+                // buffered op wins and the stored entry is dropped.
+                let take_buffered = match (buffered.peek(), &stored) {
+                    (None, _) => false,
+                    (Some(_), None) => true,
+                    (Some(op), Some(entry)) => op.key.as_slice() <= entry.key.as_ref(),
+                };
+                if take_buffered {
+                    let op = buffered.next().expect("peeked");
+                    if stored
+                        .as_ref()
+                        .is_some_and(|entry| entry.key.as_ref() == op.key.as_slice())
+                    {
+                        stored = base.next().await.transpose()?;
+                    }
+                    if let NoveltyOp::Assert(value) = op.op {
+                        yield Entry::new(Key::try_from_bytes(&op.key)?, value);
+                    }
+                } else {
+                    match stored.take() {
+                        Some(entry) => {
+                            yield entry;
+                            stored = base.next().await.transpose()?;
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The entries the spine's leaves and untouched subtrees hold in
+    /// `range`, blind to the ops its index nodes buffer: what
+    /// [`stream_range`](Self::stream_range) merges those ops over.
+    fn stored_range<R, Env>(
         &self,
         range: R,
         storage: &Env,
@@ -638,18 +786,24 @@ where
         // cannot outlive this method.
         let bounds = (range.start_bound().cloned(), range.end_bound().cloned());
 
+        // One walk of the loaded spine builds the plan and gathers the writes
+        // its indexes buffer, root-most first. A decode error (a malformed
+        // sealed buffer) is carried into the stream as its first item.
+        let mut pending = Vec::new();
+        let mut collected = Ok(());
         let plan = match &self.root {
             TransientRoot::Empty => Vec::new(),
             TransientRoot::Unloaded(hash) => vec![StreamStep::Persistent(hash.clone())],
             TransientRoot::Loaded(node) => {
                 let mut plan = Vec::new();
-                collect_stream_plan(node, &bounds, &mut plan);
+                collected = collect_stream_plan(node, &bounds, &mut plan, &mut pending);
+                crate::hitchhiker::winning_novelty(&mut pending);
                 plan
             }
         };
 
         let (env, reading) = (storage, &self.reading);
-        try_stream! {
+        let stored = try_stream! {
             for step in plan {
                 match step {
                     StreamStep::Persistent(hash) => {
@@ -667,7 +821,12 @@ where
                     }
                 }
             }
-        }
+        };
+
+        // Writes a hitchhiker tree left buffered in the spine's indexes are
+        // newer than anything beneath them: `get` and the persisted tree's
+        // scan resolve them, so this does too.
+        crate::hitchhiker::overlay_buffered(stored, collected.map(|()| pending))
     }
 
     /// Serializes the edited tree bottom-up into `delta`, as the nodes it
@@ -1020,12 +1179,23 @@ where
     /// Every range's source is a tree of `subject`'s, whose nodes the
     /// stitched tree reads.
     ///
-    /// Reads are bounded by the piece seams. Carving a range loads only the
-    /// nodes on the two spines covering its bounds, and joining two adjacent
-    /// pieces loads only their facing edge spines. Interior nodes of a range
-    /// stay [`Node::Persistent`] links, are never fetched, and are re-emitted
-    /// verbatim at persist time, so the persist delta scales with the seams,
-    /// not the entry count.
+    /// Reads are bounded by the piece seams. Carving a range loads the nodes
+    /// on the two spines covering its bounds, and joining two adjacent
+    /// pieces loads their facing edge spines. Under byte pacing
+    /// (`max_segment` non-zero) a frame heavier than the frame ceiling, and
+    /// a vetoed stretch heavier than `max_segment`, is split into pieces at
+    /// cuts that depend on the whole frame or stretch, so a seam or a
+    /// trimmed edge that cuts into one can move every one of its cuts: the
+    /// stitch then also loads its other pieces, the siblings joined to a
+    /// spine node by forced seams, and re-cuts it whole. Where the cut that
+    /// closes a vetoed stretch dissolves because a seam or a trim changed
+    /// the stretch, the leaf after it is loaded too. Without byte pacing,
+    /// or where no split frame or stretch touches a spine, nothing else is
+    /// loaded.
+    /// Interior nodes of a range stay [`Node::Persistent`] links, are never
+    /// fetched, and are re-emitted verbatim at persist time, so the persist
+    /// delta scales with the seams (and the split frames on them), not the
+    /// entry count.
     pub async fn stitch<Env>(
         subject: &Subject,
         pieces: Vec<Piece<'_, Key, Value, D>>,
@@ -1069,7 +1239,11 @@ where
         // interior children are still persistent links. A part also remembers
         // its source root when carving left the source untouched, enabling the
         // single-piece fast path below.
-        let mut parts: Vec<(TransientNode<Key, Value>, Rank, Option<Blake3Hash>)> = Vec::new();
+        let mut parts: Vec<StitchPart<Key, Value>> = Vec::new();
+        // Writes buffered for a range that holds no stored entry: the carve
+        // has no node of that range to leave them on, so they wait here for
+        // a part to hold them.
+        let mut stray: Vec<NoveltyEntry<Value>> = Vec::new();
         for piece in pieces {
             match piece {
                 Piece::Range { source, range } => {
@@ -1078,14 +1252,21 @@ where
                     let Some(root) = source.stored_root() else {
                         continue;
                     };
-                    if let Some((node, height, trim)) =
-                        carve(root.clone(), &range, env, reading).await?
+                    if let Some((node, height, trim, trimmed)) = carve::<Key, Value, D, Env>(
+                        root.clone(),
+                        &range,
+                        &manifest,
+                        &mut stray,
+                        env,
+                        reading,
+                    )
+                    .await?
                     {
                         let whole = match trim {
                             Trim::Unchanged => Some(root.clone()),
                             _ => None,
                         };
-                        parts.push((node, height, whole));
+                        parts.push((node, height, whole, trimmed));
                     }
                 }
                 Piece::Entries(entries) => {
@@ -1099,9 +1280,57 @@ where
                             }),
                             1,
                             None,
+                            Trimmed::default(),
                         ));
                     }
                 }
+            }
+            // Stray writes stay buffered, on the root of the nearest part
+            // before their range, or of the first part when none precedes
+            // it. A root's buffer covers every key routed through it, the
+            // keys past its last entry and before its first included, and
+            // each join routes it again over the joined run. The part is no
+            // longer its whole source.
+            if !stray.is_empty()
+                && let Some((node, _, whole, _)) = parts.last_mut()
+            {
+                let index = node.as_index_mut()?;
+                let bounds = link_bounds(&index.children)?;
+                index
+                    .novelty
+                    .route::<Key>(&bounds, std::mem::take(&mut stray))?;
+                *whole = None;
+            }
+        }
+        // No part holds a stored entry, so nothing can carry a buffer: the
+        // stray writes are the whole tree. The last op for each key decides
+        // it, a retraction leaves nothing, and what is asserted is built as
+        // loose entries are.
+        if !stray.is_empty() {
+            let mut latest: BTreeMap<Vec<u8>, NoveltyOp<Value>> = BTreeMap::new();
+            for entry in stray {
+                latest.insert(entry.key, entry.op);
+            }
+            let mut entries = Vec::new();
+            for (key, op) in latest {
+                if let NoveltyOp::Assert(value) = op {
+                    entries.push(SegmentEntry::from(Entry {
+                        key: Key::try_from_bytes(&key)?,
+                        value,
+                    }));
+                }
+            }
+            if !entries.is_empty() {
+                let run = regroup_entries::<Key, Value, D>(entries, Vec::new(), &manifest);
+                parts.push((
+                    TransientNode::Index(TransientIndex {
+                        children: run,
+                        novelty: Novelty::new(),
+                    }),
+                    1,
+                    None,
+                    Trimmed::default(),
+                ));
             }
         }
 
@@ -1110,7 +1339,7 @@ where
         // carries the source's manifest, not the default — a later edit of
         // the stitched tree must run under the format its nodes were
         // written with.
-        if let [(_, _, Some(root))] = parts.as_slice() {
+        if let [(_, _, Some(root), _)] = parts.as_slice() {
             return Ok(TransientTree::with_manifest(
                 subject.clone(),
                 root.clone(),
@@ -1128,65 +1357,106 @@ where
         // leftmost link of the persisted result and break the byte-for-byte
         // canonicality the stitch promises. Re-floor the first part's left
         // edge; untouched whole-source parts are already canonical.
-        if let Some((node, _, whole)) = parts.first_mut()
+        if let Some((node, _, whole, _)) = parts.first_mut()
             && whole.is_none()
         {
-            refloor_leftmost(node)?;
+            refloor_leftmost(node, env, reading).await?;
+        }
+
+        // Under byte pacing an outer edge the carve cut into can leave forced
+        // cuts placed for content the trim dropped: the ceiling's in a split
+        // index or leaf frame (placed from a start the trim moved, or for a
+        // weight it took away), the backstop's in a vetoed stretch. No join
+        // re-cuts an outer edge, so re-cut it here: the first part's left
+        // edge when its start was trimmed, the last part's right edge when
+        // its end was. The left edge is re-cut after the re-floor, which
+        // changes its first link's weight.
+        if manifest.max_segment > 0 && !parts.is_empty() {
+            if parts[0].2.is_none() && parts[0].3.start {
+                let (node, height, _, trimmed) = &mut parts[0];
+                lift_edge_frames::<Key, Value, D, Env>(node, true, &manifest, env, reading).await?;
+                // A trimmed vetoed stretch banks less weight into the cut that
+                // closes it, which can dissolve; the first leaf then joins the
+                // rest as a part of its own (`split_dissolved_leaf`).
+                if let Some(first) = split_dissolved_leaf::<Key, Value, D>(&[], node, &manifest)? {
+                    let rest = (
+                        std::mem::replace(node, first),
+                        *height,
+                        None,
+                        Trimmed {
+                            start: false,
+                            end: trimmed.end,
+                        },
+                    );
+                    *height = 1;
+                    trimmed.end = false;
+                    parts.insert(1, rest);
+                }
+            }
+            let last = parts.len() - 1;
+            let left = parts[0].2.is_none() && parts[0].3.start;
+            let right = parts[last].2.is_none() && parts[last].3.end;
+            let mut edges = Vec::new();
+            if left || (right && last == 0) {
+                edges.push((0, left, right && last == 0));
+            }
+            if right && last > 0 {
+                edges.push((last, false, true));
+            }
+            for (at, left, right) in edges {
+                let (node, height, _, _) = &mut parts[at];
+                let part = std::mem::replace(
+                    node,
+                    TransientNode::Index(TransientIndex {
+                        children: Vec::new(),
+                        novelty: Novelty::new(),
+                    }),
+                );
+                let (run, novelty) =
+                    recut_edges::<Key, Value, D>(part, *height, left, right, &manifest)?;
+                (*node, *height) = seat_run(run, novelty, *height)?;
+            }
         }
 
         // Fold the parts left to right. Each join lifts the two facing edge
-        // spines (the only loads it performs), levels the shorter part with
+        // spines, with the other pieces of any split frame or leaf run on
+        // them (`lift_edge_frames`), levels the shorter part with
         // single-child wrappers that the join dismantles again, and re-cuts
-        // the seam level by level; everything off the seam is carried over
-        // untouched.
+        // the seam level by level; everything off the seam frames is carried
+        // over untouched. When the leaf cut closing the right part's first
+        // leaf dissolves behind the left part's last run, that leaf is joined
+        // on its own first (`split_dissolved_leaf`), so the second join
+        // decides the dissolved seam.
+        let mut queue: VecDeque<(TransientNode<Key, Value>, Rank)> = parts
+            .into_iter()
+            .map(|(node, height, _, _)| (node, height))
+            .collect();
         let mut merged: Option<(TransientNode<Key, Value>, Rank)> = None;
-        for (node, height, _) in parts {
+        while let Some((node, height)) = queue.pop_front() {
             merged = Some(match merged {
                 None => (node, height),
                 Some((left, left_height)) => {
                     let target = left_height.max(height);
                     let mut left = raise(left, left_height, target);
                     let mut right = raise(node, height, target);
-                    lift_boundary_spine(&mut left, false, env, reading).await?;
-                    lift_boundary_spine(&mut right, true, env, reading).await?;
-                    let (mut run, seam_novelty) =
-                        concat_levels::<Key, Value, D>(left, right, target, &manifest)?;
-                    if run.len() == 1 {
-                        // Keep the accumulator's nominal height tight so later
-                        // joins pad as little as possible.
-                        let mut node = run.pop().expect("run has one node").into_transient()?;
-                        // Ops the join lifted off the seam are pending against
-                        // this run; re-attach them to the node that covers it,
-                        // each op routed to its link.
-                        if !seam_novelty.is_empty() {
-                            match &mut node {
-                                TransientNode::Index(index) => {
-                                    let bounds = link_bounds(&index.children)?;
-                                    index.novelty.route::<Key>(&bounds, seam_novelty)?;
-                                }
-                                // A segment cannot hold a buffer, so wrap it in
-                                // an index that can; a single link takes every
-                                // op.
-                                TransientNode::Segment(_) => {
-                                    let mut novelty = Novelty::new();
-                                    novelty.route::<Key>(&[], seam_novelty)?;
-                                    node = TransientNode::Index(TransientIndex {
-                                        children: vec![node.into()],
-                                        novelty,
-                                    });
-                                }
-                            }
-                        }
-                        (node, target)
-                    } else {
-                        let mut index = TransientIndex {
-                            children: run,
-                            novelty: Novelty::new(),
-                        };
-                        let bounds = link_bounds(&index.children)?;
-                        index.novelty.route::<Key>(&bounds, seam_novelty)?;
-                        (TransientNode::Index(index), target + 1)
+                    lift_edge_frames::<Key, Value, D, Env>(
+                        &mut left, false, &manifest, env, reading,
+                    )
+                    .await?;
+                    lift_edge_frames::<Key, Value, D, Env>(
+                        &mut right, true, &manifest, env, reading,
+                    )
+                    .await?;
+                    let before = edge_segment(&left, false)?.0.entries();
+                    if let Some(first) =
+                        split_dissolved_leaf::<Key, Value, D>(before, &mut right, &manifest)?
+                    {
+                        queue.push_front((right, target));
+                        right = raise(first, 1, target);
                     }
+                    let (run, seam_novelty) =
+                        concat_levels::<Key, Value, D>(left, right, target, &manifest)?;
+                    seat_run(run, seam_novelty, target)?
                 }
             });
         }
@@ -1283,6 +1553,58 @@ where
 }
 
 /// A single keyed edit applied to a [`TransientTree`].
+/// The edits of a batch still to apply, in order: the buffered ops, each
+/// turned into an [`Edit`] when it is first read, so a look at the next few
+/// does not convert (or copy) the whole batch.
+pub(crate) struct Upcoming<Key, Value> {
+    /// The ops read so far and not yet applied, front first.
+    read: VecDeque<Edit<Key, Value>>,
+    /// The ops not read yet.
+    rest: std::vec::IntoIter<NoveltyEntry<Value>>,
+}
+
+impl<Key, Value> Upcoming<Key, Value>
+where
+    Key: self::Key,
+{
+    /// The edits `ops` spell, in their order.
+    fn new(ops: Vec<NoveltyEntry<Value>>) -> Self {
+        Self {
+            read: VecDeque::new(),
+            rest: ops.into_iter(),
+        }
+    }
+
+    /// No edits: what a single edit has after it.
+    fn none() -> Self {
+        Self::new(Vec::new())
+    }
+
+    /// The edit `at` places from the front, read if it was not yet.
+    fn get(&mut self, at: usize) -> Result<Option<&Edit<Key, Value>>, DialogSearchTreeError> {
+        while self.read.len() <= at {
+            match self.rest.next() {
+                Some(op) => self.read.push_back(Edit::from_op(op)?),
+                None => return Ok(None),
+            }
+        }
+        Ok(self.read.get(at))
+    }
+
+    /// Takes the front edit off.
+    fn pop_front(&mut self) -> Result<Option<Edit<Key, Value>>, DialogSearchTreeError> {
+        match self.read.pop_front() {
+            Some(edit) => Ok(Some(edit)),
+            None => self.rest.next().map(Edit::from_op).transpose(),
+        }
+    }
+
+    /// The edits read so far, front first.
+    fn converted(&self) -> impl Iterator<Item = &Edit<Key, Value>> {
+        self.read.iter()
+    }
+}
+
 enum Edit<Key, Value> {
     /// Insert the entry, or update the value if the key already exists.
     Upsert(SegmentEntry<Key, Value>),
@@ -1291,6 +1613,20 @@ enum Edit<Key, Value> {
 }
 
 impl<Key, Value> Edit<Key, Value> {
+    /// The edit a buffered op spells. The op carries raw key bytes and the
+    /// edit path takes a typed key, so it is reconstructed here (the same
+    /// round trip a leaf read makes).
+    fn from_op(op: NoveltyEntry<Value>) -> Result<Self, DialogSearchTreeError>
+    where
+        Key: self::Key,
+    {
+        let key = Key::try_from_bytes(&op.key)?;
+        Ok(match op.op {
+            NoveltyOp::Assert(value) => Edit::Upsert(SegmentEntry::from(Entry::new(key, value))),
+            NoveltyOp::Retract => Edit::Delete(key),
+        })
+    }
+
     /// The key this edit targets, borrowed from the edit itself so the descent
     /// can route to its leaf without cloning a separate routing key.
     fn key(&self) -> &Key {
@@ -1326,12 +1662,24 @@ where
     /// synchronous re-shape applies the edit to the leaf and re-groups the
     /// touched path bottom-up. Splitting the work this way keeps the synchronous
     /// re-shape free of borrows spanning awaits.
+    ///
+    /// `ahead` holds the edits of the same batch that come after this one,
+    /// in order. When this edit widens its leaf to a force-split run, the
+    /// edits at the front of `ahead` that land strictly inside the merged
+    /// run are taken off it and applied to the run too, before the run is
+    /// re-shaped once (see [`take_run_edits`]). Each of them would
+    /// otherwise check the run, merge it and re-shape it again. The result
+    /// is the tree the edits produce one at a time, byte for byte: the
+    /// shape is a function of the entries alone, and an edit is taken only
+    /// when, applied on its own to the merged run, it would reach the same
+    /// plain re-shape of that run. An empty `ahead` is a single edit.
     async fn apply<Env, D>(
         self,
         mut root: TransientNode<Key, Value>,
         env: &Env,
         reading: &Reading,
         manifest: &Manifest,
+        ahead: &mut Upcoming<Key, Value>,
     ) -> Result<Option<TransientNode<Key, Value>>, DialogSearchTreeError>
     where
         Env: Provider<Read<PersistentNode<Key, Value>>>
@@ -1409,11 +1757,29 @@ where
                 _ => true,
             }
         };
-        let mut piece_origins = if changes_membership {
-            let verdict = forced_run_quiet::<Key, Value, Env, D>(
-                &mut root, &path, &self, env, reading, &manifest,
-            )
-            .await?;
+        // A leaf that is no piece of a force-split run has nothing to check
+        // or merge: the scan for the run's extent is the one the quiet check
+        // and the merge would each make and find empty.
+        let run = if changes_membership {
+            forced_run_extent::<Key, Value>(&mut root, &path, &manifest)?
+        } else {
+            None
+        };
+        let mut piece_origins = if let Some((lo, hi)) = run {
+            // Edits right behind this one that land on the same force-split
+            // run will widen it too. The quiet check below would prove only
+            // this edit leaves the run's partition alone, and a merge per
+            // edit is what batching them avoids, so with followers the run
+            // is widened at once.
+            let followers = run_followers::<Key, Value>(&root, &path, (lo, hi), ahead)?;
+            let verdict = if followers > 0 {
+                RunVerdict::Widen
+            } else {
+                forced_run_quiet::<Key, Value, Env, D>(
+                    &mut root, &path, &self, env, reading, &manifest,
+                )
+                .await?
+            };
             if let RunVerdict::SurgicalMin { separator } = verdict {
                 // A verified surgical min-insert: the run's post-edit plan
                 // reproduces every stored boundary and the piece's forced
@@ -1440,6 +1806,8 @@ where
             if matches!(verdict, RunVerdict::Quiet) {
                 None
             } else {
+                // This edit and its followers land on the merged segment,
+                // which is sized for the entries they add.
                 merge_forced_run::<Key, Value, Env>(
                     &mut root,
                     &mut path,
@@ -1447,6 +1815,7 @@ where
                     env,
                     reading,
                     &manifest,
+                    std::iter::once(&self).chain(ahead.converted().take(followers)),
                 )
                 .await?
             }
@@ -1823,6 +2192,7 @@ where
                     env,
                     reading,
                     &manifest,
+                    std::iter::empty(),
                 )
                 .await?
                 .is_some();
@@ -1923,6 +2293,7 @@ where
                             env,
                             reading,
                             &manifest,
+                            std::iter::empty(),
                         )
                         .await?
                         .is_some();
@@ -1959,6 +2330,13 @@ where
         } else {
             None
         };
+        // A left fusion joins the pieces of a split index frame that follow
+        // the fused head (`join_frame_pieces`), so those pieces must be in
+        // memory: a regroup that passed one through as its stored link would
+        // leave nothing to join.
+        if left_fuse.is_some() {
+            index_origins.clear();
+        }
 
         // The left widenings can remap both paths, so the LCA gating the
         // fused re-shape below must be re-derived from their final values.
@@ -1999,17 +2377,45 @@ where
                     &manifest,
                 )?
             }
-            _ => reshape_path::<Key, Value, D>(
-                &mut root,
-                &path,
-                self,
-                height,
-                left_fuse,
-                &manifest,
-                piece_origins.as_deref().unwrap_or(&[]),
-                &index_origins,
-                widened || index_widened,
-            )?,
+            _ => {
+                let mut origins = piece_origins.unwrap_or_default();
+                let mut edit = Some(self);
+                // The run this edit widened is one merged segment now. The
+                // edits after it that land strictly inside it are applied to
+                // it too, in order, and the run is re-shaped once for all.
+                if widened
+                    && neighbor_path.is_none()
+                    && left_fuse.is_none()
+                    && ahead.get(0)?.is_some()
+                {
+                    let TransientNode::Segment(segment) = follow(&mut root, &path)? else {
+                        return Err(DialogSearchTreeError::Node(
+                            "Path did not reach a segment".into(),
+                        ));
+                    };
+                    if let Some(edit) = edit.take() {
+                        land(segment, edit, &mut origins);
+                    }
+                    take_run_edits::<Key, Value, D>(
+                        &mut root,
+                        &path,
+                        ahead,
+                        &mut origins,
+                        &manifest,
+                    )?;
+                }
+                reshape_path::<Key, Value, D>(
+                    &mut root,
+                    &path,
+                    edit,
+                    height,
+                    left_fuse,
+                    &manifest,
+                    &origins,
+                    &index_origins,
+                    widened || index_widened,
+                )?
+            }
         };
         seal_root::<Key, Value, D, _>(replacement, height, &manifest, env, reading).await
     }
@@ -2055,6 +2461,62 @@ where
 /// one while a node below the ancestor [`reroute_moved_seam`] re-homes
 /// held buffered ops: the corner whose buffers that re-homing does not
 /// visit. For tests that must show they reached it.
+/// Counts, on this thread, how often the edit path merges a force-split
+/// run, re-cuts a leaf window, and takes an edit into a merged run with
+/// the edit before it. For tests that pin how the cost of a batch on one
+/// run grows with the batch.
+#[cfg(test)]
+pub(crate) mod run_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MERGES: Cell<usize> = const { Cell::new(0) };
+        static RECUTS: Cell<usize> = const { Cell::new(0) };
+        static TAKEN: Cell<usize> = const { Cell::new(0) };
+        static REFUSED_MINIMUM: Cell<usize> = const { Cell::new(0) };
+        static REFUSED_TERMINAL: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many edits a merged run refused so far on this thread because
+    /// they would have moved its minimum, and because they would have
+    /// changed the cut that closes it.
+    pub(crate) fn refusals() -> (usize, usize) {
+        (
+            REFUSED_MINIMUM.with(Cell::get),
+            REFUSED_TERMINAL.with(Cell::get),
+        )
+    }
+
+    pub(super) fn refused_minimum() {
+        REFUSED_MINIMUM.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(super) fn refused_terminal() {
+        REFUSED_TERMINAL.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The run merges, leaf re-cuts and taken edits so far on this thread.
+    pub(crate) fn counts() -> (usize, usize, usize) {
+        (
+            MERGES.with(Cell::get),
+            RECUTS.with(Cell::get),
+            TAKEN.with(Cell::get),
+        )
+    }
+
+    pub(super) fn merged() {
+        MERGES.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(super) fn recut() {
+        RECUTS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(super) fn taken() {
+        TAKEN.with(|count| count.set(count.get() + 1));
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod seam_moves {
     use std::cell::Cell;
@@ -3124,13 +3586,17 @@ fn compressed_verdict<D: Distribution>(
 /// workload — a 7x regression); this widening reaches only force-split
 /// runs, which are rare (vetoed clusters, or the coin's `e^(-ceiling/S)`
 /// tail) and bounded by their own extent.
-async fn merge_forced_run<Key, Value, Env>(
+///
+/// `incoming` are the edits about to land on the merged segment, which is
+/// allocated with room for the entries they add.
+async fn merge_forced_run<'edits, Key, Value, Env>(
     root: &mut TransientNode<Key, Value>,
     path: &mut [usize],
     co_paths: &mut [&mut Vec<usize>],
     env: &Env,
     reading: &Reading,
     manifest: &Manifest,
+    incoming: impl Iterator<Item = &'edits Edit<Key, Value>>,
 ) -> Result<Option<Vec<PieceOrigin>>, DialogSearchTreeError>
 where
     Key: self::Key + ConditionalSync + 'static,
@@ -3165,6 +3631,8 @@ where
     if lo == hi {
         return Ok(None);
     }
+    #[cfg(test)]
+    run_work::merged();
 
     // Untouched pieces may still be persistent links: remember each one's
     // link before lifting, so the regroup can pass unchanged pieces
@@ -3204,9 +3672,27 @@ where
         };
         pieces.push(segment.into_parts());
     }
-    // The merged segment is sized to the stretch up front, so it is
-    // allocated once instead of grown (and copied) piece by piece.
-    let mut entries = Vec::with_capacity(pieces.iter().map(|(entries, _)| entries.len()).sum());
+    // The merged segment is sized up front to the stretch and to the keys
+    // the incoming edits add (an upsert of a key no piece holds): it is
+    // allocated once instead of grown (and copied) piece by piece, or by
+    // the first insert.
+    let added = incoming
+        .filter(|edit| match edit {
+            Edit::Upsert(entry) => !pieces.iter().any(|(entries, _)| {
+                entries
+                    .binary_search_by(|stored| stored.key.cmp(&entry.key))
+                    .is_ok()
+            }),
+            Edit::Delete(_) => false,
+        })
+        .count();
+    let mut entries = Vec::with_capacity(
+        pieces
+            .iter()
+            .map(|(entries, _)| entries.len())
+            .sum::<usize>()
+            + added,
+    );
     let mut separator = Separator::default();
     let mut origins: Vec<PieceOrigin> = Vec::new();
     for (offset, (segment_entries, segment_separator)) in pieces.into_iter().enumerate() {
@@ -3504,7 +3990,7 @@ where
 fn reshape_path<Key, Value, D>(
     node: &mut TransientNode<Key, Value>,
     path: &[usize],
-    edit: Edit<Key, Value>,
+    edit: Option<Edit<Key, Value>>,
     height: Rank,
     left_fuse: Option<usize>,
     manifest: &Manifest,
@@ -3528,59 +4014,18 @@ where
                     "Reshape reached an index where a leaf was expected".into(),
                 ));
             };
-            // The edit's landing position decides which origin pieces stay
-            // reusable: the piece it lands inside is dirty, later pieces
-            // shift by the entry-count delta, earlier ones stand.
-            let (landed, shift) = match &edit {
-                Edit::Upsert(entry) => {
-                    match segment
-                        .entries()
-                        .binary_search_by(|e| e.key.cmp(&entry.key))
-                    {
-                        Ok(at) => (at, 0isize),
-                        Err(at) => (at, 1),
-                    }
-                }
-                Edit::Delete(key) => match segment.entries().binary_search_by(|e| e.key.cmp(key)) {
-                    Ok(at) => (at, -1isize),
-                    Err(at) => (at, 0),
-                },
-            };
-            apply_to_segment(segment, edit);
-            let adjusted: Vec<PieceOrigin> = origins
-                .iter()
-                .filter_map(|origin| {
-                    // An insert AT a piece's start slips in front of it; only
-                    // a strictly interior landing (or a hit, for updates and
-                    // deletes) dirties the piece.
-                    let dirty = if shift == 1 {
-                        origin.start < landed && landed < origin.end
-                    } else {
-                        origin.start <= landed && landed < origin.end
-                    };
-                    if dirty {
-                        return None;
-                    }
-                    let moved = landed <= origin.start;
-                    Some(PieceOrigin {
-                        start: if moved {
-                            (origin.start as isize + shift) as usize
-                        } else {
-                            origin.start
-                        },
-                        end: if moved {
-                            (origin.end as isize + shift) as usize
-                        } else {
-                            origin.end
-                        },
-                        link: origin.link.clone(),
-                    })
-                })
-                .collect();
+            // An edit not yet applied (a batch applies its edits to the
+            // merged run before the re-shape) lands here.
+            let mut adjusted = origins.to_vec();
+            if let Some(edit) = edit {
+                land(segment, edit, &mut adjusted);
+            }
             // The segment's separator becomes the floor for the regrouped
             // run: its first group re-derives against it, and an emptied
             // segment propagates its removal through the boundary-delete
             // paths, which have the neighbor's keys in memory.
+            #[cfg(test)]
+            run_work::recut();
             let floor = std::mem::take(&mut segment.separator).into_bytes();
             Ok(regroup_entries_reusing::<Key, Value, D>(
                 segment.take_entries(),
@@ -3693,6 +4138,313 @@ where
     }
 }
 
+/// Applies `edit` to `segment` and keeps `origins` in step with it.
+///
+/// The edit's landing position decides which origin pieces stay reusable:
+/// the piece it lands inside is dirty and dropped, later pieces shift by the
+/// entry-count delta, earlier ones stand.
+fn land<Key, Value>(
+    segment: &mut TransientSegment<Key, Value>,
+    edit: Edit<Key, Value>,
+    origins: &mut Vec<PieceOrigin>,
+) where
+    Key: self::Key,
+    Value: self::Value,
+{
+    let (landed, shift) = match &edit {
+        Edit::Upsert(entry) => match segment
+            .entries()
+            .binary_search_by(|e| e.key.cmp(&entry.key))
+        {
+            Ok(at) => (at, 0isize),
+            Err(at) => (at, 1),
+        },
+        Edit::Delete(key) => match segment.entries().binary_search_by(|e| e.key.cmp(key)) {
+            Ok(at) => (at, -1isize),
+            Err(at) => (at, 0),
+        },
+    };
+    apply_to_segment(segment, edit);
+    origins.retain_mut(|origin| {
+        // An insert AT a piece's start slips in front of it; only a strictly
+        // interior landing (or a hit, for updates and deletes) dirties the
+        // piece.
+        let dirty = if shift == 1 {
+            origin.start < landed && landed < origin.end
+        } else {
+            origin.start <= landed && landed < origin.end
+        };
+        if dirty {
+            return false;
+        }
+        if landed <= origin.start {
+            origin.start = (origin.start as isize + shift) as usize;
+            origin.end = (origin.end as isize + shift) as usize;
+        }
+        true
+    });
+}
+
+/// The children `lo..=hi` of the leaf's parent that make up the
+/// force-split run around the leaf at `path`, or `None` when the leaf is
+/// no piece of one: the maximal stretch joined by forced (over-bound)
+/// separators, as [`forced_run_quiet`] and [`merge_forced_run`] find it.
+fn forced_run_extent<Key, Value>(
+    root: &mut TransientNode<Key, Value>,
+    path: &[usize],
+    manifest: &Manifest,
+) -> Result<Option<(usize, usize)>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    let Some((&at, parent_path)) = path.split_last() else {
+        return Ok(None);
+    };
+    if manifest.max_segment == 0 {
+        return Ok(None);
+    }
+    let children = &follow(root, parent_path)?.as_index()?.children;
+    let bound = manifest.max_separator as usize;
+    let mut lo = at;
+    while lo > 0 && children[lo].separator()?.len() > bound {
+        lo -= 1;
+    }
+    let mut hi = at;
+    while hi + 1 < children.len() && children[hi + 1].separator()?.len() > bound {
+        hi += 1;
+    }
+    Ok((lo != hi).then_some((lo, hi)))
+}
+
+/// How many edits at the front of `ahead` route into the force-split run
+/// `lo..=hi` among the children of the leaf's parent. Counted from
+/// separators alone, before the run is merged: it decides whether the run
+/// is widened at once, and which edits the merged segment is sized for.
+/// Which of them are applied to the run is decided after the merge, by
+/// [`take_run_edits`].
+fn run_followers<Key, Value>(
+    root: &TransientNode<Key, Value>,
+    path: &[usize],
+    (lo, hi): (usize, usize),
+    ahead: &mut Upcoming<Key, Value>,
+) -> Result<usize, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    let Some((_, parent_path)) = path.split_last() else {
+        return Ok(0);
+    };
+    let Some(TransientNode::Index(parent)) = reach(root, parent_path, None)? else {
+        return Ok(0);
+    };
+    let children = &parent.children;
+    let mut followers = 0;
+    while let Some(edit) = ahead.get(followers)? {
+        if reach(root, parent_path, Some(edit.key()))?.is_none()
+            || !(lo..=hi).contains(&child_for::<Key, Value>(children, edit.key())?)
+        {
+            break;
+        }
+        followers += 1;
+    }
+    Ok(followers)
+}
+
+/// The node at `path` below `root`, when every node on the way is
+/// transient and, if a `key` is given, the key routes along `path` (the
+/// child [`child_for`] picks at each level is the one `path` names).
+fn reach<'a, Key, Value>(
+    root: &'a TransientNode<Key, Value>,
+    path: &[usize],
+    key: Option<&Key>,
+) -> Result<Option<&'a TransientNode<Key, Value>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+{
+    let mut node = root;
+    for &at in path {
+        let TransientNode::Index(index) = node else {
+            return Ok(None);
+        };
+        if let Some(key) = key
+            && child_for::<Key, Value>(&index.children, key)? != at
+        {
+            return Ok(None);
+        }
+        match index.children.get(at) {
+            Some(Node::Transient(child)) => node = child,
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(node))
+}
+
+/// Takes the edits at the front of `ahead` that land strictly inside the
+/// merged run at `path` and applies them to it, in order, keeping
+/// `origins` in step. Stops at the first edit that does not; it is left on
+/// `ahead` for the next pass.
+///
+/// An edit is taken only when, applied on its own to this merged run, it
+/// would reach the same plain re-shape of the run the batch's first edit
+/// reached, with no neighbor in it:
+///
+/// - it sorts strictly above the run's first key, so it routes to this
+///   leaf (a key below it may route to the leaf on the left) and leaves the
+///   run's minimum, and with it the run's left separator, where they are;
+/// - it sorts strictly below the run's last key, so its last entry, which
+///   a boundary delete or an orphan append would fuse rightward, stands;
+/// - the run's terminal decision ([`terminal_cut`]) comes out the same
+///   after it, so the cut that closes the run on the right neither
+///   dissolves (the rightward fusion a single edit takes when a delete
+///   defunds it) nor appears.
+///
+/// The regroup that follows then re-derives every interior cut of the run
+/// from its entries, as it does after one edit. Like the descent of a
+/// single edit, taking one drops any op its key has buffered on the path.
+fn take_run_edits<Key, Value, D>(
+    root: &mut TransientNode<Key, Value>,
+    path: &[usize],
+    ahead: &mut Upcoming<Key, Value>,
+    origins: &mut Vec<PieceOrigin>,
+    manifest: &Manifest,
+) -> Result<usize, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    D: Distribution,
+{
+    let terminal = match follow(root, path)? {
+        TransientNode::Segment(segment) if !segment.entries().is_empty() => {
+            terminal_cut::<Key, Value, D>(segment.entries(), None, manifest)
+        }
+        _ => return Ok(0),
+    };
+    let mut taken = 0;
+    while let Some(edit) = ahead.get(0)? {
+        let TransientNode::Segment(segment) = follow(root, path)? else {
+            break;
+        };
+        let entries = segment.entries();
+        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+            break;
+        };
+        // The run's minimum stands: the edit sorts above its first entry.
+        if edit.key() <= &first.key {
+            #[cfg(test)]
+            run_work::refused_minimum();
+            break;
+        }
+        // The run's last entry stands: the edit sorts below it.
+        if edit.key() >= &last.key {
+            break;
+        }
+        let landing = match edit {
+            Edit::Upsert(entry) => match entries.binary_search_by(|e| e.key.cmp(&entry.key)) {
+                Ok(at) => Landing::Update(at, entry),
+                Err(at) => Landing::Insert(at, entry),
+            },
+            Edit::Delete(key) => match entries.binary_search_by(|e| e.key.cmp(key)) {
+                Ok(at) => Landing::Remove(at),
+                Err(_) => Landing::Absent,
+            },
+        };
+        // The cut closing the run is decided as it was.
+        if terminal_cut::<Key, Value, D>(entries, Some(landing), manifest) != terminal {
+            #[cfg(test)]
+            run_work::refused_terminal();
+            break;
+        }
+        let edit = ahead
+            .pop_front()?
+            .ok_or_else(|| DialogSearchTreeError::Node("The edit just read is gone".into()))?;
+        for depth in 0..path.len() {
+            follow(root, &path[..depth])?
+                .as_index_mut()?
+                .novelty
+                .remove_key::<Key>(path[depth], edit.key().as_ref())?;
+        }
+        let TransientNode::Segment(segment) = follow(root, path)? else {
+            return Err(DialogSearchTreeError::Node(
+                "Path did not reach a segment".into(),
+            ));
+        };
+        land(segment, edit, origins);
+        taken += 1;
+        #[cfg(test)]
+        run_work::taken();
+    }
+    Ok(taken)
+}
+
+/// Where an edit taken into a merged run lands among its entries.
+enum Landing<'a, Key, Value> {
+    /// A new entry, inserted at this index.
+    Insert(usize, &'a SegmentEntry<Key, Value>),
+    /// A new value for the entry at this index.
+    Update(usize, &'a SegmentEntry<Key, Value>),
+    /// The entry at this index removed.
+    Remove(usize),
+    /// A delete of a key the run does not hold: nothing changes.
+    Absent,
+}
+
+/// The decision on the seam after the last of `entries`, as the regroup
+/// takes it under the banked coin, after `landing` (or as they stand):
+/// [`Distribution::leaf_cut`] of the last entry with the weight of the
+/// vetoed stretch it ends ([`trailing_stretch_weight`] over the edited
+/// sequence). `landing` never touches the last entry.
+fn terminal_cut<Key, Value, D>(
+    entries: &[SegmentEntry<Key, Value>],
+    landing: Option<Landing<'_, Key, Value>>,
+    manifest: &Manifest,
+) -> bool
+where
+    Key: self::Key,
+    Value: self::Value,
+    D: Distribution,
+{
+    let count = entries.len();
+    let last = &entries[count - 1];
+    // The edited sequence, read by index without building it.
+    let len = match landing {
+        Some(Landing::Insert(..)) => count + 1,
+        Some(Landing::Remove(_)) => count - 1,
+        _ => count,
+    };
+    let at = |index: usize| -> (&[u8], usize) {
+        let stored = |index: usize| {
+            let entry = &entries[index];
+            (entry.key.as_ref(), entry.weight(manifest))
+        };
+        match &landing {
+            Some(Landing::Insert(position, entry)) => match index.cmp(position) {
+                std::cmp::Ordering::Less => stored(index),
+                std::cmp::Ordering::Equal => (entry.key.as_ref(), entry.weight(manifest)),
+                std::cmp::Ordering::Greater => stored(index - 1),
+            },
+            Some(Landing::Update(position, entry)) if index == *position => {
+                (entries[*position].key.as_ref(), entry.weight(manifest))
+            }
+            Some(Landing::Remove(position)) if index >= *position => stored(index + 1),
+            _ => stored(index),
+        }
+    };
+    let mut index = len - 1;
+    let (mut key, mut bank) = at(index);
+    while index > 0 {
+        let (previous, weight) = at(index - 1);
+        if !D::vetoes(previous, key, manifest) {
+            break;
+        }
+        index -= 1;
+        key = previous;
+        bank += weight;
+    }
+    D::leaf_cut(last.hashed(), bank, manifest)
+}
+
 /// Re-attaches ops to a run of nodes that replaced the node holding them.
 ///
 /// A node's `novelty` is pending against the subtree it roots, so when a
@@ -3770,8 +4522,92 @@ where
     Ok(run)
 }
 
-/// Splices `run` into `children` at `insert_at` after fusing the run's first
-/// node with the child immediately to the left, then re-cuts the child list.
+/// Joins into `head` the nodes at the front of `rest` that the index frame
+/// ceiling split from it, so a left fusion re-derives the whole frame.
+///
+/// `head` and the nodes of `rest` are siblings of height `level`, in memory
+/// (a regroup built them or a widening lifted them), with `head` about to
+/// fuse with the subtree on its left. A seam between two of them whose
+/// separator ranks at or under the level's threshold is not a coin cut: the
+/// ceiling placed it, greedily from the frame's first child
+/// ([`cap::index_frame_cut_positions`]). Fusing a left sibling into `head`
+/// moves where that frame starts, which moves every forced cut after it up
+/// to the frame's closing coin cut. Fusing `head` alone would keep the
+/// followers' forced cuts as they were placed from the old start, a shape
+/// that depends on the edit that led to it. The followers joined are
+/// exactly those up to the next coin cut; a coin cut starts a new frame,
+/// whose cuts the fusion cannot move.
+///
+/// Only index levels under a frame ceiling have such seams; elsewhere this
+/// joins nothing. The joined nodes' buffered ops are routed onto `head`.
+///
+/// This cannot load, so a follower still stored (a [`Node::Persistent`]
+/// link) is an error, in debug and release builds alike: joining around it
+/// would leave the frame half re-cut, a tree no insert order makes. Every
+/// caller hands pieces a regroup built or a widening lifted. The stitch,
+/// whose pieces can be stored, merges split frames with
+/// [`merge_forced_index_runs`] instead, which loads them.
+fn join_frame_pieces<Key, Value, D>(
+    head: &mut TransientNode<Key, Value>,
+    rest: &mut Vec<Node<Key, Value>>,
+    level: Rank,
+    manifest: &Manifest,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+    D: Distribution,
+{
+    if level == 0 || manifest.max_segment == 0 || manifest.frame_ceiling() == 0 {
+        return Ok(());
+    }
+    let threshold = BOTTOM_RANK + level;
+    let mut joined = 0;
+    for node in rest.iter() {
+        let separator = node.edge()?;
+        if separator.len() as u32 > manifest.max_separator
+            || D::seam_rank(separator.hashed(), manifest) > threshold
+        {
+            break;
+        }
+        // Every caller hands pieces a regroup built or a widening lifted; a
+        // stored piece here would be a frame no widening reached.
+        if matches!(node, Node::Persistent(_)) {
+            return Err(DialogSearchTreeError::Node(
+                "A piece of a split index frame was not lifted".into(),
+            ));
+        }
+        joined += 1;
+    }
+    if joined == 0 {
+        return Ok(());
+    }
+    let head = head.as_index_mut()?;
+    let mut carried = head.novelty.take_all::<Key>()?;
+    for node in rest.drain(..joined) {
+        let TransientNode::Index(mut piece) = node.into_transient()? else {
+            return Err(DialogSearchTreeError::Node(
+                "Index frame piece was not an index node".into(),
+            ));
+        };
+        carried.extend(piece.novelty.take_all::<Key>()?);
+        head.children.append(&mut piece.children);
+    }
+    if !carried.is_empty() {
+        let bounds = link_bounds(&head.children)?;
+        head.novelty.route::<Key>(&bounds, carried)?;
+    }
+    Ok(())
+}
+
+/// Fuses the run's first node into the child immediately left of
+/// `insert_at`, splices the run into `children` there, and re-cuts the
+/// child list. Before the fusion, the first node takes in the nodes after
+/// it that are pieces of the same split index frame
+/// ([`join_frame_pieces`]), so the fusion re-cuts that whole frame.
 ///
 /// This realizes a dissolved left-edge cut: the seam at the run's left edge
 /// no longer sustains its index-level boundary, so the neighboring subtrees'
@@ -3818,7 +4654,8 @@ where
     }
 
     let left_sibling = take_transient(children, insert_at - 1)?;
-    let first = run.remove(0).into_transient()?;
+    let mut first = run.remove(0).into_transient()?;
+    join_frame_pieces::<Key, Value, D>(&mut first, &mut run, height - 1, manifest)?;
     let (mut fused, lifted) =
         fuse_subtrees::<Key, Value, D>(left_sibling, first, None, height - 1, manifest)?;
     fused.extend(run);
@@ -4009,7 +4846,16 @@ where
             })?;
             let main_last = main_last.into_transient()?;
             let neighbor_first = remove_first(&mut neighbor.children)?;
-            let neighbor_first = neighbor_first.into_transient()?;
+            let mut neighbor_first = neighbor_first.into_transient()?;
+            // The fusion moves where the neighbour's first frame starts at
+            // the level below, so the pieces of that frame after its first
+            // node are re-cut with it.
+            join_frame_pieces::<Key, Value, D>(
+                &mut neighbor_first,
+                &mut neighbor.children,
+                height - 1,
+                manifest,
+            )?;
 
             let (fused, seam_novelty) = fuse_subtrees::<Key, Value, D>(
                 main_last,
@@ -4317,29 +5163,72 @@ enum Trim {
     Trimmed,
 }
 
+/// Which ends of a source a [`carve`] cut entries from.
+#[derive(Clone, Copy, Default)]
+struct Trimmed {
+    /// Entries before the range's start were dropped.
+    start: bool,
+    /// Entries after the range's end were dropped.
+    end: bool,
+}
+
+/// A carved part: its root, its height, the trim outcome and which ends the
+/// trim cut.
+type Carved<Key, Value> = (TransientNode<Key, Value>, Rank, Trim, Trimmed);
+
+/// A part of a stitch: its root, its height, its source's root when it is
+/// that whole source, and which ends its carve cut.
+type StitchPart<Key, Value> = (TransientNode<Key, Value>, Rank, Option<Blake3Hash>, Trimmed);
+
 /// Carves out of the persisted tree rooted at `root` the subtree holding the
-/// entries within `range`, loading only the two boundary spines.
+/// entries within `range`, loading only the two boundary spines and, under
+/// byte pacing, the pieces of a split frame or leaf run the end bound cuts
+/// into.
 ///
-/// The carved subtree keeps the source's height and stays canonical without
-/// any re-cutting: the cut rule is per key, so removing a prefix or a suffix
-/// of a canonically cut node leaves every surviving cut in place, and the
-/// open-ended edge nodes it creates are exactly the leftmost/rightmost nodes
-/// of the piece where open runs are canonical. Children strictly inside the
-/// range remain [`Node::Persistent`] links and are never loaded. Returns the
-/// carved root, its height, and the trim outcome, or `None` when the tree is
-/// empty or no entry falls within the range.
-async fn carve<Key, Value, Env>(
+/// The carved subtree keeps the source's height. Without byte pacing every
+/// cut is a coin cut, decided by its seam alone, so removing a prefix or a
+/// suffix keeps every surviving cut. Under byte pacing some are not. The
+/// frame ceiling places forced cuts in an index frame greedily from its
+/// first child, and only while the frame is heavier than the ceiling
+/// ([`cap::index_frame_cut_positions`]); a leaf frame's forced cuts and a
+/// vetoed stretch's are elected over the whole frame or stretch
+/// ([`cap::frame_cut_positions`], [`cap::forced_cut_positions`]); and the
+/// leaf cut that closes a vetoed stretch is decided with the stretch's
+/// whole weight. Dropping the first entries of such a frame or stretch, or
+/// its last ones, can move all of these, so a carved part's edges can keep
+/// cuts its entries do not call for. The carve does not re-cut them itself:
+/// a join re-cuts everything on its seam spines, and
+/// [`TransientTree::stitch`] re-cuts the stitch's own outer edges.
+///
+/// What the carve does do, when it cuts the end under byte pacing, is merge
+/// each node on the end spine with the pieces before it of its split frame
+/// or leaf run ([`widen_end_frames`]) before trimming. Trimming can empty
+/// the end spine's child and leave its left sibling as the last child, and
+/// only before the trim does the seam between the two say whether they
+/// shared a frame. Merged, a sibling that shared the frame is in memory for
+/// the re-cut; one that did not ends at a coin cut, so nothing inside it
+/// moves.
+///
+/// Children strictly inside the range otherwise remain [`Node::Persistent`]
+/// links and are never loaded. Returns the carved root, its height, the trim
+/// outcome and which ends were cut, or `None` when the tree is empty or no
+/// stored entry falls within the range. Writes buffered for keys within a
+/// range that holds no stored entry are added to `stray`, still buffered.
+async fn carve<Key, Value, D, Env>(
     root: Blake3Hash,
     range: &RangeInclusive<Key>,
+    manifest: &Manifest,
+    stray: &mut Vec<NoveltyEntry<Value>>,
     env: &Env,
     reading: &Reading,
-) -> Result<Option<(TransientNode<Key, Value>, Rank, Trim)>, DialogSearchTreeError>
+) -> Result<Option<Carved<Key, Value>>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
     Value::Archived: for<'a> CheckBytes<
             Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
         > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    D: Distribution,
     Env: Provider<Read<PersistentNode<Key, Value>>>
         + Provider<Preload<PersistentNode<Key, Value>>>
         + ConditionalSync,
@@ -4357,11 +5246,13 @@ where
     // Lift the spine covering each range bound so the trim below can edit the
     // boundary nodes in place. The two descents share a prefix until they
     // diverge; every child off these spines stays a persistent link.
-    let mut height: Rank = 0;
-    for bound in [range.start(), range.end()] {
-        let mut path = Vec::new();
+    let mut paths: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (bound, path) in [range.start(), range.end()]
+        .into_iter()
+        .zip(paths.iter_mut())
+    {
         loop {
-            let node = follow(&mut root, &path)?;
+            let node = follow(&mut root, path)?;
             match node {
                 TransientNode::Index(index) => {
                     let at = child_for::<Key, Value>(&index.children, bound)?;
@@ -4371,13 +5262,243 @@ where
                 TransientNode::Segment(_) => break,
             }
         }
-        height = path.len() as Rank;
+    }
+    let [start_path, mut end_path] = paths;
+    let height = end_path.len() as Rank;
+
+    // The trim cuts an end exactly when the bound's spine leaves a sibling
+    // outside it at some level, or its segment holds an entry past the bound.
+    let trimmed = Trimmed {
+        start: start_path.iter().any(|&at| at > 0)
+            || follow(&mut root, &start_path)?
+                .as_segment()?
+                .entries()
+                .first()
+                .is_some_and(|entry| &entry.key < range.start()),
+        end: {
+            let mut inner = false;
+            for depth in 0..end_path.len() {
+                let siblings = follow(&mut root, &end_path[..depth])?
+                    .as_index()?
+                    .children
+                    .len();
+                inner |= end_path[depth] + 1 < siblings;
+            }
+            inner
+                || follow(&mut root, &end_path)?
+                    .as_segment()?
+                    .entries()
+                    .last()
+                    .is_some_and(|entry| &entry.key > range.end())
+        },
+    };
+
+    if trimmed.end {
+        widen_end_frames::<Key, Value, D, Env>(
+            &mut root,
+            &start_path,
+            &mut end_path,
+            manifest,
+            env,
+            reading,
+        )
+        .await?;
     }
 
-    match trim_to_range(&mut root, range, true, true)? {
-        Trim::Empty => Ok(None),
-        trim => Ok(Some((root, height, trim))),
+    let mut orphans = Vec::new();
+    match trim_to_range(&mut root, range, true, true, &mut orphans)? {
+        Trim::Empty => {
+            // The range holds no stored entry, but writes buffered for it
+            // may remain. They stay buffered: the caller owns them and
+            // seats them on a part next to this range.
+            stray.extend(orphans);
+            Ok(None)
+        }
+        trim => Ok(Some((root, height, trim, trimmed))),
     }
+}
+
+/// Whether the seam at a sibling's left edge `separator`, between two
+/// siblings of height `level`, is a forced cut: one the frame ceiling
+/// placed, where the coin at that level does not cut. The same mark
+/// [`merge_forced_index_runs`] and [`join_frame_pieces`] read; a long
+/// separator is a forced leaf seam and never an index anchor.
+fn forced_index_seam<D: Distribution>(
+    separator: &Separator,
+    level: Rank,
+    manifest: &Manifest,
+) -> bool {
+    separator.len() as u32 <= manifest.max_separator
+        && D::seam_rank(separator.hashed(), manifest) <= BOTTOM_RANK + level
+}
+
+/// Merges the sibling pieces `lo..=hi` of the index at `parent_path` into
+/// one node at `lo`, lifting the ones still stored: index pieces into one
+/// index over their children, segments into one segment over their entries
+/// at the first piece's separator (as [`merge_forced_run`] does). Each index
+/// piece's buffered ops are routed onto the merged node and the parent's own
+/// are routed again over its shortened child list. Returns where each
+/// piece's children (or entries) start in the merged node.
+async fn merge_pieces<Key, Value, Env>(
+    root: &mut TransientNode<Key, Value>,
+    parent_path: &[usize],
+    lo: usize,
+    hi: usize,
+    env: &Env,
+    reading: &Reading,
+) -> Result<Vec<usize>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    for member in lo..=hi {
+        let parent = follow(root, parent_path)?.as_index_mut()?;
+        lift(&mut parent.children[member], env, reading).await?;
+    }
+    let parent = follow(root, parent_path)?.as_index_mut()?;
+    let pending = parent.novelty.take_all::<Key>()?;
+    let members: Vec<Node<Key, Value>> = parent
+        .children
+        .splice(lo..=hi, std::iter::empty())
+        .collect();
+    let mut starts = Vec::with_capacity(members.len());
+    let leaves = matches!(
+        members.first(),
+        Some(Node::Transient(TransientNode::Segment(_)))
+    );
+    let merged = if leaves {
+        // The pieces of a leaf run: one segment holding their entries, at
+        // the run's own left separator. Segments hold no buffer.
+        let mut entries = Vec::new();
+        let mut separator = None;
+        for member in members {
+            let TransientNode::Segment(segment) = member.into_transient()? else {
+                return Err(DialogSearchTreeError::Node(
+                    "Leaf run piece was not a segment".into(),
+                ));
+            };
+            let (piece, piece_separator) = segment.into_parts();
+            separator.get_or_insert(piece_separator);
+            starts.push(entries.len());
+            entries.extend(piece);
+        }
+        TransientNode::Segment(TransientSegment::new(
+            entries,
+            separator.unwrap_or_default(),
+        ))
+    } else {
+        let mut children = Vec::new();
+        let mut carried = Vec::new();
+        for member in members {
+            let TransientNode::Index(mut piece) = member.into_transient()? else {
+                return Err(DialogSearchTreeError::Node(
+                    "Index frame piece was not an index node".into(),
+                ));
+            };
+            carried.extend(piece.novelty.take_all::<Key>()?);
+            starts.push(children.len());
+            children.append(&mut piece.children);
+        }
+        let mut merged = TransientIndex {
+            children,
+            novelty: Novelty::new(),
+        };
+        if !carried.is_empty() {
+            let bounds = link_bounds(&merged.children)?;
+            merged.novelty.route::<Key>(&bounds, carried)?;
+        }
+        TransientNode::Index(merged)
+    };
+    parent.children.insert(lo, Node::Transient(merged));
+    if !pending.is_empty() {
+        let bounds = link_bounds(&parent.children)?;
+        parent.novelty.route::<Key>(&bounds, pending)?;
+    }
+    Ok(starts)
+}
+
+/// Merges, at every level of a carve's end spine, the spine's node with the
+/// pieces before it of its split frame (or, at the leaf level, of its split
+/// leaf run), so the trim and the re-cut after it see the whole frame (see
+/// [`carve`]).
+///
+/// Top-down, like [`merge_forced_index_runs`], but leftwards only and never
+/// past the start spine: a piece after the end spine, or before the start
+/// spine where the two share a parent, is trimmed away, so loading it would
+/// buy nothing. Does nothing without a frame ceiling, where no index seam is
+/// forced. `end_path` is kept pointing at the end spine through the merges;
+/// `start_path` is read only, since every merge lies at or after it.
+async fn widen_end_frames<Key, Value, D, Env>(
+    root: &mut TransientNode<Key, Value>,
+    start_path: &[usize],
+    end_path: &mut [usize],
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    D: Distribution,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    if manifest.max_segment == 0 {
+        return Ok(());
+    }
+    let ceiling = manifest.frame_ceiling() > 0;
+    let depths = end_path.len();
+    for d in 1..=depths {
+        // The node at depth `d` has height `depths - d`; its seams to its
+        // siblings were cut at that level. At the leaf level a forced seam
+        // is one whose separator is longer than `max_separator`, the mark
+        // both kinds of leaf anchor store.
+        let level = (depths - d) as Rank;
+        if level > 0 && !ceiling {
+            continue;
+        }
+        let parent_path = end_path[..d - 1].to_vec();
+        // Where the start spine runs through the same parent, the merge
+        // stops at its node. A merge never moves an index at or before the
+        // start spine's (it begins at that node at the earliest, whose
+        // children stay first), so `start_path` stays valid throughout.
+        let shared = start_path[..d - 1] == end_path[..d - 1];
+        let at = end_path[d - 1];
+        let floor = if shared { start_path[d - 1] } else { 0 };
+        let lo = {
+            let children = &follow(root, &parent_path)?.as_index()?.children;
+            let mut lo = at;
+            while lo > floor
+                && if level == 0 {
+                    children[lo].separator()?.len() > manifest.max_separator as usize
+                } else {
+                    forced_index_seam::<D>(children[lo].edge()?, level, manifest)
+                }
+            {
+                lo -= 1;
+            }
+            lo
+        };
+        if lo == at {
+            continue;
+        }
+        let starts = merge_pieces(root, &parent_path, lo, at, env, reading).await?;
+        end_path[d - 1] = lo;
+        if d < depths {
+            end_path[d] += starts[at - lo];
+        }
+    }
+    Ok(())
 }
 
 /// Trims `node` in place to the entries within `range`, descending only the
@@ -4390,11 +5511,20 @@ where
 /// links included), and the at most two straddling children are trimmed
 /// recursively. An emptied node reports [`Trim::Empty`] so its parent removes
 /// it in turn.
+///
+/// An index node can lose every child to the trim and still hold buffered
+/// ops within the range: a write buffered for a key past its last stored
+/// entry, say, when the range starts between the two. Those ops are pending
+/// writes of the carved range, so an emptied node hands them up in `orphans`
+/// (older ops first) and the nearest ancestor that keeps a child buffers
+/// them again. When no ancestor does, they reach the caller, which owns
+/// them.
 fn trim_to_range<Key, Value>(
     node: &mut TransientNode<Key, Value>,
     range: &RangeInclusive<Key>,
     trim_start: bool,
     trim_end: bool,
+    orphans: &mut Vec<NoveltyEntry<Value>>,
 ) -> Result<Trim, DialogSearchTreeError>
 where
     Key: self::Key,
@@ -4484,6 +5614,7 @@ where
                 }
             }
             if children.is_empty() {
+                orphans.extend(buffered);
                 return Ok(Trim::Empty);
             }
 
@@ -4492,9 +5623,18 @@ where
             // one child for both when a single child remains. These are
             // exactly the children the carve descent lifted.
             let both = trim_start && trim_end && children.len() == 1;
+            // Ops handed up by a child the trim emptied. They sat deeper
+            // than this node's own, so they are older and go first.
+            let mut below = Vec::new();
             if trim_end {
                 let last = children.len() - 1;
-                match trim_to_range(lifted_child(&mut children[last])?, range, both, true)? {
+                match trim_to_range(
+                    lifted_child(&mut children[last])?,
+                    range,
+                    both,
+                    true,
+                    &mut below,
+                )? {
                     Trim::Empty => {
                         children.remove(last);
                         changed = true;
@@ -4504,7 +5644,13 @@ where
                 }
             }
             if trim_start && !both && !children.is_empty() {
-                match trim_to_range(lifted_child(&mut children[0])?, range, true, false)? {
+                match trim_to_range(
+                    lifted_child(&mut children[0])?,
+                    range,
+                    true,
+                    false,
+                    &mut below,
+                )? {
                     Trim::Empty => {
                         children.remove(0);
                         changed = true;
@@ -4513,7 +5659,12 @@ where
                     Trim::Unchanged => {}
                 }
             }
+            below.extend(buffered);
+            let buffered = below;
             if children.is_empty() {
+                // No child is left to route the surviving ops to: hand them
+                // to the parent rather than drop them with this node.
+                orphans.extend(buffered);
                 return Ok(Trim::Empty);
             }
 
@@ -4536,21 +5687,34 @@ where
 
 /// Resets the leftmost seam of a stitch's FIRST part to the empty separator,
 /// walking first children down to the leftmost segment (index levels derive
-/// their left edge from it, so nothing else needs touching). The carve lifts
-/// the whole start-bound spine, so on a start-trimmed part the walk stays on
-/// transient nodes all the way down; a persistent leftmost child can only
-/// mean the part kept its source's own left edge, whose stored separators
-/// are already the canonical empty string, so the walk stops there.
-fn refloor_leftmost<Key, Value>(
+/// their left edge from it, so nothing else needs touching).
+///
+/// The carve lifts the whole start-bound spine, so on a start-trimmed part
+/// the walk mostly stays on transient nodes. A persistent leftmost child
+/// with the empty separator is its source's own left edge, already
+/// canonical all the way down, so the walk stops there. One with any other
+/// separator is a sibling the trim exposed when it emptied the start
+/// spine's node (the range starts after that node's last key): every link
+/// down its left edge stores that separator, so the walk lifts it and goes
+/// on.
+async fn refloor_leftmost<Key, Value, Env>(
     part: &mut TransientNode<Key, Value>,
+    env: &Env,
+    reading: &Reading,
 ) -> Result<(), DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
 {
-    let mut node = part;
+    let mut path = Vec::new();
     loop {
-        match node {
+        match follow(part, &path)? {
             TransientNode::Segment(segment) => {
                 segment.separator = Separator::default();
                 return Ok(());
@@ -4559,12 +5723,409 @@ where
                 let first = index.children.first_mut().ok_or_else(|| {
                     DialogSearchTreeError::Node("Index was unexpectedly empty".into())
                 })?;
-                match first {
-                    Node::Transient(child) => node = child,
-                    Node::Persistent(_) => return Ok(()),
+                if let Node::Persistent(link) = first {
+                    if link.separator.as_slice().is_empty() {
+                        return Ok(());
+                    }
+                    lift(first, env, reading).await?;
+                }
+                path.push(0);
+            }
+        }
+    }
+}
+
+/// Lifts an edge spine of a stitched part, as [`lift_boundary_spine`] does,
+/// and under byte pacing merges each node on it with the other pieces of
+/// what was split around it, so a re-cut along the spine sees them whole:
+/// at index levels, under a frame ceiling, the pieces of its split index
+/// frame ([`merge_forced_index_runs`]); at the leaf level the segments of
+/// its leaf run, the pieces a frame ceiling or the vetoed-stretch backstop
+/// split apart ([`merge_forced_run`]).
+///
+/// On the leftmost spine the pieces merged are the node's followers, on the
+/// rightmost its preceders: an edge node has no siblings on its outer side.
+/// They are loaded when still stored. That is the one load beyond the spine
+/// itself, and only a split frame or run touching the spine has such
+/// pieces: without byte pacing, or where every seam beside the spine is a
+/// coin cut, this lifts the spine and nothing else.
+async fn lift_edge_frames<Key, Value, D, Env>(
+    root: &mut TransientNode<Key, Value>,
+    leftmost: bool,
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    D: Distribution,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    let mut path = lift_boundary_spine(root, leftmost, env, reading).await?;
+    if manifest.max_segment == 0 {
+        return Ok(());
+    }
+    if manifest.frame_ceiling() > 0 {
+        merge_forced_index_runs::<Key, Value, D, Env>(
+            root,
+            &mut path,
+            &mut [],
+            env,
+            reading,
+            manifest,
+        )
+        .await?;
+    }
+    merge_forced_run(
+        root,
+        &mut path,
+        &mut [],
+        env,
+        reading,
+        manifest,
+        std::iter::empty(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Re-cuts a stitched part along its leftmost spine when `left` and its
+/// rightmost when `right`, bottom-up, regrouping each transient edge node's
+/// children at its level. Returns the run of nodes of height `height` that
+/// stands for `node`, with the buffered ops lifted off the nodes the
+/// regroups dismantled (as [`concat_levels`] does).
+///
+/// This is how a stitch re-cuts the frames its own outer edges cut into: a
+/// first part whose start was trimmed and a last part whose end was. Each
+/// edge node regrouped must hold the whole of every frame it has a piece of,
+/// which [`lift_edge_frames`] arranges on the left edge and the carve's
+/// [`widen_end_frames`] on the right. A persistent child on an edge is left
+/// as it is: the trim exposed it, and the seam it lost was a coin cut at
+/// its level (or the carve would have merged it), so no frame inside it
+/// changed.
+fn recut_edges<Key, Value, D>(
+    node: TransientNode<Key, Value>,
+    height: Rank,
+    left: bool,
+    right: bool,
+    manifest: &Manifest,
+) -> Result<JoinedRun<Key, Value>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+    D: Distribution,
+{
+    let mut index = match node {
+        TransientNode::Index(index) => index,
+        // An edge segment holds its whole leaf run (merged before the
+        // trim or by `merge_forced_run`), whose forced cuts are re-derived
+        // from its entries.
+        TransientNode::Segment(segment) => {
+            let (entries, floor) = segment.into_parts();
+            return Ok((
+                regroup_entries::<Key, Value, D>(entries, floor.into_bytes(), manifest),
+                Vec::new(),
+            ));
+        }
+    };
+    let mut novelty = Vec::new();
+    let only = index.children.len() == 1;
+    if right && let Some(Node::Transient(_)) = index.children.last() {
+        let last = index
+            .children
+            .pop()
+            .expect("a last child was just seen")
+            .into_transient()?;
+        let (run, ops) =
+            recut_edges::<Key, Value, D>(last, height - 1, left && only, true, manifest)?;
+        novelty.extend(ops);
+        index.children.extend(run);
+    }
+    if left
+        && !(right && only)
+        && let Some(Node::Transient(_)) = index.children.first()
+    {
+        let first = remove_first(&mut index.children)?.into_transient()?;
+        let (run, ops) = recut_edges::<Key, Value, D>(first, height - 1, true, false, manifest)?;
+        novelty.extend(ops);
+        index.children.splice(0..0, run);
+    }
+    // Deepest first, as in `concat_levels`: the ops lifted from below are
+    // older than this node's own, and the stable sort keeps the newest op
+    // for a key last.
+    novelty.extend(index.novelty.take_all::<Key>()?);
+    novelty.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok((
+        regroup_children::<Key, Value, D>(index.children, height, manifest)?,
+        novelty,
+    ))
+}
+
+/// The segment at the end of a part's leftmost spine, or its rightmost when
+/// not `leftmost`, with whether the part holds a leaf beyond it. The spine
+/// must be lifted.
+fn edge_segment<Key, Value>(
+    node: &TransientNode<Key, Value>,
+    leftmost: bool,
+) -> Result<(&TransientSegment<Key, Value>, bool), DialogSearchTreeError> {
+    let mut node = node;
+    let mut beyond = false;
+    loop {
+        match node {
+            TransientNode::Segment(segment) => return Ok((segment, beyond)),
+            TransientNode::Index(index) => {
+                beyond |= index.children.len() > 1;
+                let child = if leftmost {
+                    index.children.first()
+                } else {
+                    index.children.last()
+                };
+                match child {
+                    Some(Node::Transient(child)) => node = child,
+                    Some(Node::Persistent(_)) => {
+                        return Err(DialogSearchTreeError::Node(
+                            "Stitched edge spine was not lifted".into(),
+                        ));
+                    }
+                    None => {
+                        return Err(DialogSearchTreeError::Node(
+                            "Stitched index was unexpectedly empty".into(),
+                        ));
+                    }
                 }
             }
         }
+    }
+}
+
+/// Whether the leaf cut that closes `run`, a part's first segment, no
+/// longer holds once `before` (the entries of the run just before it in
+/// the stitched tree, empty at the stitch's left edge) precedes it.
+///
+/// Under byte pacing a leaf cut at an accepted seam is decided with the
+/// weight of the vetoed stretch that ends there banked
+/// ([`Distribution::leaf_cut`]), so it depends on where that stretch
+/// starts. A trim that drops the stretch's first keys, or a join that
+/// puts more of the stretch in front of it, re-decides it. A cut inside
+/// the join's window is re-decided by the regroup; the one closing the
+/// window is not (a regroup never cuts after its last entry), so it is
+/// checked here. `run` must hold its whole leaf run (`merge_forced_run`),
+/// so the seam after it is an accepted one, and `before` must start at an
+/// accepted seam, so no stretch reaches past it.
+fn closing_cut_dissolves<Key, Value, D>(
+    before: &[SegmentEntry<Key, Value>],
+    run: &[SegmentEntry<Key, Value>],
+    manifest: &Manifest,
+) -> bool
+where
+    Key: self::Key,
+    Value: self::Value,
+    D: Distribution,
+{
+    if manifest.max_segment == 0 {
+        return false;
+    }
+    let Some(last) = run.last() else {
+        return false;
+    };
+    let entry = |at: usize| {
+        if at < before.len() {
+            &before[at]
+        } else {
+            &run[at - before.len()]
+        }
+    };
+    let mut at = before.len() + run.len() - 1;
+    let mut weight = last.weight(manifest);
+    while at > 0 && D::vetoes(entry(at - 1).key.as_ref(), entry(at).key.as_ref(), manifest) {
+        at -= 1;
+        weight += entry(at).weight(manifest);
+    }
+    !D::leaf_cut(last.hashed(), weight, manifest)
+}
+
+/// Takes a part's leftmost segment out of it, as a part of its own: an
+/// index of height 1 over the segment. Index nodes the removal empties go
+/// with it. The buffered ops of the nodes on the leftmost spine are taken
+/// off: those below the rest's new left edge go onto the new part, the
+/// others onto `part`'s root, deepest first as everywhere a buffer moves
+/// up. The leftmost spine must be lifted and the part must hold another
+/// leaf.
+fn split_leftmost_segment<Key, Value>(
+    part: &mut TransientNode<Key, Value>,
+) -> Result<TransientNode<Key, Value>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    // Detaches the leftmost segment below `index`, collecting each spine
+    // node's buffer by depth; reports whether `index` was emptied.
+    fn detach<Key, Value>(
+        index: &mut TransientIndex<Key, Value>,
+        buffers: &mut Vec<Vec<NoveltyEntry<Value>>>,
+    ) -> Result<(TransientSegment<Key, Value>, bool), DialogSearchTreeError>
+    where
+        Key: self::Key,
+        Value: self::Value,
+        Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        >,
+    {
+        buffers.push(index.novelty.take_all::<Key>()?);
+        let segment = match index.children.first_mut() {
+            Some(Node::Transient(TransientNode::Index(child))) => {
+                let (segment, emptied) = detach(child, buffers)?;
+                if emptied {
+                    index.children.remove(0);
+                }
+                segment
+            }
+            Some(Node::Transient(TransientNode::Segment(_))) => {
+                match index.children.remove(0).into_transient()? {
+                    TransientNode::Segment(segment) => segment,
+                    TransientNode::Index(_) => unreachable!("matched a segment above"),
+                }
+            }
+            _ => {
+                return Err(DialogSearchTreeError::Node(
+                    "Stitched edge spine was not lifted".into(),
+                ));
+            }
+        };
+        Ok((segment, index.children.is_empty()))
+    }
+
+    let mut buffers = Vec::new();
+    let root = part.as_index_mut()?;
+    let (segment, emptied) = detach(root, &mut buffers)?;
+    if emptied {
+        return Err(DialogSearchTreeError::Node(
+            "Split a stitched part's only leaf".into(),
+        ));
+    }
+    let boundary = root
+        .children
+        .first()
+        .ok_or_else(|| DialogSearchTreeError::Node("Stitched index was unexpectedly empty".into()))?
+        .separator()?
+        .to_vec();
+    let mut below = Vec::new();
+    let mut above = Vec::new();
+    for entry in buffers.into_iter().rev().flatten() {
+        if entry.key.as_slice() < boundary.as_slice() {
+            below.push(entry);
+        } else {
+            above.push(entry);
+        }
+    }
+    below.sort_by(|a, b| a.key.cmp(&b.key));
+    above.sort_by(|a, b| a.key.cmp(&b.key));
+    if !above.is_empty() {
+        let bounds = link_bounds(&root.children)?;
+        root.novelty.route::<Key>(&bounds, above)?;
+    }
+    let mut novelty = Novelty::new();
+    if !below.is_empty() {
+        novelty.route::<Key>(&[], below)?;
+    }
+    Ok(TransientNode::Index(TransientIndex {
+        children: vec![TransientNode::Segment(segment).into()],
+        novelty,
+    }))
+}
+
+/// Splits off `right`'s first segment when the leaf cut closing it
+/// dissolves behind `before` ([`closing_cut_dissolves`]), returning it as a
+/// part of height 1 to join first; `right` keeps the rest. Joining the two
+/// in turn puts the dissolved seam inside the second join's leaf window,
+/// whose regroup decides it. The seam after the rest's first run is not
+/// moved: the dissolved seam is an accepted one, where the bank resets.
+fn split_dissolved_leaf<Key, Value, D>(
+    before: &[SegmentEntry<Key, Value>],
+    right: &mut TransientNode<Key, Value>,
+    manifest: &Manifest,
+) -> Result<Option<TransientNode<Key, Value>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+    D: Distribution,
+{
+    if manifest.max_segment == 0 || matches!(right, TransientNode::Segment(_)) {
+        return Ok(None);
+    }
+    let (first, beyond) = edge_segment(right, true)?;
+    if !beyond || !closing_cut_dissolves::<Key, Value, D>(before, first.entries(), manifest) {
+        return Ok(None);
+    }
+    split_leftmost_segment(right).map(Some)
+}
+
+/// Seats a run of nodes of height `height` and the buffered ops pending
+/// against it as one stitched part: the single node itself, or an index
+/// over the run one level up. A segment cannot hold a buffer, so a lone
+/// segment with ops is wrapped too.
+fn seat_run<Key, Value>(
+    mut run: Vec<Node<Key, Value>>,
+    novelty: Vec<NoveltyEntry<Value>>,
+    height: Rank,
+) -> Result<(TransientNode<Key, Value>, Rank), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    if run.len() == 1 {
+        // Keep the part's nominal height tight so later joins pad as little
+        // as possible.
+        let mut node = run.pop().expect("run has one node").into_transient()?;
+        // Ops lifted off the dismantled nodes are pending against this run;
+        // re-attach them to the node that covers it, each op routed to its
+        // link.
+        if !novelty.is_empty() {
+            match &mut node {
+                TransientNode::Index(index) => {
+                    let bounds = link_bounds(&index.children)?;
+                    index.novelty.route::<Key>(&bounds, novelty)?;
+                }
+                // A segment cannot hold a buffer, so wrap it in an index that
+                // can; a single link takes every op.
+                TransientNode::Segment(_) => {
+                    let mut buffer = Novelty::new();
+                    buffer.route::<Key>(&[], novelty)?;
+                    node = TransientNode::Index(TransientIndex {
+                        children: vec![node.into()],
+                        novelty: buffer,
+                    });
+                }
+            }
+        }
+        Ok((node, height))
+    } else {
+        let mut index = TransientIndex {
+            children: run,
+            novelty: Novelty::new(),
+        };
+        let bounds = link_bounds(&index.children)?;
+        index.novelty.route::<Key>(&bounds, novelty)?;
+        Ok((TransientNode::Index(index), height + 1))
     }
 }
 
@@ -4583,15 +6144,15 @@ fn lifted_child<Key, Value>(
 }
 
 /// Lifts an edge spine of a stitched part to transient form: the leftmost
-/// spine when `leftmost`, otherwise the rightmost. A join re-cuts exactly
-/// these spines, so they are the only nodes it needs loaded; nodes that are
-/// already transient cost nothing.
+/// spine when `leftmost`, otherwise the rightmost. A join re-cuts these
+/// spines; nodes that are already transient cost nothing. Returns the path
+/// of child indices down the spine.
 async fn lift_boundary_spine<Key, Value, Env>(
     root: &mut TransientNode<Key, Value>,
     leftmost: bool,
     env: &Env,
     reading: &Reading,
-) -> Result<(), DialogSearchTreeError>
+) -> Result<Vec<usize>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
@@ -4623,7 +6184,7 @@ where
             TransientNode::Segment(_) => break,
         }
     }
-    Ok(())
+    Ok(path)
 }
 
 /// Levels a stitched part up to height `to` by wrapping it in single-child
@@ -4643,6 +6204,11 @@ fn raise<Key, Value>(
     })
 }
 
+/// A joined run of nodes together with the buffered ops lifted off the nodes
+/// the join dismantled. The ops are pending writes with no home until the
+/// caller re-attaches them to a node covering the run.
+type JoinedRun<Key, Value> = (Vec<Node<Key, Value>>, Vec<NoveltyEntry<Value>>);
+
 /// Joins two adjacent, equal-height subtrees (every key of `left` sorts
 /// before every key of `right`) into the canonical run of nodes covering
 /// both, re-cutting only the seam.
@@ -4651,19 +6217,23 @@ fn raise<Key, Value>(
 /// `right`'s leftmost spine in lock-step (both lifted by the caller), join the
 /// facing leaves by concatenating their entries, then on the way up splice
 /// each joined run between the remaining children and re-cut at that level.
-/// Children off the seam pass through untouched, persistent links included,
-/// because a canonical cut depends only on each child's own upper-bound rank:
-/// cuts away from the seam cannot move.
+///
+/// A coin cut depends only on its seam's separator, so coin cuts away from
+/// the seam cannot move. A forced cut can: the frame ceiling places forced
+/// cuts greedily from a frame's first child
+/// ([`cap::index_frame_cut_positions`]), and the join gives the right
+/// part's first frame at each level a new start (the left part's last
+/// frame, when the seam is not a coin cut there), and the left part's last
+/// frame new children after its end. Each spine node must therefore hold
+/// every piece of its frame, so the regroup at its level re-cuts the whole
+/// frame; the caller arranges that with [`lift_edge_frames`], which merges a
+/// spine node with the pieces its frame was split into. With that, children
+/// off the seam frames pass through untouched, persistent links included.
 ///
 /// Returns the joined run together with the buffered ops lifted off the nodes
 /// the join dismantled. Regrouping discards the index nodes that held those
 /// buffers, so the caller must re-attach them to a node covering the run; they
 /// are pending writes, and dropping them loses data.
-/// A joined run of nodes together with the buffered ops lifted off the nodes
-/// the join dismantled. The ops are pending writes with no home until the
-/// caller re-attaches them to a node covering the run.
-type JoinedRun<Key, Value> = (Vec<Node<Key, Value>>, Vec<NoveltyEntry<Value>>);
-
 fn concat_levels<Key, Value, D>(
     left: TransientNode<Key, Value>,
     right: TransientNode<Key, Value>,
@@ -4922,21 +6492,26 @@ enum StreamStep<Key, Value> {
 
 /// Walks the transient `node` left to right, appending each persistent subtree
 /// (as a hash) and each transient leaf entry (cloned) to `plan` in ascending
-/// key order.
+/// key order, and each index's buffered writes in `bounds` to `pending`,
+/// root-most first (the order that picks a key's winner).
 ///
 /// Children whose key span cannot intersect `bounds` are pruned: a child's
 /// span is `[its separator, the next sibling's separator)` under lower-bound
-/// routing, so a subtree entirely below the range start or at/above the range
-/// end contributes nothing and costs neither a clone (transient) nor a root
-/// fetch and descent (persistent). A sibling whose separator cannot be read
+/// routing, except that the first child is open-ended below (a key under every
+/// separator routes to it, as the walker partitions), so a subtree entirely
+/// below the range start or at/above the range end contributes nothing and
+/// costs neither a clone (transient) nor a root fetch and descent
+/// (persistent). A sibling whose separator cannot be read
 /// is treated as unbounded: pruning degrades, correctness does not.
 fn collect_stream_plan<Key, Value>(
     node: &TransientNode<Key, Value>,
     bounds: &(Bound<Key>, Bound<Key>),
     plan: &mut Vec<StreamStep<Key, Value>>,
-) where
+    pending: &mut Vec<NoveltyEntry<Value>>,
+) -> Result<(), DialogSearchTreeError>
+where
     Key: self::Key,
-    Value: Clone,
+    Value: self::Value + Clone,
 {
     // Whether a child spanning `[span_start, span_end)` (separator bytes;
     // `None` when unknown) could hold a key inside `bounds`.
@@ -4957,8 +6532,15 @@ fn collect_stream_plan<Key, Value>(
 
     match node {
         TransientNode::Index(index) => {
+            crate::hitchhiker::collect_index_novelty::<Key, Value, _>(index, bounds, pending)?;
             for (at, child) in index.children.iter().enumerate() {
-                let span_start = child.separator().ok();
+                // The first child is open-ended below, as the walker
+                // partitions: a key under every separator routes to it.
+                let span_start = if at == 0 {
+                    None
+                } else {
+                    child.separator().ok()
+                };
                 let span_end = index
                     .children
                     .get(at + 1)
@@ -4970,7 +6552,7 @@ fn collect_stream_plan<Key, Value>(
                     Node::Persistent(link) => {
                         plan.push(StreamStep::Persistent(link.node.clone()));
                     }
-                    Node::Transient(child) => collect_stream_plan(child, bounds, plan),
+                    Node::Transient(child) => collect_stream_plan(child, bounds, plan, pending)?,
                 }
             }
         }
@@ -4982,6 +6564,7 @@ fn collect_stream_plan<Key, Value>(
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4990,6 +6573,7 @@ mod tests {
 
     use std::collections::HashSet;
 
+    use super::{TransientNode, TransientRoot};
     use crate::helpers::Blocks;
     use crate::{Distribution, Geometric, Hashed, Manifest};
     use anyhow::Result;
@@ -5564,6 +7148,305 @@ mod tests {
                 transient_entries, persistent_entries,
                 "seed {seed}: bounded transient stream must match persisted stream"
             );
+        }
+
+        Ok(())
+    }
+
+    /// A transient scan reads exactly what the persisted tree's scan and `get`
+    /// read, for trees edited below the current minimum, above the maximum
+    /// and between existing keys, over bounded and unbounded, inclusive and
+    /// exclusive ranges, including ranges that end just below a separator.
+    #[dialog_common::test]
+    async fn it_scans_edited_trees_like_the_persisted_tree() -> Result<()> {
+        use futures_util::StreamExt;
+        use std::ops::Bound;
+
+        type Bounds = (Bound<[u8; 4]>, Bound<[u8; 4]>);
+
+        fn key(n: u32) -> [u8; 4] {
+            n.to_be_bytes()
+        }
+
+        let mut storage = Blocks::new();
+
+        for seed in 0..12u64 {
+            let mut rng = Rng::new(seed + 1);
+
+            // A base tree over a middle band, several levels deep.
+            let mut base_keys: Vec<u32> = (0..1_500).map(|i| 100_000 + i * 7).collect();
+            rng.shuffle(&mut base_keys);
+            let mut edit = TestTree::empty_in(crate::helpers::test_subject()).edit();
+            for &k in &base_keys {
+                edit = edit.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let base = edit.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            // Edits below the minimum, above the maximum and between.
+            let mut added: Vec<u32> = Vec::new();
+            for _ in 0..(1 + rng.next_u32() % 40) {
+                added.push(rng.next_u32() % 100_000);
+            }
+            for _ in 0..(rng.next_u32() % 40) {
+                added.push(120_000 + rng.next_u32() % 100_000);
+            }
+            for _ in 0..(rng.next_u32() % 40) {
+                added.push(100_000 + rng.next_u32() % 10_500);
+            }
+
+            let mut sorted_base = base_keys.clone();
+            sorted_base.sort_unstable();
+            let mut removed: Vec<u32> = sorted_base
+                .iter()
+                .take((rng.next_u32() % 80) as usize)
+                .copied()
+                .collect();
+            for _ in 0..(rng.next_u32() % 30) {
+                removed.push(sorted_base[(rng.next_u32() as usize) % sorted_base.len()]);
+            }
+            removed.sort_unstable();
+            removed.dedup();
+
+            let mut transient = base.clone().edit();
+            for &k in &removed {
+                transient = transient.delete(&key(k), &storage).await?;
+            }
+            for &k in &added {
+                transient = transient.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut reference = base.edit();
+            for &k in &removed {
+                reference = reference.delete(&key(k), &storage).await?;
+            }
+            for &k in &added {
+                reference = reference.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let persisted = reference.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            let mut everything: Vec<u32> = base_keys
+                .iter()
+                .filter(|k| removed.binary_search(k).is_err())
+                .chain(added.iter())
+                .copied()
+                .collect();
+            everything.sort_unstable();
+            everything.dedup();
+
+            // Ranges ending just below, at and just above keys of the tree.
+            let mut ends: Vec<u32> = vec![0, 1, 99_999, 100_000, 100_001, 300_000];
+            for _ in 0..40 {
+                let at = everything[(rng.next_u32() as usize) % everything.len()];
+                ends.push(at);
+                ends.push(at.saturating_sub(1));
+                ends.push(at + 1);
+            }
+            ends.push(*everything.first().unwrap());
+            let mut ranges: Vec<Bounds> = vec![(Bound::Unbounded, Bound::Unbounded)];
+            for &end in &ends {
+                ranges.push((Bound::Unbounded, Bound::Included(key(end))));
+                ranges.push((Bound::Unbounded, Bound::Excluded(key(end))));
+                ranges.push((Bound::Included(key(end)), Bound::Unbounded));
+                ranges.push((Bound::Excluded(key(end)), Bound::Unbounded));
+                let start = rng.next_u32() % (end + 1);
+                ranges.push((Bound::Included(key(start)), Bound::Included(key(end))));
+                ranges.push((Bound::Included(key(start)), Bound::Excluded(key(end))));
+                ranges.push((Bound::Excluded(key(start)), Bound::Included(key(end))));
+                ranges.push((Bound::Excluded(key(start)), Bound::Excluded(key(end))));
+            }
+
+            for range in ranges {
+                let mut from_transient = Vec::new();
+                {
+                    let stream = transient.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        from_transient.push(entry?.key);
+                    }
+                }
+                let mut from_persisted = Vec::new();
+                {
+                    let stream = persisted.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        from_persisted.push(entry?.key);
+                    }
+                }
+                let expected: Vec<[u8; 4]> = everything
+                    .iter()
+                    .map(|&k| key(k))
+                    .filter(|k| std::ops::RangeBounds::contains(&range, k))
+                    .collect();
+                assert_eq!(
+                    from_persisted, expected,
+                    "seed {seed}: persisted scan of {range:?} disagrees with the model"
+                );
+                assert_eq!(
+                    from_transient, from_persisted,
+                    "seed {seed}: transient scan of {range:?} disagrees with the persisted scan"
+                );
+            }
+
+            for &k in everything.iter().step_by(7).chain(added.iter()) {
+                let found = transient.get(&key(k), &storage).await?;
+                assert_eq!(
+                    found.map(|v| v.to_vec()),
+                    Some(key(k).to_vec()),
+                    "seed {seed}: get {k}"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// A transient scan reads the writes a hitchhiker tree left buffered in
+    /// the spine's indexes, as `get` and the persisted tree's scan do: the
+    /// ops are newer than anything beneath them, so an asserted key shows,
+    /// a retracted one does not, and an overwrite shows the new value.
+    #[dialog_common::test]
+    async fn it_scans_buffered_writes_of_an_edited_tree_like_the_persisted_tree() -> Result<()> {
+        use crate::HitchhikerTree;
+        use futures_util::StreamExt;
+        use std::collections::BTreeMap;
+        use std::ops::Bound;
+
+        type Bounds = (Bound<[u8; 4]>, Bound<[u8; 4]>);
+
+        fn key(n: u32) -> [u8; 4] {
+            n.to_be_bytes()
+        }
+
+        let mut storage = Blocks::new();
+
+        for seed in 0..8u64 {
+            let mut rng = Rng::new(seed + 1);
+
+            let mut base_keys: Vec<u32> = (0..1_500).map(|i| 100_000 + i * 7).collect();
+            rng.shuffle(&mut base_keys);
+            let mut edit = TestTree::empty_in(crate::helpers::test_subject()).edit();
+            for &k in &base_keys {
+                edit = edit.insert(key(k), key(k).to_vec(), &storage).await?;
+            }
+            let mut delta = Delta::zero();
+            let base = edit.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            let mut model: BTreeMap<[u8; 4], Vec<u8>> = base_keys
+                .iter()
+                .map(|&k| (key(k), key(k).to_vec()))
+                .collect();
+
+            // Buffered writes below the minimum, above the maximum, between,
+            // overwriting and retracting, left unsettled in the root.
+            let mut buffered = HitchhikerTree::open(&base).with_op_buf_size(10_000);
+            for _ in 0..(5 + rng.next_u32() % 25) {
+                let k = match rng.next_u32() % 4 {
+                    0 => rng.next_u32() % 100_000,
+                    1 => 120_000 + rng.next_u32() % 100_000,
+                    2 => 100_000 + rng.next_u32() % 10_500,
+                    _ => base_keys[(rng.next_u32() as usize) % base_keys.len()],
+                };
+                if rng.next_u32().is_multiple_of(3) {
+                    buffered = buffered.delete_deferred(key(k), &storage).await?;
+                    model.remove(&key(k));
+                } else {
+                    let value = format!("buffered-{seed}-{k}").into_bytes();
+                    buffered = buffered
+                        .insert_deferred(key(k), value.clone(), &storage)
+                        .await?;
+                    model.insert(key(k), value);
+                }
+            }
+            let mut delta = Delta::zero();
+            let root = buffered.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+            let tree = TestTree::at(crate::helpers::test_subject(), root);
+
+            // A canonical edit loads the spine and leaves the other links'
+            // buffers where they are.
+            let touched = 100_000 + 7 * (rng.next_u32() % 1_500) + 3;
+            let transient = tree
+                .edit()
+                .insert(key(touched), key(touched).to_vec(), &storage)
+                .await?;
+            model.insert(key(touched), key(touched).to_vec());
+            let mut delta = Delta::zero();
+            let persisted = tree
+                .edit()
+                .insert(key(touched), key(touched).to_vec(), &storage)
+                .await?
+                .persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            let all: Vec<[u8; 4]> = model.keys().copied().collect();
+            let mut ranges: Vec<Bounds> = vec![(Bound::Unbounded, Bound::Unbounded)];
+            for _ in 0..60 {
+                let a = all[(rng.next_u32() as usize) % all.len()];
+                let b = all[(rng.next_u32() as usize) % all.len()];
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                ranges.push((Bound::Included(a), Bound::Included(b)));
+                ranges.push((Bound::Excluded(a), Bound::Excluded(b)));
+                ranges.push((Bound::Unbounded, Bound::Included(b)));
+                ranges.push((Bound::Included(a), Bound::Unbounded));
+            }
+
+            for range in ranges {
+                let mut from_transient = Vec::new();
+                {
+                    let stream = transient.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        let entry = entry?;
+                        from_transient.push((entry.key, entry.value));
+                    }
+                }
+                let mut from_persisted = Vec::new();
+                {
+                    let stream = persisted.stream_range(range, &storage);
+                    futures_util::pin_mut!(stream);
+                    while let Some(entry) = stream.next().await {
+                        let entry = entry?;
+                        from_persisted.push((entry.key, entry.value));
+                    }
+                }
+                let expected: Vec<([u8; 4], Vec<u8>)> = model
+                    .iter()
+                    .filter(|(k, _)| std::ops::RangeBounds::contains(&range, *k))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                assert!(
+                    from_persisted == expected,
+                    "seed {seed}: persisted scan of {range:?} disagrees with the model"
+                );
+                let missing: Vec<_> = expected
+                    .iter()
+                    .filter(|entry| !from_transient.contains(entry))
+                    .map(|(k, _)| u32::from_be_bytes(*k))
+                    .collect();
+                let extra: Vec<_> = from_transient
+                    .iter()
+                    .filter(|entry| !expected.contains(entry))
+                    .map(|(k, _)| u32::from_be_bytes(*k))
+                    .collect();
+                assert!(
+                    missing.is_empty()
+                        && extra.is_empty()
+                        && from_transient.len() == expected.len(),
+                    "seed {seed}: transient scan of {range:?} misses {missing:?} and adds {extra:?}"
+                );
+            }
+
+            for (k, v) in &model {
+                assert_eq!(
+                    transient.get(k, &storage).await?.as_ref(),
+                    Some(v),
+                    "seed {seed}: get {k:?}"
+                );
+            }
         }
 
         Ok(())
@@ -9339,6 +11222,553 @@ mod tests {
         }
         Ok(())
     }
+
+    const SCAN_BASE_KEYS: u32 = 4_000;
+    const SCAN_ABOVE: u32 = 500_000;
+
+    type ScanKey = [u8; 4];
+    type ScanEntries = Vec<(ScanKey, Vec<u8>)>;
+    type ScanBounds = (std::ops::Bound<ScanKey>, std::ops::Bound<ScanKey>);
+
+    fn scan_manifest() -> crate::Manifest {
+        crate::Manifest {
+            fanout_n: 2,
+            max_segment: 256,
+            frame_ceiling_factor: 0,
+            ..crate::Manifest::default()
+        }
+    }
+
+    fn scan_key(n: u32) -> ScanKey {
+        n.to_be_bytes()
+    }
+
+    async fn scan_transient(
+        tree: &TransientTree<ScanKey, Vec<u8>>,
+        range: ScanBounds,
+        storage: &Blocks,
+    ) -> Result<ScanEntries> {
+        use futures_util::StreamExt;
+        let stream = tree.stream_range(range, storage);
+        futures_util::pin_mut!(stream);
+        let mut out = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            out.push((entry.key, entry.value));
+        }
+        Ok(out)
+    }
+
+    async fn scan_persisted(
+        tree: &TestTree,
+        range: ScanBounds,
+        storage: &Blocks,
+    ) -> Result<ScanEntries> {
+        use futures_util::StreamExt;
+        let stream = tree.stream_range(range, storage);
+        futures_util::pin_mut!(stream);
+        let mut out = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            out.push((entry.key, entry.value));
+        }
+        Ok(out)
+    }
+
+    async fn scan_hitchhiker(
+        tree: &crate::HitchhikerTree<ScanKey, Vec<u8>>,
+        range: ScanBounds,
+        storage: &Blocks,
+    ) -> Result<ScanEntries> {
+        use futures_util::StreamExt;
+        let stream = tree.stream_range(range, storage);
+        futures_util::pin_mut!(stream);
+        let mut out = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            out.push((entry.key, entry.value));
+        }
+        Ok(out)
+    }
+
+    /// Counts, over the loaded spine of a transient tree, the buffered keys that
+    /// sit in more than one level, and the total number of buffered ops.
+    fn spine_novelty(node: &TransientNode<ScanKey, Vec<u8>>) -> (usize, usize, usize) {
+        use std::collections::BTreeMap;
+        fn walk(
+            node: &TransientNode<ScanKey, Vec<u8>>,
+            depth: usize,
+            seen: &mut BTreeMap<Vec<u8>, std::collections::BTreeSet<usize>>,
+            total: &mut usize,
+            deepest: &mut usize,
+        ) {
+            let TransientNode::Index(index) = node else {
+                return;
+            };
+            *deepest = (*deepest).max(depth + 1);
+            let mut out = Vec::new();
+            index
+                .novelty
+                .collect_winners_in_range::<ScanKey>(
+                    std::ops::Bound::Unbounded,
+                    std::ops::Bound::Unbounded,
+                    &mut out,
+                )
+                .expect("novelty decodes");
+            *total += out.len();
+            for op in out {
+                seen.entry(op.key).or_default().insert(depth);
+            }
+            for child in &index.children {
+                if let crate::Node::Transient(child) = child {
+                    walk(child, depth + 1, seen, total, deepest);
+                }
+            }
+        }
+        let mut seen = BTreeMap::new();
+        let mut total = 0;
+        let mut deepest = 0;
+        walk(node, 0, &mut seen, &mut total, &mut deepest);
+        (
+            seen.values().filter(|depths| depths.len() > 1).count(),
+            total,
+            deepest,
+        )
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum ScanOp {
+        Put(u32, u32),
+        Del(u32),
+    }
+
+    async fn apply_scan_ops(
+        tree: &TestTree,
+        ops: &[ScanOp],
+        storage: &Blocks,
+    ) -> Result<TransientTree<ScanKey, Vec<u8>>> {
+        let mut edit = tree.clone().edit();
+        for op in ops {
+            edit = match *op {
+                ScanOp::Put(k, v) => {
+                    edit.insert(scan_key(k), format!("t{v}").into_bytes(), storage)
+                        .await?
+                }
+                ScanOp::Del(k) => edit.delete(&scan_key(k), storage).await?,
+            };
+        }
+        Ok(edit)
+    }
+
+    /// Buffered writes spread over several levels (small op buffers
+    /// with cascades, several persist/reopen rounds so sealed buffers sit in
+    /// persistent subtrees too), then transient edits on top that hit buffered
+    /// keys (insert over a buffered delete, delete over a buffered insert,
+    /// overwrite of a buffered overwrite). The transient scan, the transient
+    /// `get`, the persisted scan and the hitchhiker scan are each compared with a
+    /// model over ranges whose ends fall on, between and around buffered and
+    /// stored keys, including empty and point ranges.
+    #[dialog_common::test]
+    async fn it_scans_like_a_model_across_novelty_shapes() -> Result<()> {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::ops::Bound;
+
+        let mut storage = Blocks::new();
+        let mut multi_level_seen = 0usize;
+        let mut spine_ops_seen = 0usize;
+        let mut checked_ranges = 0usize;
+        let mut max_depth = 0usize;
+
+        let base_keys: Vec<u32> = (0..SCAN_BASE_KEYS).map(|i| 1_000 + i * 10).collect();
+        let mut edit =
+            TestTree::empty_with_manifest(crate::helpers::test_subject(), scan_manifest()).edit();
+        for &k in &base_keys {
+            edit = edit
+                .insert(scan_key(k), format!("s{k}").into_bytes(), &storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let base_tree = edit.persist(&mut delta)?;
+        flush_into(&mut delta, &mut storage).await?;
+
+        for seed in 0..24u64 {
+            let mut rng = Rng::new(seed + 1000);
+            let mut tree = base_tree.clone();
+
+            let mut model: BTreeMap<ScanKey, Vec<u8>> = base_keys
+                .iter()
+                .map(|&k| (scan_key(k), format!("s{k}").into_bytes()))
+                .collect();
+            let mut touched: BTreeSet<u32> = BTreeSet::new();
+            let mut version = 0u32;
+
+            let hot = |rng: &mut Rng| -> u32 {
+                match rng.next_u32() % 10 {
+                    0..=4 => 3_000 + rng.next_u32() % 60,
+                    5 | 6 => base_keys[(rng.next_u32() as usize) % base_keys.len()],
+                    7 => rng.next_u32() % 1_000,
+                    8 => SCAN_ABOVE + rng.next_u32() % 500,
+                    _ => 3_000 + rng.next_u32() % 60,
+                }
+            };
+
+            for round in 0..3 {
+                let buf = [4usize, 8, 16, 1_000][(rng.next_u32() % 4) as usize];
+                let deferred = rng.next_u32().is_multiple_of(2);
+                let mut hh = crate::HitchhikerTree::open(&tree).with_op_buf_size(buf);
+                for _ in 0..(20 + rng.next_u32() % 100) {
+                    let k = hot(&mut rng);
+                    touched.insert(k);
+                    version += 1;
+                    if rng.next_u32().is_multiple_of(3) {
+                        hh = if deferred {
+                            hh.delete_deferred(scan_key(k), &storage).await?
+                        } else {
+                            hh.delete(scan_key(k), &storage).await?
+                        };
+                        model.remove(&scan_key(k));
+                    } else {
+                        let value = format!("b{round}-{version}").into_bytes();
+                        hh = if deferred {
+                            hh.insert_deferred(scan_key(k), value.clone(), &storage)
+                                .await?
+                        } else {
+                            hh.insert(scan_key(k), value.clone(), &storage).await?
+                        };
+                        model.insert(scan_key(k), value);
+                    }
+                }
+                // The live hitchhiker's scan agrees with the model too.
+                let all =
+                    scan_hitchhiker(&hh, (Bound::Unbounded, Bound::Unbounded), &storage).await?;
+                let expected: ScanEntries = model.iter().map(|(k, v)| (*k, v.clone())).collect();
+                assert!(
+                    all == expected,
+                    "seed {seed} round {round}: hitchhiker scan"
+                );
+                let mut delta = Delta::zero();
+                let root = hh.persist(&mut delta)?;
+                flush_into(&mut delta, &mut storage).await?;
+                tree = TestTree::at(crate::helpers::test_subject(), root);
+            }
+
+            // Transient edits on top, mostly on keys with buffered writes.
+            let touched_list: Vec<u32> = touched.iter().copied().collect();
+            let mut ops = Vec::new();
+            for _ in 0..(1 + rng.next_u32() % 12) {
+                let k = if rng.next_u32().is_multiple_of(4) {
+                    hot(&mut rng)
+                } else {
+                    touched_list[(rng.next_u32() as usize) % touched_list.len()]
+                };
+                version += 1;
+                if rng.next_u32().is_multiple_of(2) {
+                    ops.push(ScanOp::Del(k));
+                    model.remove(&scan_key(k));
+                } else {
+                    ops.push(ScanOp::Put(k, version));
+                    model.insert(scan_key(k), format!("t{version}").into_bytes());
+                }
+                touched.insert(k);
+            }
+            let transient = apply_scan_ops(&tree, &ops, &storage).await?;
+            if let TransientRoot::Loaded(node) = &transient.root {
+                let (multi, total, deepest) = spine_novelty(node);
+                max_depth = max_depth.max(deepest);
+                multi_level_seen += multi;
+                spine_ops_seen += total;
+            }
+            let mut delta = Delta::zero();
+            let persisted = apply_scan_ops(&tree, &ops, &storage)
+                .await?
+                .persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+
+            // Candidate range ends: every touched key, its neighbours, stored
+            // keys around them, the extremes.
+            let mut ends: Vec<u32> = vec![
+                0,
+                1,
+                999,
+                1_000,
+                1_000 + (SCAN_BASE_KEYS - 1) * 10,
+                1_001 + (SCAN_BASE_KEYS - 1) * 10,
+                SCAN_ABOVE + 600,
+                u32::MAX,
+            ];
+            for &k in &touched {
+                ends.extend([k.saturating_sub(1), k, k.saturating_add(1)]);
+            }
+            ends.sort_unstable();
+            ends.dedup();
+            let mut ranges: Vec<ScanBounds> = vec![(Bound::Unbounded, Bound::Unbounded)];
+            for &k in &touched {
+                // A range wholly inside novelty (a point), and an empty one.
+                ranges.push((Bound::Included(scan_key(k)), Bound::Included(scan_key(k))));
+                ranges.push((Bound::Excluded(scan_key(k)), Bound::Excluded(scan_key(k))));
+                ranges.push((Bound::Included(scan_key(k)), Bound::Excluded(scan_key(k))));
+            }
+            for _ in 0..150 {
+                let a = ends[(rng.next_u32() as usize) % ends.len()];
+                let b = ends[(rng.next_u32() as usize) % ends.len()];
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                let lo = match rng.next_u32() % 3 {
+                    0 => Bound::Included(scan_key(a)),
+                    1 => Bound::Excluded(scan_key(a)),
+                    _ => Bound::Unbounded,
+                };
+                let hi = match rng.next_u32() % 3 {
+                    0 => Bound::Included(scan_key(b)),
+                    1 => Bound::Excluded(scan_key(b)),
+                    _ => Bound::Unbounded,
+                };
+                if matches!((&lo, &hi), (Bound::Excluded(x), Bound::Excluded(y)) if x == y) {
+                    continue;
+                }
+                ranges.push((lo, hi));
+            }
+
+            for range in ranges {
+                checked_ranges += 1;
+                let expected: ScanEntries = model
+                    .iter()
+                    .filter(|(k, _)| std::ops::RangeBounds::contains(&range, *k))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                let from_persisted = scan_persisted(&persisted, range, &storage).await?;
+                assert!(
+                    from_persisted == expected,
+                    "seed {seed}: persisted scan of {range:?} disagrees with the model"
+                );
+                let from_transient = scan_transient(&transient, range, &storage).await?;
+                assert!(
+                    from_transient == expected,
+                    "seed {seed}: transient scan of {range:?} disagrees with the model: got {:?} want {:?}",
+                    from_transient
+                        .iter()
+                        .map(|(k, v)| (
+                            u32::from_be_bytes(*k),
+                            String::from_utf8_lossy(v).to_string()
+                        ))
+                        .collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|(k, v)| (
+                            u32::from_be_bytes(*k),
+                            String::from_utf8_lossy(v).to_string()
+                        ))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            for &k in ends.iter() {
+                assert_eq!(
+                    transient.get(&scan_key(k), &storage).await?,
+                    model.get(&scan_key(k)).cloned(),
+                    "seed {seed}: transient get {k}"
+                );
+            }
+        }
+
+        eprintln!(
+            "loaded index depth {max_depth}, {checked_ranges} ranges, {spine_ops_seen} buffered ops on loaded spines, {multi_level_seen} keys buffered at more than one loaded level"
+        );
+        assert!(spine_ops_seen > 0, "no buffered op reached a loaded spine");
+        assert!(
+            multi_level_seen > 0,
+            "no key was buffered at two loaded levels"
+        );
+        Ok(())
+    }
+
+    /// A key buffered at the root with a newer value or a retraction over
+    /// what the tree stores or flushed for it, with a transient edit that
+    /// loads the path: the scan answers the buffered op, as `get` does.
+    /// Precedence between ops buffered at two levels is pinned by
+    /// `it_scans_like_a_model_across_novelty_shapes`.
+    #[dialog_common::test]
+    async fn it_scans_a_buffered_op_over_the_stored_value_of_its_key() -> Result<()> {
+        use std::ops::Bound;
+
+        let mut storage = Blocks::new();
+        let base_keys: Vec<u32> = (0..SCAN_BASE_KEYS).map(|i| 1_000 + i * 10).collect();
+        let mut edit =
+            TestTree::empty_with_manifest(crate::helpers::test_subject(), scan_manifest()).edit();
+        for &k in &base_keys {
+            edit = edit
+                .insert(scan_key(k), format!("s{k}").into_bytes(), &storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let base = edit.persist(&mut delta)?;
+        flush_into(&mut delta, &mut storage).await?;
+
+        for newer_is_delete in [false, true] {
+            let target = 3_005u32;
+            // Old op, then enough neighbours to cascade it down, all small buffers.
+            let mut hh = crate::HitchhikerTree::open(&base).with_op_buf_size(4);
+            hh = hh
+                .insert(scan_key(target), b"old".to_vec(), &storage)
+                .await?;
+            for k in 3_001..3_040u32 {
+                if k != target {
+                    hh = hh.insert(scan_key(k), b"n".to_vec(), &storage).await?;
+                }
+            }
+            let mut delta = Delta::zero();
+            let root = hh.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+            // Newer op on the same key, left at the root of a large buffer.
+            let mut hh =
+                crate::HitchhikerTree::open(&TestTree::at(crate::helpers::test_subject(), root))
+                    .with_op_buf_size(10_000);
+            hh = if newer_is_delete {
+                hh.delete(scan_key(target), &storage).await?
+            } else {
+                hh.insert(scan_key(target), b"new".to_vec(), &storage)
+                    .await?
+            };
+            let mut delta = Delta::zero();
+            let root = hh.persist(&mut delta)?;
+            flush_into(&mut delta, &mut storage).await?;
+            let tree = TestTree::at(crate::helpers::test_subject(), root);
+
+            // Load the path with an edit to a neighbour.
+            let transient = tree
+                .clone()
+                .edit()
+                .insert(scan_key(3_006), b"t".to_vec(), &storage)
+                .await?;
+            let (multi, total, deepest) = match &transient.root {
+                TransientRoot::Loaded(node) => spine_novelty(node),
+                _ => (0, 0, 0),
+            };
+            let want = if newer_is_delete {
+                None
+            } else {
+                Some(b"new".to_vec())
+            };
+            assert_eq!(transient.get(&scan_key(target), &storage).await?, want);
+            let point = (
+                Bound::Included(scan_key(target)),
+                Bound::Included(scan_key(target)),
+            );
+            let scanned = scan_transient(&transient, point, &storage).await?;
+            let persisted_scan = scan_persisted(&tree, point, &storage).await?;
+            let want_scan: ScanEntries =
+                want.iter().map(|v| (scan_key(target), v.clone())).collect();
+            eprintln!(
+                "root-most (delete={newer_is_delete}): depth {deepest}, spine ops {total}, multi-level keys {multi}, scan {scanned:?}"
+            );
+            assert_eq!(persisted_scan, want_scan, "persisted scan");
+            assert_eq!(scanned, want_scan, "transient scan");
+        }
+        Ok(())
+    }
+
+    /// A distribution that pins the tree's leftmost separator at key 100 while
+    /// the tree holds keys below it: the shape a hand-built (peer) tree with a
+    /// non-empty leftmost separator has. Every other seam is the production rule.
+    #[derive(Clone, Debug, Default)]
+    struct FixedLeftDistribution;
+
+    impl crate::Distribution for FixedLeftDistribution {
+        fn rank(key: crate::Hashed<'_>, manifest: &crate::Manifest) -> crate::Rank {
+            <crate::Geometric as crate::Distribution>::rank(key, manifest)
+        }
+        fn seam_rank(separator: crate::Hashed<'_>, manifest: &crate::Manifest) -> crate::Rank {
+            <crate::Geometric as crate::Distribution>::seam_rank(separator, manifest)
+        }
+        fn reseparate(min: &[u8], floor: &[u8]) -> Vec<u8> {
+            if floor.is_empty() {
+                scan_key(100).to_vec()
+            } else if min < floor {
+                floor.to_vec()
+            } else {
+                crate::distribution::raise_to_floor(min, floor)
+            }
+        }
+    }
+
+    /// Keys stored under a non-empty leftmost separator.
+    /// `get` and the persisted scan find them (the walker treats the first child
+    /// as open below); a transient scan over an edited tree must too.
+    #[dialog_common::test]
+    async fn it_scans_keys_under_a_nonempty_leftmost_separator() -> Result<()> {
+        use futures_util::StreamExt;
+        use std::ops::Bound;
+
+        let mut storage = Blocks::new();
+        let keys: Vec<u32> = (0..3_000).map(|i| 50 + i * 10).collect();
+        let mut edit =
+            PersistentTree::<ScanKey, Vec<u8>, FixedLeftDistribution>::empty_with_manifest(
+                crate::helpers::test_subject(),
+                scan_manifest(),
+            )
+            .edit();
+        for &k in &keys {
+            edit = edit
+                .insert(scan_key(k), k.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        flush_into(&mut delta, &mut storage).await?;
+
+        let transient = tree
+            .clone()
+            .edit()
+            .insert(scan_key(55), b"t".to_vec(), &storage)
+            .await?;
+        let TransientRoot::Loaded(node) = &transient.root else {
+            panic!("an edit loads the root")
+        };
+        eprintln!("leftmost separator {:?}", node.edge()?.as_slice());
+
+        let range: ScanBounds = (Bound::Unbounded, Bound::Included(scan_key(70)));
+        let mut got = Vec::new();
+        {
+            let stream = transient.stream_range(range, &storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                got.push(u32::from_be_bytes(entry?.key));
+            }
+        }
+        let mut persisted = Vec::new();
+        {
+            let stream = tree.stream_range(range, &storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                persisted.push(u32::from_be_bytes(entry?.key));
+            }
+        }
+        let gets = (
+            transient.get(&scan_key(50), &storage).await?.is_some(),
+            transient.get(&scan_key(55), &storage).await?.is_some(),
+        );
+        eprintln!(
+            "transient scan {got:?}, persisted scan {persisted:?}, transient get(50, 55) {gets:?}"
+        );
+        // The hitchhiker's own scan over a loaded spine, with a buffered write
+        // under the separator one level down.
+        let mut hh = crate::HitchhikerTree::open(&tree).with_op_buf_size(1);
+        hh = hh.insert(scan_key(57), b"h".to_vec(), &storage).await?;
+        hh = hh.insert(scan_key(58), b"h".to_vec(), &storage).await?;
+        hh = hh.insert(scan_key(59), b"h".to_vec(), &storage).await?;
+        let mut from_hh = Vec::new();
+        {
+            let stream = hh.stream_range(range, &storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                from_hh.push(u32::from_be_bytes(entry?.key));
+            }
+        }
+        eprintln!("hitchhiker scan {from_hh:?}");
+        assert_eq!(persisted, vec![50, 60, 70]);
+        assert_eq!(gets, (true, true));
+        assert_eq!(from_hh, vec![50, 57, 58, 59, 60, 70]);
+        assert_eq!(got, vec![50, 55, 60, 70]);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -11057,3 +13487,577 @@ mod buffer_edit_interaction_tests {
         Ok(())
     }
 }
+
+/// A batch replayed through [`TransientTree::replay`] takes the edits that
+/// land on one force-split run together; these pin that it produces the
+/// tree the same edits produce one [`insert`](TransientTree::insert) or
+/// [`delete`](TransientTree::delete) at a time (the per-edit path, kept as
+/// the oracle), byte for byte, and that the work a run costs no longer
+/// grows with the edits on it.
+#[cfg(test)]
+mod replay_tests {
+    use anyhow::Result;
+    use dialog_common::Blake3Hash;
+
+    use super::run_work;
+    use crate::helpers::Blocks;
+    use crate::{
+        Delta, Manifest, NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, TransientTree,
+    };
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    type TreeKey = [u8; 40];
+    type Tree = PersistentTree<TreeKey, Vec<u8>>;
+    type Nodes = Delta<Blake3Hash, PersistentNode<TreeKey, Vec<u8>>>;
+
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    /// A key whose `band` and `cluster` lead and whose `suffix` ends it,
+    /// with 32 shared bytes between: keys of one cluster differ only past
+    /// any small `max_separator`, so their seams are vetoed and a cluster
+    /// of any weight is one stretch the backstop force-splits into a run.
+    /// Keys of different clusters differ in their first four bytes.
+    fn key(band: u8, cluster: u32, suffix: u32) -> TreeKey {
+        let mut key = [0x61u8; 40];
+        key[0] = band;
+        key[1..4].copy_from_slice(&cluster.to_be_bytes()[1..]);
+        key[36..40].copy_from_slice(&suffix.to_be_bytes());
+        key
+    }
+
+    /// Long runs in large leaves, short runs in small ones, the frame
+    /// ceiling off (runs from vetoed stretches alone), and a fanout of
+    /// four over small leaves, so a run's seams punch index cuts, and a
+    /// frame ceiling at the target, so natural keys make runs of frames
+    /// the ceiling split, closed by cuts the coin decides, and a target
+    /// near a cluster's weight, so deletes can leave a run under it and
+    /// the cut closing it to the coin.
+    fn manifests() -> Vec<Manifest> {
+        vec![
+            Manifest {
+                max_separator: 8,
+                max_segment: 2048,
+                ..Manifest::default()
+            },
+            Manifest {
+                fanout_n: 4,
+                max_separator: 24,
+                max_segment: 512,
+                ..Manifest::default()
+            },
+            Manifest {
+                max_separator: 8,
+                max_segment: 1024,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+            Manifest {
+                fanout_n: 2,
+                max_separator: 8,
+                max_segment: 256,
+                ..Manifest::default()
+            },
+            Manifest {
+                max_separator: 8,
+                max_segment: 1024,
+                frame_ceiling_factor: 1,
+                ..Manifest::default()
+            },
+            Manifest {
+                max_separator: 8,
+                max_segment: 12288,
+                ..Manifest::default()
+            },
+            Manifest {
+                max_separator: 8,
+                max_segment: 6144,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        ]
+    }
+
+    fn assert_op(key: TreeKey, length: usize) -> NoveltyEntry<Vec<u8>> {
+        NoveltyEntry {
+            key: key.to_vec(),
+            op: NoveltyOp::Assert(vec![length as u8; length]),
+        }
+    }
+
+    fn retract_op(key: TreeKey) -> NoveltyEntry<Vec<u8>> {
+        NoveltyEntry {
+            key: key.to_vec(),
+            op: NoveltyOp::Retract,
+        }
+    }
+
+    /// Stores the nodes a persist wrote into `delta`.
+    fn store(delta: &mut Nodes, storage: &Blocks) {
+        for (_, node) in delta.flush() {
+            storage.store(
+                node.buffer()
+                    .expect("a node built from its block has one")
+                    .clone(),
+            );
+        }
+    }
+
+    /// How many natural keys (no shared prefix past a separator) a
+    /// cluster comes with, at most.
+    const NATURAL: u32 = 96;
+
+    /// A tree of `clusters` runs of up to `width` entries each, and up to
+    /// [`NATURAL`] natural keys after each, built from scratch, and the
+    /// keys it holds, in order.
+    async fn base(
+        manifest: &Manifest,
+        clusters: u32,
+        width: u32,
+        rng: &mut u64,
+        storage: &Blocks,
+    ) -> Result<(Tree, Vec<TreeKey>)> {
+        let mut ops = Vec::new();
+        for cluster in 0..clusters {
+            for suffix in 0..width {
+                if !xorshift(rng).is_multiple_of(4) {
+                    ops.push(assert_op(
+                        key(1, cluster, suffix * 4),
+                        8 + (xorshift(rng) % 24) as usize,
+                    ));
+                }
+            }
+            for natural in 0..NATURAL {
+                if !xorshift(rng).is_multiple_of(4) {
+                    ops.push(assert_op(
+                        key(2, cluster * NATURAL * 2 + natural * 2, 0),
+                        8 + (xorshift(rng) % 24) as usize,
+                    ));
+                }
+            }
+        }
+        let edit =
+            TransientTree::empty_with_manifest(crate::helpers::test_subject(), manifest.clone());
+        let mut delta = Delta::zero();
+        let held: Vec<TreeKey> = ops
+            .iter()
+            .map(|op| op.key.as_slice().try_into().expect("a 40-byte key"))
+            .collect();
+        let tree = edit.replay(ops, storage).await?.persist(&mut delta)?;
+        store(&mut delta, storage);
+        Ok((tree, held))
+    }
+
+    /// A key between `key` and the next key [`base`] can hold: the cluster
+    /// suffix or the natural key's number one up.
+    fn successor(mut key: TreeKey) -> TreeKey {
+        let field = if key[0] == 1 { 36..40 } else { 0..4 };
+        let mut number = [0u8; 4];
+        number.copy_from_slice(&key[field.clone()]);
+        let next = u32::from_be_bytes(number) + 1;
+        if key[0] == 1 {
+            key[36..40].copy_from_slice(&next.to_be_bytes());
+        } else {
+            key[1..4].copy_from_slice(&next.to_be_bytes()[1..]);
+        }
+        key
+    }
+
+    /// Batches of the two shapes a merged run refuses edits of, so they
+    /// come often rather than by luck:
+    ///
+    /// - a run's minimum moving under a follower: a held key deleted and a
+    ///   key just above it inserted (and sometimes the next held key
+    ///   deleted too), so after the first edit the follower sorts at or
+    ///   below the run's first entry;
+    /// - the cut closing a run left to the coin: one cluster's or natural
+    ///   stretch's held keys mostly deleted around an insert, so a run just
+    ///   over the target drops under it and a delete decides its last cut.
+    fn edges(held: &[TreeKey], rng: &mut u64) -> Vec<NoveltyEntry<Vec<u8>>> {
+        let mut ops = Vec::new();
+        for _ in 0..1 + xorshift(rng) % 4 {
+            let at = (xorshift(rng) % (held.len() as u64 - 1)) as usize;
+            ops.push(retract_op(held[at]));
+            ops.push(assert_op(
+                successor(held[at]),
+                1 + (xorshift(rng) % 40) as usize,
+            ));
+            if xorshift(rng).is_multiple_of(3) {
+                ops.push(retract_op(held[at + 1]));
+            }
+        }
+        let at = (xorshift(rng) % held.len() as u64) as usize;
+        let prefix = if held[at][0] == 1 { 36 } else { 1 };
+        let stretch: Vec<TreeKey> = held
+            .iter()
+            .filter(|key| key[..prefix] == held[at][..prefix])
+            .copied()
+            .collect();
+        if stretch.len() > 2 {
+            let keep = 2 + xorshift(rng) % 6;
+            ops.push(assert_op(successor(stretch[1]), 12));
+            for key in &stretch[1..stretch.len() - 1] {
+                if !xorshift(rng).is_multiple_of(keep) {
+                    ops.push(retract_op(*key));
+                }
+            }
+        }
+        ops.sort_by(|a, b| a.key.cmp(&b.key));
+        ops
+    }
+
+    /// A batch of `count` ops on the clusters and the natural keys: new
+    /// keys between stored ones, updates (some changing an entry's
+    /// weight), deletes, repeats of a key, and keys at and past a cluster's
+    /// edges.
+    fn batch(clusters: u32, width: u32, count: usize, rng: &mut u64) -> Vec<NoveltyEntry<Vec<u8>>> {
+        let mut ops = Vec::with_capacity(count);
+        while ops.len() < count {
+            let cluster = (xorshift(rng) % u64::from(clusters)) as u32;
+            // A third of them at a run's edges.
+            let suffix = match xorshift(rng) % 6 {
+                0 => (xorshift(rng) % 8) as u32,
+                1 => width * 4 - 8 + (xorshift(rng) % 10) as u32,
+                _ => (xorshift(rng) % u64::from(width * 4 + 2)) as u32,
+            };
+            let length = 1 + (xorshift(rng) % 40) as usize;
+            let natural = key(2, cluster * NATURAL * 2 + suffix % (NATURAL * 2), 0);
+            let op = match xorshift(rng) % 10 {
+                0..=2 => assert_op(key(1, cluster, suffix | 1), length),
+                3 => assert_op(key(1, cluster, suffix & !3), length),
+                4..=5 => retract_op(key(1, cluster, suffix & !3)),
+                6 => assert_op(natural, length),
+                7..=8 => retract_op(natural),
+                _ => match ops.last() {
+                    Some(NoveltyEntry { key, .. }) => {
+                        let key: TreeKey = key.as_slice().try_into().expect("a 40-byte key");
+                        if xorshift(rng).is_multiple_of(2) {
+                            retract_op(key)
+                        } else {
+                            assert_op(key, length)
+                        }
+                    }
+                    None => continue,
+                },
+            };
+            ops.push(op);
+        }
+        ops
+    }
+
+    /// The root of the tree `ops` make of `tree` one edit at a time.
+    async fn one_at_a_time(
+        tree: &Tree,
+        ops: &[NoveltyEntry<Vec<u8>>],
+        storage: &Blocks,
+    ) -> Result<Blake3Hash> {
+        let mut edit = tree.edit();
+        for op in ops {
+            let key: TreeKey = op.key.as_slice().try_into()?;
+            edit = match &op.op {
+                NoveltyOp::Assert(value) => edit.insert(key, value.clone(), storage).await?,
+                NoveltyOp::Retract => edit.delete(&key, storage).await?,
+            };
+        }
+        let mut delta = Delta::zero();
+        let root = edit.persist(&mut delta)?.root().clone();
+        store(&mut delta, storage);
+        Ok(root)
+    }
+
+    /// The root of the tree `ops` make of `tree` replayed as one batch.
+    async fn replayed(
+        tree: &Tree,
+        ops: &[NoveltyEntry<Vec<u8>>],
+        storage: &Blocks,
+    ) -> Result<Blake3Hash> {
+        let edit = tree.edit().replay(ops.to_vec(), storage).await?;
+        let mut delta = Delta::zero();
+        let root = edit.persist(&mut delta)?.root().clone();
+        store(&mut delta, storage);
+        Ok(root)
+    }
+
+    /// The tree seed `seed` builds under `manifest`, the keys it holds, and
+    /// the four batches the property test replays on it: two random
+    /// batches in key order (as a drain hands them over), one in arrival
+    /// order, and one of the edge shapes ([`edges`]) in key order.
+    async fn seeded(
+        manifest: &Manifest,
+        seed: u64,
+        storage: &Blocks,
+    ) -> Result<(Tree, Vec<TreeKey>, Vec<Vec<NoveltyEntry<Vec<u8>>>>)> {
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
+        let clusters = 1 + (xorshift(&mut rng) % 3) as u32;
+        let width = 40 + (xorshift(&mut rng) % 200) as u32;
+        let (tree, held) = base(manifest, clusters, width, &mut rng, storage).await?;
+        let mut batches = Vec::new();
+        for round in 0..4 {
+            let count = 1 + (xorshift(&mut rng) % 96) as usize;
+            let mut ops = if round == 3 {
+                edges(&held, &mut rng)
+            } else {
+                batch(clusters, width, count, &mut rng)
+            };
+            if round != 1 {
+                // A key's ops stay in the order they were written.
+                ops.sort_by(|a, b| a.key.cmp(&b.key));
+            }
+            batches.push(ops);
+        }
+        Ok((tree, held, batches))
+    }
+
+    /// For many random batches over trees full of force-split runs, under
+    /// several manifests, in key order and in arrival order, and for
+    /// batches of the shapes a merged run refuses edits of: the batch makes
+    /// the same root as its edits one at a time. A root is the hash of its
+    /// node's bytes, which hold the hash of every child, so the same root
+    /// is the same tree, every node byte for byte. A batch of distinct keys
+    /// makes the same tree in any order.
+    ///
+    /// Would fail if a taken edit changed what the run's re-shape decides
+    /// (an edit at a run's edge, one that moves its minimum, or one that
+    /// changes the cut closing it, taken into the batch), or if the origins
+    /// of unchanged pieces drifted from the entries they name.
+    #[dialog_common::test]
+    async fn it_replays_a_batch_as_its_edits_one_at_a_time() -> Result<()> {
+        let storage = Blocks::new();
+        let seeds: u64 = if cfg!(target_arch = "wasm32") { 6 } else { 24 };
+        let (merges, _, taken) = run_work::counts();
+        let refused = run_work::refusals();
+        let mut shuffle = 0x2545_F491_4F6C_DD1Du64;
+        for manifest in manifests() {
+            for seed in 0..seeds {
+                let (tree, _, batches) = seeded(&manifest, seed, &storage).await?;
+                for (round, ops) in batches.into_iter().enumerate() {
+                    let expected = one_at_a_time(&tree, &ops, &storage).await?;
+                    let actual = replayed(&tree, &ops, &storage).await?;
+                    assert_eq!(
+                        actual, expected,
+                        "seed {seed} round {round} under {manifest:?}: the batch must \
+                         make the tree its edits make one at a time"
+                    );
+
+                    // The same writes, one per key, in a shuffled order.
+                    let mut distinct: Vec<NoveltyEntry<Vec<u8>>> = Vec::new();
+                    for op in ops {
+                        match distinct.iter_mut().find(|seen| seen.key == op.key) {
+                            Some(seen) => *seen = op,
+                            None => distinct.push(op),
+                        }
+                    }
+                    let sorted = {
+                        let mut sorted = distinct.clone();
+                        sorted.sort_by(|a, b| a.key.cmp(&b.key));
+                        sorted
+                    };
+                    for at in (1..distinct.len()).rev() {
+                        let other = (xorshift(&mut shuffle) % (at as u64 + 1)) as usize;
+                        distinct.swap(at, other);
+                    }
+                    assert_eq!(
+                        replayed(&tree, &distinct, &storage).await?,
+                        replayed(&tree, &sorted, &storage).await?,
+                        "seed {seed} round {round} under {manifest:?}: the order of a \
+                         batch's edits must not change the tree"
+                    );
+                }
+            }
+        }
+        let (merged, _, took) = run_work::counts();
+        let (minimum, terminal) = run_work::refusals();
+        assert!(
+            merged > merges && took > taken,
+            "the batches must reach force-split runs and take edits into them \
+             (merges {}, taken {})",
+            merged - merges,
+            took - taken
+        );
+        assert!(
+            minimum > refused.0 && terminal > refused.1,
+            "the batches must reach both refusals (minimum {}, terminal {})",
+            minimum - refused.0,
+            terminal - refused.1
+        );
+        Ok(())
+    }
+
+    /// A cluster key's suffix.
+    fn suffix(key: &TreeKey) -> u32 {
+        u32::from_be_bytes([key[36], key[37], key[38], key[39]])
+    }
+
+    /// A batch whose edits would move the cut that closes a run: seed 73's
+    /// tree under the first manifest holds cluster 0 as one force-split
+    /// run, and the batch deletes most of it in key order. After enough of
+    /// the deletes the run weighs less than the target and the coin, given
+    /// the smaller bank, no longer cuts after its last entry, so one edit
+    /// at a time fuses the run with the leaf on its right. A merged run
+    /// that kept taking the deletes would re-cut the run alone and keep
+    /// that cut. The run refuses the edit that would change the decision
+    /// ([`terminal_cut`]), and the tree is the one the edits make one at a
+    /// time.
+    ///
+    /// Fails with the refusal removed (checked by mutation when written).
+    #[dialog_common::test]
+    async fn it_refuses_an_edit_that_would_move_the_cut_closing_a_run() -> Result<()> {
+        let storage = Blocks::new();
+        let manifest = manifests()[0].clone();
+        let (tree, held, _) = seeded(&manifest, 73, &storage).await?;
+        let ops: Vec<NoveltyEntry<Vec<u8>>> = held
+            .iter()
+            .filter(|key| key[..4] == [1, 0, 0, 0] && (28..=372).contains(&suffix(key)))
+            .map(|key| retract_op(*key))
+            .collect();
+        assert!(ops.len() > 40, "the batch deletes most of the cluster");
+        let (_, terminal) = run_work::refusals();
+        let actual = replayed(&tree, &ops, &storage).await?;
+        let refused = run_work::refusals().1 > terminal;
+        assert_eq!(actual, one_at_a_time(&tree, &ops, &storage).await?);
+        assert!(
+            refused,
+            "the run must refuse a delete that moves the cut closing it"
+        );
+        Ok(())
+    }
+
+    /// Batches whose follower sorts at or below the run's first entry, on
+    /// seed 0's tree under the first manifest, where cluster 1 is a
+    /// force-split run:
+    ///
+    /// - in key order, the run's first key deleted (the first edit, which
+    ///   widens the run) and a key just above it inserted: the follower is
+    ///   below the run's new first entry;
+    /// - in arrival order, two deletes inside the run (the second makes the
+    ///   first widen the run) followed by a delete, and then an insert, of
+    ///   a key below the run (the last of cluster 0), which routes to the
+    ///   leaf on the run's left.
+    ///
+    /// The run refuses every follower, and each batch makes the tree its
+    /// edits make one at a time. Taken into the run, the delete of a key
+    /// it does not hold would be lost and the insert would land in the
+    /// wrong leaf: with the refusal removed the roots differ (checked by
+    /// mutation when written). A new minimum that does route to the run
+    /// (the first batch) is refused by the same test; no input here shows
+    /// taking it to change the tree, and the refusal keeps the run's left
+    /// separator out of the batch's reach.
+    #[dialog_common::test]
+    async fn it_refuses_an_edit_below_a_runs_minimum() -> Result<()> {
+        let storage = Blocks::new();
+        let manifest = manifests()[0].clone();
+        let (tree, held, _) = seeded(&manifest, 0, &storage).await?;
+        let run: Vec<TreeKey> = held
+            .iter()
+            .filter(|key| key[..4] == [1, 0, 0, 1])
+            .copied()
+            .collect();
+        let before = *held
+            .iter()
+            .rfind(|key| key[..4] == [1, 0, 0, 0])
+            .expect("cluster 0 holds keys");
+        let (inside, next) = (run[run.len() / 2], run[run.len() / 2 + 1]);
+        let batches = [
+            vec![retract_op(run[0]), assert_op(successor(run[0]), 12)],
+            vec![retract_op(inside), retract_op(next), retract_op(before)],
+            vec![
+                retract_op(inside),
+                retract_op(next),
+                assert_op(successor(before), 12),
+            ],
+        ];
+        let mut refused = Vec::new();
+        for (at, ops) in batches.iter().enumerate() {
+            let (minimum, _) = run_work::refusals();
+            let actual = replayed(&tree, ops, &storage).await?;
+            refused.push(run_work::refusals().0 > minimum);
+            assert_eq!(
+                actual,
+                one_at_a_time(&tree, ops, &storage).await?,
+                "batch {at}"
+            );
+        }
+        assert_eq!(
+            refused, [true; 3],
+            "the run must refuse an edit at or below its first entry"
+        );
+        Ok(())
+    }
+
+    /// One run of 600 entries, force-split into pieces, and a batch of `n`
+    /// new keys strictly inside it, replayed as one batch and one edit at
+    /// a time: the run's merges and leaf re-cuts for each, and whether the
+    /// two trees agree.
+    async fn work_on_one_run(n: u32) -> Result<((usize, usize), (usize, usize))> {
+        let storage = Blocks::new();
+        let manifest = Manifest {
+            max_separator: 8,
+            max_segment: 2048,
+            ..Manifest::default()
+        };
+        let mut ops: Vec<NoveltyEntry<Vec<u8>>> = (0..600u32)
+            .map(|n| assert_op(key(1, 7, n * 2), 24))
+            .collect();
+        ops.extend((0..600u32).map(|n| assert_op(key(3, n * 2, 0), 24)));
+        let mut delta = Delta::zero();
+        let tree = TransientTree::empty_with_manifest(crate::helpers::test_subject(), manifest)
+            .replay(ops, &storage)
+            .await?
+            .persist(&mut delta)?;
+        store(&mut delta, &storage);
+
+        let edits: Vec<NoveltyEntry<Vec<u8>>> = (0..n)
+            .map(|at| assert_op(key(1, 7, 2 * (1 + at * 598 / n) + 1), 24))
+            .collect();
+        let count = |before: (usize, usize, usize)| {
+            let after = run_work::counts();
+            (after.0 - before.0, after.1 - before.1)
+        };
+        let before = run_work::counts();
+        let batched = replayed(&tree, &edits, &storage).await?;
+        let batch_work = count(before);
+        let before = run_work::counts();
+        let single = one_at_a_time(&tree, &edits, &storage).await?;
+        let single_work = count(before);
+        assert_eq!(batched, single, "{n} edits on one run");
+        Ok((batch_work, single_work))
+    }
+
+    /// Edits on one force-split run cost one merge and one re-cut of the
+    /// run however many there are, where one edit at a time costs a re-cut
+    /// per edit (and a merge for every edit the quiet check cannot clear).
+    ///
+    /// Would fail if a batch went back to re-shaping the run per edit.
+    #[dialog_common::test]
+    async fn it_reshapes_a_run_once_for_a_batch_of_edits_on_it() -> Result<()> {
+        for n in [4u32, 16, 64] {
+            let (batch, single) = work_on_one_run(n).await?;
+            assert_eq!(
+                batch,
+                (1, 1),
+                "{n} edits on one run: one merge and one re-cut, not {batch:?}"
+            );
+            assert!(
+                single.1 >= n as usize,
+                "{n} edits one at a time re-cut the run per edit ({single:?}); \
+                 the layout no longer reaches the cost this pins"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod frame_fusion_tests;
+
+#[cfg(test)]
+mod stitch_frame_tests;
+
+#[cfg(test)]
+mod stitch_buffer_tests;

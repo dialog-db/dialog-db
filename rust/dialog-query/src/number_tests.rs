@@ -14,8 +14,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::query::all::AttributeQueryAll;
+use crate::attribute::query::only::AttributeQueryOnly;
 use crate::attribute::{AttributeStatement, Relation};
 use crate::concept::descriptor::ConceptStatement;
+use crate::constraint::AtLeast;
 use crate::corpus::{CorpusRelation, Type};
 use crate::query::Application as _;
 use crate::query::Output as _;
@@ -76,7 +78,6 @@ async fn store(
             the: the.clone(),
             of,
             is: value.clone(),
-            cause: None,
             cardinality: None,
         });
     }
@@ -1664,5 +1665,666 @@ fn human_notation_round_trips_numbers() -> anyhow::Result<()> {
         ),
         "NaN is not a value"
     );
+    Ok(())
+}
+
+/// One `float32` scan step whose entity and value each candidate of the
+/// step before it binds: a candidate binding a number `float32` reads
+/// (`0.1`, `0.5`) pins the scan's value to the stored numbers reading as
+/// it, and one binding a number past `float32`'s range or text pins
+/// nothing. Whatever order the two kinds of candidate come in (unpinned
+/// first, pinned first, interleaved, all pinned, all unpinned), each
+/// candidate answers what it answers alone, by the plain scan and by the
+/// elected read: an entity holding another number answers nothing.
+#[dialog_common::test]
+async fn a_float32_scan_reads_each_candidate_with_its_own_pin() -> anyhow::Result<()> {
+    use futures_util::{TryStreamExt as _, stream};
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let the = the!("pin/r");
+    let stored = store(
+        &branch,
+        &operator,
+        &the,
+        &[
+            float(0.1),
+            float(f64::from(0.1f32)),
+            float(0.5),
+            float(0.25),
+            float(1e300),
+        ],
+    )
+    .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let is = Term::<Any>::var("v").with_kind(Kind::from(Type::F32));
+    let candidate = |(of, value): &(usize, Value)| -> anyhow::Result<Match> {
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("e"), Value::Entity(stored[*of].clone()))?;
+        row.bind(&Term::<Any>::var("v"), value.clone())?;
+        Ok(row)
+    };
+    // What the candidates `rows` answer, each as its value and entity.
+    async fn answered(
+        source: &TestEnv<'_>,
+        the: &Relation,
+        is: &Term<Any>,
+        only: bool,
+        rows: Vec<Match>,
+    ) -> anyhow::Result<Vec<String>> {
+        use crate::query::Application;
+        let input = stream::iter(rows.into_iter().map(Ok));
+        let (the, of, cause) = (
+            Term::from(the.clone()),
+            Term::<Entity>::var("e"),
+            Term::var("cause"),
+        );
+        let found: Vec<Match> = if only {
+            let query = AttributeQueryOnly::new(the, of, is.clone(), cause);
+            Application::evaluate(query, input, source)
+                .try_collect()
+                .await?
+        } else {
+            let query = AttributeQueryAll::new(the, of, is.clone(), cause);
+            Application::evaluate(query, input, source)
+                .try_collect()
+                .await?
+        };
+        let mut found: Vec<String> = found
+            .iter()
+            .map(|row| format!("{:?} {:?}", row.value_of("v"), row.value_of("e")))
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+
+    // Pinned: 0.1 at either stored 0.1 (each reads as the `float32`
+    // 0.1), 0.1 at 0.25, 0.5 at 0.5, 0.5 at 0.25. Unpinned: past the
+    // range at 1e300 and at 0.1, text at 0.1.
+    let tenth = (0, float(0.1));
+    let tenth_rounded = (1, float(0.1));
+    let tenth_elsewhere = (3, float(0.1));
+    let half = (2, float(0.5));
+    let half_elsewhere = (3, float(0.5));
+    let past = (4, float(1e300));
+    let past_elsewhere = (0, float(1e300));
+    let text = (0, Value::String("a".into()));
+    let orders: [(&str, Vec<&(usize, Value)>); 5] = [
+        (
+            "unpinned first",
+            vec![&past, &tenth_elsewhere, &tenth, &half_elsewhere, &half],
+        ),
+        (
+            "pinned first",
+            vec![&tenth, &past_elsewhere, &text, &tenth_elsewhere, &past],
+        ),
+        (
+            "interleaved",
+            vec![
+                &tenth,
+                &text,
+                &half_elsewhere,
+                &past,
+                &tenth_rounded,
+                &past_elsewhere,
+                &tenth_elsewhere,
+            ],
+        ),
+        (
+            "all pinned",
+            vec![
+                &tenth_elsewhere,
+                &half,
+                &tenth,
+                &half_elsewhere,
+                &tenth_rounded,
+            ],
+        ),
+        ("all unpinned", vec![&past, &text, &past_elsewhere]),
+    ];
+    for only in [false, true] {
+        // Each candidate alone, and what it answers there.
+        let every = [
+            &tenth,
+            &tenth_rounded,
+            &tenth_elsewhere,
+            &half,
+            &half_elsewhere,
+            &past,
+            &past_elsewhere,
+            &text,
+        ];
+        let mut alone = Vec::new();
+        for held in every {
+            let found = answered(&source, &the, &is, only, vec![candidate(held)?]).await?;
+            alone.push((held, found));
+        }
+        let count = |held: &(usize, Value)| {
+            alone
+                .iter()
+                .find(|(other, _)| *other == held)
+                .map_or(0, |(_, found)| found.len())
+        };
+        assert_eq!(
+            [&tenth, &tenth_rounded, &half].map(count),
+            [1, 1, 1],
+            "a pinned value finds its entity's number: {alone:?}"
+        );
+        assert_eq!(
+            [
+                &tenth_elsewhere,
+                &half_elsewhere,
+                &past,
+                &past_elsewhere,
+                &text
+            ]
+            .map(count),
+            [0, 0, 0, 0, 0],
+            "{alone:?}"
+        );
+        for (name, order) in &orders {
+            let rows = order
+                .iter()
+                .map(|held| candidate(held))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let mut expected: Vec<String> = order
+                .iter()
+                .flat_map(|held| {
+                    alone
+                        .iter()
+                        .find(|(other, _)| other == held)
+                        .map(|(_, found)| found.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+            expected.sort();
+            let found = answered(&source, &the, &is, only, rows).await?;
+            assert_eq!(found, expected, "{name}, elected read: {only}");
+        }
+    }
+    Ok(())
+}
+
+/// Joining an untyped attribute concept with a `float:32` attribute concept
+/// answers every row whose stored number reads as the `float:32` value (`0.1`
+/// and `0.5` alike), whatever order the planner executes the steps in and
+/// whether the two reads share a variable or are linked by `=`.
+///
+/// When the `float:32` concept runs first it binds the rounded `f32` value
+/// (`0.10000000149011612`), and the untyped concept's inner scan must inherit
+/// the caller's `float:32` view so its lookup widens to the interval of stored
+/// numbers that read as that `f32` rather than doing an exact key lookup on
+/// the rounded float.
+#[dialog_common::test]
+async fn a_concept_join_narrows_an_untyped_scan_under_float32_in_every_order() -> anyhow::Result<()>
+{
+    use crate::constraint::{Constraint, Equality};
+    use crate::planner::Planner;
+    use crate::{Environment, Premise, Proposition};
+    use futures_util::TryStreamExt as _;
+    use std::collections::BTreeSet;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let a_any = the!("join.a/any");
+    let r_f32 = the!("join.r/f32");
+    let one_f32 = the!("join.one/f32");
+    let mut tx = branch.transaction();
+    for (the, of, is) in [
+        (&a_any, "x:1", Value::String("a".into())),
+        (&a_any, "x:2", Value::Float(0.1)),
+        (&a_any, "x:3", Value::String("b".into())),
+        (&a_any, "x:4", Value::Float(0.5)),
+        (&r_f32, "y:1", Value::Float(0.1)),
+        (&r_f32, "y:2", Value::Float(0.5)),
+        (&one_f32, "x:1", Value::Float(9.0)),
+        (&one_f32, "x:2", Value::Float(0.1)),
+        (&one_f32, "x:3", Value::Float(9.0)),
+        (&one_f32, "x:4", Value::Float(0.5)),
+    ] {
+        tx = tx.assert(AttributeStatement {
+            the: the.clone(),
+            of: of.parse()?,
+            is,
+            cardinality: Some(Cardinality::One),
+        });
+    }
+    tx.commit().publish().perform(&operator).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    let c_any = field_concept("join.a/any", None, Some("one"));
+    let c_f32 = field_concept("join.r/f32", Some("float:32"), Some("one"));
+    let c_one = field_concept("join.one/f32", Some("float:32"), Some("one"));
+
+    let concept_premise = |predicate: &ConceptDescriptor, entity: Term<Any>, value: &str| {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), entity);
+        terms.insert("value".into(), Term::var(value));
+        Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: predicate.clone(),
+            terms,
+        }))
+    };
+
+    let p_any_v = concept_premise(&c_any, Term::var("p"), "v");
+    let q_f32_v = concept_premise(&c_f32, Term::var("q"), "v");
+    let p_one_v = concept_premise(&c_one, Term::var("p"), "v");
+    let q_f32_w = concept_premise(&c_f32, Term::var("q"), "w");
+    let eq_vw = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+        Equality::new(Term::<Any>::var("v"), Term::<Any>::var("w")),
+    )));
+    let eq_wv = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+        Equality::new(Term::<Any>::var("w"), Term::<Any>::var("v")),
+    )));
+
+    let expected: BTreeSet<String> = ["x:2", "x:4"].into_iter().map(String::from).collect();
+    let cases: Vec<(&str, Vec<Premise>)> = vec![
+        ("any first", vec![p_any_v.clone(), q_f32_v.clone()]),
+        ("f32 first", vec![q_f32_v, p_any_v.clone()]),
+        (
+            "same subject, any first",
+            vec![p_any_v.clone(), p_one_v.clone()],
+        ),
+        ("same subject, f32 first", vec![p_one_v, p_any_v.clone()]),
+        (
+            "v = w: any, f32, eq",
+            vec![p_any_v.clone(), q_f32_w.clone(), eq_vw.clone()],
+        ),
+        (
+            "v = w: any, eq, f32",
+            vec![p_any_v.clone(), eq_vw.clone(), q_f32_w.clone()],
+        ),
+        (
+            "v = w: f32, any, eq",
+            vec![q_f32_w.clone(), p_any_v.clone(), eq_vw.clone()],
+        ),
+        (
+            "v = w: f32, eq, any",
+            vec![q_f32_w.clone(), eq_vw.clone(), p_any_v.clone()],
+        ),
+        (
+            "v = w: eq, any, f32",
+            vec![eq_vw.clone(), p_any_v.clone(), q_f32_w.clone()],
+        ),
+        (
+            "v = w: eq, f32, any",
+            vec![eq_vw, q_f32_w.clone(), p_any_v.clone()],
+        ),
+        (
+            "w = v: f32, any, eq",
+            vec![q_f32_w.clone(), p_any_v.clone(), eq_wv.clone()],
+        ),
+        ("w = v: eq, f32, any", vec![eq_wv, q_f32_w, p_any_v]),
+    ];
+
+    for (label, premises) in cases {
+        let plan = Planner::from(premises).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        let found: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| match row.value_of("p") {
+                Some(Value::Entity(entity)) => Some(entity.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, expected, "{label}");
+    }
+
+    // Generic across non-numeric types too: an untyped cardinality-one cell
+    // holding an older string `"hi"` and a newer integer `42`, joined with a
+    // `text:` relation holding `"hi"`, elects `"hi"` in both premise orders
+    // because the caller's `String` kind narrows the untyped scan.
+    let mixed_any = the!("join.mixed/any");
+    let text_rel = the!("join.t/text");
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: mixed_any.clone(),
+            of: "x:10".parse()?,
+            is: Value::String("hi".into()),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: text_rel.clone(),
+            of: "y:10".parse()?,
+            is: Value::String("hi".into()),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: mixed_any.clone(),
+            of: "x:10".parse()?,
+            is: Value::UnsignedInt(42),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let c_mixed = field_concept("join.mixed/any", None, Some("one"));
+    let c_text = field_concept("join.t/text", Some("text:"), Some("one"));
+    let p_mixed = concept_premise(&c_mixed, Term::var("p"), "v");
+    let q_text = concept_premise(&c_text, Term::var("q"), "v");
+    let expected_text: BTreeSet<String> = ["x:10"].into_iter().map(String::from).collect();
+    for (label, premises) in [
+        ("text: any first", vec![p_mixed.clone(), q_text.clone()]),
+        ("text: text first", vec![q_text, p_mixed]),
+    ] {
+        let plan = Planner::from(premises).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        let found: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| match row.value_of("p") {
+                Some(Value::Entity(entity)) => Some(entity.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, expected_text, "{label}");
+    }
+
+    // A declared natural field keeps its own lens in both premise orders:
+    // a stored `0.5` read through `natural:` is `0`, which does not equal
+    // `0.1` or `0.5` in `float:32`, while `3` joins `3`.
+    let nat_rel = the!("join.a/n");
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: nat_rel.clone(),
+            of: "n:1".parse()?,
+            is: Value::UnsignedInt(3),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: nat_rel.clone(),
+            of: "n:2".parse()?,
+            is: Value::Float(0.5),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: r_f32.clone(),
+            of: "y:3".parse()?,
+            is: Value::UnsignedInt(3),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let c_nat = field_concept("join.a/n", Some("natural:"), Some("one"));
+    let p_nat = concept_premise(&c_nat, Term::var("p"), "v");
+    let q_f32_nat = concept_premise(&c_f32, Term::var("q"), "v");
+    let expected_nat: BTreeSet<String> = ["n:1"].into_iter().map(String::from).collect();
+    for (label, premises) in [
+        ("natural, f32", vec![p_nat.clone(), q_f32_nat.clone()]),
+        ("f32, natural", vec![q_f32_nat, p_nat]),
+    ] {
+        let plan = Planner::from(premises).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        let found: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| match row.value_of("p") {
+                Some(Value::Entity(entity)) => Some(entity.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, expected_nat, "{label}");
+    }
+
+    // A non-whole peer value stored under a declared `integer:` field is
+    // already floored by the `integer:` scan (`0.5 -> 0`, `-0.5 -> -1`).
+    // Reading it through a `natural:` caller variable keeps `0` and rejects
+    // `-1` in both premise orders without needing an exact-rounding check.
+    let int_rel = the!("join.a/i");
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: int_rel.clone(),
+            of: "i:1".parse()?,
+            is: Value::Float(0.5),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: int_rel.clone(),
+            of: "i:2".parse()?,
+            is: Value::Float(-0.5),
+            cardinality: Some(Cardinality::One),
+        })
+        .assert(AttributeStatement {
+            the: int_rel.clone(),
+            of: "i:3".parse()?,
+            is: Value::SignedInt(3),
+            cardinality: Some(Cardinality::One),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let c_int = field_concept("join.a/i", Some("integer:"), Some("one"));
+    let p_int = concept_premise(&c_int, Term::var("p"), "v");
+    let ge_zero = Premise::Assert(Proposition::Constraint(Constraint::AtLeast(AtLeast::new(
+        Term::<Any>::var("v"),
+        Term::Constant(Value::UnsignedInt(0)),
+    ))));
+    // `i:1 = 0.5` (integer lens reads `0.5` as `0`, >= 0) and `i:3 = 3`;
+    // `i:2 = -0.5` (integer lens reads `-0.5` as `-1`, rejected by `>= 0`).
+    let expected_int: BTreeSet<String> = ["i:1", "i:3"].into_iter().map(String::from).collect();
+    let plan = Planner::from(vec![p_int, ge_zero]).plan(&Environment::new())?;
+    let rows: Vec<Match> = plan
+        .evaluate(Match::new().seed(), &source)
+        .try_collect()
+        .await?;
+    let found: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| match row.value_of("p") {
+            Some(Value::Entity(entity)) => Some(entity.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found, expected_int, "integer field with >= 0 bound");
+    Ok(())
+}
+
+/// A rule reads a declared whole-number field through a variable its own
+/// bounds narrow to the other whole-number type, as a window over
+/// positions narrows an integer position to natural by its non-negative
+/// bounds. The read answers each stored number as the field's own type
+/// reads it, a peer's `0.5`, `2.0`, `4.5` or `-2` included, and the bounds
+/// keep what falls inside them.
+///
+/// Such a field takes no exactness check when its row is merged back
+/// (`can_round_declared`): reading a whole number as the other whole type
+/// keeps it or refuses it. These answers are the ones the check gave when
+/// it ran on every row.
+#[dialog_common::test]
+async fn a_whole_number_field_read_under_bounds_of_the_other_whole_type_keeps_its_numbers()
+-> anyhow::Result<()> {
+    use std::collections::BTreeSet;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let integers = the!("win.i/at");
+    let naturals = the!("win.n/at");
+    let bodies = the!("win/body");
+    let mut tx = branch.transaction();
+    for (the, of, is) in [
+        (&integers, "i:1", Value::SignedInt(3)),
+        (&integers, "i:2", Value::Float(0.5)),
+        (&integers, "i:3", Value::SignedInt(-2)),
+        (&integers, "i:4", Value::UnsignedInt(7)),
+        (&integers, "i:5", Value::SignedInt(1)),
+        (&integers, "i:6", Value::Float(2.0)),
+        (&integers, "i:7", Value::Float(4.5)),
+        (&naturals, "n:1", Value::UnsignedInt(3)),
+        (&naturals, "n:2", Value::Float(0.5)),
+        (&naturals, "n:3", Value::SignedInt(-2)),
+        (&naturals, "n:4", Value::Float(2.0)),
+        (&naturals, "n:5", Value::UnsignedInt(9)),
+    ] {
+        tx = tx
+            .assert(AttributeStatement {
+                the: the.clone(),
+                of: of.parse()?,
+                is,
+                cardinality: Some(Cardinality::One),
+            })
+            .assert(AttributeStatement {
+                the: bodies.clone(),
+                of: of.parse()?,
+                is: Value::String(format!("body of {of}")),
+                cardinality: Some(Cardinality::One),
+            });
+    }
+    tx.commit().publish().perform(&operator).await?;
+
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let mut registry = RuleRegistry::new();
+    // The integer field, bounded by naturals: `?at` is natural.
+    // The natural field, bounded below by a negative integer: `?at` is integer.
+    for (head, read, declared, lower, upper) in [
+        (
+            "win.ihit/at",
+            "win.i/at",
+            "integer:",
+            serde_json::json!(1),
+            5,
+        ),
+        (
+            "win.nhit/at",
+            "win.n/at",
+            "natural:",
+            serde_json::json!(-3),
+            5,
+        ),
+    ] {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "at": { "the": head, "as": declared },
+                "body": { "the": "win.hit/body", "as": "text:" }
+            } },
+            "when": [
+                {
+                    "assert": { "with": {
+                        "at": { "the": read, "as": declared },
+                        "body": { "the": "win/body", "as": "text:" }
+                    } },
+                    "where": { "this": var("this"), "at": var("at"), "body": var("body") }
+                },
+                { "assert": ">=", "where": { "of": var("at"), "with": lower } },
+                { "assert": "<", "where": { "of": var("at"), "with": upper } }
+            ]
+        }))?;
+        registry.register(rule.compile()?)?;
+    }
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    for (head, declared, expected) in [
+        (
+            "win.ihit/at",
+            "integer:",
+            vec![
+                "i:1 SignedInt(3)",
+                "i:5 SignedInt(1)",
+                "i:6 SignedInt(2)",
+                "i:7 SignedInt(4)",
+            ],
+        ),
+        (
+            "win.nhit/at",
+            "natural:",
+            vec![
+                "n:1 UnsignedInt(3)",
+                "n:2 UnsignedInt(0)",
+                "n:4 UnsignedInt(2)",
+            ],
+        ),
+    ] {
+        let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": {
+                "at": { "the": head, "as": declared },
+                "body": { "the": "win.hit/body", "as": "text:" }
+            }
+        }))?;
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("who"));
+        terms.insert("at".into(), Term::var("at"));
+        terms.insert("body".into(), Term::var("body"));
+        let rows = ConceptQuery { predicate, terms }
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        let mut found = BTreeSet::new();
+        for row in &rows {
+            let who = row.lookup(&Term::<Any>::var("who"))?.content()?;
+            let at = row.lookup(&Term::<Any>::var("at"))?.content()?;
+            let who = match who {
+                Value::Entity(entity) => entity.to_string(),
+                other => format!("{other:?}"),
+            };
+            found.insert(format!("{who} {at:?}"));
+        }
+        let expected: BTreeSet<String> = expected.into_iter().map(String::from).collect();
+        assert_eq!(found, expected, "{head}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn decimal_write_back_preserves_digits_only_the_wider_reader_sees() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let who = Entity::new()?;
+    let full = field_concept("cell/value", Some("decimal:"), None);
+    let cents = field_concept("cell/value", Some("decimal:2"), None);
+    let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+    let original = "4.369000000000000000000000000001";
+    assert!(typed_write(&cents, decimal(original)).is_err());
+    for (view, amount, observed, stored) in [
+        (&full, original, "4.36", original),
+        (&cents, "4.36", "4.36", original),
+        (&cents, "4.37", "4.37", "4.37"),
+    ] {
+        let mut statement = typed_write(view, decimal(amount))?;
+        statement.this = who.clone();
+        branch
+            .transaction()
+            .assert(statement)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        assert_eq!(field_values(&source, &full).await?, vec![decimal(stored)]);
+        assert_eq!(
+            field_values(&source, &cents).await?,
+            vec![decimal(observed)]
+        );
+        assert_eq!(field_matches(&source, &cents, decimal(observed)).await?, 1);
+        assert_eq!(field_matches(&source, &cents, decimal("4.38")).await?, 0);
+        assert_eq!(
+            live_claims(&source, &the!("cell/value"), &who).await?.len(),
+            1
+        );
+    }
     Ok(())
 }

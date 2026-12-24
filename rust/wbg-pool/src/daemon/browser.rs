@@ -21,6 +21,8 @@ static BROWSER_GROUP: AtomicI32 = AtomicI32::new(0);
 
 /// Kills the browser and everything it spawned, from anywhere, without the
 /// async runtime. Safe to call when no browser is running.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub fn kill_browser_group() {
     let group = BROWSER_GROUP.swap(0, Ordering::SeqCst);
     if group > 0 {
@@ -193,6 +195,8 @@ struct Browser {
 }
 
 impl Browser {
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     async fn launch(profile_dir: &PathBuf) -> Result<Browser> {
         let binary = find_browser()?;
         std::fs::create_dir_all(profile_dir)?;
@@ -448,6 +452,8 @@ mod test {
     use super::*;
 
     /// CPU time this process has burned, in milliseconds.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn cpu_millis() -> u128 {
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
         unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };

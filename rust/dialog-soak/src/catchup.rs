@@ -116,7 +116,6 @@ fn toggle(entities: usize, k: usize, j: usize, round: usize) -> Result<Instructi
             the: "bug/status".parse()?,
             of: format!("bug:{index}").parse()?,
             is: Value::String(format!("touched-{round}")),
-            cause: None,
         },
         Cardinality::One,
     ))

@@ -338,6 +338,9 @@ fn strip_terminator(segment: &[u8]) -> &[u8] {
 /// numerics and `0x00`-terminated for strings/bytes. So the slot may sit in a
 /// non-terminal key position (the VAE ordering). A spilled value's trailing
 /// hash is NOT written here; [`build_key`] appends it at the key's end.
+// Always inlined: `build_key` writes one per key, and it stopped being
+// inlined once the type byte was no longer the enum's own (#1050).
+#[inline(always)]
 fn write_value_slot(parts: &KeyParts, out: &mut Vec<u8>) {
     out.push(parts.value_type.into());
     out.extend_from_slice(parts.value.slot_bytes());
@@ -711,7 +714,7 @@ pub struct KeyLayout {
     tag: u8,
     entity: Span,
     attribute: Span,
-    value_type: ValueDataType,
+    value_type: u8,
     /// The value slot's payload: its offset and length.
     payload: (u32, u32),
     /// Where the spill tail (sentinel and whole-value hash) starts, after
@@ -737,19 +740,24 @@ impl Span {
     /// one starts.
     #[inline]
     fn read(bytes: &[u8], at: usize) -> Option<(Self, usize)> {
-        let (content, rest) = decode_bytes_cow(bytes.get(at..)?)?;
-        let next = bytes.len() - rest.len();
-        let span = match content {
-            Cow::Borrowed(content) => Span {
-                start: u32::try_from(at).ok()?,
-                length: u32::try_from(content.len()).ok()?,
-                escaped: false,
+        // A layout only needs offsets. Find an unescaped terminator in
+        // place, leaving any unescaping to the reader of that component.
+        let first = memchr::memchr(0, bytes.get(at..)?)?;
+        let end = at + first + 1;
+        let escaped = bytes.get(end) == Some(&0xff);
+        let next = if escaped {
+            end + 1 + terminated_len(bytes, end + 1)?
+        } else {
+            end
+        };
+        let span = Span {
+            start: u32::try_from(at).ok()?,
+            length: if escaped {
+                0
+            } else {
+                u32::try_from(first).ok()?
             },
-            Cow::Owned(_) => Span {
-                start: u32::try_from(at).ok()?,
-                length: 0,
-                escaped: true,
-            },
+            escaped,
         };
         Some((span, next))
     }
@@ -786,7 +794,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
     // composite's arms tipped the inliner into calls an export walk paid
     // 3 to 4% more instructions for.
     #[inline(always)]
-    fn value_slot(bytes: &[u8], at: usize) -> Option<(ValueDataType, (u32, u32), usize)> {
+    fn value_slot(bytes: &[u8], at: usize) -> Option<(u8, (u32, u32), usize)> {
         let &type_byte = bytes.get(at)?;
         let length = value_payload_len(type_byte, bytes, at + 1)?;
         let end = (at + 1).checked_add(length)?;
@@ -794,14 +802,9 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
             return None;
         }
         let payload = (u32::try_from(at + 1).ok()?, u32::try_from(length).ok()?);
-        // The payload read, so a byte past the number band's is the
-        // composite's, and one up to it names its type as before composites.
-        let kind = if type_byte > u8::from(ValueDataType::Number) {
-            ValueDataType::Composite
-        } else {
-            ValueDataType::from(type_byte)
-        };
-        Some((kind, payload, end))
+        // value_payload_len already validated this tag. Keep the byte
+        // until a reader actually asks for the type.
+        Some((type_byte, payload, end))
     }
 
     let (versioned, entity, attribute, value_type, payload, end) = match tag {
@@ -860,7 +863,7 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
 impl KeyLayout {
     /// The stored value's type, as the key records it.
     pub fn value_type(&self) -> ValueDataType {
-        self.value_type
+        self.value_type.into()
     }
 
     /// The key's components, borrowed from `bytes`, which must be the bytes
@@ -885,7 +888,7 @@ impl KeyLayout {
             tag: self.tag,
             entity: self.entity.view(bytes),
             attribute: self.attribute.view(bytes),
-            value_type: self.value_type,
+            value_type: self.value_type(),
             value,
             version,
         }
@@ -900,6 +903,62 @@ impl KeyLayout {
 #[inline]
 pub fn parse_key_ref(bytes: &[u8]) -> Option<KeyRef<'_>> {
     parse_key_layout(bytes).map(|layout| layout.view(bytes))
+}
+
+/// Why the stored key `bytes`, which [`parse_key_layout`] does not read,
+/// cannot be read: the value type its type byte names when that byte is
+/// one this release keys no value under, or that it does not parse.
+///
+/// Only a key that failed to parse is passed here, so it costs nothing on
+/// a read of keys that parse. Both kinds of key are passed over alike: a
+/// key this release cannot parse may be one a newer release frames
+/// differently, and this release cannot tell that from a malformed one.
+#[cold]
+#[inline(never)]
+pub fn unparsed(bytes: &[u8]) -> String {
+    match unknown_value_type(bytes) {
+        Some(type_byte) => {
+            format!("a stored key's value type {type_byte} is one this release does not know")
+        }
+        None => "a stored key does not parse".to_string(),
+    }
+}
+
+/// The type byte of `bytes`'s value slot, when the components ahead of it
+/// read and it is a byte this release keys no value under.
+fn unknown_value_type(bytes: &[u8]) -> Option<u8> {
+    let skip = |at: usize| -> Option<usize> {
+        let (_, rest) = decode_bytes_cow(bytes.get(at..)?)?;
+        Some(bytes.len() - rest.len())
+    };
+    let at = match *bytes.first()? {
+        VALUE_KEY_TAG => 1,
+        BLOB_KEY_TAG => return None,
+        HISTORY_KEY_TAG | COVERAGE_KEY_TAG => skip(skip(1 + VERSION_LENGTH)?)?,
+        _ => skip(skip(1)?)?,
+    };
+    let type_byte = *bytes.get(at)?;
+    let keyed = type_byte <= u8::from(ValueDataType::Number)
+        || type_byte == u8::from(ValueDataType::Composite);
+    (!keyed).then_some(type_byte)
+}
+
+/// The entity and attribute bytes of a history or coverage record's key,
+/// borrowed from the key unless an escape had to be resolved.
+pub type RecordCell<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
+
+/// The entity and attribute bytes of a history or coverage `key`, which
+/// lead it after its version: the cell the record speaks about, read
+/// without its value slot, so a record of a value type this release does
+/// not know still names its cell. `None` for a key of another region, or
+/// one whose entity or attribute does not read.
+pub fn record_cell(key: &[u8]) -> Option<RecordCell<'_>> {
+    if !matches!(key.first(), Some(&HISTORY_KEY_TAG | &COVERAGE_KEY_TAG)) {
+        return None;
+    }
+    let (entity, rest) = decode_bytes_cow(key.get(1 + VERSION_LENGTH..)?)?;
+    let (attribute, _) = decode_bytes_cow(rest)?;
+    Some((entity, attribute))
 }
 
 #[cfg(test)]

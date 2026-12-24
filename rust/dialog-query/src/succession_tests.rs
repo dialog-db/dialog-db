@@ -60,7 +60,6 @@ async fn a_cardinality_one_assert_succeeds_only_its_own_stratum() -> anyhow::Res
         the: the!("note/value"),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::One),
     };
     for value in [
@@ -117,7 +116,6 @@ async fn merged_as(
         the: the!("note/value"),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::One),
     };
     let main = repo.branch("main").open().perform(&operator).await?;

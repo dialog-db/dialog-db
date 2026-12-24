@@ -45,14 +45,7 @@ fn scanned_key(key: Vec<u8>, spilled: Option<Vec<u8>>) -> Option<FactView> {
     Some(FactView::new(
         KeyHandle::Owned(key),
         layout,
-        Datum {
-            cause: Some(Cause([3; 32])),
-            blob: None,
-            version: None,
-            collapsed: vec![],
-            supersedes: vec![],
-            retraction: false,
-        },
+        Datum::default(),
         spilled,
     ))
 }
@@ -338,7 +331,6 @@ fn checked_classifies_every_row_as_to_owned_does() {
                 the: row.relation(),
                 of: row.entity(),
                 is: row.value(),
-                cause: row.cause().cloned(),
             };
             if &read != fact {
                 mismatches.push(format!(
@@ -495,7 +487,6 @@ fn read_all(row: &CheckedRow) -> (Fact, Value, String, String) {
         the: row.relation(),
         of: row.entity(),
         is: row.value(),
-        cause: row.cause().cloned(),
     };
     let viewed = row
         .value_view()

@@ -29,7 +29,7 @@ The counts are the tonk port worker's census of the 79 views
 | 1 | nested display on another branch, `with="{branch}@{repo}"` | 17 | a view reads one branch | a mount element, [below](#1-a-nested-view-on-another-branch-17-views) |
 | 2 | `<style>`, `<link rel=stylesheet>`, `<script>` | 12, 3, 3 (overlapping) | the policy refuses all three | a stylesheet as a record, attached by the renderer; scripts leave the view |
 | 3 | `html:` forced attributes | 11 | nothing: `dialog-html` already sets every attribute with `setAttribute` | the plain attribute; data- booleans read as text |
-| 4 | an absent optional field shown as a gap | 11 | the notation declares no optional field (`tests/fixtures/table.clj`, GAP) | an optional field; the view path already draws absence |
+| 4 | an absent optional field shown as a gap | 11 | built: `optional: true` and `(option …)` (§4) | - |
 | 5 | model from data, `model={hole}` | 9 | a view is called by a name written in the view | the mount element, its view named by a value |
 | 6 | state slots: loading, empty, no-entity, offline… | 7 | no state before a first frame; an empty level draws nothing | `data-state` on the mount root; empty by `unless` |
 | 7 | a facet, `view=` | 7 | (static) nothing: a facet is another query | another query name; `view={view}` is #5 |
@@ -37,8 +37,8 @@ The counts are the tonk port worker's census of the 79 views
 
 So **#1 and #5 are one mechanism** (a view mounted at an element, on a
 branch, by a name from data), and it also serves #6's states and #8's
-host terms. **#3 and #7 are not blocked.** **#4 waits on optional fields
-in the notation**, which another worker is landing.
+host terms. **#3 and #7 are not blocked.** **#4 is built**: the
+notation declares optional fields (§4).
 
 ## 1. A nested view on another branch (17 views)
 
@@ -268,9 +268,9 @@ goes where the sheet goes; its relative `url()` is same-origin.
 - Tonk keeps the row by planning optional scalars as substitutions
   (template.rs:162, resolve.rs:285).
 
-In the notation, every field a view reads is required, so a missing one
-drops the row. Reason: the notation declares no optional field (the GAP
-in `tests/fixtures/table.clj`).
+When this was written, every field a view read was required, so a
+missing one dropped the row: the notation declared no optional field.
+It does now (below).
 
 **What is already there (fact):**
 - The engine has optional attributes (`AttributeDescriptor::is_optional`,
@@ -289,8 +289,21 @@ in `tests/fixtures/table.clj`).
 | work in the view path | ? a hypothesis: none. The lowering's `Distinct` of an absent field gives an empty list and `one()` gives `None`. Confirmed by a view test over an optional field once it exists; refuted if the level query drops the row | template syntax and a policy rule |
 | shows a gap | yes: empty text, attribute left out | yes |
 
-**Recommendation:** A. Nothing view-specific; the view test above is the
-one to add when optional fields land.
+**Recommendation:** A. Nothing view-specific.
+
+**Built (A).** A concept's line declares a field `optional: true`, and a
+view reads it `(option ?x)` (`tests/optional.rs`); the row stays where
+the field is absent. The maintainer decided on 2026-12-03 that the
+element mentioning an absent field is left out whole, none or once as a
+`:many` field repeats (`design/macros/gaps.md` rows 8 and 63). As built
+on the shape path, a written repeat does that, `(... [:span ?r])`
+(`dialog-html/tests/html.rs`, `it_draws_an_absent_optional_field_as_nothing`),
+and so does an element that mentions an `(option …)` read outside a
+repeat: it is left out where the field is absent, never drawn empty
+(`tests/views.rs`, `it_expands_and_resolves_a_view_with_an_optional_element`).
+Only that element is left out: a handler of the row that sends the
+field sends the command without it, and a row whose own element shows
+the field is that element (`tests/optional.rs`).
 
 ## 5. A view chosen by data (9 views)
 
@@ -495,10 +508,10 @@ A space holds tonk-display templates and notation views together.
 
 ## The handler rule and `data-on…` (from the policy)
 
-**The fact:** `named` (`rust/dialog-html/src/policy.rs`) refuses an
-attribute when any hyphen segment of its name starts with `on`. That
-refuses `onclick`, and also `data-online`, `data-one` and `data-only`,
-which are data.
+**The fact, before the narrower rule below:** `named`
+(`rust/dialog-html/src/policy.rs`) refused an attribute when any hyphen
+segment of its name started with `on`. That refused `onclick`, and also
+`data-online`, `data-one` and `data-only`, which are data.
 
 **What the rule must keep refusing (fact):**
 - `data-on-click`: Datastar's event handler syntax. Its value runs.
@@ -555,7 +568,7 @@ it. No library view uses `data-on…` or an `onclick`-style attribute.
 | tonk resolves `with` per element, with no ancestor walk; the cascade is `forward_with` | fact | tonk-host/src/context.rs:23, tonk-display/src/element.rs:3170 | holds |
 | `dialog-html` sets every attribute with `setAttribute` | fact | `rust/dialog-html/src/browser.rs` | holds |
 | a hole's absence reaches the page as empty text or a left-out attribute | fact | `view::mount::Holes`, `dialog_html::local` | holds |
-| a view over an optional field keeps its row | hypothesis | a view test once the notation declares optional fields; refuted if the level query drops the row | open |
+| a view over an optional field keeps its row | confirmed | `tests/views.rs`, `it_expands_and_resolves_a_view_with_an_optional_element` | closed |
 | a view's union definitions with `unless` lay out | hypothesis | a view test; refuted if the plan refuses one | open |
 | CSS synced from a peer can read and cover the page | fact | the attribute-selector exfiltration and overlay classes | holds |
 | B (mount element) is the smallest form for #1, #5 and #6 together | opinion | this worker, 2026-12-02; for #5 only where once per page (coordinator) | - |

@@ -67,14 +67,9 @@ impl BlobRecord {
         value.extend_from_slice(&self.size.to_be_bytes());
         // Blob entries carry only the record in `blob`; blob keys never reach
         // the fact scan, so the reconstruction fields do not apply.
-        State::Added(Datum {
-            cause: None,
-            blob: Some(value),
-            version: None,
-            collapsed: Vec::new(),
-            supersedes: Vec::new(),
-            retraction: false,
-        })
+        let mut datum = Datum::default();
+        datum.blob = Some(value);
+        State::Added(datum)
     }
 
     /// The tree entry a tree written before the index was retired holds for

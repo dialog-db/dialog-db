@@ -1,11 +1,11 @@
-//! The closure of a definition's equalities (the maintainer, 2026-12-02:
-//! "query / rule where body has `(= ?display :tui)` or `(= :tui
-//! ?display)` should lift `:tui` into a head so different spelling does
-//! not affect identity or cause override", and "We should handle
-//! multiple assignment steps also, e.g. `(= ?d1 :tui) (= ?d2 ?d1)
-//! (= ?display ?d2)`"). A head parameter that a chain of the body's
+//! The closure of a definition's equalities (the maintainer, 2026-12-02,
+//! of a body that equates a head's variable to a constant, either way
+//! round, `(?display = :tui)` or `(:tui = ?display)`: lift `:tui` into
+//! the head "so different spelling does not affect identity or cause
+//! override", and handle "multiple assignment steps also", `(?d1 = :tui)
+//! (?d2 = ?d1) (?display = ?d2)`). A head parameter that a chain of the body's
 //! equalities ties to a constant is that head constant: every spelling
-//! is one rule, of one identity. Only a positive `==` of the body's own
+//! is one rule, of one identity. Only a positive `=` of the body's own
 //! conjunction ties; a formula, a comparison and a negation do not.
 
 #![allow(deprecated)]
@@ -23,19 +23,18 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (concept (thing ?x size: ?n)
-      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one))
-    (assert (xyz.thing/size of: thing:a is: 3 as: :integer cardinality: :one))
-    (assert (xyz.thing/size of: thing:b is: 30 as: :integer cardinality: :one))
+    (claim (:thing/size integer) :xyz.thing/size)
+    (assert (thing:a :thing/size 3))
+    (assert (thing:b :thing/size 30))
 "#;
 
-/// The rule of a small thing's label on the terminal, its head and the
+/// The concept of a small thing's label on the terminal, its head and the
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(rule (thing/label ?x is: ?n {head})
-           (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-           (< ?n : 10)
+        "(concept (?x :thing/label {{:is ?n {head}}})
+           (?x :thing/size ?n)
+           (?n < 10)
            {body})"
     )
 }
@@ -80,15 +79,15 @@ async fn answered(document: &str, ask: &str) -> Result<Vec<String>> {
     Ok(notebook.submit(ask).await?.0)
 }
 
-/// `display: :tui` in the head, and `(== ?d is: :tui)` or
-/// `(== :tui is: ?d)` in the body with `display: ?d` in the head, are one
-/// rule: one identity, and one answer to every ask.
+/// `:display :tui` in the head, and `(?d = :tui)` or `(:tui = ?d)` in the
+/// body with `:display ?d` in the head, are one rule: one identity, and one
+/// answer to every ask.
 #[dialog_common::test]
 async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> {
     let spellings = [
-        small("display: :tui", ""),
-        small("display: ?d", "(== ?d is: :tui)"),
-        small("display: ?d", "(== :tui is: ?d)"),
+        small(":display :tui", ""),
+        small(":display ?d", "(?d = :tui)"),
+        small(":display ?d", "(:tui = ?d)"),
     ];
     let head = identity(&spellings[0])?;
     for spelling in &spellings[1..] {
@@ -97,14 +96,17 @@ async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> 
     for spelling in &spellings {
         for (ask, answer) in [
             (
-                "(select (thing/label ?x is: ?n display: ?d))",
-                vec!["(thing/label thing:a display: :tui is: 3)"],
+                "(select (?x :thing/label {:is ?n :display ?d}))",
+                vec!["(thing:a :thing/label {:display :tui :is 3})"],
             ),
             (
-                "(select (thing/label ?x is: ?n display: :tui))",
-                vec!["(thing/label thing:a display: :tui is: 3)"],
+                "(select (?x :thing/label {:is ?n :display :tui}))",
+                vec!["(thing:a :thing/label {:display :tui :is 3})"],
             ),
-            ("(select (thing/label ?x is: ?n display: :gui))", Vec::new()),
+            (
+                "(select (?x :thing/label {:is ?n :display :gui}))",
+                Vec::new(),
+            ),
         ] {
             assert_eq!(answered(spelling, ask).await?, answer, "{spelling}: {ask}");
         }
@@ -117,14 +119,14 @@ async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> 
 /// the head constant all the same.
 #[dialog_common::test]
 fn it_lifts_a_chain_of_equalities_into_the_head() -> Result<()> {
-    let head = identity(&small("display: :tui", ""))?;
+    let head = identity(&small(":display :tui", ""))?;
     for chain in [
-        "(== ?d1 is: :tui) (== ?d2 is: ?d1) (== ?d is: ?d2)",
-        "(== :tui is: ?d1) (== ?d1 is: ?d2) (== ?d2 is: ?d)",
-        "(== ?d is: ?d2) (== ?d2 is: ?d1) (== ?d1 is: :tui)",
-        "(== ?d is: ?d1) (== ?d1 is: :tui)",
+        "(?d1 = :tui) (?d2 = ?d1) (?d = ?d2)",
+        "(:tui = ?d1) (?d1 = ?d2) (?d2 = ?d)",
+        "(?d = ?d2) (?d2 = ?d1) (?d1 = :tui)",
+        "(?d = ?d1) (?d1 = :tui)",
     ] {
-        assert_eq!(identity(&small("display: ?d", chain))?, head, "{chain}");
+        assert_eq!(identity(&small(":display ?d", chain))?, head, "{chain}");
     }
     Ok(())
 }
@@ -134,10 +136,10 @@ fn it_lifts_a_chain_of_equalities_into_the_head() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_head_parameter_tied_to_two_constants() -> Result<()> {
     for chain in [
-        "(== ?d is: :tui) (== ?d is: :gui)",
-        "(== ?d is: ?e) (== ?e is: :tui) (== ?d is: :gui)",
+        "(?d = :tui) (?d = :gui)",
+        "(?d = ?e) (?e = :tui) (?d = :gui)",
     ] {
-        let refused = rules(&small("display: ?d", chain));
+        let refused = rules(&small(":display ?d", chain));
         assert!(
             matches!(
                 &refused,
@@ -146,7 +148,7 @@ fn it_refuses_a_head_parameter_tied_to_two_constants() -> Result<()> {
             "{chain}: {refused:?}"
         );
     }
-    let refused = rules(&small("display: :gui", "(== :tui is: ?e) (== ?e is: :gui)"));
+    let refused = rules(&small(":display :gui", "(:tui = ?e) (?e = :gui)"));
     assert!(
         matches!(&refused, Err(Error::Refused(why)) if why.contains(":tui") && why.contains(":gui")),
         "{refused:?}"
@@ -160,14 +162,14 @@ fn it_refuses_a_head_parameter_tied_to_two_constants() -> Result<()> {
 /// is a rule of its own identity.
 #[dialog_common::test]
 fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()> {
-    let head = identity(&small("display: :tui", ""))?;
+    let head = identity(&small(":display :tui", ""))?;
     for body in [
-        "(== ?d is: ?n) (unless (== ?d is: :tui))",
-        "(+ ?n : 1 is: ?d)",
-        "(== ?d is: ?n) (!= ?d is: 4)",
-        "(== ?d is: ?n) (<= ?d : 9)",
+        "(?d = ?n) (unless (?d = :tui))",
+        "({:of ?n :with 1} math/sum ?d)",
+        "(?d = ?n) (unless (?d = 4))",
+        "(?d = ?n) (?d <= 9)",
     ] {
-        let rules = rules(&small("display: ?d", body))?;
+        let rules = rules(&small(":display ?d", body))?;
         assert_eq!(rules.len(), 1, "{body}");
         assert_ne!(rules[0].this().to_string(), head, "{body}");
     }
@@ -179,9 +181,9 @@ fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()>
 /// or in having one, are one rule.
 #[dialog_common::test]
 fn it_reads_two_tied_variables_of_the_body_as_one() -> Result<()> {
-    let direct = identity(&small("display: :tui", "(< ?n : 9)"))?;
-    for body in ["(== ?m is: ?n) (< ?m : 9)", "(== ?n is: ?k) (< ?k : 9)"] {
-        assert_eq!(identity(&small("display: :tui", body))?, direct, "{body}");
+    let direct = identity(&small(":display :tui", "(?n < 9)"))?;
+    for body in ["(?m = ?n) (?m < 9)", "(?n = ?k) (?k < 9)"] {
+        assert_eq!(identity(&small(":display :tui", body))?, direct, "{body}");
     }
     Ok(())
 }
@@ -190,7 +192,7 @@ fn it_reads_two_tied_variables_of_the_body_as_one() -> Result<()> {
 /// naming the constant: a size is an integer, and no text is one.
 #[dialog_common::test]
 fn it_refuses_a_constant_of_another_type_than_its_variable() -> Result<()> {
-    let refused = rules(&small("display: :tui", "(== ?n is: \"three\")"));
+    let refused = rules(&small(":display :tui", "(?n = \"three\")"));
     assert!(
         matches!(&refused, Err(Error::Refused(why)) if why.contains("three")),
         "{refused:?}"
@@ -198,75 +200,116 @@ fn it_refuses_a_constant_of_another_type_than_its_variable() -> Result<()> {
     Ok(())
 }
 
-/// The identity of the rule a select of `query` installs, the query
-/// defined as `definition` beside `SIZES`.
-fn query_identity(definition: &str) -> Result<String> {
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!("{SIZES}\n{definition}\n(select (thing/small ?x is: ?n display: :tui))"),
-    );
-    anyhow::ensure!(
-        checked.refusals().next().is_none(),
-        "{:?}",
-        checked.diagnostics()
-    );
-    let rules: Vec<String> = checked
-        .steps()
-        .iter()
-        .flat_map(|step| match step {
-            Step::Select(selection) => selection
-                .queries
-                .iter()
-                .filter_map(|query| query.rule.as_ref().map(|rule| rule.this().to_string()))
-                .collect(),
-            Step::Query(query) => query
-                .rule
-                .iter()
-                .map(|rule| rule.this().to_string())
-                .collect(),
-            _ => Vec::new(),
-        })
-        .collect();
-    anyhow::ensure!(rules.len() == 1, "one rule: {rules:?}");
-    Ok(rules[0].clone())
+/// The identity of the rule the concept `definition` compiles to, beside
+/// `SIZES`.
+fn concept_identity(definition: &str) -> Result<String> {
+    identity(definition)
 }
 
 /// Two definitions that differ only by a redundant chain lower to the
-/// same engine rule: its entity, `this`, is one, for a rule and for a
-/// query a select installs.
+/// same engine rule: its entity, `this`, is one, for a concept.
 #[dialog_common::test]
 fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Result<()> {
     assert_eq!(
-        identity(&small("display: ?d", "(== ?d is: :tui)"))?,
-        identity(&small(
-            "display: ?d",
-            "(== ?d is: ?e) (== ?e is: ?f) (== :tui is: ?f)"
-        ))?
+        identity(&small(":display ?d", "(?d = :tui)"))?,
+        identity(&small(":display ?d", "(?d = ?e) (?e = ?f) (:tui = ?f)"))?
     );
-    let query = |head: &str, body: &str| {
+    let concept = |display: &str, body: &str| {
         format!(
-            "(query (thing/small ?x is: ?n {head})
-               (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
-               (< ?n : 10)
+            "(concept (?x :thing/small {{:display {display} :size ?n}})
+               (?x :thing/size ?n)
+               (?n < 10)
                {body})"
         )
     };
-    let plain = query_identity(&query("display: :tui", ""))?;
-    for (head, body) in [
-        ("display: ?d", "(== ?d is: :tui)"),
-        ("display: ?d", "(== ?d is: ?e) (== :tui is: ?e)"),
-        ("display: :tui", "(== ?m is: ?n) (< ?m : 20)"),
+    let plain = concept_identity(&concept(":tui", ""))?;
+    for (display, body) in [
+        ("?d", "(?d = :tui)"),
+        ("?d", "(?d = ?e) (:tui = ?e)"),
+        (":tui", "(?m = ?n) (?m < 20)"),
     ] {
-        let chained = query_identity(&query(head, body))?;
+        let chained = concept_identity(&concept(display, body))?;
         if body.contains("?m") {
             assert_eq!(
                 chained,
-                query_identity(&query("display: :tui", "(< ?n : 20)"))?,
+                concept_identity(&concept(":tui", "(?n < 20)"))?,
                 "{body}"
             );
         } else {
-            assert_eq!(chained, plain, "{head} {body}");
+            assert_eq!(chained, plain, "{display} {body}");
         }
+    }
+    Ok(())
+}
+
+/// The rule of `definition`, beside claims of a todo's title and count
+/// and a configured layer, or the first refusal.
+fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
+    let claims = "(claim (:todo/title text) :app.todo/title)
+(claim (:todo/count natural) :app.todo/count)
+(claim (:app/layer entity) :app.cfg/layer)";
+    let checked = check(
+        &mut Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
+        &format!("{claims}\n{definition}"),
+    );
+    if let Some(refused) = checked.refusals().next() {
+        return Err(refused
+            .refusal
+            .clone()
+            .unwrap_or_else(|| Error::Refused(refused.message.clone())));
+    }
+    Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A read's layer an equality ties to another variable (C31 item 10,
+/// the fix of 240c1c231): where no head parameter is of the class, the
+/// variable standing as the read's layer names it, so a refusal of that
+/// read names the layer as its author wrote it, `?l` and not `?v`,
+/// whichever side of the equality it is on. Tied to the title it reads,
+/// the layer is an entity and a text at once, and the refusal is its
+/// types'. And the name the class is
+/// kept under is no part of the rule: a layer tied through an equality
+/// to the variable a premise binds, either way round, or named by
+/// another name, is one rule of one identity.
+#[dialog_common::test]
+fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() -> Result<()> {
+    for body in ["(?l = ?v)", "(?v = ?l)"] {
+        let refused = layered(&format!(
+            "(concept (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
+        ));
+        // The layer is the title's own value, an entity and a text at
+        // once: Dialog-DB's type inference refuses the rule, naming the
+        // layer `?l` as written, never `?v`.
+        assert!(
+            matches!(&refused, Err(Error::Refused(said))
+                if said.contains("variable ?l has conflicting kinds")),
+            "{body}: {refused:?}"
+        );
+    }
+    let identity = |definition: &str| -> Result<Vec<String>> {
+        Ok(layered(definition)
+            .map_err(|error| anyhow::anyhow!("{definition}: {error}"))?
+            .iter()
+            .map(|rule| rule.this().to_string())
+            .collect())
+    };
+    let plain = identity(
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
+    )?;
+    assert_eq!(plain.len(), 1);
+    for definition in [
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
+    ] {
+        assert_eq!(identity(definition)?, plain, "{definition}");
     }
     Ok(())
 }

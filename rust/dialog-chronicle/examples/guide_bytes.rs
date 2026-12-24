@@ -64,6 +64,8 @@ mod walk {
 
     /// Holds the writer's turn of the file at `path` until a line arrives
     /// on standard input.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     pub fn hold(path: &str) -> anyhow::Result<()> {
         use std::os::fd::AsRawFd;
         let file = std::fs::OpenOptions::new()
@@ -95,7 +97,6 @@ mod walk {
             the: Relation::from_str(attribute)?,
             of: Entity::from_str(entity)?,
             is: Value::String(value.to_string()),
-            cause: None,
         })
     }
 

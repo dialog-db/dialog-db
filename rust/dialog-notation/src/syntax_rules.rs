@@ -1,0 +1,163 @@
+//! Rules about syntax evaluated by the rule engine.
+//!
+//! A rule about syntax is a `deduce` over facts of a form. An author
+//! reads the form by a pattern, `(?f :syntax/form `pattern)`, and
+//! concludes, about the form `?f`, either
+//!
+//! - its results, each a core form given by a template:
+//!   `:syntax/claim*`, `:syntax/induction*` and `:syntax/deduction*`,
+//!   reached through whatever relations of the author's own; an error,
+//!   `:syntax/error*`, which refuses the form, or a warning,
+//!   `:syntax/warning*`; or
+//! - one expansion, `:syntax/expansion`: a form compiled in its place,
+//!   which a rule may take again.
+//!
+//! [`lower`] makes each such rule the ordinary rules it is, over the
+//! facts kept of a form. [`Rules`] holds the rules of one text,
+//! checked and compiled as any rule is, and expands forms by them:
+//!
+//! 1. Each form of a text is read once by the patterns of its word, as
+//!    the tree it is, and what the rules read of it is held as facts in
+//!    memory, nothing committed. A pattern is matched by the notation's
+//!    matcher, the one today's expander matches by
+//!    ([`every`](crate::pattern::every::every), each way
+//!    [`matches_in`](crate::pattern::matches_in) fits), so a pattern
+//!    means here what it means there.
+//! 2. The engine is asked one query a relation of the notation's own,
+//!    over every form at once. The query ends: no rule in it makes a
+//!    form that the same query reads.
+//! 3. Each answer fills the template of the rule that gave it, as a
+//!    tree, by the notation's fill
+//!    ([`fill_in`](crate::pattern::fill_in)). A form's expansion is a
+//!    form the rules are asked about in the next round.
+//!
+//! The loop of rounds is here, outside the engine, and so are its
+//! bounds: how many expansions one written form may take
+//! ([`STEPS`](crate::phase::expand::STEPS)), and how large it may grow,
+//! the bounds today's expander holds a form to, refused with its errors.
+//! A form a pattern fits in more ways than are kept
+//! ([`MOST`](crate::pattern::every::MOST)), or that costs more work to
+//! match or to fill than one form is granted, is refused alone, and the
+//! other forms of the text stand.
+//!
+//! # Forms inside a form
+//!
+//! A form is expanded before the forms inside it. Once a written form
+//! has come to the forms it stands for, each of them that is a core
+//! form, a rule or a write, is looked into: a form inside it whose word
+//! a rule takes, among its premises, under `unless`, in its head or in
+//! markup, is asked about in the next round, with the whole forms of
+//! that round. What the rules conclude about a form inside means:
+//!
+//! - an expansion stands in the form's place, the form around it and
+//!   every other part as they were, and is asked about again;
+//! - nothing leaves the form as it stands, for the compiler to take or
+//!   to refuse, and the forms inside it are asked about;
+//! - an error refuses the written form, and a warning is said of it;
+//! - a result, a claim, an induction or a deduction, is refused: it is
+//!   what a form written on its own stands for.
+//!
+//! The form around a form inside is not asked about again once that
+//! form is expanded, and nothing inside a quote or a backtick is
+//! expanded. A form of the notation's own spelling, `(deduce head
+//! premise…)` or a `concept`, is brought to its core forms by the
+//! notation's own rules to see which forms stand inside them, and stays
+//! as it is spelled: what is given for it is the form as written with
+//! each form inside expanded in its place, so the compiler reads the
+//! spelling its author chose.
+//!
+//! # A variable only a template names
+//!
+//! A variable that the templates of a rule name and no pattern or
+//! premise of it does is the expansion's own, new at each use of the
+//! rule; one the templates name once refuses the rule. Such a variable
+//! is read back as one that says it is the expansion's own, and the
+//! driver names it apart where it puts the form in its place:
+//! `?due-3ec40e43f933`, the name and twelve digits. The digits are of
+//! the reference of the written form, the place of the use inside it and
+//! the step of the chain, so the name does not depend on what other
+//! forms a text holds or on the order anything is asked in, and it is
+//! one a document can write, so the form made is a form like any other.
+//!
+//! Two rules that conclude different expansions of one form, or
+//! different results by one relation, are refused naming both: which of
+//! them stands is their authors' to say. A form its rules conclude both
+//! an expansion and a result of is refused too.
+//!
+//! A rule leaves a shape to another by reading the form under `unless`,
+//! `(unless (?f :syntax/form `pattern))`: it takes no form that fits
+//! the pattern. The pattern is lowered to a rule of its own, which
+//! concludes that a form fits it, and the rule negates that one fact.
+//!
+//! # A text that defines rules and uses them
+//!
+//! `check` here takes a text that both defines rules about syntax and
+//! uses them, and gives what [`crate::check`] gives for a text of core
+//! forms: the rules are told from the other forms, lowered and compiled;
+//! every other form is expanded by them; and what the forms come to goes
+//! through the compiler as it is.
+//!
+//! This runs beside today's expander ([`crate::phase::expand`]) and
+//! changes nothing of it. What the rules here give is a core form or a
+//! form of Dialog's own spelling, which the compiler takes as it does a
+//! form a document writes.
+
+pub mod lower;
+
+/// How the rules about syntax of a text are evaluated.
+///
+/// What a rule about syntax means is what the engine gives for the rule
+/// its author wrote ([`Eval::Engine`]). Matching a form before the
+/// engine is asked ([`Eval::Inverted`]) is a way to get the same answer
+/// sooner, and gives nothing the engine alone does not: where the two
+/// differ, the difference is listed in `design/macros/engine-gaps.md`
+/// and held by `tests/syntax_differential.rs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Eval {
+    /// Each form is matched against each pattern of its word by the
+    /// notation's matcher before the engine is asked, what the rules
+    /// read of it is kept as facts, and the driver fills the templates
+    /// of the notation's own relations ([`lower`]).
+    #[default]
+    Inverted,
+    /// The engine evaluates the rule whole: a form is kept as the value
+    /// it is, the pattern is the engine's own patterns over that value,
+    /// and the engine builds what a template concludes
+    /// ([`lower::whole`]).
+    Engine,
+}
+
+impl Eval {
+    /// The variable of the environment that chooses how rules are
+    /// evaluated where the caller does not: `engine` or `inverted`.
+    pub const VARIABLE: &'static str = "SYNTAX_EVAL";
+
+    /// The way the environment chooses ([`Eval::VARIABLE`]), read once;
+    /// [`Eval::Inverted`] where it says nothing or names no way.
+    pub fn chosen() -> Eval {
+        static CHOSEN: std::sync::OnceLock<Eval> = std::sync::OnceLock::new();
+        *CHOSEN.get_or_init(|| match std::env::var(Eval::VARIABLE).as_deref() {
+            Ok("engine") => Eval::Engine,
+            _ => Eval::Inverted,
+        })
+    }
+}
+
+pub use crate::select::empty_set;
+pub use lower::{CLAIMS, Conclusion, Lowered, lower, lower_by};
+
+#[cfg(feature = "repository")]
+mod checked;
+#[cfg(feature = "repository")]
+mod engine;
+#[cfg(feature = "repository")]
+mod fit;
+#[cfg(feature = "repository")]
+mod record;
+
+#[cfg(feature = "repository")]
+#[doc(hidden)]
+pub use checked::check;
+
+#[cfg(feature = "repository")]
+pub use engine::{Answers, Expanded, Held, Outcome, Rules};

@@ -94,7 +94,6 @@ fn assert_fact(entity: usize, value: &str) -> Instruction {
             the: "bench/field".parse().unwrap(),
             of: format!("user:{entity}").parse().unwrap(),
             is: Value::String(value.to_string()),
-            cause: None,
         },
         dialog_corpus::Cardinality::Many,
     )

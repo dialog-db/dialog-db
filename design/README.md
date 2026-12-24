@@ -55,6 +55,10 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 
 ## Topics
 
+- [When a computed number misses the fact it should match](decimal-arithmetic.md)
+  **Building.** Exact arithmetic and local precision checks are in progress.
+  The [comparison](decimal-arithmetic/direction.md) explains the choice.
+
 - [A composite value that holds a syntax tree and is read in place](composite-value.md):
   **Building.** A map, a record (the map whose keys are attributes) or a
   list, one canonical encoding with keys once, a size on every nested
@@ -119,3 +123,15 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
+- [A read does not say which layers it reads, so nothing can observe that changing](layer-resolution.md):
+  **Directing.** Which layers a read covers, what a layer name stands
+  for and which layer's value wins are chosen outside the query. The
+  [matrix](layer-resolution/direction.md) compares the status quo,
+  internal and external layers, and a composite whose members and order
+  are facts.
+- [A window whose bounds a fact holds reads its whole list](window-bounds.md):
+  **Directing.** A range comes only from a constant in the rule, so a
+  window held as a fact reads every member at a first poll and more at
+  a scroll. A list is a keyed collection, and a scan takes its range
+  from the incoming row (B, not built). How a window and a scroll are
+  said is in `window-bounds/sketch.md`, awaiting confirmation.

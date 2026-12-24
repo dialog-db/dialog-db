@@ -737,7 +737,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:1".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
             Cardinality::Many,
         )]))
@@ -856,7 +855,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:2".parse()?,
                     is: Value::String("Bob".into()),
-                    cause: None,
                 },
                 Cardinality::Many,
             )]))
@@ -897,7 +895,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: format!("user:{fact}").parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
                 Cardinality::Many,
             )]))

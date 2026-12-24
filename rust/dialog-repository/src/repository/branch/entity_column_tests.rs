@@ -101,7 +101,6 @@ fn fact(of: &str) -> Result<Fact> {
         the: THE.parse()?,
         of: of.parse()?,
         is: owner()?,
-        cause: None,
     })
 }
 
@@ -132,7 +131,6 @@ async fn attribute<S: PeerSpace>(
                 the: "item/kind".parse()?,
                 of: ITEM.parse()?,
                 is: Value::String("box".into()),
-                cause: None,
             },
             Cardinality::One,
         )]))

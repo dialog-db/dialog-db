@@ -247,9 +247,8 @@ fn as_entity(value: Value) -> anyhow::Result<Entity> {
 }
 
 /// What a mirror of [`notebooks`] or [`authored`] holds, rendered: a
-/// card's bylines, where it has them, as `authors`, the list of
-/// `{id, name}` records in the order of their identity, as a select
-/// gives them.
+/// card's bylines, where it has them, as `authors`, the set of
+/// `{id, name}` records a select's `distinct` gives.
 fn mirrored(mirror: &LevelReplica) -> anyhow::Result<Rendered> {
     let mut rendered = BTreeMap::new();
     for (key, notebook) in mirror.rows() {
@@ -274,11 +273,7 @@ fn mirrored(mirror: &LevelReplica) -> anyhow::Result<Rendered> {
                         (text("name"), name),
                     ])?));
                 }
-                bylines.sort_by_key(Value::identity_key);
-                holes.insert(
-                    "authors".into(),
-                    Value::Composite(Composite::list(bylines)?),
-                );
+                holes.insert("authors".into(), Value::Composite(Composite::set(bylines)?));
             }
             cards.insert(as_entity(value_of(key, "t")?)?, holes);
         }
@@ -506,7 +501,7 @@ async fn it_reports_one_tag_as_one_change_in_a_large_notebook() -> anyhow::Resul
         holes,
         &BTreeMap::from([(
             "tags".to_string(),
-            Some(Value::Composite(Composite::list([
+            Some(Value::Composite(Composite::set([
                 text("todo"),
                 text("urgent")
             ])?))
@@ -1840,7 +1835,6 @@ async fn it_reports_a_change_in_a_stack_session_layer() -> anyhow::Result<()> {
         ),
         of: milk.clone(),
         is: text("errand"),
-        cause: None,
         cardinality: None,
     };
     stack

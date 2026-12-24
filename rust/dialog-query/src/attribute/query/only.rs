@@ -7,6 +7,7 @@ use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::{Cardinality, estimate_cost};
@@ -17,9 +18,7 @@ use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
-use dialog_corpus::{
-    Cause, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn,
-};
+use dialog_corpus::{DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -307,6 +306,59 @@ fn admitted(
     constraint: Option<&Value>,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
+    // The layer the winner lies in, as `AttributeQueryAll::extend` takes
+    // it: the read's, or the one a row of another layer says.
+    let stamp = match layer {
+        Some(layer) => Some(layer.clone()),
+        None => winner.layer().cloned(),
+    };
+    let layer = stamp.as_ref();
+    // A scan whose value is pinned under a sized float carries the row's
+    // own value in its kind ([`super::all::pinned_value`]), so what it
+    // places is decided for this row alone: decided once, every later
+    // row would be checked against the first row's value.
+    // Whether it is pinned is the row's own, not the scan's: probed
+    // once per row of the step before it, the scan pins a value a
+    // sized float reads apart from what is stored and not another, so
+    // only the unpinned placement is decided once and kept.
+    if selector.pins_value() {
+        return admitted_pinned(selector, base, winner, constraint, layer);
+    }
+    let placement = placement.get_or_insert_with(|| selector.placement());
+    admitted_placed(selector, placement, base, winner, constraint, layer)
+}
+
+/// [`admitted`] of a winner whose value is pinned, by the placement
+/// decided for it alone. Out of line, so that a scan of unpinned rows
+/// holds no second placement.
+#[inline(never)]
+fn admitted_pinned(
+    selector: &AttributeQueryAll,
+    base: &Match,
+    winner: FactView,
+    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    admitted_placed(
+        selector,
+        &selector.placement(),
+        base,
+        winner,
+        constraint,
+        layer,
+    )
+}
+
+/// [`admitted`] by `placement`.
+#[inline(always)]
+fn admitted_placed(
+    selector: &AttributeQueryAll,
+    placement: &Placement,
+    base: &Match,
+    winner: FactView,
+    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value
     // is materialized to compare it.
@@ -314,7 +366,6 @@ fn admitted(
         None => {
             // Decided on the first winner, not per scan: a scan probed
             // once per row of the step before it often elects nothing.
-            let placement = placement.get_or_insert_with(|| selector.placement());
             match selector.place(placement, base, winner)? {
                 Placed::InPlace(row, standing, viewed) => {
                     let mut extension = base.clone();
@@ -338,9 +389,11 @@ fn admitted(
             winner
         }
     };
-    let Some((winner, standing)) = materialize_winner(winner)?
-        .and_then(|(winner, standing)| selector.admit(winner).map(|winner| (winner, standing)))
-    else {
+    let Some((winner, standing)) = materialize_winner(winner)?.and_then(|(winner, standing)| {
+        selector
+            .admit_placed(placement, winner)
+            .map(|winner| (winner, standing))
+    }) else {
         return Ok(None);
     };
     // A constant value admits the winner a reader of the constant's
@@ -350,8 +403,8 @@ fn admitted(
         return Ok(None);
     }
     let mut extension = base.clone();
-    selector.merge(&mut extension, winner, standing, layer)?;
-    Ok(Some(extension))
+    let merged = selector.merge(&mut extension, winner, standing, layer);
+    Ok(super::all::agreed(merged)?.then_some(extension))
 }
 
 /// `base` extended by the winner of each cell of `input`, each row read
@@ -436,12 +489,11 @@ where
         {
             return;
         }
+        // Every claim's cause is the same bytes, the winner's included:
+        // the candidate passes when its cause names them.
         let cause_term = selector.cause();
-        let cause = if cause_term.is_blank() {
-            None
-        } else {
-            Some(Cause::try_from(candidate.lookup(&Term::from(cause_term))?.content()?)?)
-        };
+        let cause = cause_term.is_blank()
+            || super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?;
 
         let challengers = Provider::<Select<'_>>::execute(
             env,
@@ -468,11 +520,9 @@ where
         // scan that found the candidate did.
         if let Some(winner) = winner
             && winner.value()?.reads_as(&value)
+            && cause
         {
-            let winner_cause = winner.cause().cloned().unwrap_or(Cause([0; 32]));
-            if cause.is_none() || cause == Some(winner_cause) {
-                yield candidate;
-            }
+            yield candidate;
         }
     }
 }
@@ -518,6 +568,10 @@ where
         let Some(winner) = winner else {
             return;
         };
+        let stamp = match selector.pinned_layer() {
+            Some(layer) => Some(layer.clone()),
+            None => winner.layer().cloned(),
+        };
         let Some((winner, standing)) = materialize_winner(winner)? else {
             return;
         };
@@ -528,15 +582,15 @@ where
             return;
         }
         let cause_term = selector.cause();
-        if !cause_term.is_blank() {
-            let cause = Cause::try_from(candidate.lookup(&Term::from(cause_term))?.content()?)?;
-            if winner.cause.clone().unwrap_or(Cause([0; 32])) != cause {
-                return;
-            }
+        if !cause_term.is_blank()
+            && !super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?
+        {
+            return;
         }
         let mut row = base;
-        selector.merge(&mut row, winner, standing, selector.pinned_layer())?;
-        yield row;
+        if super::all::agreed(selector.merge(&mut row, winner, standing, stamp.as_ref()))? {
+            yield row;
+        }
     }
 }
 
@@ -556,9 +610,21 @@ pub struct AttributeQueryOnly {
 }
 
 impl AttributeQueryOnly {
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+        self.query.slots()
+    }
+
+    /// Whether `other` reads what this query reads, bound as it binds
+    /// and choosing alike (see [`AttributeQueryAll::reads_as`]).
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.query.reads_as(&other.query) && self.ranking == other.ranking
+    }
+
     /// Create a new winner-selecting attribute query. Scalar like
     /// every associative-layer lookup: zero rows on miss.
-    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Cause>) -> Self {
+    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Vec<u8>>) -> Self {
         Self {
             query: AttributeQueryAll::new(the, of, is, cause),
             ranking: None,
@@ -593,11 +659,24 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
+    /// See [`AttributeQueryAll::is_exact`].
+    pub(crate) fn is_exact(&self) -> bool {
+        self.query.is_exact()
+    }
+
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {
         Self {
             query: self.query.with_type(kind),
+            ranking: self.ranking,
+        }
+    }
+
+    /// See [`AttributeQueryAll::exact_numbers`].
+    pub(crate) fn exact_numbers(self) -> Self {
+        Self {
+            query: self.query.exact_numbers(),
             ranking: self.ranking,
         }
     }
@@ -625,7 +704,7 @@ impl AttributeQueryOnly {
     }
 
     /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         self.query.cause()
     }
 
@@ -640,6 +719,31 @@ impl AttributeQueryOnly {
             query: self.query.with_layer(layer),
             ranking: self.ranking,
         }
+    }
+
+    /// This read asking whether its rows were deduced (`deduced:`). See
+    /// [`AttributeQueryAll::with_deduced`].
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        Self {
+            query: self.query.with_deduced(deduced),
+            ranking: self.ranking,
+        }
+    }
+
+    /// The `deduced:` term. See [`AttributeQueryAll::deduced`].
+    pub fn deduced(&self) -> &Term<bool> {
+        self.query.deduced()
+    }
+
+    /// The read of every claim this read elects one of.
+    pub(crate) fn every(&self) -> &AttributeQueryAll {
+        &self.query
+    }
+
+    /// `query`, electing one claim of each cell: the newest, or by
+    /// `ranking`.
+    pub(crate) fn electing(query: AttributeQueryAll, ranking: Option<Ranking>) -> Self {
+        Self { query, ranking }
     }
 
     /// Get the source term (internal claim handle).
@@ -753,6 +857,11 @@ impl AttributeQueryOnly {
                 // Resolve variables from the incoming match so that bindings
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
+                // A scan reads written facts: asked for deduced ones
+                // alone, it has none.
+                if resolved.deduced_only() {
+                    continue;
+                }
 
                 let entity_known = resolved.of().is_constant();
                 let attribute_known = resolved.the().is_constant();
@@ -764,6 +873,9 @@ impl AttributeQueryOnly {
                 if entity_known || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
                     let value_constraint = resolved.is().as_constant().cloned();
+                    // A value pinned under a sized float is no constant: the
+                    // resolved scan's own `admit` checks each winner reads as it.
+                    let electing = if resolved.pins_value() { &resolved } else { &selector };
 
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
@@ -785,7 +897,7 @@ impl AttributeQueryOnly {
                     if scan.binds_layer() {
                         let layered = Box::pin(elect_layered(
                             env,
-                            &selector,
+                            electing,
                             &base,
                             input,
                             value_constraint.as_ref(),
@@ -802,13 +914,13 @@ impl AttributeQueryOnly {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
-                            if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                            if let Some(extension) = admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
                                 yield extension;
                             }
                         }
                         let last = window
                             .take()
-                            .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                            .map(|winner| admitted(electing, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
                             .transpose()?
                             .flatten();
                         if let Some(extension) = last {
@@ -816,6 +928,13 @@ impl AttributeQueryOnly {
                         }
                     }
                 } else {
+                    // A value pinned under a sized float is bound already:
+                    // the resolved scan elects and checks each winner, and
+                    // binds no value over it.
+                    // Boxed, and only where it pins, so the stream holds
+                    // no third query inline across its awaits.
+                    let pinned: Option<Box<AttributeQueryAll>> =
+                        resolved.pins_value().then(|| Box::new(resolved.clone()));
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = Box::pin(resolved.evaluate(env, base.clone().seed()));
                     // Pipeline the challenges as the probes are: each
@@ -844,7 +963,10 @@ impl AttributeQueryOnly {
                             }
                             let verified = Box::pin(challenge_range(
                                 env,
-                                selector.clone(),
+                                match &pinned {
+                                    Some(pinned) => (**pinned).clone(),
+                                    None => selector.clone(),
+                                },
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,
@@ -921,21 +1043,20 @@ mod tests {
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
     /// A row of `the` on `of` holding `value` as a tree in the number
-    /// band keys it, with `cause`.
-    fn stored(the: &CorpusRelation, of: &Entity, value: &Value, cause: u8) -> FactView {
+    /// band keys it.
+    fn stored(the: &CorpusRelation, of: &Entity, value: &Value) -> FactView {
         FactView::scanned(
             the,
             of,
             value.data_type().band(dialog_corpus::NUMBER_BAND),
             dialog_corpus::encode_key_value_owned(value, dialog_corpus::NUMBER_BAND),
-            Some(Cause([cause; 32])),
         )
     }
 
     /// A row of `the` on `of` a tree may hold but no reader can decode:
-    /// a text whose bytes are not UTF-8, with `cause`. A number's key
-    /// cannot hold one: whatever bytes delimit as a number decode as one.
-    fn undecodable(the: &CorpusRelation, of: &Entity, cause: u8) -> FactView {
+    /// a text whose bytes are not UTF-8. A number's key cannot hold one:
+    /// whatever bytes delimit as a number decode as one.
+    fn undecodable(the: &CorpusRelation, of: &Entity) -> FactView {
         let row = FactView::scanned(
             the,
             of,
@@ -944,7 +1065,6 @@ mod tests {
                 &Value::Bytes(vec![0xff, 0xfe]),
                 dialog_corpus::NUMBER_BAND,
             ),
-            Some(Cause([cause; 32])),
         );
         assert!(row.value().is_err(), "the row's value does not decode");
         row
@@ -982,12 +1102,15 @@ mod tests {
         Ok(Some(extension.lookup(&is)?.content()?))
     }
 
-    /// A cell whose newest claim does not decode answers the older,
-    /// readable one, whatever the read's type, with or without a pick,
-    /// in either scan order: a claim this replica cannot read yet takes no
-    /// part in the election, so the cell answers as if it were absent.
+    /// A cell holding a claim that does not decode beside a readable one
+    /// answers the readable one, whatever the read's type, with or without
+    /// a pick, in either scan order: a claim this replica cannot read yet
+    /// takes no part in the election, so the cell answers as if it were
+    /// absent. (The two claims stand equal; when claims stood apart by a
+    /// per-fact cause, this was checked with the unreadable claim the
+    /// newer and with it the older.)
     #[dialog_common::test]
-    fn a_cell_whose_newest_claim_does_not_decode_answers_the_older() -> anyhow::Result<()> {
+    fn a_cell_with_a_claim_that_does_not_decode_answers_the_readable_one() -> anyhow::Result<()> {
         let the: CorpusRelation = "item/size".parse()?;
         let of = Entity::new()?;
         let cases = [
@@ -996,8 +1119,8 @@ mod tests {
         ];
         for (kind, value) in cases {
             for aggregate in [None, Some(Selective::Max)] {
-                let readable = || stored(&the, &of, &value, 1);
-                let corrupt = || undecodable(&the, &of, 2);
+                let readable = || stored(&the, &of, &value);
+                let corrupt = || undecodable(&the, &of);
                 for rows in [vec![readable(), corrupt()], vec![corrupt(), readable()]] {
                     let answer = answers(rows, kind, aggregate);
                     assert!(
@@ -1018,7 +1141,7 @@ mod tests {
         let of = Entity::new()?;
         for aggregate in [None, Some(Selective::Max)] {
             let answer = answers(
-                vec![undecodable(&the, &of, 1)],
+                vec![undecodable(&the, &of)],
                 ValueDataType::String,
                 aggregate,
             );
@@ -1026,33 +1149,6 @@ mod tests {
                 matches!(answer, Ok(None)),
                 "{aggregate:?}: expected no answer, got {answer:?}"
             );
-        }
-        Ok(())
-    }
-
-    /// A cell whose older claim does not decode answers the newest,
-    /// readable one, whatever the read's type, with or without a pick,
-    /// in either scan order.
-    #[dialog_common::test]
-    fn a_cell_whose_older_claim_does_not_decode_answers_the_newest() -> anyhow::Result<()> {
-        let the: CorpusRelation = "item/size".parse()?;
-        let of = Entity::new()?;
-        let cases = [
-            (ValueDataType::UnsignedInt, Value::UnsignedInt(3)),
-            (ValueDataType::String, Value::String("hello".into())),
-        ];
-        for (kind, value) in cases {
-            for aggregate in [None, Some(Selective::Max)] {
-                let readable = || stored(&the, &of, &value, 2);
-                let corrupt = || undecodable(&the, &of, 1);
-                for rows in [vec![readable(), corrupt()], vec![corrupt(), readable()]] {
-                    let answer = answers(rows, kind, aggregate);
-                    assert!(
-                        matches!(&answer, Ok(Some(answered)) if *answered == value),
-                        "{kind:?} {aggregate:?}: expected {value:?}, got {answer:?}"
-                    );
-                }
-            }
         }
         Ok(())
     }

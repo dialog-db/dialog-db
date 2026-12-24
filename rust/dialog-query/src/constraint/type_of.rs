@@ -21,7 +21,7 @@ use std::fmt;
 use std::fmt::Display;
 use std::ops::Not;
 
-use crate::corpus::Type as ValueType;
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::selection::Selection;
 use crate::type_system::Primitive;
@@ -86,7 +86,8 @@ impl TypeOf {
 
     /// Evaluate: filter rows whose value does not inhabit the kind.
     ///
-    /// - `Present(v)`: yield iff the kind admits `v`.
+    /// - `Present(v)`: yield iff `v` inhabits the kind
+    ///   ([`inhabits`]).
     /// - `Absent`: yield iff the kind explicitly admits `Nothing`
     ///   (a scalar kind matches nothing against a claimed absence).
     /// - Unbound: a planner-contract violation — the schema
@@ -99,7 +100,7 @@ impl TypeOf {
                 let base = candidate?;
                 match base.lookup(&of) {
                     Ok(Binding::Present(value)) => {
-                        if kind.admits(&value) {
+                        if inhabits(&kind, &value) {
                             yield base;
                         }
                     }
@@ -117,6 +118,22 @@ impl TypeOf {
             }
         }
     }
+}
+
+/// Whether `value` inhabits `kind`: the kind admits it as it is, or it is
+/// a natural and the kind admits the integer it is. Every natural is an
+/// integer, and a variable a rule proves non-negative is read as a
+/// natural whatever integer type the rule demands of it
+/// ([`Kind::normalized`]), so the type a number is tagged with does not
+/// decide whether it is an integer.
+fn inhabits(kind: &Kind, value: &Value) -> bool {
+    kind.admits(value)
+        || (matches!(value, Value::UnsignedInt(_))
+            && kind.primitive_part().contains(ValueType::SignedInt)
+            && value
+                .clone()
+                .viewed_as(ValueType::SignedInt)
+                .is_some_and(|integer| kind.admits(&integer)))
 }
 
 impl Display for TypeOf {
@@ -148,6 +165,11 @@ impl Term<Any> {
     /// float.
     pub fn number(self) -> Premise {
         self.typed_as(Kind::from(Primitive::NUMERIC))
+    }
+
+    /// Read a finite number at full decimal precision.
+    pub fn decimal(self) -> Premise {
+        self.typed_as(Kind::from(ValueType::Decimal))
     }
 
     /// `?x` is an entity.
@@ -193,7 +215,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::Value;
     use crate::selection::Match;
     use futures_util::TryStreamExt;
 
@@ -222,6 +243,39 @@ mod tests {
         row.bind_absent(&Term::var("x"))?;
         let results: Vec<Match> = predicate.evaluate(row.seed()).try_collect().await?;
         assert_eq!(results.len(), 0, "Absent matches nothing scalar");
+        Ok(())
+    }
+
+    /// A natural is an integer: it inhabits an integer type, bounded or
+    /// not, as the integer of the same number does, and one past the
+    /// greatest integer inhabits none. A float or a text inhabits none
+    /// either, nor does a negative integer a natural type.
+    #[dialog_common::test]
+    async fn it_counts_a_natural_among_the_integers() -> Result<(), EvaluationError> {
+        let integer = Kind::from(ValueType::SignedInt);
+        let bounded = integer
+            .clone()
+            .with_interval(&Value::UnsignedInt(5), true, true)
+            .expect("an integer admits an interval");
+        let natural = Kind::from(ValueType::UnsignedInt);
+        for (kind, value, inhabits) in [
+            (&integer, Value::UnsignedInt(7), true),
+            (&integer, Value::SignedInt(-7), true),
+            (&bounded, Value::UnsignedInt(7), true),
+            (&bounded, Value::SignedInt(7), true),
+            (&integer, Value::UnsignedInt(u128::MAX), false),
+            (&integer, Value::Float(7.0), false),
+            (&integer, Value::String("7".into()), false),
+            (&natural, Value::SignedInt(-7), false),
+        ] {
+            let mut row = Match::new();
+            row.bind(&Term::var("x"), value.clone())?;
+            let results: Vec<Match> = TypeOf::new(Term::var("x"), kind.clone())
+                .evaluate(row.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), usize::from(inhabits), "{value:?} in {kind}");
+        }
         Ok(())
     }
 

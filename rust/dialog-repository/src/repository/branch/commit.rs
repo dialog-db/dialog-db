@@ -50,7 +50,6 @@ pub struct Commit<'a, Changes> {
     scope: WriteScope,
     entries: Vec<(Key, State<Datum>)>,
     merge: bool,
-    machinery: Vec<Instruction>,
     rebuild: Option<Index>,
 }
 
@@ -64,7 +63,6 @@ impl<'a, Changes> Commit<'a, Changes> {
             scope: WriteScope::Application,
             entries: Vec::new(),
             merge: false,
-            machinery: Vec::new(),
             rebuild: None,
         }
     }
@@ -94,14 +92,6 @@ impl<'a, Changes> Commit<'a, Changes> {
     /// stream is all no-ops.
     pub(crate) fn with_entries(mut self, entries: Vec<(Key, State<Datum>)>) -> Self {
         self.entries = entries;
-        self
-    }
-
-    /// Append facts the commit derives itself, such as an asset's
-    /// `dialog.asset/size`, applied under machinery scope after the change
-    /// stream in the same batch, so they publish in the same revision.
-    pub(crate) fn with_machinery(mut self, machinery: Vec<Instruction>) -> Self {
-        self.machinery = machinery;
         self
     }
 
@@ -324,7 +314,6 @@ where
             scope,
             entries,
             merge,
-            machinery,
             rebuild,
         } = self;
         let instructions: Vec<Instruction> = changes.collect().await;
@@ -338,7 +327,6 @@ where
                 scope,
                 entries: entries.clone(),
                 merge,
-                machinery: machinery.clone(),
                 rebuild: rebuild.clone(),
             };
             match attempt.attempt_on_branch(branch, env).await {
@@ -424,7 +412,7 @@ where
         // A commit of reserved records alone is an inducing instant with
         // an empty delta, and carries the watermark below; the stream is
         // consumed by the mint, so it is watched as it passes.
-        let inducible = Arc::new(AtomicBool::new(self.machinery.iter().any(induces)));
+        let inducible = Arc::new(AtomicBool::new(false));
         let changes = {
             let inducible = Arc::clone(&inducible);
             self.changes.inspect(move |instruction| {
@@ -438,7 +426,7 @@ where
             view: View::at(Live::Branch(branch), base_revision.as_ref()),
             changes,
             entries: self.entries,
-            machinery: self.machinery,
+            machinery: Vec::new(),
             scope: self.scope,
             allow_empty: self.allow_empty,
             canonicalize: self.canonicalize,
@@ -577,7 +565,7 @@ where
             view: View::at(Live::Snapshot(snapshot), Some(&base)),
             changes: self.changes,
             entries: self.entries,
-            machinery: self.machinery,
+            machinery: Vec::new(),
             scope: self.scope,
             allow_empty: self.allow_empty,
             canonicalize: self.canonicalize,
@@ -657,8 +645,10 @@ pub(crate) struct Mint<'a, Changes> {
     /// Pre-built machinery entries riding the same batch. See
     /// [`Commit::with_entries`].
     pub(crate) entries: Vec<(Key, State<Datum>)>,
-    /// Facts the commit derives, applied under machinery scope after the
-    /// change stream. See [`Commit::with_machinery`].
+    /// Facts the commit derives itself, such as an asset's
+    /// `dialog.asset/size`, applied under machinery scope after the
+    /// change stream in the same batch (see
+    /// [`store_assets`](crate::repository::branch::asset::store_assets)).
     pub(crate) machinery: Vec<Instruction>,
     /// Which attributes the stream may write. See [`Commit::machinery`].
     pub(crate) scope: WriteScope,
@@ -1126,7 +1116,6 @@ mod tests {
                     the: "person/name".parse()?,
                     of: alice.parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))
@@ -1139,7 +1128,6 @@ mod tests {
                     the: "person/name".parse()?,
                     of: bob.parse()?,
                     is: Value::String("Bob".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))
@@ -1170,7 +1158,6 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
 
         let instructions = stream::iter(vec![Instruction::Assert(
@@ -1232,7 +1219,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:a".parse()?,
                     is: Value::String("Alice".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1246,7 +1232,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:b".parse()?,
                     is: Value::String("Bob".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -1362,7 +1347,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: entity.parse()?,
                 is: Value::String(name.to_string()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]
@@ -1434,7 +1418,6 @@ mod history_tests {
             the: "post/title".parse().unwrap(),
             of: of.parse().unwrap(),
             is: Value::String(value.to_string()),
-            cause: None,
         }
     }
 
@@ -1591,7 +1574,6 @@ mod history_tests {
             the: "dialog.db/revision".parse()?,
             of: "forged:revision".parse()?,
             is: Value::String("lies".to_string()),
-            cause: None,
         };
         for instruction in [
             Instruction::Assert(forged.clone(), dialog_corpus::Cardinality::Many),

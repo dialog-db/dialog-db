@@ -45,14 +45,14 @@ use std::iter::repeat_n;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
-use crate::history::{Cause as HistoryCause, Claim, Record, RecordEntries, Version};
+use crate::history::{Cause, Claim, Record, RecordEntries, Version};
 use crate::key::value_payload as build_value_payload;
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, Cause,
-    CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart,
-    Fact, FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector,
-    SelectorMatch, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey,
-    decode_value_parts, encode_bytes, encode_value_owned,
+    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
+    Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
+    FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
+    Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
+    encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
@@ -96,8 +96,8 @@ pub type CorpusNode = PersistentNode<Key, State<Datum>>;
 // still holds it (spec D3 on identical values).
 impl TreeValue for State<Datum> {
     /// Calibrated to measured rkyv footprints (the weight-proxy audit put
-    /// the mean serialized payload at ~129 bytes for a typical
-    /// cause-plus-version datum): base costs cover the enum and option
+    /// the mean serialized payload at ~129 bytes for a typical datum
+    /// with a filled reserved slot and a version): base costs cover the enum and option
     /// tags, alignment, and rkyv's relative-pointer overhead, and each
     /// version-sized component adds its 40 bytes plus bookkeeping. An
     /// estimate, not an exact encoding size — pacing needs a pure,
@@ -106,7 +106,7 @@ impl TreeValue for State<Datum> {
         match self {
             State::Removed => 16,
             State::Added(datum) => {
-                40 + datum.cause.as_ref().map_or(0, |_| 40)
+                40 + if datum.has_reserved() { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())
                     + datum.blob.as_ref().map_or(0, |blob| 16 + blob.len())
@@ -263,11 +263,12 @@ pub fn spill_cache() -> SpillCache {
 /// reference bytes from one parse rather than re-splitting the key per accessor.
 fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
     let Some(parts) = varkey::parse_key(key.as_ref()) else {
-        // An unparseable key is corruption, not an inline value: classifying
-        // it as "no spill" would silently read a wrong value.
-        return Err(DialogCorpusError::InvalidKey(
-            "key does not parse while resolving its spill reference".to_string(),
-        ));
+        // A stored key that does not parse is not an inline value:
+        // classifying it as "no spill" would read a wrong value. It is an
+        // entry this release cannot read, which a reader passes over.
+        return Err(DialogCorpusError::CorruptEntry(varkey::unparsed(
+            key.as_ref(),
+        )));
     };
     let ValuePayload::Spilled { hash, .. } = parts.value else {
         return Ok(None);
@@ -282,7 +283,9 @@ fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError>
 /// loaded through `store` ([`load_spill`](crate::load_spill)). Returns `None`
 /// for an inline key (its value lives in the key, nothing to fetch),
 /// `Some(bytes)` for a spilled key. Errors if a spilled key's value is
-/// missing.
+/// missing, and with [`CorruptEntry`](DialogCorpusError::CorruptEntry) if
+/// `key` does not parse: a stored entry this release cannot read, which a
+/// reader passes over ([`pass_over`](crate::pass_over)).
 pub async fn fetch_spilled<S>(
     store: &S,
     archive: &ArchiveScope,
@@ -416,7 +419,7 @@ fn value_lower_edge(value: &Value, manifest: &Manifest) -> Vec<u8> {
 /// superset of the matches; [`match_selector_and_key_ref`] filters
 /// the rest) and tightens the range whenever every more-significant
 /// dimension is exact.
-fn apply_prefix_bounds<K: KeyViewMut>(
+fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     start: K,
     end: K,
     selector: &Selector<Constrained>,
@@ -489,12 +492,16 @@ fn apply_prefix_bounds<K: KeyViewMut>(
     }
     let has_value_bounds = selector.value_lower().is_some() || selector.value_upper().is_some();
     // A value prefix bounds the value tail directly: the payload's inline
-    // order-preserving bytes for a string are the raw UTF-8, so the prefix's
-    // raw bytes are the lower bound and `prefix ‖ 0xFE…` the upper (mirroring
+    // order-preserving bytes for a string are its UTF-8 with each zero
+    // byte escaped, so the escaped prefix is the lower bound and it
+    // followed by `0xFE…` the upper (mirroring
     // the entity/attribute prefixes, but on the value slot). An exact value
-    // takes precedence and skips this. Only sound on the VAE ordering, where
-    // the value tail leads the key; on EAV/AEV the value is trailing, so
-    // `selector_range` routes a value-prefix scan to `ValueKey`.
+    // takes precedence and skips this. A value prefix needs every field
+    // before the value slot to be exact or at its minimum: `selector_range`
+    // routes it to `ValueKey`, where the value leads, unless the selector
+    // pins the entity, which routes it to `EntityKey`, where the exact
+    // entity (and attribute, when named) precede the value and the prefix
+    // edges bound the value under them.
     //
     // When explicit value bounds are ALSO present they take the value slot
     // instead (below) and the prefix stays a per-entry filter: the prefix's
@@ -513,9 +520,31 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         // below the full probe bytes. The upper edge needs no clamp (cluster
         // keys terminate before the probe's next byte) and the per-entry
         // check re-establishes exactness.
+        //
+        // Both edges hold the prefix as a stored string's encoding begins
+        // with it, each zero byte escaped as `00 FF`: the raw bytes of a
+        // prefix holding a zero sort below the strings beginning with it
+        // (`A 00` against `A 00 FF`), whose keys then lie above the upper
+        // edge.
         let bytes = prefix.as_bytes();
-        let lo = prefix_lower(&bytes[..bytes.len().min(manifest.spill_prefix as usize)]);
-        let hi = prefix_upper(bytes);
+        let lo = prefix_lower(&escape_bytes(
+            &bytes[..bytes.len().min(manifest.spill_prefix as usize)],
+        ));
+        let hi = prefix_upper(&escape_bytes(bytes));
+        // The lower edge's fragment is unterminated, so whatever follows it
+        // in the key compares against the stored value's next byte: an
+        // attribute set after it (`Al ‖ person/name`) sorts above `Alice`
+        // (`i` < `p`), and the scan would begin past the matches. On the
+        // value-first order the attribute and entity follow the value, so
+        // they go to their minimum first, which a stored continuation or
+        // terminator never sorts below; the per-entry check keeps the
+        // result exact. On the entity-first order (an entity-pinned
+        // selector) they precede the value and stay as they are.
+        if start.as_ref().first() == Some(&VALUE_KEY_TAG) {
+            start = start
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
         start = start.set_value(ValueDataType::String, ValuePayload::Inline(lo));
         end = end.set_value(ValueDataType::String, ValuePayload::Inline(hi));
     }
@@ -1111,14 +1140,12 @@ impl CorpusExt for Corpus {
             // instead of holding the scan for one round trip per row.
             let staged = stream.map(|item| -> Result<Staged<_, FactView>, DialogCorpusError> {
                 let raw = item?;
-                // A key that does not parse is corruption; dropping it
-                // silently would make the corrupt entry vanish from results
-                // with no signal.
-                let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                    DialogCorpusError::InvalidKey(
-                        "scanned entry's key does not parse".to_string(),
-                    )
-                })?;
+                // A key that does not parse, such as one of a value type
+                // this release does not know, is passed over as if absent.
+                let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
+                };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
                 if verdict == SelectorMatch::Excluded || !matches!(raw.value, State::Added(_)) {
@@ -1261,11 +1288,10 @@ impl CorpusExt for Corpus {
             // that parse once its block has landed.
             let staged = stream.map(|item| -> Result<Staged<_, Fact>, DialogCorpusError> {
                 let raw = item?;
-                let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                    DialogCorpusError::InvalidKey(
-                        "scanned entry's key does not parse".to_string(),
-                    )
-                })?;
+                let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
+                };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
                 if verdict == SelectorMatch::Excluded {
@@ -1347,12 +1373,12 @@ where
     let staged = raw.map(
         move |item| -> Result<Staged<_, FactView>, DialogCorpusError> {
             let raw = item?;
-            // A key that does not parse is corruption; dropping it silently
-            // would make the corrupt entry vanish from results with no
-            // signal.
-            let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                DialogCorpusError::InvalidKey("scanned entry's key does not parse".to_string())
-            })?;
+            // A key that does not parse, such as one of a value type this
+            // release does not know, is passed over as if absent.
+            let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                pass_over_unparsed(raw.key.as_ref());
+                return Ok(Staged::Skip);
+            };
             let parts = layout.view(raw.key.as_ref());
             let verdict = match_selector_and_key_ref(selector, &parts, manifest);
             if verdict == SelectorMatch::Excluded {
@@ -1445,14 +1471,25 @@ fn staged_ready<Raw, Ready>(staged: Staged<Raw, Ready>) -> Option<Ready> {
     }
 }
 
+/// Passes over ([`pass_over`](crate::pass_over)) a scanned entry whose
+/// `key` does not parse. Out of line: a scan of keys that parse never
+/// calls it. It returns nothing, and the scan builds its own
+/// `Staged::Skip`: a cold helper returning the generic `Staged` by value
+/// cost a forward scan about 5% more instructions on every row, keys that
+/// parse included.
+#[cold]
+#[inline(never)]
+fn pass_over_unparsed(key: &[u8]) {
+    crate::pass_over(Some(key), varkey::unparsed(key));
+}
+
 /// Reconstruct a scanned row as a whole fact, applying the value
 /// predicates a `NeedsValue` verdict deferred to the materialized value.
 ///
 /// A row whose stored bytes fail read-side validation (a non-canonical
 /// entity, a broken attribute — `CorruptEntry`) is a corrupt or
 /// foreign-written entry: skipped with a warning rather than failing the
-/// whole query. Structural key corruption (the parse before this) stays
-/// loud.
+/// whole query, as an entry whose key does not parse is before this.
 fn reconstruct(
     selector: &Selector<Constrained>,
     key: &[u8],
@@ -1609,6 +1646,122 @@ pub fn selector_range(
     }
 }
 
+/// The attributes a rule is stored as: the body and the indexes its
+/// resolution and dispatch probe (`dialog_query::rule::statement`). The
+/// engine writes them when a rule is installed through its API
+/// ([`Update::record`](crate::Update::record)); no application does
+/// ([`is_reserved`]). The other attributes under `dialog.rule/`
+/// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
+/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
+/// are reports the engine
+/// answers or writes of the rules a branch holds.
+pub const RULE_STORAGE: [&str; 8] = [
+    "dialog.rule/source",
+    "dialog.rule/conclusion",
+    "dialog.rule/derives",
+    "dialog.rule/reads",
+    "dialog.rule/induces",
+    "dialog.rule/on",
+    "dialog.rule/name",
+    "dialog.rule/trigger",
+];
+
+/// Whether `the` is one of the attributes a rule is stored as
+/// ([`RULE_STORAGE`]).
+pub fn is_rule_storage(the: &str) -> bool {
+    RULE_STORAGE.contains(&the)
+}
+
+/// The names under `dialog.` outside rule storage that the engine writes
+/// as its own through a statement ([`Update::record`](crate::Update::record)):
+/// a command's marker, a rule's set-aside report, a command's lifecycle
+/// rows, a provider's rows and a layer's declaration. A durable layer's
+/// pointer is none of them: the stack writes it through its machinery
+/// stream alone, and no statement marks it.
+const ENGINE_WRITTEN: [&str; 9] = [
+    "dialog.concept/transient",
+    "dialog.rule/set-aside",
+    "dialog.command/invoked",
+    "dialog.command/answered",
+    "dialog.command/failed",
+    "dialog.command/unhandled",
+    "dialog.command/progress",
+    "dialog.provider/command",
+    "dialog.layer/type",
+];
+
+/// The attributes an attribute's declaration is stored as, on the
+/// attribute's entity (`the:<reference>`): its identifier (the relation,
+/// or a collection's domain and key kind), its type, its cardinality,
+/// the values it lists, and its description. The engine writes them as
+/// machinery, past every statement, when an attribute is declared through
+/// its API (`Transaction::declare` in `dialog-repository`): no statement
+/// writes them as the engine's own ([`is_engine_written`]), so an
+/// application's write of one, plain or recorded, is refused
+/// ([`is_reserved`]). An attribute whose claim is revoked holds
+/// `dialog.attribute/revoked` on its entity instead, written the same
+/// way: no part of a declaration, so not among these.
+pub const ATTRIBUTE_STORAGE: [&str; 5] = [
+    "dialog.attribute/identifier",
+    "dialog.attribute/type",
+    "dialog.attribute/cardinality",
+    "dialog.attribute/among",
+    "dialog.attribute/description",
+];
+
+/// Whether `the` is one of the attributes an attribute's declaration is
+/// stored as ([`ATTRIBUTE_STORAGE`]).
+pub fn is_attribute_storage(the: &str) -> bool {
+    ATTRIBUTE_STORAGE.contains(&the)
+}
+
+/// Whether a statement may write `the` as the engine's own
+/// ([`Update::record`](crate::Update::record)): a rule's storage
+/// ([`RULE_STORAGE`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
+/// writes it, and the engine writes it as machinery alone. A cell of any other
+/// attribute a statement records is the application's, and refused where
+/// its attribute is reserved: a mark does not carry a durable layer's
+/// pointer, or any other name, past the gate.
+pub fn is_engine_written(the: &str) -> bool {
+    is_rule_storage(the) || ENGINE_WRITTEN.contains(&the)
+}
+
+/// The names under `dialog.` an application still writes, each a
+/// declaration the engine reads rather than machinery it keeps: a
+/// durable memory layer's declaration (`dialog.layer/type`), what a
+/// command ended as (`dialog.command/status`), and what the parts of a
+/// page's path captured (`dialog.site.param/*`). Each is to move to a
+/// command the engine answers and writes itself (R39, the decision of
+/// 2026-12-19 recorded in `design/notation-handoff/2026-12-19-m1.2-prefixes/`),
+/// at which point it leaves this list.
+const DECLARED: [&str; 2] = ["dialog.layer/type", "dialog.command/status"];
+
+/// The domain of [`DECLARED`]'s page parameters.
+const DECLARED_DOMAIN: &str = "dialog.site.param/";
+
+/// Whether `the` is an attribute an application may not write: any under
+/// `dialog.`, the namespace the engine keeps for what it writes itself
+/// (rule storage and the reports of rules, attribute declarations,
+/// concept markers, layers and
+/// their pointers, command and provider rows, revision and delegation
+/// records). The engine writes them through [`CorpusExt::record`], a
+/// [`WriteScope::Machinery`] stream, or a statement that writes them as
+/// its own ([`Update::record`](crate::Update::record)); an
+/// [`Application`](WriteScope::Application) write of one is refused with
+/// [`DialogCorpusError::ReservedRelation`]. A checker that refuses a
+/// write before it reaches a commit asks this, so the two cannot part,
+/// and a rule's head is refused or set aside for what a commit refuses,
+/// by this same test (R39: nothing an application or a rule writes
+/// names a `dialog.` relation).
+///
+/// Not reserved, until each moves to a command the engine answers: the
+/// declarations in [`DECLARED`] and the page parameters under
+/// `dialog.site.param/`.
+pub fn is_reserved(the: &str) -> bool {
+    the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
+}
+
 /// Which attribute namespaces an instruction stream may write.
 ///
 /// The `dialog.` namespace is reserved for machinery-written facts (revision
@@ -1673,7 +1826,7 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
     let mut versions = earlier.to_vec();
     versions.extend_from_slice(later.claim().cause.versions());
     let claim = Claim {
-        cause: HistoryCause::new(versions),
+        cause: Cause::new(versions),
         ..later.claim().clone()
     };
     if later.is_assertion() {
@@ -1759,40 +1912,11 @@ where
 
     tokio::pin!(instructions);
     while let Some(instruction) = instructions.next().await {
-        // The `dialog.` namespace is reserved for machinery (revision
-        // records — see `history::RevisionRecord` — and delegation
-        // records), written through [`CorpusExt::record`] or a
-        // [`WriteScope::Machinery`] stream. At the library level such
-        // facts therefore cannot be corrupted through the ordinary
-        // write path. Three prefixes are carved out of the application
-        // gate: `dialog.rule/*` (rule storage), `dialog.concept/*`
-        // (concept markers) and `dialog.layer/*` (the layers a schema
-        // declares), whose integrity is semantic rather than positional — rules are
-        // content-addressed, so a forged rule fact fails the hydration
-        // check upstream and is inert, and a marker or a declaration only
-        // ever selects a behaviour for facts the writer could have written
-        // anyway. So are two attributes, `dialog.branch/revision` and
-        // `dialog.branch/tree`: the pointer a primary holds to the
-        // revision, and its tree, a durable layer of its schema stands
-        // at, which names a tree the writer could have minted anyway.
-        // So are `dialog.command/*`, the rows a stack writes of a
-        // command's life (invoked, answered, failed, unhandled,
-        // progress), and `dialog.provider/*`, the commands a stack's
-        // providers serve: they record what this process did and can
-        // do, and a rule copies them where they should stay, so they
-        // claim nothing the writer could not have claimed anyway.
+        // The `dialog.` namespace is reserved for machinery: see
+        // [`is_reserved`] for what of it an application may write.
         if scope == WriteScope::Application {
             let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = &instruction;
-            let the = fact.the.as_str();
-            if the.starts_with("dialog.")
-                && !the.starts_with("dialog.rule/")
-                && !the.starts_with("dialog.concept/")
-                && !the.starts_with("dialog.layer/")
-                && !the.starts_with("dialog.command/")
-                && !the.starts_with("dialog.provider/")
-                && the != "dialog.branch/revision"
-                && the != "dialog.branch/tree"
-            {
+            if is_reserved(fact.the.as_str()) {
                 return Err(DialogCorpusError::ReservedRelation(fact.the.to_string()));
             }
         }
@@ -1818,7 +1942,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::genesis(),
+                        cause: Cause::genesis(),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -1867,7 +1991,7 @@ where
                 // so writes from earlier instructions in this batch are
                 // candidates too. Each prior is kept with its
                 // key, its versions and its standing: the deepest version it
-                // carries and its cause, which is how a read orders it.
+                // carries, which is how a read orders it.
                 let mut priors: Vec<(Key, Vec<Version>, Value, Standing)> = Vec::new();
                 // The prior holding the written value, when the cell holds
                 // it: one more candidate the election may return.
@@ -1903,9 +2027,7 @@ where
                                 // its stratum nor its other orderings can
                                 // be read off it, so the write passes it
                                 // over and leaves it in place.
-                                Err(DialogCorpusError::InvalidKey(reason))
-                                    if varkey::parse_key_ref(candidate.key.as_ref()).is_none() =>
-                                {
+                                Err(DialogCorpusError::CorruptEntry(reason)) => {
                                     crate::pass_over(Some(candidate.key.as_ref()), reason);
                                     continue;
                                 }
@@ -1958,7 +2080,6 @@ where
                                         (version.edition, make_reference(version.key_bytes()))
                                     })
                                     .max(),
-                                current.cause.clone().unwrap_or(Cause([0; 32])),
                             );
                             priors.push((candidate.key, versions, current.is, standing));
                         }
@@ -2012,7 +2133,7 @@ where
                             the: fact.the.clone(),
                             of: fact.of.clone(),
                             is: elected_value,
-                            cause: HistoryCause::new(withdrawn),
+                            cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
                     }
@@ -2045,7 +2166,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::new(superseded),
+                        cause: Cause::new(superseded),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -2110,7 +2231,7 @@ where
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
-                        cause: HistoryCause::new(withdrawn),
+                        cause: Cause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
                 }
@@ -2201,7 +2322,6 @@ mod spill_cache_tests {
                 the: "doc/body".parse().unwrap(),
                 of: format!("doc:{index}").parse().unwrap(),
                 is: Value::String(format!("{index}:").repeat(inline_n + 1)),
-                cause: None,
             })
             .collect();
         let mut delta = ArchiveDelta::zero();
@@ -2311,7 +2431,6 @@ mod spill_cache_tests {
             the: "x/where".parse().unwrap(),
             of: format!("x:{index}").parse().unwrap(),
             is,
-            cause: None,
         })
         .collect();
         let store = CountingBlocks::new();
@@ -2409,7 +2528,6 @@ mod spill_cache_tests {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: value.clone(),
-            cause: None,
         };
         tree.apply(
             &store,
@@ -2476,7 +2594,6 @@ mod spill_cache_tests {
             the: "user/name".parse().unwrap(),
             of: "user:1".parse().unwrap(),
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         tree.apply(
             &store,
@@ -2556,6 +2673,9 @@ mod range_tests {
 mod attribute_below_tests;
 
 #[cfg(test)]
+mod value_prefix_nul_tests;
+
+#[cfg(test)]
 mod reverse_scan_tests;
 
 #[cfg(test)]
@@ -2563,6 +2683,12 @@ mod number_band_tests;
 
 #[cfg(test)]
 mod number_semantics_tests;
+
+#[cfg(test)]
+pub(crate) mod unparsed_key_tests;
+
+#[cfg(test)]
+mod reserved_slot_tests;
 
 #[cfg(test)]
 mod selector_range_tests {
@@ -2576,10 +2702,11 @@ mod selector_range_tests {
     use std::str::FromStr as _;
 
     use super::{apply_prefix_bounds, selector_range};
+    use crate::key::fact_index_keys;
     use crate::selector::Constrained;
     use crate::{
-        AttributeKey, Entity, EntityKey, Key, KeyViewConstruct, KeyViewMut as _, Relation,
-        Selector, Value, ValueKey,
+        AttributeKey, Entity, EntityKey, Fact, Key, KeyViewConstruct, KeyViewMut as _, Relation,
+        Selector, Value, ValueKey, selector_admits_key,
     };
     use dialog_search_tree::Manifest;
 
@@ -2739,12 +2866,152 @@ mod selector_range_tests {
         }
     }
 
+    /// A fact a selector matches is stored, on the index the selector
+    /// routes to, under a key inside the selector's range. Comparing the
+    /// range to another construction of it cannot catch a wrong edge, so
+    /// this holds the edges to the keys facts are written under: a value
+    /// prefix with and without an attribute named, a value equal to its
+    /// prefix, an empty prefix, a probe longer than `spill_prefix` against
+    /// a spilled and an inline value, and an entity-pinned prefix, which
+    /// routes to the entity-ordered key.
+    #[dialog_common::test]
+    async fn it_keeps_every_key_of_a_matching_fact_inside_the_range() {
+        // A small spill threshold and in-key prefix, so a probe can outrun
+        // the prefix a spilled value keeps.
+        let manifest = Manifest {
+            inline_n: 24,
+            spill_prefix: 8,
+            ..Manifest::default()
+        };
+        let probe = "abcdefghijkl";
+        let spilled = format!("{probe}{}", "z".repeat(32));
+        let inline = format!("{probe}m");
+        let city = Relation::from_str("person/city").expect("valid attribute");
+        let string = |text: &str| Value::String(text.to_string());
+        let named = || Selector::new().the(attribute());
+        let cases: Vec<(&str, Selector<Constrained>, Value)> = vec![
+            (
+                "prefix",
+                Selector::new().is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "prefix, named",
+                named().is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "value is the prefix",
+                Selector::new().is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "value is the prefix, named",
+                named().is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "next byte above the attribute, named",
+                named().is_starting_with("Al"),
+                string("Alzbeta"),
+            ),
+            (
+                "empty prefix",
+                Selector::new().is_starting_with(""),
+                string("Alice"),
+            ),
+            (
+                "empty prefix, named",
+                named().is_starting_with(""),
+                string("Alice"),
+            ),
+            (
+                "empty prefix, empty value, named",
+                named().is_starting_with(""),
+                string(""),
+            ),
+            (
+                "long probe, spilled",
+                Selector::new().is_starting_with(probe),
+                string(&spilled),
+            ),
+            (
+                "long probe, spilled, named",
+                named().is_starting_with(probe),
+                string(&spilled),
+            ),
+            (
+                "long probe, inline",
+                Selector::new().is_starting_with(probe),
+                string(&inline),
+            ),
+            (
+                "long probe, inline, named",
+                named().is_starting_with(probe),
+                string(&inline),
+            ),
+            (
+                "entity pinned",
+                Selector::new().of(entity()).is_starting_with("Al"),
+                string("Alice"),
+            ),
+            (
+                "entity pinned, named",
+                Selector::new()
+                    .of(entity())
+                    .the(attribute())
+                    .is_starting_with("Al"),
+                string("Al"),
+            ),
+            (
+                "other attribute",
+                Selector::new().is_starting_with("Al"),
+                string("Albuquerque"),
+            ),
+        ];
+        let mut outside = Vec::new();
+        for (case, selector, value) in cases {
+            let the = if case == "other attribute" {
+                city.clone()
+            } else {
+                attribute()
+            };
+            let fact = Fact {
+                the,
+                of: entity(),
+                is: value,
+            };
+            let range = selector_range(&selector, &manifest);
+            let (eav, aev, vae) = fact_index_keys(&fact, &manifest);
+            let tag = range.start().as_ref()[0];
+            let key = [eav, aev, vae]
+                .into_iter()
+                .find(|key| key.as_ref()[0] == tag)
+                .expect("the range is on one of the fact's indexes");
+            assert!(
+                selector_admits_key(&selector, key.as_ref(), &manifest),
+                "{case}: the selector matches the fact"
+            );
+            if key.as_ref() < range.start().as_ref() {
+                outside.push(format!("{case}: below the lower edge"));
+            }
+            if key.as_ref() > range.end().as_ref() {
+                outside.push(format!("{case}: above the upper edge"));
+            }
+        }
+        assert_eq!(
+            outside,
+            Vec::<String>::new(),
+            "every fact a selector matches is keyed inside its range"
+        );
+    }
+
     /// A selector constrained by its layer alone reads every fact: the
     /// whole entity index, edge to edge.
     #[dialog_common::test]
     async fn it_reads_the_whole_entity_index_for_a_selector_naming_only_a_layer() {
         let manifest = dialog_search_tree::Manifest::default();
-        let layer = Entity::from_str("control:").expect("valid entity");
+        let layer = Entity::from_str("channel:").expect("valid entity");
         let range = selector_range(&Selector::new().only_in(layer), &manifest);
         let start = <EntityKey<Key> as KeyViewConstruct>::min().into_key();
         let end = <EntityKey<Key> as KeyViewConstruct>::max().into_key();
@@ -2784,7 +3051,6 @@ mod attribute_range_tests {
             the: the.parse().expect("an attribute"),
             of: of.parse().expect("an entity"),
             is,
-            cause: None,
         }
     }
 
@@ -3112,7 +3378,6 @@ mod corrupt_row_tests {
                         the: "user/name".parse().expect("attribute"),
                         of: of.parse().expect("entity"),
                         is: Value::String(of.to_string()),
-                        cause: None,
                     },
                     crate::Cardinality::Many,
                 )
@@ -3137,17 +3402,7 @@ mod corrupt_row_tests {
                     value: ValuePayload::Inline(encode_value_owned(&Value::String("evil".into()))),
                     version: None,
                 };
-                entries.push((
-                    Key::from(build_key(&parts)),
-                    State::Added(Datum {
-                        cause: None,
-                        blob: None,
-                        version: None,
-                        collapsed: vec![],
-                        supersedes: vec![],
-                        retraction: false,
-                    }),
-                ));
+                entries.push((Key::from(build_key(&parts)), State::Added(Datum::default())));
             }
         }
         tree.record(&store, &mut delta, entries.into()).await?;

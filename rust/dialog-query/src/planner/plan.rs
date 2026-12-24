@@ -1,23 +1,28 @@
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
-use crate::concept::query::ConceptQuery;
-use crate::constraint::Constraint;
+use crate::concept::query::nesting::Descent;
+use crate::concept::query::{ConceptNarrowing, ConceptQuery};
+use crate::constraint::{Constraint, Equality};
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
+use crate::pattern::Pattern;
 use crate::planner::Planner;
 use crate::proposition::Proposition;
-use crate::query::Application;
 use crate::recall::Recall;
 use crate::resolver::ResolverQuery;
 use crate::rule::types::TypeEnv;
+use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
+use crate::type_system::Primitive;
+use crate::type_system::Type as Kind;
+use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
-use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -41,11 +46,79 @@ pub struct Header {
     pub binds: Environment,
     /// Variables already bound in the environment when this step runs.
     pub env: Environment,
-    /// Variables that a comparison with a constant, among the premises of the
-    /// same rule, filters. A concept can narrow its scans by the interval of
-    /// such a variable, since the comparison keeps the answer exact. `None`
-    /// when no comparison of the rule proved one, which is most rules.
-    pub proved: Option<Arc<Environment>>,
+    /// The ranges the comparisons among the premises of the same rule give
+    /// its reads ([`Ranges`]), shared by every step of the rule. `None` when
+    /// the rule compares nothing that gives a range, which is most rules.
+    pub ranges: Option<Arc<Ranges>>,
+    /// Of a formula under `unless`, each output variable the rule reads
+    /// through a sized number type ([`Kind::sized_view`]), with its type: the
+    /// formula reads the value it makes through the type before it
+    /// compares it with the row's, as the same formula outside `unless`
+    /// binds its value through an equality of the type
+    /// ([`viewed_outputs`]). `None` for every other step.
+    pub viewed: Option<Arc<Vec<(String, Kind)>>>,
+    /// Of a concept read, any caller-narrowed undeclared fields and whether a
+    /// declared field's caller variable carries a different kind. Computed
+    /// once when the plan step is built; `None` in the common case so
+    /// evaluation pays only a pointer check.
+    pub narrowing: Option<Arc<ConceptNarrowing>>,
+}
+
+/// The ranges a rule's comparisons give the reads among its premises. One
+/// value behind one pointer in each step's [`Header`], so a step of a rule
+/// that compares nothing carries a single empty pointer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ranges {
+    /// Variables that a comparison with a constant filters. A concept can
+    /// narrow its scans by the interval of such a variable, since the
+    /// comparison keeps the answer exact. `None` when no comparison of the
+    /// rule proved one.
+    pub proved: Option<Environment>,
+    /// The comparisons of two variables, each read from the side of either
+    /// variable ([`RelativeBound`]). A read of a keyed collection whose key
+    /// one of them compares with a variable bound by an earlier step takes
+    /// its key range from each incoming row: a concept read by its key
+    /// operand, an attribute read of a collection's entries by its
+    /// attribute variable, over which the bound is restated. `None` when
+    /// the rule compares no two variables.
+    pub relative: Option<Arc<[RelativeBound]>>,
+}
+
+impl Ranges {
+    /// The ranges of `proved` and `relative`, or `None` when neither holds
+    /// any.
+    pub fn of(
+        proved: Option<Environment>,
+        relative: Option<Arc<[RelativeBound]>>,
+    ) -> Option<Arc<Self>> {
+        (proved.is_some() || relative.is_some()).then(|| Arc::new(Ranges { proved, relative }))
+    }
+
+    /// The comparisons of two variables, if any.
+    pub fn relative(ranges: Option<&Self>) -> Option<&Arc<[RelativeBound]>> {
+        ranges.and_then(|ranges| ranges.relative.as_ref())
+    }
+}
+
+/// A comparison of two variables, read as a bound of one of them: `key`
+/// is at least (`lower`) or at most the value of `other`, inclusive or
+/// not. A rule's comparison `(< ?k ?hi)` gives two: `?k` is below `?hi`,
+/// and `?hi` is above `?k`.
+///
+/// A constant comparison proves a range at plan time (`Header::proved`).
+/// This one gives a range only at evaluation, from the value an earlier
+/// step bound `other` to, which is how a window whose bounds are facts
+/// narrows the scan of its list.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RelativeBound {
+    /// The variable the comparison bounds.
+    pub key: String,
+    /// The variable whose value bounds it.
+    pub other: String,
+    /// Whether `other` is a lower bound of `key`, else an upper one.
+    pub lower: bool,
+    /// Whether `key` may equal `other`.
+    pub inclusive: bool,
 }
 
 /// A finalized, ready-to-execute query step produced by the planner.
@@ -183,6 +256,13 @@ impl Plan {
             Proposition::Formula(query) => Plan::Formula(header, query),
             Proposition::Constraint(constraint) => Plan::Constraint(header, constraint),
             Proposition::Resolver(query) => Plan::Resolver(header, query),
+            // A planner lowers a positive shaped premise before it plans
+            // (`Planner::new`), and a rule or a query holding a negated
+            // one is refused where it is made (`compile_rule_as`,
+            // `PremiseQuery::new`): no plan is made of one.
+            Proposition::Shaped(shaped) => {
+                unreachable!("a shaped premise is lowered before it is planned: {shaped}")
+            }
         }
     }
 
@@ -193,7 +273,6 @@ impl Plan {
     /// so `#[auto_enum]` generates an enum that unifies them into one
     /// statically-dispatched `Stream` (no boxing); the blanket impl
     /// makes it `Selection`.
-    #[auto_enum(futures03::Stream)]
     pub fn evaluate<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -202,15 +281,56 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads this step makes polled on
+    /// `descent`: that of the read whose body the step is a premise of
+    /// (see [`nesting`](crate::concept::query::nesting)).
+    #[auto_enum(futures03::Stream)]
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         match self {
-            Plan::Scan(_, query) => Application::evaluate(*query, selection, env),
-            Plan::OptionalScan(_, query) => Application::evaluate(*query, selection, env),
-            Plan::Concept(header, query) => query.evaluate_proved(selection, env, header.proved),
-            Plan::Formula(_, query) => query.evaluate(selection, env),
+            Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
+            Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
+            Plan::Concept(header, query) => {
+                query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
+            }
+            Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
-            Plan::Negate(_, inner) => negate(*inner, selection, env),
-            Plan::Recall(_, recall) => recall.evaluate(selection, env),
+            Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
+            Plan::Recall(_, recall) => recall.evaluate_within(selection, env, descent),
+        }
+    }
+
+    /// The variables of this step that stand in a slot taking values of
+    /// one type, with that type (see [`slots`](crate::proposition::slots)).
+    fn typed_variables(&self) -> Vec<(String, ValueType)> {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
+            self.as_premise();
+        proposition
+            .slots()
+            .into_iter()
+            .filter_map(|slot| Some((slot.variable?.to_string(), slot.needs)))
+            .collect()
+    }
+
+    /// Whether this step reads facts that may reach a rule: a formula, a
+    /// constraint, a resolver, and a written-only scan read none.
+    pub(crate) fn reads(&self) -> bool {
+        match self {
+            Plan::Formula(..) | Plan::Constraint(..) | Plan::Resolver(..) => false,
+            Plan::Scan(_, query) => !query.written_only(),
+            Plan::OptionalScan(_, query) => !query.query().written_only(),
+            _ => true,
         }
     }
 }
@@ -232,20 +352,67 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_boxed_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate_boxed`](Self::evaluate_boxed), the reads this step
+    /// makes polled on `descent`: that of the read whose body the step
+    /// is a premise of.
+    pub(crate) fn evaluate_boxed_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         match self {
             // A scan boxes its own stream; boxing it again would only add
             // an allocation.
-            Plan::Scan(_, query) => query.evaluate(env, selection),
-            Plan::OptionalScan(_, query) => Box::pin(Application::evaluate(*query, selection, env)),
-            Plan::Concept(header, query) => {
-                Box::pin(query.evaluate_proved(selection, env, header.proved))
+            Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
+            Plan::OptionalScan(_, query) => {
+                Box::pin(query.evaluate_within(env, selection, descent))
             }
-            Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
+            Plan::Concept(header, query) => Box::pin(query.evaluate_proved(
+                selection,
+                env,
+                header.ranges,
+                header.narrowing,
+                descent,
+            )),
+            Plan::Formula(header, query) => {
+                Box::pin(query.evaluate_viewed(selection, env, header.viewed))
+            }
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
-            Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env)),
-            Plan::Recall(_, recall) => Box::pin(recall.evaluate(selection, env)),
+            Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
+            Plan::Recall(_, recall) => Box::pin(recall.evaluate_within(selection, env, descent)),
         }
+    }
+}
+
+/// The rows of an attribute scan, the step `header` heads. A scan of the
+/// entries of a keyed collection whose key a comparison of the rule bounds
+/// by a variable an earlier step binds ([`Header::relative`]) reads each
+/// row by the key range that row binds
+/// ([`DynamicAttributeQuery::evaluate_each_row`]); every other scan reads
+/// as it is.
+fn scan<'a, Env, M: Selection + 'a>(
+    query: DynamicAttributeQuery,
+    header: Header,
+    selection: M,
+    env: &'a Env,
+    descent: Descent<'a>,
+) -> Pin<Box<dyn Selection + 'a>>
+where
+    Env: crate::Scope<'a>,
+{
+    match Ranges::relative(header.ranges.as_deref()) {
+        Some(relative) if query.takes_relative_bound(&header.env, relative) => {
+            query.evaluate_each_row(env, selection, relative.clone(), descent)
+        }
+        _ => query.evaluate_within(env, selection, descent),
     }
 }
 
@@ -264,6 +431,7 @@ fn negate<'a, Env, M: Selection + 'a>(
     inner: Plan,
     selection: M,
     env: &'a Env,
+    descent: Descent<'a>,
 ) -> impl Selection + 'a
 where
     Env: crate::Scope<'a>,
@@ -288,7 +456,7 @@ where
             return;
         }
         let bulk = if candidates.len() >= BULK_NEGATION {
-            negate_in_bulk(&inner, &candidates, env).await?
+            negate_in_bulk(&inner, &candidates, env, &descent).await?
         } else {
             None
         };
@@ -299,6 +467,12 @@ where
             return;
         }
 
+        // A negated premise gives its variables no type, so a candidate
+        // may hold a number where the premise reads by an entity. Reading
+        // by it would fail. It names nothing, so nothing matches it: the
+        // candidate passes without being read. (The bulk read above binds
+        // nothing, so it reads by no candidate's value.)
+        let typed = inner.typed_variables();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
         // Box both streams: `Plan::Negate` calls back into
@@ -306,14 +480,18 @@ where
         // be infinitely self-referential. Erasing them to trait objects
         // breaks the recursion.
         let seeds: Pin<Box<dyn Selection + 'a>> =
-            Box::pin(stream::iter(candidates).map(move |mut candidate: Match| {
+            Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
                 candidate.share();
-                let seed = candidate.clone();
+                let readable = typed.iter().all(|(name, needs)| {
+                    !matches!(candidate.view(name), Some(Some(held)) if held.data_type() != *needs)
+                });
+                let seed = readable.then(|| candidate.clone());
                 let caller = Arc::new(candidate);
                 kept.lock().expect("negation lock").push(caller.clone());
-                Ok(seed.within(caller))
-            }));
-        let output: Pin<Box<dyn Selection + 'a>> = Box::pin(inner.evaluate(seeds, env));
+                Some(Ok(seed?.within(caller)))
+            })));
+        let output: Pin<Box<dyn Selection + 'a>> =
+            Box::pin(inner.evaluate_within(seeds, env, descent));
         tokio::pin!(output);
         let mut matched: HashSet<usize> = HashSet::new();
         while let Some(result) = output.try_next().await? {
@@ -342,6 +520,7 @@ async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
     env: &'a Env,
+    descent: &Descent<'a>,
 ) -> Result<Option<Vec<Match>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
@@ -386,7 +565,8 @@ where
         };
         keys.push(found);
     }
-    let output: Pin<Box<dyn Selection + 'a>> = Box::pin(plan.evaluate(Match::new().seed(), env));
+    let output: Pin<Box<dyn Selection + 'a>> =
+        plan.evaluate_within(Match::new().seed(), env, descent.clone());
     tokio::pin!(output);
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
     let mut read = 0usize;
@@ -423,6 +603,12 @@ where
 ///
 /// Called once when a [`Plan`] is built. The user-supplied premise
 /// stays untouched; the plan stores the rewritten working copy.
+///
+/// One rewrite reaches a negated premise too: a number written out that
+/// a comparison or an equality sets against a variable read through a
+/// float takes that float's nearest value ([`read_literals`]), under
+/// `unless` as outside it, so `(?v = 0.1)` and `unless (?v = 0.1)` ask
+/// one question.
 pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
     if types.is_empty() {
         return premise;
@@ -431,7 +617,79 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
         Premise::Assert(proposition) => {
             Premise::Assert(apply_types_to_proposition(proposition, types))
         }
+        // An equality under `unless` compares its variables as they are
+        // typed where it holds ([`Equality::typed`]), so it fails of
+        // exactly the rows the same equality outside `unless` keeps.
+        Premise::Unless(Negation(Proposition::Constraint(Constraint::Equality(equality)))) => {
+            Premise::Unless(Negation(Proposition::Constraint(read_literals(
+                Constraint::Equality(equality.typed(types)),
+                types,
+            ))))
+        }
+        Premise::Unless(Negation(Proposition::Constraint(constraint))) => Premise::Unless(
+            Negation(Proposition::Constraint(read_literals(constraint, types))),
+        ),
         unless @ Premise::Unless(_) => unless,
+    }
+}
+
+/// `constraint` with each number written out on one side of a comparison
+/// or an equality whose other side is a variable `types` reads through a
+/// float ([`Kind::literal_reading`]) taken as the value of that float
+/// nearest it: a `float:32` read compared with `0.1` is compared with
+/// `0.10000000149011612`, and a `float:` read with `9007199254740993`
+/// with `9007199254740992.0`, as each would read the number were it
+/// stored. A value the variable reads is one of the float's, so `=`,
+/// `!=`, `<`, `<=`, `>` and `>=` each ask of that value what they ask of
+/// the literal's nearest. A literal the float has no finite value for is
+/// left as written. Every other constraint, and a side of any other kind,
+/// is left as it is: this is planning's work alone, and a constraint over
+/// a variable of no float reading costs one lookup of its kind.
+fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
+    let reading = |term: &Term<Any>| {
+        term.name()
+            .and_then(|name| types.get(name))
+            .and_then(Kind::literal_reading)
+    };
+    let near = |literal: &mut Term<Any>, reading: Option<ValueType>| {
+        if let (Some(reading), Term::Constant(value)) = (reading, &*literal)
+            && value.data_type().is_number()
+            && let Some(read) = value.clone().viewed_as(reading)
+            && matches!(read, Value::Float(float) if float.is_finite())
+        {
+            *literal = Term::Constant(read);
+        }
+    };
+    let sides = |of: &mut Term<Any>, with: &mut Term<Any>| {
+        let (of_reading, with_reading) = (reading(of), reading(with));
+        near(with, of_reading);
+        near(of, with_reading);
+    };
+    match constraint {
+        Constraint::Equality(mut equality) => {
+            if let (Pattern::Term(this), Pattern::Term(is)) = (&mut equality.this, &mut equality.is)
+            {
+                sides(this, is);
+            }
+            Constraint::Equality(equality)
+        }
+        Constraint::LessThan(mut compared) => {
+            sides(&mut compared.of, &mut compared.with);
+            Constraint::LessThan(compared)
+        }
+        Constraint::AtMost(mut compared) => {
+            sides(&mut compared.of, &mut compared.with);
+            Constraint::AtMost(compared)
+        }
+        Constraint::GreaterThan(mut compared) => {
+            sides(&mut compared.of, &mut compared.with);
+            Constraint::GreaterThan(compared)
+        }
+        Constraint::AtLeast(mut compared) => {
+            sides(&mut compared.of, &mut compared.with);
+            Constraint::AtLeast(compared)
+        }
+        other => other,
     }
 }
 
@@ -480,10 +738,70 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                 predicate: query.predicate,
             })
         }
-        Proposition::Constraint(Constraint::Equality(equality)) => {
-            Proposition::Constraint(Constraint::Equality(equality.typed(types)))
+        Proposition::Constraint(Constraint::Equality(equality)) => Proposition::Constraint(
+            read_literals(Constraint::Equality(equality.typed(types)), types),
+        ),
+        Proposition::Constraint(constraint) => {
+            Proposition::Constraint(read_literals(constraint, types))
         }
         other => other,
+    }
+}
+
+/// The suffix of the variable a formula derives a value into that the
+/// rule reads through a sized number type ([`viewed_outputs`]).
+pub(crate) const DERIVED: &str = "~derived";
+
+/// `formula`, and the variables the rule types as a sized number type
+/// ([`Kind::sized_view`]) that it derives read through the type: such an
+/// output is derived into a variable of its own, and an equality binds
+/// the rule's variable to it through the type, as a scan's value is
+/// bound, so a sum concluded into a `float:32` field is the `float:32`
+/// nearest it, and one past a `natural:8` field's range concludes
+/// nothing. A formula's own cells type its terms, so the type cannot
+/// ride on the formula. A formula deriving no such variable is pushed
+/// into `into` as it is, at the cost, at planning alone, of a copy of
+/// its terms and one lookup of each output's kind.
+pub(crate) fn viewed_outputs(formula: FormulaQuery, types: &TypeEnv, into: &mut Vec<Premise>) {
+    let cells = formula.cells();
+    let parameters = formula.parameters();
+    let mut viewed: Vec<(String, String, Kind)> = Vec::new();
+    for (cell, term) in parameters.iter() {
+        let output = cells
+            .get(cell)
+            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
+        let Some(name) = term.name().filter(|_| output) else {
+            continue;
+        };
+        if let Some(kind) = types.get(name).filter(|kind| kind.sized_view().is_some()) {
+            viewed.push((name.to_string(), format!("{name}{DERIVED}"), kind.clone()));
+        }
+    }
+    if viewed.is_empty() {
+        into.push(Premise::Assert(Proposition::Formula(formula)));
+        return;
+    }
+    let renamed = parameters.map_terms(|term| {
+        match viewed
+            .iter()
+            .find(|(name, _, _)| term.name() == Some(name.as_str()))
+        {
+            Some((_, derived, _)) => Term::var(derived),
+            None => term.clone(),
+        }
+    });
+    let Ok(renamed) = formula.with_parameters(renamed) else {
+        into.push(Premise::Assert(Proposition::Formula(formula)));
+        return;
+    };
+    into.push(Premise::Assert(Proposition::Formula(renamed)));
+    for (name, derived, kind) in viewed {
+        into.push(Premise::Assert(Proposition::Constraint(
+            Constraint::Equality(Equality::new(
+                Term::typed_var(name, kind),
+                Term::var(derived),
+            )),
+        )));
     }
 }
 
@@ -506,7 +824,31 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     let Some(kind) = types.get(name) else {
         return query;
     };
+    // A read of one number type keeps it where the rule meets it with
+    // another ([`meet_values`](Primitive::meet_values)): the read takes its own type's
+    // values, through its own lens, and the join keeps those that are a
+    // number of the other read, by value. Typed through the meet, a
+    // `float:` read joined with an `integer:` read would read a stored
+    // 3.5 as the integer 3.
+    if query
+        .is()
+        .kind()
+        .is_some_and(|own| crosses_number_types(&own, kind))
+    {
+        return query.exact_numbers();
+    }
     query.with_type(kind.clone())
+}
+
+/// Whether `inferred` holds numbers of none of the number types `own`
+/// holds, so it is the meet of `own` with another number type
+/// ([`Primitive::meet_values`]) and not a narrowing of it.
+fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
+    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
+    match (numbers(own), numbers(inferred)) {
+        (Some(own), Some(inferred)) => own.intersect(inferred).is_none(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

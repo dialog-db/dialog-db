@@ -146,6 +146,10 @@ impl TypeEnv {
         // once every premise has contributed, so an operand a later
         // premise types still decides the output.
         let mut signed: Vec<SignedImage> = Vec::new();
+        // Variables tied by positive equalities (`?a = ?b`), settled once
+        // every premise has contributed so premise order never decides
+        // which side narrows the other.
+        let mut equalities: Vec<(VarId, VarId)> = Vec::new();
         // The variables a pattern makes hold composites: what an equality
         // sets equal to a map or a list, a rest and a run.
         // Checked once every premise has contributed (see
@@ -156,6 +160,12 @@ impl TypeEnv {
         // optionality, and introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
+        // The variables a read whose whole value may be missing binds: each
+        // read of them meets the others in one number type only, whichever
+        // comes first. Dialog-DB reads such a read through the type of the
+        // read beside it, so across number types it would match through
+        // that type's lens and not by value.
+        let missing = Self::missing_reads(premises);
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -197,6 +207,7 @@ impl TypeEnv {
                         field.content_type(),
                         &mut records,
                         optional,
+                        &missing,
                     )?;
                     continue;
                 }
@@ -219,7 +230,12 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
-                if let Err(reason) = ctx.unify(&lift(&slot_kind), &Inferred::Variable(var)) {
+                let unified = if missing.contains(var_name) {
+                    ctx.unify(&lift(&slot_kind), &Inferred::Variable(var))
+                } else {
+                    ctx.unify_values(&lift(&slot_kind), &Inferred::Variable(var))
+                };
+                if let Err(reason) = unified {
                     return Err(InferenceError::Conflict {
                         variable: var_name.to_string(),
                         reason: reason.to_string(),
@@ -229,6 +245,8 @@ impl TypeEnv {
 
             // A variable an equality sets equal to a map
             // or a list holds a record, in every row that passes it.
+            // Two variables set equal share one type, so a narrowing on
+            // either side reaches the other in every premise order.
             if let Proposition::Constraint(Constraint::Equality(equality)) = proposition {
                 for (shape, other) in [
                     (&equality.this, &equality.is),
@@ -240,12 +258,21 @@ impl TypeEnv {
                         records.push(name.to_string());
                     }
                 }
+                if let (Pattern::Term(this), Pattern::Term(is)) = (&equality.this, &equality.is)
+                    && let (Some(a), Some(b)) = (this.name(), is.name())
+                    && a != b
+                {
+                    let va = ctx.var_for_name(a);
+                    let vb = ctx.var_for_name(b);
+                    equalities.push((va, vb));
+                }
             }
 
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
         Self::settle_signed(&mut ctx, &signed)?;
+        Self::settle_equalities(&mut ctx, &equalities, &signed)?;
         Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
@@ -270,7 +297,7 @@ impl TypeEnv {
             // either way; the required-head check judges that
             // separately.
             let primitive = declared.clone().required().primitive_part();
-            let declared = if primitive.intersect(Primitive::NUMERIC) == Some(primitive) {
+            let declared = if primitive.intersect(Primitive::NUMBERS) == Some(primitive) {
                 declared.clone()
             } else {
                 Kind::from(primitive)
@@ -281,8 +308,21 @@ impl TypeEnv {
                 declared.required()
             };
             let membership = open.primitive_part();
-            if membership == target.primitive_part()
-                || !membership.includes(target.primitive_part())
+            // A sized head keeps its type's value of whatever number the
+            // body binds, the nearest of a sized float and none past a
+            // sized integer's range: a number variable the body typed
+            // already (read from a wider field, a formula's result) also
+            // reads through the head's view, so the rule concludes or
+            // writes the value a read of the field reads, and nothing a
+            // read of it would not.
+            let viewed = target
+                .sized_view()
+                .filter(|view| open.sized_view() != Some(*view))
+                .is_some()
+                && membership.intersect(Primitive::NUMERIC) == Some(membership);
+            if !viewed
+                && (membership == target.primitive_part()
+                    || !membership.includes(target.primitive_part()))
             {
                 continue;
             }
@@ -302,6 +342,7 @@ impl TypeEnv {
             current.insert(field.clone(), narrowed);
         }
         Self::settle_signed(&mut ctx, &signed)?;
+        Self::settle_equalities(&mut ctx, &equalities, &signed)?;
 
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
@@ -388,6 +429,99 @@ impl TypeEnv {
         Ok(())
     }
 
+    /// Tie the types of variables linked by positive equalities: each
+    /// connected component of `equalities` whose variables' resolved kinds
+    /// have a non-empty intersection ([`Kind::intersect`]) narrows every
+    /// variable in the component to that meet. Computing the meet over
+    /// each whole component makes the result independent of premise order
+    /// and of which side of `=` came first; a component whose sides have
+    /// disjoint kinds (such as `natural:` compared with `integer:` or
+    /// `float:`, which `Equality::holds` compares by value) is left as it
+    /// is.
+    fn settle_equalities(
+        ctx: &mut Context,
+        equalities: &[(VarId, VarId)],
+        signed: &[SignedImage],
+    ) -> Result<(), InferenceError> {
+        if equalities.is_empty() {
+            return Ok(());
+        }
+        let mut parent: HashMap<VarId, VarId> = HashMap::new();
+        let find = |parent: &mut HashMap<VarId, VarId>, mut x: VarId| -> VarId {
+            while let Some(&p) = parent.get(&x) {
+                if p == x {
+                    break;
+                }
+                x = p;
+            }
+            x
+        };
+        for &(a, b) in equalities {
+            parent.entry(a).or_insert(a);
+            parent.entry(b).or_insert(b);
+            let ra = find(&mut parent, a);
+            let rb = find(&mut parent, b);
+            if ra != rb {
+                parent.insert(rb, ra);
+            }
+        }
+        let mut components: HashMap<VarId, Vec<VarId>> = HashMap::new();
+        let vars: Vec<VarId> = parent.keys().copied().collect();
+        for v in vars {
+            let root = find(&mut parent, v);
+            components.entry(root).or_default().push(v);
+        }
+
+        loop {
+            let mut changed = false;
+            for members in components.values() {
+                let mut iter = members.iter().map(|&v| Self::resolve(ctx, v));
+                let Some(first) = iter.next() else {
+                    continue;
+                };
+                let Some(meet) = iter.try_fold(first, |acc, next| acc.intersect(&next)) else {
+                    continue;
+                };
+                for &v in members {
+                    if Self::resolve(ctx, v) != meet {
+                        if let Err(reason) =
+                            ctx.unify(&Inferred::Variable(v), &Inferred::Static(meet.clone()))
+                        {
+                            return Err(InferenceError::Conflict {
+                                variable: ctx
+                                    .named_vars()
+                                    .find_map(|(name, id)| (*id == v).then(|| name.clone()))
+                                    .unwrap_or_default(),
+                                reason: reason.to_string(),
+                            });
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+            Self::settle_signed(ctx, signed)?;
+        }
+        Ok(())
+    }
+
+    /// The variables an optional attribute read of `premises` binds its
+    /// value to, a read whose whole value may be missing
+    /// (`OptionalAttributeQuery`). A negated premise types nothing.
+    fn missing_reads(premises: &[Premise]) -> HashSet<String> {
+        premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::OptionalAttribute(read)) => {
+                    read.is().name().map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The variables a premise of `premises` binds in a slot whose
     /// content type admits `Nothing`: an optional attribute's value, or a
     /// concept's optional field.
@@ -435,6 +569,7 @@ impl TypeEnv {
         slot: Option<&Kind>,
         records: &mut Vec<String>,
         optional: &HashSet<String>,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
@@ -450,7 +585,7 @@ impl TypeEnv {
                 reason: reason.to_string(),
             });
         }
-        Self::infer_leaves(ctx, pattern, records, optional)
+        Self::infer_leaves(ctx, pattern, records, optional, missing)
     }
 
     fn infer_leaves(
@@ -458,6 +593,7 @@ impl TypeEnv {
         pattern: &Pattern,
         records: &mut Vec<String>,
         optional: &HashSet<String>,
+        missing: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let leaf = |ctx: &mut Context, term: &Term<Any>| {
             let Some(name) = term.name() else {
@@ -465,7 +601,12 @@ impl TypeEnv {
             };
             let kind = term.kind().unwrap_or_else(|| Kind::from(Primitive::ALL));
             let var = ctx.var_for_name(name);
-            ctx.unify(&lift(&kind), &Inferred::Variable(var))
+            let unified = if missing.contains(name) {
+                ctx.unify(&lift(&kind), &Inferred::Variable(var))
+            } else {
+                ctx.unify_values(&lift(&kind), &Inferred::Variable(var))
+            };
+            unified
                 .map(|_| ())
                 .map_err(|reason| InferenceError::Conflict {
                     variable: name.to_string(),
@@ -498,16 +639,30 @@ impl TypeEnv {
                                 },
                             )?;
                         }
-                        _ => Self::infer_leaves(ctx, part, records, optional)?,
+                        _ => Self::infer_leaves(ctx, part, records, optional, missing)?,
                     }
                 }
                 Self::infer_remainder(ctx, map.rest(), records, leaf)
             }
             Pattern::List(list) => {
                 for part in list.items() {
-                    Self::infer_leaves(ctx, part, records, optional)?;
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
-                Self::infer_remainder(ctx, list.run(), records, leaf)
+                match list.each() {
+                    // Each variable of a pattern every item of the run
+                    // matches holds a list, of what it took of each: it
+                    // is checked as a run's variable is.
+                    Some(each) => {
+                        for term in each.terms() {
+                            Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                        }
+                    }
+                    None => Self::infer_remainder(ctx, list.run(), records, leaf)?,
+                }
+                for part in list.after() {
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
             }
         }
     }
@@ -1256,6 +1411,38 @@ mod tests {
         );
     }
 
+    /// An untyped variable a left join binds and a coalesce reads as
+    /// its source stays set-widened: the coalesce reads absence, so it
+    /// does not narrow its source to a present value. Were it to, the
+    /// plan would demote the left join to a plain scan and the rows the
+    /// fallback is for would never reach the coalesce.
+    #[dialog_common::test]
+    fn it_keeps_an_untyped_coalesce_source_set_widened() {
+        use crate::constraint::{Coalesce, Constraint};
+        let premises = vec![
+            OptionalAttributeQuery::new(
+                Term::from(the!("person/nickname")),
+                Term::<Entity>::var("this"),
+                Term::<Any>::var("nick"),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+            .into(),
+            Premise::Assert(Proposition::Constraint(Constraint::Coalesce(
+                Coalesce::new(
+                    Term::<Any>::var("nick"),
+                    Term::<Any>::constant("anonymous".to_string()),
+                    Term::<Any>::var("display"),
+                ),
+            ))),
+        ];
+        let env = TypeEnv::infer(&premises).unwrap();
+        assert!(
+            env.get("nick").expect("nick inferred").is_optional(),
+            "the coalesce must not strip Nothing from its untyped source"
+        );
+    }
+
     /// A variable used as `Term<String>` in one premise and as
     /// `Term<u32>` in another has no consistent type: inference
     /// must report a conflict rather than silently producing one
@@ -1294,6 +1481,143 @@ mod tests {
                 );
             }
             other => panic!("expected TypeInference, got {other:?}"),
+        }
+    }
+
+    /// Positive `=` between two variables ties their inferred types in both
+    /// directions and in every premise order, including transitively, while
+    /// leaving disjoint number types (`natural:` and `float:`) at their own
+    /// types for value-based equality.
+    #[dialog_common::test]
+    fn it_ties_variable_types_across_positive_equality_in_every_order() -> anyhow::Result<()> {
+        use crate::constraint::{Constraint, Equality};
+
+        let any_v: Premise = AttributeQuery::new(
+            Term::from(the!("eq/any")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("v"),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let f32_w: Premise = AttributeQuery::new(
+            Term::from(the!("eq/f32")),
+            Term::<Entity>::var("q"),
+            Term::<Any>::var("w").with_kind(Kind::from(ValueType::F32)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let eq_vw = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+            Equality::new(Term::<Any>::var("v"), Term::<Any>::var("w")),
+        )));
+        let eq_wv = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+            Equality::new(Term::<Any>::var("w"), Term::<Any>::var("v")),
+        )));
+
+        let f32_kind = Kind::from(ValueType::F32);
+        for premises in [
+            vec![any_v.clone(), f32_w.clone(), eq_vw.clone()],
+            vec![any_v.clone(), eq_vw.clone(), f32_w.clone()],
+            vec![f32_w.clone(), any_v.clone(), eq_vw.clone()],
+            vec![f32_w.clone(), eq_vw.clone(), any_v.clone()],
+            vec![eq_vw.clone(), any_v.clone(), f32_w.clone()],
+            vec![eq_vw, f32_w.clone(), any_v.clone()],
+            vec![f32_w.clone(), any_v.clone(), eq_wv.clone()],
+            vec![eq_wv, f32_w.clone(), any_v.clone()],
+        ] {
+            let env = TypeEnv::infer(&premises)?;
+            assert_eq!(env.get("v"), Some(&f32_kind));
+            assert_eq!(env.get("w"), Some(&f32_kind));
+        }
+
+        // Transitive chain: `?v = ?u`, `?u = ?w`, `?w: float:32`.
+        let eq_vu = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+            Equality::new(Term::<Any>::var("v"), Term::<Any>::var("u")),
+        )));
+        let eq_uw = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+            Equality::new(Term::<Any>::var("u"), Term::<Any>::var("w")),
+        )));
+        let env = TypeEnv::infer(&[eq_vu, any_v, eq_uw, f32_w])?;
+        assert_eq!(env.get("v"), Some(&f32_kind));
+        assert_eq!(env.get("u"), Some(&f32_kind));
+        assert_eq!(env.get("w"), Some(&f32_kind));
+
+        // Disjoint number types stay at their own types (no false
+        // conflict): `=` compares them by value (#1078), and a formula's
+        // output tied to a read keeps the type it is computed in.
+        let nat_a: Premise = AttributeQuery::new(
+            Term::from(the!("eq/nat")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("a").with_kind(Kind::from(ValueType::UnsignedInt)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let flt_b: Premise = AttributeQuery::new(
+            Term::from(the!("eq/flt")),
+            Term::<Entity>::var("q"),
+            Term::<Any>::var("b").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let eq_ab = Premise::Assert(Proposition::Constraint(Constraint::Equality(
+            Equality::new(Term::<Any>::var("a"), Term::<Any>::var("b")),
+        )));
+        let env = TypeEnv::infer(&[nat_a, flt_b, eq_ab])?;
+        assert_eq!(env.get("a"), Some(&Kind::from(ValueType::UnsignedInt)));
+        assert_eq!(env.get("b"), Some(&Kind::from(ValueType::Float)));
+        Ok(())
+    }
+
+    /// A read whose value may be missing meets another read of its
+    /// variable in one number type only (#1078): Dialog-DB reads it
+    /// through the other read's type, so a float fact that may be missing
+    /// beside a natural read is refused, as a peer's rule of that shape is
+    /// set aside rather than answered through the natural lens. Two reads
+    /// that must hold meet at the natural.
+    #[dialog_common::test]
+    fn it_refuses_a_read_that_may_be_missing_across_number_types() {
+        let natural = |var: &str| -> Premise {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var(var).with_kind(Kind::from(ValueType::UnsignedInt)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+            .into()
+        };
+        let float_required: Premise = AttributeQuery::new(
+            Term::from(the!("num/f")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let float_optional: Premise = OptionalAttributeQuery::new(
+            Term::from(the!("num/f")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::Float)),
+            Term::blank(),
+            Some(Cardinality::One),
+        )
+        .into();
+        let env = TypeEnv::infer(&[natural("x"), float_required]).expect("meets");
+        assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+        for premises in [
+            vec![natural("x"), float_optional.clone()],
+            vec![float_optional, natural("x")],
+        ] {
+            assert!(
+                matches!(
+                    TypeEnv::infer(&premises),
+                    Err(InferenceError::Conflict { .. })
+                ),
+                "{premises:?}"
+            );
         }
     }
 }

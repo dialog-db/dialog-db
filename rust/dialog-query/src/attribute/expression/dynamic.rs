@@ -1,7 +1,7 @@
 use crate::attribute::Relation;
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::statement::AttributeStatement;
-use crate::corpus::{Cause, Entity, Value};
+use crate::corpus::{Entity, Value};
 use crate::negation::Negation;
 use crate::query::Output;
 use crate::schema::Cardinality;
@@ -61,7 +61,6 @@ impl<T, Of> DynamicAttributeExpressionBuilder<T, Of> {
             the: self.the,
             of: self.of,
             is: value,
-            cause: None,
             cardinality: None,
         }
     }
@@ -85,8 +84,6 @@ pub struct DynamicAttributeExpression<T, Of, Is> {
     pub of: Of,
     /// The value, concrete or a [`Term`] variable.
     pub is: Is,
-    /// Provenance/cause for this expression.
-    pub cause: Option<Cause>,
     /// The attribute's cardinality: a query reads under it, and
     /// `assert` writes under it, succeeding the newest claim under
     /// `Some(Cardinality::One)` and adding one otherwise.
@@ -97,12 +94,6 @@ impl<T, Of, Is> DynamicAttributeExpression<T, Of, Is> {
     /// Set the cardinality for this expression.
     pub fn cardinality(mut self, cardinality: Cardinality) -> Self {
         self.cardinality = Some(cardinality);
-        self
-    }
-
-    /// Set the caus for this expression
-    pub fn cause(mut self, cause: Cause) -> Self {
-        self.cause = Some(cause);
         self
     }
 }
@@ -121,10 +112,7 @@ where
             expression.the.into(),
             expression.of.into(),
             value.into(),
-            match expression.cause {
-                Some(c) => Term::Constant(Value::from(c)),
-                None => Term::blank(),
-            },
+            Term::blank(),
             expression.cardinality,
         )
     }
@@ -206,7 +194,6 @@ impl<Is: Scalar> From<DynamicAttributeExpression<Relation, Entity, Is>> for Attr
             the: expression.the,
             of: expression.of,
             is: expression.is.into(),
-            cause: expression.cause,
             cardinality: expression.cardinality,
         }
     }

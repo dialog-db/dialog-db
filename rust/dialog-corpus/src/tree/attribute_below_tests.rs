@@ -24,7 +24,6 @@ fn fact(of: &str, the: &str, is: &str) -> anyhow::Result<Fact> {
         the: the.parse()?,
         of: of.parse()?,
         is: Value::String(is.to_string()),
-        cause: None,
     })
 }
 

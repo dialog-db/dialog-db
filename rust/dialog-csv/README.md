@@ -7,7 +7,7 @@ enabling facts to be serialized to and deserialized from CSV files.
 
 ## CSV format
 
-Each row represents a single fact with five columns:
+Each row represents a single fact with four columns:
 
 | Column  | Description | Example |
 |---------|-------------|---------|
@@ -15,11 +15,13 @@ Each row represents a single fact with five columns:
 | `of`    | Entity (subject URI) | `user:alice` |
 | `as`    | Value type | `text` |
 | `is`    | Value | `Alice` |
-| `cause` | Causal reference (base58, optional) | |
 
 Supported value types: `text`, `natural`, `integer`, `boolean`,
 `float`, `bytes` (base58), `entity` (URI), `attribute` (namespace/name),
 `record` (base58).
+
+An import also accepts a fifth `cause` column, which an earlier export
+wrote, and ignores it.
 
 ## Usage
 

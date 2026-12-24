@@ -14,8 +14,11 @@ use crate::env::{Env, assert_all, concept, entity, fact, text};
 
 mod commit;
 mod export;
+mod fold;
+mod keyed;
 mod member;
 mod number;
+mod pull;
 mod read;
 mod replica;
 mod rule;
@@ -330,6 +333,14 @@ pub fn catalog() -> Vec<Spec> {
             prepare: |size| Box::pin(subscribe::pulled(size)),
         },
         Spec {
+            name: "pull-merge",
+            size: 20000,
+            about: "a pull that merges two branches that each rewrote names in alternate bands of the population: the merged tree stitched from ranges of the two",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(pull::merge(size)),
+        },
+        Spec {
             name: "subscribe-sequence",
             size: 512,
             about: "a block appended to a notebook's sequence, one inserted in the middle and one removed, each committed and followed by the poll of a subscription whose every row is about the notebook",
@@ -368,6 +379,78 @@ pub fn catalog() -> Vec<Spec> {
             cross_cpu_pct: 0.0,
             layout_pct: 0.0,
             prepare: |size| Box::pin(window::joined(size)),
+        },
+        Spec {
+            name: "subscribe-levels",
+            size: 512,
+            about: "a commit tagging one card of a notebook, then the poll of a level subscription to the notebook and its cards: one card changed, one folded again",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(fold::levels(size)),
+        },
+        Spec {
+            name: "subscribe-fold",
+            size: 2000,
+            about: "a commit raising one row's score, then the poll of a standing fold of 64 groups' counts and best scores: one group's running value stepped",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(fold::fold(size)),
+        },
+        Spec {
+            name: "commit-induce-derived",
+            size: 512,
+            about: "a commit linking one block of a notebook that a recursive rule derives reach over, with an inductive rule reading a command beside it and no command written: no full firing",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(commit::induce_derived(size)),
+        },
+        Spec {
+            name: "subscribe-premise",
+            size: 512,
+            about: "a commit renaming one of 64 authors, then the poll of a premise query joining each card to its author's name: maintained, rows read counted",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(subscribe::premise(size)),
+        },
+        Spec {
+            name: "subscribe-repoll-wide",
+            size: 10000,
+            about: "subscribe-repoll at ten times the accounts, rows read counted: with subscribe-repoll, holds that a repoll after touching ten rows does not grow with the rows",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(subscribe::repoll_wide(size)),
+        },
+        Spec {
+            name: "rule-pinned",
+            size: 10000,
+            about: "one read of a concept a rule derives from two stored attributes, one member held to a constant: one match, rows read counted",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(rule::pinned_read(size)),
+        },
+        Spec {
+            name: "read-keyed-range",
+            size: 10000,
+            about: "one read of a window of 50 keys of a keyed collection, its bounds constants of its rule: the range read, rows read counted",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(keyed::range(size)),
+        },
+        Spec {
+            name: "read-keyed-end",
+            size: 10000,
+            about: "one cold read of the 50 greatest keys of a keyed collection: about one path of the tree faulted in",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(keyed::end(size)),
+        },
+        Spec {
+            name: "subscribe-recursive",
+            size: 20,
+            about: "a commit adding a link to one of `size` chains of depth 25, then the poll of a subscription to the transitive closure: the fixpoint continued, rows read counted",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(subscribe::recursive(size)),
         },
     ]
 }

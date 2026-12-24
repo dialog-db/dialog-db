@@ -20,7 +20,7 @@
 
 use std::mem::take;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
@@ -70,6 +70,9 @@ struct Shared {
     finished: AtomicBool,
     waited: AtomicBool,
     reads: Mutex<Vec<RuleRead>>,
+    /// The epoch the environment's run began at, plus one, or zero while
+    /// no run noted one: see [`Report::run`].
+    run: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +89,23 @@ impl Report {
             .reads
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The epoch of the rules set aside over missed cycles that the
+    /// run of the query's environment began at, if a run noted one: the
+    /// environment assembles every rule set of the run without the rules
+    /// set aside by then, whatever another reader sets aside while it
+    /// runs. Kept here as the environment's rule-discovery reads are, so
+    /// its clones share it.
+    pub(crate) fn run(&self) -> Option<u64> {
+        self.shared.run.load(Ordering::Acquire).checked_sub(1)
+    }
+
+    /// Note the epoch a run of the query's environment begins at, or
+    /// that none runs, and answer what was noted before.
+    pub(crate) fn begin(&self, run: Option<u64>) -> Option<u64> {
+        let noted = run.map_or(0, |epoch| epoch + 1);
+        self.shared.run.swap(noted, Ordering::AcqRel).checked_sub(1)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {

@@ -11,21 +11,24 @@
 //! { "assert": { "the": <relation term>, "cardinality": "one" | "many",
 //!               "pick": { "aggregate": .., "listed": [..] },
 //!               "optional": true },
-//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term> } }
+//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term>,
+//!              "deduced": <term> } }
 //! ```
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause` and `in` when they are not the plain blank.
+//! value, `cause`, `in` and `deduced` when they are not the plain blank.
+//! `deduced` says whether a fact was deduced: `true` reads deduced facts
+//! only, `false` written facts only, a variable both, binding which each
+//! row is; left out, both.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
 use crate::attribute::Relation;
 use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
 use crate::types::{Any, Typed};
 use crate::{AttributeQuery, Cardinality, Entity, Term};
-use dialog_corpus::Cause;
 
 /// An attribute premise as it is spelled.
 #[derive(Serialize, Deserialize)]
@@ -63,13 +66,34 @@ struct Terms {
     of: Term<Entity>,
     is: Term<Any>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]
-    cause: Term<Cause>,
+    cause: Term<Vec<u8>>,
     #[serde(
         rename = "in",
         default = "Term::blank",
         skip_serializing_if = "plain_blank"
     )]
     layer: Term<Entity>,
+    #[serde(
+        default = "Term::blank",
+        skip_serializing_if = "plain_blank",
+        deserialize_with = "boolean"
+    )]
+    deduced: Term<bool>,
+}
+
+/// A `deduced` term as stored: a variable, or a constant that is a
+/// boolean. Any other constant is refused, as an unknown key is: read
+/// as it is, it would answer as neither.
+fn boolean<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Term<bool>, D::Error> {
+    let term = Term::<bool>::deserialize(deserializer)?;
+    match &term {
+        Term::Constant(value) if !matches!(value, crate::Value::Boolean(_)) => {
+            Err(de::Error::custom(format!(
+                "`deduced` is true, false or a variable, not {value:?}"
+            )))
+        }
+        _ => Ok(term),
+    }
 }
 
 /// Whether `term` is the blank a read without that term carries, which
@@ -100,6 +124,7 @@ impl Spelling {
                 is: query.is().clone(),
                 cause: query.cause().clone(),
                 layer: query.layer().clone(),
+                deduced: query.deduced().clone(),
             },
         }
     }
@@ -119,7 +144,8 @@ impl Spelling {
                 terms.cause,
                 Some(cardinality),
             )
-            .with_layer(terms.layer);
+            .with_layer(terms.layer)
+            .with_deduced(terms.deduced);
             Read::Optional(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -132,7 +158,8 @@ impl Spelling {
                 terms.cause,
                 Some(cardinality),
             )
-            .with_layer(terms.layer);
+            .with_layer(terms.layer)
+            .with_deduced(terms.deduced);
             Read::Scan(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -159,7 +186,6 @@ pub(crate) mod tests {
     use crate::selective::{Ranking, Selective};
     use crate::types::Any;
     use crate::{AttributeQuery, Cardinality, Entity, Term, Value, the};
-    use dialog_corpus::Cause;
 
     /// Every combination of what an attribute read can bind and how it
     /// reads, small enough to name each case: the relation constant or
@@ -184,8 +210,8 @@ pub(crate) mod tests {
             ("is=const", Term::<Any>::constant("Alice".to_string())),
         ];
         let causes = [
-            ("cause=blank", Term::<Cause>::blank()),
-            ("cause=var", Term::<Cause>::var("cause")),
+            ("cause=blank", Term::<Vec<u8>>::blank()),
+            ("cause=var", Term::<Vec<u8>>::var("cause")),
         ];
         let layers = [
             ("in=blank", Term::<Entity>::blank()),
@@ -343,6 +369,74 @@ pub(crate) mod tests {
         }
     }
 
+    /// `deduced` is spelled beside `cause` and `in`, left out when blank,
+    /// and read back as it was: a constant either way, or a variable. A
+    /// read that leaves it out spells as it did before the key existed,
+    /// so a body stored before reads as it did and keeps its bytes.
+    #[dialog_common::test]
+    fn it_spells_whether_a_read_asks_for_deduced_facts() {
+        let read = |deduced: Option<serde_json::Value>| {
+            let mut read = serde_json::json!({
+                "assert": { "the": "person/name", "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "name" } } }
+            });
+            if let Some(deduced) = deduced {
+                read["where"]["deduced"] = deduced;
+            }
+            read
+        };
+        let plain = serde_json::from_value::<Proposition>(read(None)).expect("a read");
+        let Proposition::Attribute(query) = &plain else {
+            panic!("an attribute read");
+        };
+        assert_eq!(query.deduced(), &Term::<bool>::blank());
+        assert!(
+            serde_json::to_value(&plain).expect("spells")["where"]
+                .get("deduced")
+                .is_none(),
+            "a read that does not ask spells no `deduced`"
+        );
+        for (spelled, expected) in [
+            (serde_json::json!(true), Term::<bool>::from(true)),
+            (serde_json::json!(false), Term::<bool>::from(false)),
+            (
+                serde_json::json!({ "?": { "name": "made" } }),
+                Term::<bool>::var("made"),
+            ),
+        ] {
+            let json = read(Some(spelled.clone()));
+            let proposition = serde_json::from_value::<Proposition>(json.clone())
+                .unwrap_or_else(|error| panic!("{spelled}: reads: {error}"));
+            let Proposition::Attribute(query) = &proposition else {
+                panic!("{spelled}: an attribute read");
+            };
+            assert_eq!(query.deduced(), &expected, "{spelled}");
+            let spelled_again = serde_json::to_value(&proposition).expect("spells");
+            let Proposition::Attribute(again) =
+                serde_json::from_value::<Proposition>(spelled_again).expect("reads again")
+            else {
+                panic!("{spelled}: an attribute read again");
+            };
+            assert_eq!(
+                again.deduced(),
+                &expected,
+                "{spelled}: spells as it was read"
+            );
+            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
+            let again: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
+            assert_eq!(
+                serde_ipld_dagcbor::to_vec(&again).expect("spells again"),
+                bytes,
+                "{spelled}: the stored bytes read back"
+            );
+        }
+        let wrong = read(Some(serde_json::json!("yes")));
+        assert!(
+            serde_json::from_value::<Proposition>(wrong).is_err(),
+            "a `deduced` that is no boolean is refused"
+        );
+    }
+
     /// A blank carrying a type is spelled with it and read back with it,
     /// not as the plain blank, in each position whose term can carry
     /// one: the value, the entity and the layer. A cause's term has a
@@ -409,8 +503,8 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(
-            Term::<Cause>::blank().with_kind(Type::from(ValueType::Entity)),
-            Term::<Cause>::blank(),
+            Term::<Vec<u8>>::blank().with_kind(Type::from(ValueType::Entity)),
+            Term::<Vec<u8>>::blank(),
             "a cause's blank carries no type of its own"
         );
     }

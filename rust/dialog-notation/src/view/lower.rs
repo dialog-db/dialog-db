@@ -1,26 +1,25 @@
 //! A view lowered to the engine's nested folds, one per chain
 //! (`design/views/plan.md`, (A)).
 //!
-//! Each chain of a view ([`Places::chains`]) is a line of levels, its
+//! Each chain of a view ([`Shaped::chains`](super::shape::Shaped::chains)) is a line of levels, its
 //! repeats from the root down: the levels it shares with the chain it
 //! hangs from, then its own. A level is one fold of the chain's nested
 //! fold. Its rows are grouped by the keys of its own place and every
 //! place above it. Each of its holes is the distinct values it holds in
-//! the group, which is one value where a key tells a row apart: a group
-//! with several is refused, never shown as one of them. It collects the
+//! the group, which is one value where a key tells a row apart; where
+//! data leaves several, the least is shown (`leveled`). It collects the
 //! projection of the level below. Two chains that share
 //! levels fold those levels once each: the engine shares no prefix.
 //!
-//! A fold's depth is its type, so a line is built by [`nest`] into one of
-//! [`DEPTH`] concrete types and a deeper view is refused with
-//! [`LowerError::Deep`]. The cap is temporary: it goes when the engine
-//! has a level type whose depth is set at run time, and `nest` is then
-//! the one function to replace.
+//! A line of any depth is built by [`nest`]: one level is a [`Fold`] of
+//! its rows' query over itself, and a deeper line a fold over a [`Deep`],
+//! the engine's nested fold whose depth is set at run time.
 
 use std::collections::BTreeSet;
 
 use dialog_corpus::Value;
 use dialog_query::constraint::Equality;
+use dialog_query::query::Deep;
 use dialog_query::query::PremiseQuery;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
 use dialog_query::{
@@ -29,12 +28,9 @@ use dialog_query::{
 use thiserror::Error;
 
 use super::mount::Chain;
-use super::places::{PlaceError, Places};
-use super::plan::{Plan, column_variable};
+use super::plan::{Layered, column_variable};
+use super::shape::ShapeError;
 use crate::{Error, data};
-
-/// The deepest line [`nest`] builds: the number of fold types it knows.
-pub const DEPTH: usize = 4;
 
 /// A hole of a level's row: its field, the place of the element it
 /// lands in, and how many places below the row's own that element is.
@@ -75,19 +71,6 @@ pub struct Line {
 /// Why a view is not lowered.
 #[derive(Debug, Error)]
 pub enum LowerError {
-    /// A chain is deeper than [`nest`] builds.
-    #[error(
-        "the view {view} has a chain of {depth} levels, and a view is kept for at most {cap} \
-         until the engine takes a depth set at run time"
-    )]
-    Deep {
-        /// The view.
-        view: String,
-        /// How many levels the chain has.
-        depth: usize,
-        /// The most [`nest`] builds, [`DEPTH`].
-        cap: usize,
-    },
     /// A chain's levels and the queries of their rows differ in number: a
     /// caller's bug, never truncated.
     #[error("the view {view} has {levels} levels and was given {queries} queries of their rows")]
@@ -102,28 +85,6 @@ pub enum LowerError {
     /// A chain with no level.
     #[error("the view {view} has a chain with no level")]
     Empty {
-        /// The view.
-        view: String,
-    },
-    /// A row whose key leaves a hole more than one value: the view would
-    /// show one of them, which is a wrong answer, so it is refused.
-    #[error(
-        "the view {view} shows ?{hole} once per row, and a row holds {count} values of it: \
-         its key does not settle it, so show it as a repeat, or settle it in the query \
-         (`(max ?{hole})`)"
-    )]
-    Undetermined {
-        /// The view.
-        view: String,
-        /// The hole.
-        hole: String,
-        /// How many values the row holds.
-        count: usize,
-    },
-    /// A view that shows a count, which is kept by a fold of its own and
-    /// is no level yet.
-    #[error("the view {view} shows a count, which is no level of a fold yet")]
-    Counted {
         /// The view.
         view: String,
     },
@@ -143,57 +104,51 @@ pub enum LowerError {
     },
 }
 
-/// The lines of a view's chains.
-pub fn lines(plan: &Plan) -> Result<Vec<Line>, PlaceError> {
-    let places = Places::of(plan)?;
-    let mut lines: Vec<Line> = Vec::new();
-    for chain in places.chains() {
-        let mut levels: Vec<Level> = match &chain.parent {
-            None => Vec::new(),
-            Some(parent) => lines
-                .iter()
-                .find(|line| &line.chain.id == parent)
-                .map(|line| line.levels[..chain.shared.min(line.levels.len())].to_vec())
-                .unwrap_or_default(),
-        };
-        let mut depth = chain.shared;
-        while let Some(repeat) = places.get(&chain.id, depth) {
-            let place = &plan.elements[repeat.place];
-            let holes = repeat
-                .holes
-                .iter()
-                .map(|hole| {
-                    let mut path = place.path.clone();
-                    path.extend(&hole.element);
-                    let at = plan
-                        .elements
-                        .iter()
-                        .position(|other| other.path == path)
-                        .ok_or(PlaceError::Unplaced {
-                            place: repeat.place,
-                            path,
-                        })?;
-                    Ok(Hole {
-                        field: hole.field.clone(),
-                        place: at,
-                        below: hole.element.len(),
-                    })
+/// A chain lowered for its level subscription: its line, whether its
+/// root stands once above the fold (a root of no condition), and the
+/// query of the rows of each level the fold keeps, the root's first
+/// unless it stands once.
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    /// The chain and its levels.
+    pub line: Line,
+    /// Whether its root stands once, above the fold.
+    pub once: bool,
+    /// The query of each folded level's rows.
+    pub queries: Vec<PremiseQuery>,
+}
+
+impl Lowered {
+    /// Each of `lines` lowered over the queries `layered` makes, for
+    /// `entity` where it is given: a root of no condition stands once,
+    /// and every other level is folded by its keyed query
+    /// ([`keyed_level_query`]).
+    pub fn all(
+        layered: Layered<'_>,
+        lines: Vec<Line>,
+        entity: Option<&Value>,
+    ) -> Result<Vec<Self>, crate::Error> {
+        lines
+            .into_iter()
+            .map(|line| {
+                let once = line.levels.first().is_some_and(|root| {
+                    layered
+                        .layers
+                        .get(root.layer)
+                        .is_some_and(|layer| layer.conditions.is_empty())
+                });
+                let folded = &line.levels[usize::from(once)..];
+                let queries = (0..folded.len())
+                    .map(|depth| keyed_level_query(layered, folded, depth, entity))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Self {
+                    line,
+                    once,
+                    queries,
                 })
-                .collect::<Result<_, PlaceError>>()?;
-            levels.push(Level {
-                place: repeat.place,
-                layer: place.layer,
-                key: place.key.clone(),
-                holes,
-            });
-            depth += 1;
-        }
-        lines.push(Line {
-            chain: chain.clone(),
-            levels,
-        });
+            })
+            .collect()
     }
-    Ok(lines)
 }
 
 /// The field a level's projection is bound to, which the level above
@@ -214,17 +169,18 @@ pub fn column(name: &str) -> String {
     format!("?{}", column_variable(name))
 }
 
-/// The query of the rows of `layer` of `plan`, for `entity` where it is
-/// given: the premises the layer's query compiled to
+/// The query of the rows of `layer` of `layered`, a shape's layers
+/// ([`Shaped::layered`](super::shape::Shaped::layered)), for `entity`
+/// where it is given: the premises the layer's query compiled to
 /// (`Query::premised`), and each of its columns
 /// bound under its [`column()`] name, from the variable the premises bind
 /// it as. A column they do not bind is refused.
 pub fn level_query(
-    plan: &Plan,
+    layered: Layered<'_>,
     layer: usize,
     entity: Option<&Value>,
 ) -> Result<PremiseQuery, Error> {
-    keyed_query(plan, layer, entity, &BTreeSet::new())
+    keyed_query(layered, layer, entity, &BTreeSet::new())
 }
 
 /// The query of the rows of the level at `depth` of `levels`, as
@@ -235,7 +191,7 @@ pub fn level_query(
 /// it has a value and not at all where it has none, as one that mentions
 /// a field of cardinality many is drawn once per value.
 pub fn keyed_level_query(
-    plan: &Plan,
+    plan: Layered<'_>,
     levels: &[Level],
     depth: usize,
     entity: Option<&Value>,
@@ -255,18 +211,20 @@ pub fn keyed_level_query(
 }
 
 fn keyed_query(
-    plan: &Plan,
+    plan: Layered<'_>,
     layer: usize,
     entity: Option<&Value>,
     keyed: &BTreeSet<String>,
 ) -> Result<PremiseQuery, Error> {
     let query = plan.query_keyed(layer, entity, keyed)?;
     if let Some(formula) = query.asks() {
-        return Err(Error::Unsupported(format!(
-            "layer {layer} of the view {} asks ({formula} …), a formula of the notation's, which \
-             a level of a fold does not ask yet",
-            plan.name
-        )));
+        // A rule's premise asks only the engine's formulas, which the
+        // check refuses before a shape is laid out; one that reached here
+        // is not taken.
+        return Err(ShapeError::Unlowered(format!(
+            "({formula} …) is a formula of the notation's, which a level does not ask"
+        ))
+        .into());
     }
     let columns = plan.columns(layer, entity.is_some())?;
     // The premises, the variable each of the form's is bound as, and the
@@ -276,7 +234,7 @@ fn keyed_query(
     let mut selected = Vec::new();
     for name in &columns {
         // An optional column is bound under its column's name already
-        // (`Plan::query`): selected as it is, absent where it is. One the
+        // (`Layered::query_keyed`): selected as it is, absent where it is. One the
         // level is keyed by is not, and is selected by an equality below.
         if optional.contains(name)
             && variables.get(&column_variable(name)).map(String::as_str)
@@ -286,10 +244,7 @@ fn keyed_query(
             continue;
         }
         let Some(bound) = variables.get(name) else {
-            return Err(Error::Refused(format!(
-                "layer {layer} of the view {} binds no ?{name} in its premises",
-                plan.name
-            )));
+            return Err(ShapeError::Unbound(name.clone()).into());
         };
         premises.push(Premise::Assert(Proposition::Constraint(
             Constraint::Equality(Equality {
@@ -301,25 +256,33 @@ fn keyed_query(
     }
     // The entity given is a column no premise binds, as it is a constant
     // in them: a level groups by it all the same.
+    let mut given = None;
     if let Some(value) = entity
         && !plan.entity.is_empty()
-        && plan.layers[layer].row.contains(&plan.entity)
+        && plan.layers[layer]
+            .row
+            .iter()
+            .any(|name| name == plan.entity)
     {
         premises.push(Premise::Assert(Proposition::Constraint(
             Constraint::Equality(Equality {
-                this: Pattern::Term(Term::var(column(&plan.entity))),
+                this: Pattern::Term(Term::var(column(plan.entity))),
                 is: Pattern::Term(Term::Constant(value.clone())),
             }),
         )));
-        selected.push(column(&plan.entity));
+        selected.push(column(plan.entity));
+        if matches!(value, Value::Entity(_)) {
+            given = Some(column(plan.entity));
+        }
     }
     let refused =
         |error| Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name));
     let query = PremiseQuery::new(premises, selected).map_err(refused)?;
     // Named, a change is maintained for the entities it reaches. A query
-    // whose entity is a constant, the one given, names none and is
-    // evaluated again whole on a change: slower, never other rows.
-    match about {
+    // whose entity is the one given, a constant in its premises, is named
+    // by the column that entity is bound to, so a change is maintained
+    // for it alone and the level is not evaluated again whole.
+    match about.or(given) {
         Some(about) => query.this(about).map_err(refused),
         None => Ok(query),
     }
@@ -343,9 +306,8 @@ pub fn grouped(levels: &[Level], depth: usize) -> Vec<String> {
 /// What the level at `depth` of `levels` folds with: grouped by
 /// [`grouped`], each hole that is no grouping field the distinct values
 /// it holds in the group, and the projections of the level below
-/// collected, where there is one. A row's key should leave a hole one
-/// value; where it leaves several, the driver refuses the view
-/// ([`LowerError::Undetermined`]) rather than show one of them.
+/// collected, where there is one. A row's key leaves a hole one value;
+/// where data leaves several, the driver shows the least of them.
 pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
     let groups = grouped(levels, depth);
     let mut entries: Vec<ReduceEntry> = Vec::new();
@@ -399,26 +361,14 @@ pub fn projection(levels: &[Level], depth: usize) -> Result<MapPattern, String> 
     .map_err(|error| error.to_string())
 }
 
-/// A fold of one level over `I`, its rows' query `Q`.
-pub type Over<Q, I> = Fold<Q, I>;
-/// Two levels.
-pub type Two<Q> = Over<Q, Over<Q, Q>>;
-/// Three levels.
-pub type Three<Q> = Over<Q, Two<Q>>;
-/// Four levels.
-pub type Four<Q> = Over<Q, Three<Q>>;
-
-/// A chain's nested fold, by its depth.
+/// A chain's nested fold: one level, or a level over the levels below
+/// it, to any depth.
 #[derive(Clone, Debug)]
 pub enum Nested<Q> {
     /// One level.
     One(Fold<Q, Q>),
-    /// Two levels.
-    Two(Two<Q>),
-    /// Three levels.
-    Three(Three<Q>),
-    /// Four levels.
-    Four(Four<Q>),
+    /// A level over the levels below it.
+    Deep(Fold<Q, Deep<Q>>),
 }
 
 impl<Q> Nested<Q> {
@@ -426,9 +376,7 @@ impl<Q> Nested<Q> {
     pub fn depth(&self) -> usize {
         match self {
             Nested::One(_) => 1,
-            Nested::Two(_) => 2,
-            Nested::Three(_) => 3,
-            Nested::Four(_) => 4,
+            Nested::Deep(fold) => 1 + fold.inputs().depth(),
         }
     }
 }
@@ -454,9 +402,7 @@ fn level<Q: Application, I>(
 }
 
 /// A chain's nested fold: `queries` gives each level's rows, the root's
-/// first, and is as long as `levels`. A chain deeper than [`DEPTH`] is
-/// refused. The one function to replace when the engine takes a depth
-/// set at run time.
+/// first, and is as long as `levels`, of any depth.
 pub fn nest<Q: Application + Clone>(
     view: &str,
     levels: &[Level],
@@ -469,43 +415,20 @@ pub fn nest<Q: Application + Clone>(
             queries: queries.len(),
         });
     }
-    let depth = levels.len();
     let at = |depth: usize| queries[depth].clone();
-    let leaf = |depth: usize| level(view, levels, depth, at(depth), at(depth));
-    Ok(match depth {
-        0 => {
-            return Err(LowerError::Empty {
-                view: view.to_string(),
-            });
-        }
-        1 => Nested::One(leaf(0)?),
-        2 => Nested::Two(level(view, levels, 0, at(0), leaf(1)?)?),
-        3 => Nested::Three(level(
-            view,
-            levels,
-            0,
-            at(0),
-            level(view, levels, 1, at(1), leaf(2)?)?,
-        )?),
-        4 => Nested::Four(level(
-            view,
-            levels,
-            0,
-            at(0),
-            level(
-                view,
-                levels,
-                1,
-                at(1),
-                level(view, levels, 2, at(2), leaf(3)?)?,
-            )?,
-        )?),
-        depth => {
-            return Err(LowerError::Deep {
-                view: view.to_string(),
-                depth,
-                cap: DEPTH,
-            });
-        }
-    })
+    let Some(last) = levels.len().checked_sub(1) else {
+        return Err(LowerError::Empty {
+            view: view.to_string(),
+        });
+    };
+    let leaf = level(view, levels, last, at(last), at(last))?;
+    if last == 0 {
+        return Ok(Nested::One(leaf));
+    }
+    // From the innermost level out: each a fold over the ones below.
+    let mut below = Deep::One(leaf);
+    for depth in (1..last).rev() {
+        below = Deep::More(Box::new(level(view, levels, depth, at(depth), below)?));
+    }
+    Ok(Nested::Deep(level(view, levels, 0, at(0), below)?))
 }

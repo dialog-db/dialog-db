@@ -309,7 +309,6 @@ pub fn fact(of: &Entity, the: &str, is: Value) -> Fact {
         the: attribute(the),
         of: of.clone(),
         is,
-        cause: None,
     }
 }
 

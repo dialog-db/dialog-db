@@ -1178,7 +1178,6 @@ mod tests {
                     the: Relation::try_from(attribute.to_string())?,
                     of: entity.clone(),
                     is: Value::String(value.to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ))

@@ -354,7 +354,6 @@ fn succeed_age(of: &Entity, value: u64) -> AttributeStatement {
         the: Relation::from(age()),
         of: of.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
         cardinality: Some(Cardinality::One),
     }
 }

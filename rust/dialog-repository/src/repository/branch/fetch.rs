@@ -129,7 +129,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:main".parse()?,
                     is: Value::String("Main data".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -166,7 +165,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:main".parse()?,
                     is: Value::String("Main data".to_string()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))

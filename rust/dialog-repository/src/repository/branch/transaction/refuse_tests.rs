@@ -12,13 +12,14 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::{Branch, CommitError, RuleError};
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Selector, Update as _, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::body::TERMS_FORMAT;
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 use serde_json::json;
@@ -199,6 +200,53 @@ async fn it_refuses_an_ill_typed_rule_body() -> Result<()> {
     Ok(())
 }
 
+/// A body whose spelling does not plan, a negation reading a variable
+/// nothing binds, is refused as ill-typed with the planner's reason, and
+/// nothing of the commit is written. Every rule body a commit writes,
+/// through the API or as a plain fact, is read back and planned so.
+#[dialog_common::test]
+async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
+    let (operator, branch) = branch().await?;
+    // A rule concluding a concept, in the format that holds such a head.
+    let unplannable = serde_ipld_dagcbor::to_vec(&json!({
+        "format": TERMS_FORMAT,
+        "rule": {
+            "deduce": { "with": { "tag": { "the": "doc/tag", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "label": { "?": { "name": "tag" } } }
+            }],
+            "unless": [{
+                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
+                "where": { "this": { "?": { "name": "stranger" } }, "label": { "?": { "name": "tag" } } }
+            }]
+        }
+    }))?;
+    let refused = write(
+        &branch,
+        &operator,
+        &"rule:unplannable".parse()?,
+        unplannable,
+    )
+    .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule {
+                reason: RuleError::IllTyped { reason },
+                ..
+            }) if reason.contains("stranger")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (0, false),
+        "nothing is written"
+    );
+    Ok(())
+}
+
 /// A body in a format newer than this release reads is refused, and
 /// nothing of the commit is written.
 #[dialog_common::test]
@@ -224,14 +272,25 @@ async fn it_refuses_a_rule_body_in_a_newer_format() -> Result<()> {
     Ok(())
 }
 
-/// A rule's own body under its own entity is written as a plain fact.
+/// A rule's own body under its own entity, written as an application's
+/// plain fact, is refused all the same: a rule's storage is the engine's
+/// to write, when a rule is installed through its API (R39). Nothing of
+/// the commit is written.
 #[dialog_common::test]
-async fn it_writes_a_rule_body_stored_under_its_identity() -> Result<()> {
+async fn it_refuses_a_rule_body_an_application_writes_as_a_fact() -> Result<()> {
     let (operator, branch) = branch().await?;
     let bytes = body()?;
     let rule = dialog_query::DeductiveRule::decode(&bytes).map_err(anyhow::Error::msg)?;
-    write(&branch, &operator, &rule.this(), bytes).await?;
-    assert_eq!(written(&branch, &operator).await?, (1, true));
+    let refused = write(&branch, &operator, &rule.this(), bytes).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
+                if said == "dialog.rule/source"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(written(&branch, &operator).await?, (0, false));
     Ok(())
 }
 
@@ -305,12 +364,15 @@ async fn it_refuses_other_bytes_under_an_entity_a_rule_was_installed_under() -> 
     Ok(())
 }
 
-/// What the rules a commit fires write is judged as what it stages is:
-/// an inductive rule copying a payload into `dialog.rule/source`, fired by
-/// a transaction that stages only the payload, would otherwise plant a
-/// body that is no rule. The commit is refused, and writes nothing.
+/// An inductive rule copying a payload into `dialog.rule/source` is
+/// refused where this replica installs it, `ReservedRelation`, and
+/// nothing is written: no rule writes a rule's storage (R39). A peer's,
+/// arriving already written, fires on a transaction that stages only the
+/// payload: the commit lands with what it staged, the firing is set aside
+/// whole, no body is written, and the branch's `session:` says why under
+/// `dialog.rule/set-aside` of the rule.
 #[dialog_common::test]
-async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
+async fn it_sets_aside_a_rule_body_an_inductive_rule_derives() -> Result<()> {
     let (operator, branch) = branch().await?;
     let planter: dialog_query::InductiveRule = serde_json::from_value(json!({
         "assert!": {
@@ -321,13 +383,26 @@ async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
             "where": { "this": { "?": { "name": "this" } }, "payload": { "?": { "name": "body" } } }
         }]
     }))?;
-    branch
+    let rule = planter.this();
+    let refused = branch
         .transaction()
-        .assert(planter)
+        .assert(&planter)
         .commit()
         .publish()
         .perform(&operator)
-        .await?;
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
+                if said.contains("dialog.rule/source")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(written(&branch, &operator).await?, (0, false));
+    let mut peer = Changes::new();
+    planter.assert(&mut peer);
+    arrive(&branch, &operator, peer).await?;
     assert_eq!(written(&branch, &operator).await?, (1, false));
 
     let planted: Entity = "rule:planted".parse()?;
@@ -338,21 +413,13 @@ async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         Value::Bytes(vec![0xff, 0x00]),
         Cardinality::Many,
     );
-    let refused = branch
+    branch
         .transaction()
         .assert(changes)
         .commit()
         .publish()
         .perform(&operator)
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(CommitError::InvalidRule { rule, reason: RuleError::Undecodable { .. } })
-                if *rule == planted
-        ),
-        "{refused:?}"
-    );
+        .await?;
     branch.refresh(&operator).await?;
     let payloads: Vec<_> = branch
         .claims()
@@ -361,7 +428,25 @@ async fn it_refuses_a_rule_body_an_inductive_rule_derives() -> Result<()> {
         .await?
         .collect()
         .await;
-    assert!(payloads.is_empty(), "nothing of the commit is written");
-    assert_eq!(written(&branch, &operator).await?, (1, false));
+    assert_eq!(
+        payloads.len(),
+        1,
+        "the payload the commit staged is written"
+    );
+    assert_eq!(
+        written(&branch, &operator).await?,
+        (1, false),
+        "no body is written"
+    );
+    let reasons = branch.overlay().scan(
+        &Selector::new()
+            .the("dialog.rule/set-aside".parse()?)
+            .of(rule.clone()),
+    );
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(
+        matches!(&reasons[0].is, Value::String(why) if why.contains(&planted.to_string())),
+        "{reasons:?}"
+    );
     Ok(())
 }

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::rest_of;
 use crate::syntax::{self, Syntax};
 
 /// The types a term may be read under: `(:text ?x)`. A number type may
@@ -65,14 +65,6 @@ pub fn type_uri(word: &str) -> String {
     }
 }
 
-/// The type words as a message lists them.
-pub fn type_words() -> String {
-    "`:text` `:natural` `:integer` `:float` `:boolean` `:entity` `:bytes` `:symbol`, \
-     or a sized number, `:natural8` to `:natural128`, `:integer8` to `:integer128`, \
-     `:float32` `:float64`"
-        .to_string()
-}
-
 /// The picks a term may be read under: `(:last ?x)`. `last` and `all`
 /// say what a cardinality does, one and many; `max` and `min` are a
 /// concept field's electors, which choose one of the claims a field of
@@ -84,10 +76,6 @@ pub const PICKS: [&str; 4] = ["last", "all", "max", "min"];
 /// `(max ?s)`.
 pub const ELECTORS: [&str; 3] = ["last", "max", "min"];
 
-/// The elector the notation no longer takes: `top` over a list is `max`
-/// over the list reversed, or `min` over the same list. A document that writes it is refused.
-pub const RETIRED: &str = "top";
-
 /// The cardinalities a term may be read under: `(:one ?x)`, `(:many ?x)`.
 pub const CARDINALITIES: [&str; 2] = ["one", "many"];
 
@@ -95,14 +83,26 @@ pub const CARDINALITIES: [&str; 2] = ["one", "many"];
 /// `(:among ?x cases: [:open :done])`.
 pub const AMONG: &str = "among";
 
-/// The layer a command's claims are on: `(:control ?x)`. A claim on it
+/// The layer a command's claims are on: `(:channel ?x)`. A claim on it
 /// holds for the tick it is asserted in and is gone after it, which is a
 /// command's lifetime.
-pub const CONTROL: &str = "control";
+pub const CHANNEL: &str = "channel";
 
-/// The formula that holds where `==` does not: `(!= ?a is: ?b)`, the
-/// absence of `(== ?a is: ?b)`.
-pub const UNEQUAL: &str = "!=";
+/// The primary, `:memory`: where a write that names no layer lands, in
+/// the engine as in the notation. A write of a short form names it where
+/// its claim names no layer.
+pub const MEMORY: &str = "memory";
+
+/// The schemes a layer is named under: `memory:` (the primary, and a
+/// durable layer `memory:<name>`), `session:` and `channel:`. A name
+/// under any other names no layer.
+pub const LAYER_SCHEMES: [&str; 3] = ["memory:", "session:", "channel:"];
+
+/// Whether `name`, an entity's text, names a layer: one of
+/// [`LAYER_SCHEMES`], or a name under one of them.
+pub fn is_layer(name: &str) -> bool {
+    LAYER_SCHEMES.iter().any(|scheme| name.starts_with(scheme))
+}
 
 /// The wrapper of a concept's optional field: `(:optional ?x)`. A line
 /// spells it `optional: true`. A read binds the field present or
@@ -114,9 +114,23 @@ pub const OPTIONAL: &str = "optional";
 /// A line spells it `in:`.
 pub const IN: &str = "in";
 
+/// The wrapper of a read that asks whether its facts were deduced,
+/// `(:deduced held is: true)`: `true` reads what a rule deduced, `false`
+/// what was written, a variable both, binding which each is.
+pub const DEDUCED: &str = "deduced";
+
+/// The set of the distinct values a deduction folds a write's value to.
+pub const DISTINCT: &str = "distinct";
+
 /// The folds a term may be: `(count ?t)`. Each makes one value of the
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
+
+/// The fold that lists what it folds in the order of the positions read
+/// beside it, `(list ?t by: ?position)`, the one fold that takes a
+/// `by:`. It is a fold only where a term stands, and no word of the
+/// notation's own: `list` names a domain as well, `:list/item`.
+pub const LIST: &str = "list";
 
 /// A term: what stands where a value does.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +163,8 @@ pub enum Term {
         apply: String,
         /// What is folded.
         of: Box<Term>,
+        /// The position each value is listed at, for a `list`.
+        by: Option<Box<Term>>,
     },
 }
 
@@ -195,7 +211,7 @@ pub struct Field {
     /// `(:among …)`.
     pub listed: Vec<String>,
     /// The layer, when the term was written on one: the entity of a
-    /// layer, `control:` or `session:`, or a variable, which a read binds
+    /// layer, `channel:` or `session:`, or a variable, which a read binds
     /// to the layer each row is in and a write must have bound.
     pub layer: Option<Term>,
     /// Where the field is every entry of a collection: the term its key
@@ -205,6 +221,10 @@ pub struct Field {
     /// Whether the field is optional: a read binds it present or absent,
     /// and a write may leave it out.
     pub optional: bool,
+    /// Whether a read asks for deduced facts: `true` deduced ones only,
+    /// `false` written ones only, a variable both, binding which each
+    /// row is. `None` reads both. A write asks nothing.
+    pub deduced: Option<Term>,
 }
 
 /// An application of a relation: one entity and the fields named.
@@ -260,7 +280,7 @@ pub enum Head {
     Assert(Read),
     /// `retract`: the facts are taken back.
     Retract(Read),
-    /// `assert` of claims on the control layer, which is issuing a
+    /// `assert` of claims on the channel, which is issuing a
     /// command: the facts hold for the next tick and for that tick only.
     /// How long a fact lasts belongs to its layer, not to the word.
     Hold(Read),
@@ -300,9 +320,16 @@ pub struct Rule {
 }
 
 /// What the reader makes of `'x`: `(quote x)`. Where a value stands, a
-/// quoted form is the form as data, the value `notation/read` gives as
+/// quoted form is the form as data, the value `syntax/read` gives as
 /// its tree.
 pub const QUOTE: &str = "quote";
+
+/// What the reader makes of a backtick before a form, `` `form ``:
+/// `(quasiquote form)`. It is syntax that a rule about syntax holds, the
+/// pattern it matches or the expansion it gives (specification 001,
+/// "Patterns and expansions"). No form in it is expanded where it
+/// stands.
+pub const QUASIQUOTE: &str = "quasiquote";
 
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
@@ -322,20 +349,27 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         // rule's in it.
         quoted if quoted.applies() == Some(QUOTE) => Term::Struct(node.clone()),
         Syntax::Application(_, operand)
-            if node.applies().is_some_and(|word| FOLDS.contains(&word)) =>
+            if node
+                .applies()
+                .is_some_and(|word| FOLDS.contains(&word) || word == LIST || word == DISTINCT) =>
         {
-            let (apply, [of], true) = (
-                node.applies().unwrap_or_default(),
+            let apply = node.applies().unwrap_or_default();
+            let by = operand.terms.get("by");
+            let labelled = operand.terms.keys().all(|label| label == "by");
+            let (true, [of], true) = (
+                labelled,
                 operand.items.as_slice(),
-                operand.terms.is_empty(),
+                by.is_some() == (apply == LIST),
             ) else {
                 return Err(Error::Refused(format!(
-                    "{node} folds one thing: `(count ?t)`"
+                    "{node} folds one thing: `(count ?t)`, or `(list ?t by: ?position)`, the \
+                     one fold that takes the position it orders by"
                 )));
             };
             Term::Fold {
                 apply: apply.to_string(),
                 of: Box::new(term(of)?),
+                by: by.map(term).transpose()?.map(Box::new),
             }
         }
         Syntax::Application(..) => {
@@ -379,8 +413,8 @@ fn formula(node: &Syntax) -> Result<Formula, Error> {
 }
 
 /// A field's term, with the type, pick, cardinality and layer it was
-/// written under taken off: `(:control (:one (:text ?x)))` is `?x`,
-/// text, cardinality one, on the control layer.
+/// written under taken off: `(:channel (:one (:text ?x)))` is `?x`,
+/// text, cardinality one, on the channel.
 /// What a field's value is written under, taken off it: its type, its
 /// pick, its cardinality, a variant's cases, its layer, and the key
 /// where it is every entry of a collection; and the value under them.
@@ -397,6 +431,8 @@ pub(crate) struct Wrapped<'a> {
     pub key: Option<(&'a Syntax, String, Keyed)>,
     /// Whether the value is written under `(:optional …)`.
     pub optional: bool,
+    /// What the read asks of `deduced`, `(:deduced … is: true)`.
+    pub deduced: Option<&'a Syntax>,
     /// The value under every wrapper.
     pub inner: &'a Syntax,
 }
@@ -415,6 +451,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         layer: None,
         key: None,
         optional: false,
+        deduced: None,
         inner: node,
     };
     // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
@@ -456,6 +493,21 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
                 })
                 .collect::<Result<_, Error>>()?;
             wrapped.cases = Some(cases.clone());
+            node = inner;
+            continue;
+        }
+        if let (Some(DEDUCED), [inner], Some(asked), 1) = (
+            operator.as_label(),
+            operand.items.as_slice(),
+            operand.terms.get("is"),
+            operand.terms.len(),
+        ) {
+            if wrapped.deduced.is_some() {
+                return Err(Error::Refused(format!(
+                    "{node} asks `deduced` twice: a read asks it once"
+                )));
+            }
+            wrapped.deduced = Some(asked);
             node = inner;
             continue;
         }
@@ -501,9 +553,9 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         } else if word == OPTIONAL {
             twice(wrapped.optional, "optional wrapper")?;
             wrapped.optional = true;
-        } else if word == CONTROL {
+        } else if word == CHANNEL {
             twice(wrapped.layer.is_some(), "layer")?;
-            wrapped.layer = Some(Term::Entity(format!("{CONTROL}:")));
+            wrapped.layer = Some(Term::Entity(format!("{CHANNEL}:")));
         } else {
             break;
         }
@@ -538,9 +590,9 @@ pub(crate) fn written_layer(layer: &Term) -> String {
 }
 
 impl Field {
-    /// Whether the field's claims are on the control layer, a command's.
-    pub fn on_control(&self) -> bool {
-        matches!(&self.layer, Some(Term::Entity(layer)) if layer.strip_suffix(':') == Some(CONTROL))
+    /// Whether the field's claims are on the channel, a command's.
+    pub fn on_channel(&self) -> bool {
+        matches!(&self.layer, Some(Term::Entity(layer)) if layer.strip_suffix(':') == Some(CHANNEL))
     }
 }
 
@@ -563,6 +615,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         pick: wrapped.pick,
         cardinality: wrapped.cardinality,
         listed: wrapped.listed,
+        deduced: wrapped.deduced.map(term).transpose()?,
         layer: wrapped.layer,
         key: wrapped
             .key
@@ -595,10 +648,8 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     // A trailing `...` says the other fields are left out on purpose. A
     // relation has no list of its fields, so it reads the same with it
     // and without.
-    let dots = |part: &Syntax| matches!(part, Syntax::Reference(name) if name == REST);
     let items = match operand.items.as_slice() {
-        [items @ .., last] if dots(last) => items,
-        [items @ .., last, Syntax::Blank] if dots(last) => items,
+        [items @ .., last] if rest_of(last) == Some(&Syntax::Blank) => items,
         items => items,
     };
     let entity = match items {
@@ -643,7 +694,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
             .find_map(|field| field.layer.as_ref().map(written_layer))
             .or(named_in)
     {
-        let command = match layer == format!(":{CONTROL}") {
+        let command = match layer == format!(":{CHANNEL}") {
             true => format!(
                 "; a command is a concept of its own, its lines in: {layer}, \
                  `(concept ({written}-go …) (xyz.… in: {layer} …))`"
@@ -673,20 +724,20 @@ pub(crate) fn premise(node: &Syntax) -> Result<Premise, Error> {
     }
 }
 
-/// Whether a read's claims are a command's: every field on the control
-/// layer. Some on it and some not is a write the design does not say
+/// Whether a read's claims are a command's: every field on the
+/// channel. Some on it and some not is a write the design does not say
 /// the meaning of.
 fn control(node: &Syntax, read: &Read) -> Result<bool, Error> {
     let on = read
         .fields
         .iter()
-        .filter(|field| field.on_control())
+        .filter(|field| field.on_channel())
         .count();
     match on {
         0 => Ok(false),
         all if all == read.fields.len() => Ok(true),
         _ => Err(Error::Unsupported(format!(
-            "{node} holds claims on the control layer beside stored ones: what such a \
+            "{node} holds claims on the channel beside stored ones: what such a \
              command is, and what it keeps, is not decided"
         ))),
     }
@@ -699,11 +750,6 @@ fn head(node: &Syntax) -> Result<Head, Error> {
         let read = read(node)?;
         control(node, &read)?;
         return Ok(Head::Derive(read));
-    }
-    if node.applies() == Some("all") {
-        return Err(Error::Refused(format!(
-            "{node} is several heads, and a primitive rule has one"
-        )));
     }
     let inner = match node.operand().map(|operand| operand.items.as_slice()) {
         Some([inner]) => read(inner)?,
@@ -727,21 +773,6 @@ fn head(node: &Syntax) -> Result<Head, Error> {
         (Some("report"), _) => Ok(Head::Report(inner)),
         _ => Err(Error::Refused(format!("{node} is not a primitive head"))),
     }
-}
-
-/// The entity a command's claims derive when they are concluded of an
-/// entity nothing names: `(:id domain label: term …)` over the claims
-/// about to be written. Identical commands in one tick are one.
-fn derived(read: &Read) -> Term {
-    Term::Formula(Box::new(Formula {
-        name: "id".into(),
-        subject: Some(Term::Symbol(read.domain.clone())),
-        labelled: read
-            .fields
-            .iter()
-            .map(|field| (field.label.clone(), field.term.clone()))
-            .collect(),
-    }))
 }
 
 impl Rule {
@@ -781,19 +812,6 @@ impl Rule {
                 rule.when.push(premise(part)?);
             }
         }
-        // A command's head names no entity. Issued or deduced, its
-        // entity is derived from what it says.
-        let bound = rule.bound();
-        if let Head::Hold(read) | Head::Derive(read) = &mut rule.head
-            && read.fields.iter().all(Field::on_control)
-            && match &read.entity {
-                Term::Variable(name) => !bound.contains(name),
-                Term::Blank => true,
-                _ => false,
-            }
-        {
-            read.entity = derived(read);
-        }
         Ok(rule)
     }
 
@@ -810,7 +828,12 @@ impl Rule {
                     form.variables(&mut inside);
                     names.extend(inside);
                 }
-                Term::Fold { of, .. } => term(of, names),
+                Term::Fold { of, by, .. } => {
+                    term(of, names);
+                    if let Some(by) = by {
+                        term(by, names);
+                    }
+                }
                 _ => {}
             }
         }
@@ -854,9 +877,10 @@ mod tests {
     #[test]
     fn it_reads_a_rule_into_its_head_and_premises() {
         let form = forms(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural (+ ?n : 1)))))
-               (xyz.counter.increment _ counter: (:control ?c))
-               (xyz.counter ?c count: (:last (:natural ?n))))",
+            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next))))
+               (xyz.counter.increment _ counter: (:channel ?c))
+               (xyz.counter ?c count: (:last (:natural ?n)))
+               (:math/sum of: ?n with: 1 is: ?next))",
         )
         .unwrap()
         .remove(0);
@@ -867,8 +891,7 @@ mod tests {
         assert_eq!(head.fields[0].attribute, "xyz.counter/count");
         assert_eq!(head.fields[0].kind.as_deref(), Some("natural"));
         assert_eq!(head.fields[0].pick.as_deref(), Some("last"));
-        assert!(matches!(&head.fields[0].term, Term::Formula(formula) if formula.name == "+"));
-        assert_eq!(rule.when.len(), 2);
+        assert_eq!(rule.when.len(), 3);
     }
 
     #[test]
@@ -891,30 +914,15 @@ mod tests {
         assert!(matches!(Rule::parse(&form), Err(Error::Refused(_))));
     }
 
-    /// How long a fact lasts belongs to its layer: `assert` of claims
-    /// on the control layer issues a command, and the same head with no
-    /// word deduces one. Either way an entity nothing names is derived
-    /// from what the command says. A domain's name says nothing of it.
     #[test]
-    fn it_issues_what_an_assert_on_the_control_layer_says() {
+    fn it_issues_what_an_assert_on_the_channel_says() {
         let head = |text: &str| Rule::parse(&forms(text).unwrap().remove(0)).map(|rule| rule.head);
-        let derived = |read: &Read| {
-            matches!(&read.entity, Term::Formula(formula)
-                if formula.name == "id"
-                    && formula.subject == Some(Term::Symbol(read.domain.clone()))
-                    && formula.labelled == vec![("n".to_string(), Term::Variable("n".into()))])
-        };
         assert!(matches!(
-            head("(rule (assert (xyz.go ?c n: (:control ?n))) (xyz.c ?d n: ?n))"),
-            Ok(Head::Hold(read)) if read.domain == "xyz.go" && derived(&read)
+            head("(rule (assert (xyz.go ?c n: (:channel ?n))) (xyz.c ?c n: ?n))"),
+            Ok(Head::Hold(read)) if read.domain == "xyz.go"
         ));
         assert!(matches!(
-            head("(rule (xyz.go _ n: (:control ?n)) (xyz.c ?d n: ?n))"),
-            Ok(Head::Derive(read)) if derived(&read)
-        ));
-        // An entity a premise binds is the one concluded.
-        assert!(matches!(
-            head("(rule (xyz.go ?d n: (:control ?n)) (xyz.c ?d n: ?n))"),
+            head("(rule (xyz.go ?d n: (:channel ?n)) (xyz.c ?d n: ?n))"),
             Ok(Head::Derive(read)) if read.entity == Term::Variable("d".into())
         ));
         assert!(matches!(
@@ -927,19 +935,19 @@ mod tests {
         ));
     }
 
-    /// What retracting a command means, and what a write of control
+    /// What retracting a command means, and what a write of channel
     /// claims beside stored ones is, are not decided: both are said to
     /// be unsupported.
     #[test]
     fn it_refuses_what_is_not_decided_of_a_command() {
         let head = |text: &str| Rule::parse(&forms(text).unwrap().remove(0)).map(|rule| rule.head);
         assert!(matches!(
-            head("(rule (retract (xyz.go ?c n: (:control ?n))) (xyz.c ?c n: ?n))"),
+            head("(rule (retract (xyz.go ?c n: (:channel ?n))) (xyz.c ?c n: ?n))"),
             Err(Error::Unsupported(why)) if why.contains("retracts a command")
         ));
         for text in [
-            "(rule (assert (xyz.go ?c n: (:control ?n) m: ?n)) (xyz.c ?c n: ?n))",
-            "(rule (xyz.go ?c n: (:control ?n) m: ?n) (xyz.c ?c n: ?n))",
+            "(rule (assert (xyz.go ?c n: (:channel ?n) m: ?n)) (xyz.c ?c n: ?n))",
+            "(rule (xyz.go ?c n: (:channel ?n) m: ?n) (xyz.c ?c n: ?n))",
         ] {
             assert!(
                 matches!(head(text), Err(Error::Unsupported(why)) if why.contains("beside stored ones")),
@@ -966,7 +974,8 @@ mod tests {
             head.fields[0].term,
             Term::Fold {
                 apply: "count".into(),
-                of: Box::new(Term::Variable("t".into()))
+                of: Box::new(Term::Variable("t".into())),
+                by: None,
             }
         );
         for unread in ["(count)", "(count ?t ?u)", "(count ?t by: ?l)"] {
@@ -1008,20 +1017,12 @@ mod tests {
         ));
     }
 
-    /// A primitive rule has one head: no head and several are both refused.
+    /// A primitive rule has one head: no head is refused.
     #[test]
-    fn it_refuses_a_rule_of_no_head_and_of_several() {
+    fn it_refuses_a_rule_of_no_head() {
         let none = forms("(rule)").unwrap().remove(0);
         assert!(
             matches!(Rule::parse(&none), Err(Error::Refused(why)) if why.contains("has no head"))
-        );
-        let several = forms(
-            "(rule (all (assert (xyz.a ?a n: ?n)) (retract (xyz.b ?a n: ?n))) (xyz.c ?a n: ?n))",
-        )
-        .unwrap()
-        .remove(0);
-        assert!(
-            matches!(Rule::parse(&several), Err(Error::Refused(why)) if why.contains("has one"))
         );
     }
 
@@ -1033,7 +1034,7 @@ mod tests {
             "(xyz.n ?e v: (:text (:integer ?x)))",
             "(xyz.n ?e v: (:one (:many ?x)))",
             "(xyz.n ?e v: (:last (:all ?x)))",
-            "(xyz.n ?e v: (:control (:control ?x)))",
+            "(xyz.n ?e v: (:channel (:channel ?x)))",
         ] {
             let tree = crate::parse(text).unwrap().remove(0);
             assert!(

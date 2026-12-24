@@ -1,7 +1,6 @@
 use crate::attribute::Attribute;
 use crate::attribute::AttributeDescriptor;
 use crate::attribute::statement::AttributeStatement;
-use crate::corpus::Cause;
 use crate::descriptor::Descriptor;
 use crate::negation::Negation;
 use crate::statement::Statement;
@@ -18,7 +17,6 @@ const STATIC_ATTRIBUTE: &str = "a derived attribute names one relation";
 
 use crate::attribute::query::dynamic::DynamicAttributeQuery;
 
-use super::ExpressionCause;
 use super::dynamic::DynamicAttributeExpression;
 
 /// Trait for attribute types that support building expressions via `::of()`.
@@ -81,7 +79,6 @@ where
         StaticAttributeExpression {
             of: self.of,
             is: value,
-            cause: None,
             _marker: PhantomData,
         }
     }
@@ -107,22 +104,18 @@ pub type StaticAttributeStatement<A> = StaticAttributeExpression<A, Entity, A>;
 /// - `A`: the attribute type
 /// - `Of`: entity position (`Entity` or `Term<Entity>`)
 /// - `Is`: value position (deferred; e.g. `&str`, `A`, `Term<A::Type>`)
-/// - `Because`: cause position (`Option<Cause>` or `Term<Cause>`)
-pub struct StaticAttributeExpression<A: Attribute, Of, Is, Because: ExpressionCause = Option<Cause>>
-{
+pub struct StaticAttributeExpression<A: Attribute, Of, Is> {
     /// The entity (or entity term) this attribute belongs to.
     of: Of,
     /// The attribute value (or value term).
     is: Is,
-    /// Provenance/cause for this expression.
-    cause: Because,
     _marker: PhantomData<A>,
 }
 
-impl<A: Attribute, Of, Is, Because: ExpressionCause> StaticAttributeExpression<A, Of, Is, Because> {
+impl<A: Attribute, Of, Is> StaticAttributeExpression<A, Of, Is> {
     /// Consume the expression and return its parts.
-    pub fn into_parts(self) -> (Of, Is, Because) {
-        (self.of, self.is, self.cause)
+    pub fn into_parts(self) -> (Of, Is) {
+        (self.of, self.is)
     }
 }
 
@@ -132,35 +125,19 @@ impl<A: Attribute> StaticAttributeStatement<A> {
         StaticAttributeExpression {
             of,
             is,
-            cause: None,
-            _marker: PhantomData,
-        }
-    }
-}
-
-impl<A: Attribute, Of, Is> StaticAttributeExpression<A, Of, Is, Option<Cause>> {
-    /// Attach a cause (provenance) to this expression.
-    ///
-    /// Accepts a concrete [`Cause`], [`Option<Cause>`], or a [`Term<Cause>`].
-    pub fn cause<C: ExpressionCause>(self, cause: C) -> StaticAttributeExpression<A, Of, Is, C> {
-        let (of, is, _) = self.into_parts();
-        StaticAttributeExpression {
-            of,
-            is,
-            cause,
             _marker: PhantomData,
         }
     }
 }
 
 // Statement: requires Is: Into<A>, so only concrete values are accepted.
-impl<A, Is> Statement for StaticAttributeExpression<A, Entity, Is, Option<Cause>>
+impl<A, Is> Statement for StaticAttributeExpression<A, Entity, Is>
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     Is: Into<A>,
 {
     fn assert(self, update: &mut impl Update) {
-        let (of, is, _) = self.into_parts();
+        let (of, is) = self.into_parts();
         let desc = <A as Descriptor<AttributeDescriptor>>::descriptor();
         // A `#[derive(Attribute)]` type names one concrete attribute:
         // there is no derive path that produces a keyed collection.
@@ -171,7 +148,7 @@ where
     }
 
     fn retract(self, update: &mut impl Update) {
-        let (of, is, _) = self.into_parts();
+        let (of, is) = self.into_parts();
         let desc = <A as Descriptor<AttributeDescriptor>>::descriptor();
         let attr: A = is.into();
         update.dissociate(
@@ -183,7 +160,7 @@ where
 }
 
 // IntoIterator for concrete → single AttributeStatement (type-erased)
-impl<A, Is> IntoIterator for StaticAttributeExpression<A, Entity, Is, Option<Cause>>
+impl<A, Is> IntoIterator for StaticAttributeExpression<A, Entity, Is>
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     Is: Into<A>,
@@ -192,37 +169,35 @@ where
     type IntoIter = iter::Once<AttributeStatement>;
 
     fn into_iter(self) -> Self::IntoIter {
-        let (of, is, cause) = self.into_parts();
+        let (of, is) = self.into_parts();
         let desc = <A as Descriptor<AttributeDescriptor>>::descriptor();
         let attr: A = is.into();
         iter::once(DynamicAttributeExpression {
             the: desc.the().attribute().expect(STATIC_ATTRIBUTE).into(),
             of,
             is: attr.value().clone().into(),
-            cause,
             cardinality: Some(desc.cardinality()),
         })
     }
 }
 
 // Into<Premise>: requires Of: Into<Term<Entity>> and Is: Into<Term<A::Type>>.
-impl<A, Of, Is, Because> From<StaticAttributeExpression<A, Of, Is, Because>> for Premise
+impl<A, Of, Is> From<StaticAttributeExpression<A, Of, Is>> for Premise
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     A::Type: Scalar,
     Of: Into<Term<Entity>>,
     Is: Into<Term<A::Type>>,
-    Because: ExpressionCause,
 {
-    fn from(expression: StaticAttributeExpression<A, Of, Is, Because>) -> Self {
-        let (of, is, cause) = expression.into_parts();
+    fn from(expression: StaticAttributeExpression<A, Of, Is>) -> Self {
+        let (of, is) = expression.into_parts();
         let value: Term<A::Type> = is.into();
         let descriptor = <A as Descriptor<AttributeDescriptor>>::descriptor();
         let query = DynamicAttributeQuery::new(
             descriptor.the().term("the"),
             of.into(),
             value.into(),
-            cause.as_cause_term(),
+            Term::blank(),
             Some(descriptor.cardinality()),
         );
         Premise::Assert(Proposition::Attribute(Box::new(query)))
@@ -230,13 +205,12 @@ where
 }
 
 // Not for query expressions → Premise::Unless
-impl<A, Of, Is, Because> Not for StaticAttributeExpression<A, Of, Is, Because>
+impl<A, Of, Is> Not for StaticAttributeExpression<A, Of, Is>
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     A::Type: Scalar,
     Of: Into<Term<Entity>>,
     Is: Into<Term<A::Type>>,
-    Because: ExpressionCause,
 {
     type Output = Premise;
 
@@ -250,20 +224,19 @@ where
 }
 
 // From<StaticAttributeExpression> for AttributeStatement (type erasure)
-impl<A, Is> From<StaticAttributeExpression<A, Entity, Is, Option<Cause>>> for AttributeStatement
+impl<A, Is> From<StaticAttributeExpression<A, Entity, Is>> for AttributeStatement
 where
     A: Attribute + Descriptor<AttributeDescriptor> + Clone,
     Is: Into<A>,
 {
-    fn from(expr: StaticAttributeExpression<A, Entity, Is, Option<Cause>>) -> Self {
-        let (of, is, cause) = expr.into_parts();
+    fn from(expr: StaticAttributeExpression<A, Entity, Is>) -> Self {
+        let (of, is) = expr.into_parts();
         let desc = <A as Descriptor<AttributeDescriptor>>::descriptor();
         let attr: A = is.into();
         DynamicAttributeExpression {
             the: desc.the().attribute().expect(STATIC_ATTRIBUTE).into(),
             of,
             is: attr.value().clone().into(),
-            cause,
             cardinality: Some(desc.cardinality()),
         }
     }
@@ -424,36 +397,6 @@ mod tests {
         match premise {
             Premise::Unless(_) => {}
             _ => panic!("Expected Unless premise"),
-        }
-    }
-
-    #[dialog_common::test]
-    fn it_attaches_concrete_cause() {
-        let alice = Entity::new().unwrap();
-        let provenance = Cause([1u8; 32]);
-        let premise: Premise = person::Name::of(alice).is("Alice").cause(provenance).into();
-
-        match premise {
-            Premise::Assert(Proposition::Attribute(query)) => {
-                assert!(query.cause().is_constant());
-            }
-            _ => panic!("Expected Relation premise"),
-        }
-    }
-
-    #[dialog_common::test]
-    fn it_attaches_term_cause() {
-        let premise: Premise = person::Name::of(Term::var("e"))
-            .is(Term::<String>::var("v"))
-            .cause(Term::var("c"))
-            .into();
-
-        match premise {
-            Premise::Assert(Proposition::Attribute(query)) => {
-                assert!(query.cause().is_variable());
-                assert_eq!(query.cause().name(), Some("c"));
-            }
-            _ => panic!("Expected Relation premise"),
         }
     }
 

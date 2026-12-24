@@ -4,6 +4,9 @@ use async_stream::try_stream;
 use dialog_common::ConditionalSend;
 use dialog_corpus::Entity;
 
+use dialog_capability::{Provider, Resume};
+use futures_util::StreamExt;
+
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
@@ -13,6 +16,7 @@ use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
 use crate::selection;
 use crate::selection::Match;
+use crate::source::{AsideEpoch, MissedCycle, SetAside};
 use crate::term::Term;
 
 use super::Output;
@@ -213,11 +217,88 @@ pub trait Application: Clone + ConditionalSend + 'static {
         Env: crate::Scope<'a>,
         Self: Sized,
     {
-        let query = self.clone();
-        let results = Box::pin(self.evaluate(Match::new().seed(), env));
-        try_stream! {
-            for await each in results {
-                yield query.realize(each?)?;
+        realized(self, env, |query, env| {
+            Box::pin(query.evaluate(Match::new().seed(), env))
+        })
+    }
+}
+
+/// Cold path for [`realized`]: notify the environment of a missed cycle
+/// through a boxed future so `SetAside`'s future state does not enlarge
+/// every query's stream.
+#[cold]
+fn set_aside<'a, Env>(
+    env: &'a Env,
+    cycle: Vec<Entity>,
+    under: u64,
+) -> Resume<'a, Result<bool, EvaluationError>>
+where
+    Env: crate::Scope<'a>,
+{
+    Resume::later(
+        async move { Provider::<SetAside>::execute(env, MissedCycle { cycle, under }).await },
+    )
+}
+
+/// The rows `run` gives of `query`, each realized by it.
+///
+/// A read that went round a cycle of rules the environment's analysis
+/// did not see fails with [`EvaluationError::ReadsItself`]. The
+/// environment is told ([`SetAside`]), with the epoch of the rules it
+/// had set aside when the run began ([`AsideEpoch`]). Where no other
+/// reader set a rule aside meanwhile, it sets a rule of the cycle aside
+/// and reports it; where one did, it sets nothing aside, as the run may
+/// have gone round a cycle that reader broke. Either way, where the read
+/// had yielded no row yet, it runs again, through `run`, and answers as
+/// a read without the rules set aside does. A read that had yielded rows
+/// ends with the error, whose rule the next read already leaves out: a
+/// row yielded cannot be taken back.
+///
+/// The runs end: each run again follows a change of what the environment
+/// has set aside since the run before it began, a rule is set aside
+/// once, and there are no more of them than the rules the environment
+/// holds.
+pub(crate) fn realized<'a, Q, Env, S>(
+    query: Q,
+    env: &'a Env,
+    run: impl Fn(Q, &'a Env) -> S + ConditionalSend + 'a,
+) -> impl Output<Q::Conclusion> + 'a
+where
+    Q: Application,
+    Env: crate::Scope<'a>,
+    S: selection::Selection + Unpin + 'a,
+{
+    try_stream! {
+        let mut yielded = false;
+        loop {
+            // Asked before the run reads a rule, so the epoch names
+            // rules the whole run is without.
+            let under = Provider::<AsideEpoch>::execute(env, ()).await;
+            let mut results = run(query.clone(), env);
+            // The error a read that went round a cycle ended with, boxed
+            // so the common path pays only a pointer in the stream state.
+            let met: Option<Box<EvaluationError>> = loop {
+                match results.next().await {
+                    None => break None,
+                    Some(Err(error @ EvaluationError::ReadsItself { .. })) => {
+                        break Some(Box::new(error));
+                    }
+                    Some(each) => {
+                        yielded = true;
+                        yield query.realize(each?)?;
+                    }
+                }
+            };
+            let Some(error) = met else {
+                break;
+            };
+            let cycle = match error.as_ref() {
+                EvaluationError::ReadsItself { cycle, .. } => cycle.clone(),
+                _ => Vec::new(),
+            };
+            let again = set_aside(env, cycle, under).await?;
+            if yielded || !again {
+                Err::<(), _>(*error)?;
             }
         }
     }

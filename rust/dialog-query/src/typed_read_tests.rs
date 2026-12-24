@@ -58,7 +58,6 @@ async fn store_mixed(branch: &Branch, operator: &Operator) -> anyhow::Result<Vec
             the: the!("mixed/value"),
             of,
             is: value,
-            cause: None,
             cardinality: None,
         });
     }
@@ -288,7 +287,6 @@ async fn it_elects_among_the_values_of_its_type_in_a_derived_field() -> anyhow::
             the,
             of: of.clone(),
             is,
-            cause: None,
             cardinality: None,
         });
     }
@@ -366,7 +364,6 @@ async fn it_passes_over_a_row_one_variable_cannot_hold_twice() -> anyhow::Result
             the: the!("mixed/value"),
             of: own.clone(),
             is: Value::Entity(own.clone()),
-            cause: None,
             cardinality: None,
         })
         .commit()

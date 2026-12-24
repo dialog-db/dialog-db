@@ -67,14 +67,10 @@ impl Record {
         let claim = match self {
             Record::Assert(claim) | Record::Retract(claim) => claim,
         };
-        let datum = Datum {
-            cause: None,
-            blob: None,
-            version: Some(*version),
-            collapsed: Vec::new(),
-            supersedes: claim.cause.versions().to_vec(),
-            retraction,
-        };
+        let mut datum = Datum::default();
+        datum.version = Some(*version);
+        datum.supersedes = claim.cause.versions().to_vec();
+        datum.retraction = retraction;
         State::Added(datum)
     }
 
@@ -93,14 +89,10 @@ impl Record {
             return None;
         }
         let key = coverage_key(version, &claim.of, &claim.the, &claim.is);
-        let datum = Datum {
-            cause: None,
-            blob: None,
-            version: Some(*version),
-            collapsed: Vec::new(),
-            supersedes: claim.cause.versions().to_vec(),
-            retraction: !self.is_assertion(),
-        };
+        let mut datum = Datum::default();
+        datum.version = Some(*version);
+        datum.supersedes = claim.cause.versions().to_vec();
+        datum.retraction = !self.is_assertion();
         Some((key, State::Added(datum)))
     }
 

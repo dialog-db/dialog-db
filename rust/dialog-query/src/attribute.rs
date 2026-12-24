@@ -1,3 +1,4 @@
+pub mod declaration;
 mod descriptor;
 /// Typed attribute expressions for single-attribute operations.
 pub mod expression;
@@ -7,13 +8,14 @@ pub mod query;
 pub mod statement;
 mod the;
 
+pub use declaration::{Declaration, DeclarationError, DecodedDeclaration};
 pub use descriptor::*;
 pub use expression::*;
 pub use query::{AttributeQuery, DynamicAttributeQuery, StaticAttributeQuery};
 pub use statement::*;
 pub use the::*;
 
-pub use crate::corpus::{Cause, CorpusRelation, DialogCorpusError, Entity, Value};
+pub use crate::corpus::{CorpusRelation, DialogCorpusError, Entity, Value};
 pub use crate::schema::Cardinality;
 pub use crate::types::{Scalar, Type, Typed};
 pub use crate::{Predicate, Premise, Term};

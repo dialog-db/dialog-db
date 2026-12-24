@@ -1,16 +1,18 @@
-//! A standing query's re-poll after a commit that moves rows between
-//! the cases of a ranked field.
+//! A standing query's re-poll after a commit: rows moved between the
+//! cases of a ranked field, a note added under many subscriptions, a
+//! block of a sequence, an author's name a premise query joins, and a
+//! link of a recursive closure.
 
 use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Fact};
-use dialog_query::query::Output as _;
-use dialog_query::{ConceptConclusion, ConceptQuery};
+use dialog_query::query::{Output as _, PremiseQuery};
+use dialog_query::{ConceptConclusion, ConceptQuery, Parameters, Premise, Proposition, Term};
 use dialog_repository::{Branch, Delta, Subscription};
 
-use super::rule::{accounts, status};
+use super::rule::{DEPTH, accounts, ancestor, chains, status};
 use super::{Outcome, Prepared};
 use crate::env::{Adopter, Env, Operator, assert_all, entity, fact, query, text};
 
@@ -20,6 +22,18 @@ const MOVED: usize = 10;
 struct Repoll {
     env: Env,
     subscription: Subscription<ConceptQuery>,
+}
+
+/// The rows `subscription`'s evaluations read so far; each subscription
+/// that reports them counts.
+fn rows_read<Q>(subscription: &Subscription<Q>) -> Result<usize>
+where
+    Q: dialog_query::Application + Clone + dialog_common::ConditionalSync,
+    Q::Conclusion: dialog_query::Conclusion + PartialEq + Clone + dialog_common::ConditionalSync,
+{
+    subscription
+        .rows_read()
+        .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))
 }
 
 impl Prepared for Repoll {
@@ -37,12 +51,18 @@ impl Prepared for Repoll {
                     text("yes"),
                 )
             });
+            let read = self.subscription.rows_read();
             self.env.commit(assert_all(facts, Cardinality::One)).await?;
             let delta = self.subscription.poll(&self.env.operator).await?;
             let (asserted, retracted) = delta
                 .as_ref()
                 .map(|delta| (delta.asserted.len(), delta.retracted.len()))
                 .unwrap_or((0, 0));
+            // Only `subscribe-repoll-wide` counts: the baseline of
+            // `subscribe-repoll` was recorded without the counter.
+            if let (Some(before), Some(after)) = (read, self.subscription.rows_read()) {
+                self.env.count("rows.read", (after - before) as u64);
+            }
             Ok(Outcome::from([
                 ("asserted".into(), asserted as u64),
                 ("retracted".into(), retracted as u64),
@@ -61,7 +81,31 @@ impl Prepared for Repoll {
 /// `MOVED` accounts and the poll that follows it.
 pub async fn repoll(size: usize) -> Result<Box<dyn Prepared>> {
     let env = accounts(size).await?;
-    let mut subscription = env.branch.subscribe(query(&status(), &["status"], None));
+    let subscription = env.branch.subscribe(query(&status(), &["status"], None));
+    repolled(env, subscription, size).await
+}
+
+/// `subscribe-repoll-wide`: `subscribe-repoll` over ten times the
+/// accounts, its subscription counting the rows its evaluations read, so
+/// the measured poll's reads are the counter `rows.read`. The commit moves
+/// the same `MOVED` accounts, so the pair holds that a repoll after a
+/// commit touching ten of `size` rows does not grow with `size`.
+pub async fn repoll_wide(size: usize) -> Result<Box<dyn Prepared>> {
+    let env = accounts(size).await?;
+    let subscription = env
+        .branch
+        .subscribe(query(&status(), &["status"], None))
+        .counting();
+    repolled(env, subscription, size).await
+}
+
+/// `subscription` polled once over `size` accounts, ready for the
+/// measured commit.
+async fn repolled(
+    env: Env,
+    mut subscription: Subscription<ConceptQuery>,
+    size: usize,
+) -> Result<Box<dyn Prepared>> {
     let initial: Option<Delta<ConceptConclusion>> = subscription.poll(&env.operator).await?;
     anyhow::ensure!(
         initial.is_some_and(|delta| delta.asserted.len() == size),
@@ -356,4 +400,207 @@ pub async fn sequence(size: usize) -> Result<Box<dyn Prepared>> {
         subscription,
         size,
     }))
+}
+
+/// How many authors `subscribe-premise` shares its cards among.
+const AUTHORS: usize = 64;
+
+/// Each author of each card with the author's name, as a premise query
+/// that names its entity, the card: a row for each pairing, joining the
+/// card to another entity, its author (#935).
+fn bylines() -> Result<PremiseQuery> {
+    let mut card = Parameters::new();
+    card.insert("this".into(), Term::var("t"));
+    card.insert("author".into(), Term::var("author"));
+    let mut author = Parameters::new();
+    author.insert("this".into(), Term::var("author"));
+    author.insert("name".into(), Term::var("name"));
+    let premise = |predicate: serde_json::Value, terms: Parameters| {
+        Premise::Assert(Proposition::Concept(ConceptQuery {
+            predicate: crate::env::concept(predicate),
+            terms,
+        }))
+    };
+    Ok(PremiseQuery::new(
+        vec![
+            premise(
+                serde_json::json!({ "with": {
+                    "author": { "the": "card/author", "as": "entity:", "cardinality": "many" }
+                }}),
+                card,
+            ),
+            premise(
+                serde_json::json!({ "with": {
+                    "name": { "the": "author/name", "as": "text:" }
+                }}),
+                author,
+            ),
+        ],
+        ["t", "author", "name"],
+    )?
+    .this("t")?)
+}
+
+/// What a measured poll of `subscription` did since `read`, `recomputes`
+/// and `maintenances` were taken: the rows it moved and kept as the
+/// outcome, and the rows its evaluations read as the counter `rows.read`.
+fn maintained<Q>(
+    env: &Env,
+    subscription: &Subscription<Q>,
+    delta: &Delta<Q::Conclusion>,
+    (read, recomputes, maintenances): (usize, usize, usize),
+) -> Result<Outcome>
+where
+    Q: dialog_query::Application + Clone + dialog_common::ConditionalSync,
+    Q::Conclusion: dialog_query::Conclusion + PartialEq + Clone + dialog_common::ConditionalSync,
+{
+    env.count("rows.read", (rows_read(subscription)? - read) as u64);
+    Ok(Outcome::from([
+        ("asserted".into(), delta.asserted.len() as u64),
+        ("retracted".into(), delta.retracted.len() as u64),
+        ("rows".into(), subscription.results().len() as u64),
+        (
+            "recomputes".into(),
+            (subscription.recomputes() - recomputes) as u64,
+        ),
+        (
+            "maintenances".into(),
+            (subscription.maintenances() - maintenances) as u64,
+        ),
+    ]))
+}
+
+/// What [`maintained`] measures from, taken before the measured commit.
+fn mark<Q>(subscription: &Subscription<Q>) -> Result<(usize, usize, usize)>
+where
+    Q: dialog_query::Application + Clone + dialog_common::ConditionalSync,
+    Q::Conclusion: dialog_query::Conclusion + PartialEq + Clone + dialog_common::ConditionalSync,
+{
+    Ok((
+        rows_read(subscription)?,
+        subscription.recomputes(),
+        subscription.maintenances(),
+    ))
+}
+
+struct Bylines {
+    env: Env,
+    subscription: Subscription<PremiseQuery>,
+}
+
+impl Prepared for Bylines {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            let before = mark(&self.subscription)?;
+            self.env
+                .commit(assert_all(
+                    [fact(&entity("author", 0), "author/name", text("Renamed"))],
+                    Cardinality::One,
+                ))
+                .await?;
+            let delta = self
+                .subscription
+                .poll(&self.env.operator)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("the rename moves the author's bylines"))?;
+            maintained(&self.env, &self.subscription, &delta, before)
+        })
+    }
+}
+
+/// `subscribe-premise`: `size` cards, each by one of [`AUTHORS`] named
+/// authors, and a subscription to the premise query joining each card to
+/// its author's name (#935), counting the rows it reads, polled once;
+/// then a commit renaming one author, whose `size / AUTHORS` cards'
+/// bylines move, and the poll, which maintains the query rather than
+/// evaluating it again whole.
+pub async fn premise(size: usize) -> Result<Box<dyn Prepared>> {
+    let mut env = Env::open().await?;
+    let names = (0..AUTHORS).map(|index| {
+        fact(
+            &entity("author", index),
+            "author/name",
+            text(format!("Author {index}")),
+        )
+    });
+    let cards = (0..size).map(|index| {
+        fact(
+            &entity("card", index),
+            "card/author",
+            dialog_corpus::Value::Entity(entity("author", index % AUTHORS)),
+        )
+    });
+    env.commit(assert_all(names.chain(cards), Cardinality::One))
+        .await?;
+    env.reopen().await?;
+    let mut subscription = env.branch.subscribe(bylines()?).counting();
+    let initial = subscription.poll(&env.operator).await?;
+    anyhow::ensure!(
+        initial.is_some_and(|delta| delta.asserted.len() == size),
+        "the first poll answers every card's byline"
+    );
+    Ok(Box::new(Bylines { env, subscription }))
+}
+
+struct Closure {
+    env: Env,
+    subscription: Subscription<ConceptQuery>,
+}
+
+impl Prepared for Closure {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            let before = mark(&self.subscription)?;
+            // The first chain gains a link below its deepest: the new
+            // child's ancestors are the chain's, `DEPTH` pairs.
+            self.env
+                .commit(assert_all(
+                    [fact(
+                        &entity("chain-0", DEPTH),
+                        "family/parent",
+                        dialog_corpus::Value::Entity(entity("chain-0", DEPTH - 1)),
+                    )],
+                    Cardinality::Many,
+                ))
+                .await?;
+            let delta = self
+                .subscription
+                .poll(&self.env.operator)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("the new link extends the closure"))?;
+            maintained(&self.env, &self.subscription, &delta, before)
+        })
+    }
+}
+
+/// `subscribe-recursive`: `rule-recursive`'s base and recursive ancestor
+/// rules over `size` chains of `DEPTH` links, and a subscription to every
+/// ancestor pair, counting the rows it reads, polled once; then a commit
+/// adding a link below the first chain's deepest, and the poll. The poll
+/// continues the retained fixpoint (`recomputes` stays 0), yet when this
+/// scenario was added its evaluations read about as many rows as the
+/// closure holds (6,002 of 6,025 at 20 chains): `rows.read` holds that
+/// cost, and a continuation that reads only what the link reaches lowers
+/// it.
+pub async fn recursive(size: usize) -> Result<Box<dyn Prepared>> {
+    let env = chains(size).await?;
+    let mut subscription = env
+        .branch
+        .subscribe(query(&ancestor(), &["ancestor"], None))
+        .counting();
+    let initial = subscription.poll(&env.operator).await?;
+    let pairs = size * DEPTH * (DEPTH - 1) / 2;
+    anyhow::ensure!(
+        initial.is_some_and(|delta| delta.asserted.len() == pairs),
+        "the first poll answers every one of the {pairs} ancestor pairs"
+    );
+    Ok(Box::new(Closure { env, subscription }))
 }

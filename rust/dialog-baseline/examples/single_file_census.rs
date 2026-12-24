@@ -1143,7 +1143,6 @@ fn history(directory: &Path) -> anyhow::Result<Vec<Vec<Instruction>>> {
                 the,
                 of: claim.of,
                 is: claim.is,
-                cause: None,
             };
             let instruction = match (assertion, superseding) {
                 (true, true) => Instruction::Assert(artifact, Cardinality::One),

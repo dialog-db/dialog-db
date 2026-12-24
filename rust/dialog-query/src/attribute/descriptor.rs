@@ -88,6 +88,15 @@ impl From<Keyed> for NameShape {
     }
 }
 
+impl From<NameShape> for Keyed {
+    fn from(shape: NameShape) -> Self {
+        match shape {
+            NameShape::Symbol => Keyed::Dictionary,
+            NameShape::Position => Keyed::Sequence,
+        }
+    }
+}
+
 impl The {
     /// A collection of `domain`, keyed as `keyed`.
     pub fn collection(domain: Symbol, keyed: Keyed) -> Self {
@@ -725,7 +734,12 @@ impl AttributeDescriptor {
                 })?;
             Ok(Attribution {
                 the,
-                is: value.clone(),
+                is: match self.content_type() {
+                    Some(view @ Type::DecimalPlaces(_)) => {
+                        value.viewed_as(view).expect("validated decimal")
+                    }
+                    _ => value,
+                },
                 cardinality: self.cardinality,
                 layer: self.constant_layer(),
             })

@@ -6,6 +6,7 @@
 //! This crate implements the core query planning and execution functionality.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 // The tests exercise the one-shot `.commit().publish().perform(..)` a
 // commit used to be, which must keep failing on a lost race as it did;
 // code outside them commits through `Branch::transact`.
@@ -60,6 +61,9 @@ pub mod identity;
 pub mod migration;
 /// Negation support for excluding matching results.
 pub mod negation;
+/// The relations the notation names for itself, by whether a stored
+/// rule may conclude them.
+pub mod notation;
 /// Left-join projection realizing optional (`maybe`) concept fields.
 pub mod optional;
 /// Named parameter bindings for rule and formula applications.
@@ -125,6 +129,12 @@ mod head_type_tests;
 #[cfg(test)]
 mod stored_constant_tests;
 
+/// A stored rule names its types: no lattice bits in a body or an
+/// identity, and the bodies an earlier release stored still read,
+/// pinned as tests.
+#[cfg(test)]
+mod type_name_tests;
+
 /// Cardinality-one succession across the types of one attribute,
 /// pinned as tests.
 #[cfg(test)]
@@ -134,9 +144,21 @@ mod succession_tests;
 #[cfg(test)]
 mod pick_order_tests;
 
+/// `entity/from` in a rule, pinned as tests.
+#[cfg(test)]
+mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
+/// A pattern in a rule's cell, and a read of a collection by key, pinned
+/// as tests.
+#[cfg(test)]
+mod value_pattern_tests;
+
+/// A rule's read of a keyed collection by key, over entries another rule
+/// concludes, pinned as tests.
+#[cfg(test)]
+mod keyed_read_tests;
 
 /// Equality and joins over numbers of several types, pinned as tests.
 #[cfg(test)]
@@ -151,10 +173,21 @@ mod range_order_tests;
 #[cfg(test)]
 mod deduced_constant_tests;
 
+/// A deductive rule whose head is a set of writes, evaluated once per
+/// query, pinned as tests.
+#[cfg(test)]
+mod deduced_writes_tests;
+#[cfg(test)]
+mod fold_write_tests;
+
 /// A typed read of a relation a rule deduces, pinned as tests.
 #[cfg(test)]
 mod deduced_typed_read_tests;
 
+/// What a read of a derived concept held to a constant costs, pinned as
+/// tests.
+#[cfg(test)]
+mod derived_constant_cost_tests;
 /// Scans binding rows in place against binding them eagerly, pinned as
 /// tests.
 #[cfg(test)]

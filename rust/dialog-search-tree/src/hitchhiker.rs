@@ -43,8 +43,8 @@ use rkyv::{
 use crate::nodes::{Preload, Read};
 use crate::{
     Delta, DialogSearchTreeError, Distribution, Entry, Geometric, Key, Manifest, Node, NodeBody,
-    NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, TransientNode,
-    TransientRootParts, TransientSegment, TransientTree, Value, link_bounds,
+    NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, Reading, TransientIndex,
+    TransientNode, TransientRootParts, TransientSegment, TransientTree, Value, link_bounds,
 };
 use dialog_capability::{Provider, Subject};
 
@@ -856,68 +856,25 @@ where
         // error (a malformed sealed buffer) is carried into the stream and
         // surfaced as its first item.
         let mut pending: Vec<NoveltyEntry<Value>> = Vec::new();
-        let collected: Result<(), DialogSearchTreeError> = match &self.root {
+        let collected = match &self.root {
             HitchhikerRoot::Loaded(node) => {
-                collect_novelty_in_range::<Key, Value, R>(node, &range, &mut pending).map(|_| {
-                    pending.sort_by(|left, right| left.key.cmp(&right.key));
-                    // Root-most wins, and `collect_novelty_in_range` pushes in
-                    // root-to-leaf order, so the FIRST op for a key is the
-                    // winner.
-                    pending.dedup_by(|later, earlier| later.key == earlier.key);
-                })
+                collect_winning_novelty::<Key, Value, R>(node, &range, &mut pending)
             }
             HitchhikerRoot::Empty | HitchhikerRoot::Unloaded(_) => Ok(()),
         };
 
-        let base = self.persistent_range(range, storage);
-
-        async_stream::try_stream! {
-            futures_util::pin_mut!(base);
-
-            collected?;
-            let mut buffered = pending.into_iter().peekable();
-            let mut stored = futures_util::StreamExt::next(&mut base).await.transpose()?;
-
-            loop {
-                // Emit whichever side is next in key order; where both hold the
-                // same key the buffered op wins and the stored entry is dropped.
-                // A buffered op carries raw key bytes and a stored entry a typed
-                // key; `Key`'s order agrees with its bytes, so they compare
-                // through `as_ref`.
-                let take_buffered = match (buffered.peek(), &stored) {
-                    (None, _) => false,
-                    (Some(_), None) => true,
-                    (Some(op), Some(entry)) => op.key.as_slice() <= entry.key.as_ref(),
-                };
-
-                if take_buffered {
-                    let op = buffered.next().expect("peeked");
-                    if stored.as_ref().is_some_and(|entry| entry.key.as_ref() == op.key.as_slice()) {
-                        stored = futures_util::StreamExt::next(&mut base).await.transpose()?;
-                    }
-                    if let NoveltyOp::Assert(value) = op.op {
-                        yield Entry::new(Key::try_from_bytes(&op.key)?, value);
-                    }
-                } else {
-                    match stored.take() {
-                        Some(entry) => {
-                            yield entry;
-                            stored = futures_util::StreamExt::next(&mut base).await.transpose()?;
-                        }
-                        None => break,
-                    }
-                }
-            }
-        }
+        overlay_buffered(
+            self.persistent_range(range, storage),
+            collected.map(|()| pending),
+        )
     }
 
     /// Streams `range` over this tree's stored entries, ignoring every buffer.
     ///
-    /// The spine is handed to a [`TransientTree`], which already knows how to
-    /// stream a half-loaded tree (persistent subtrees by hash, live leaves from
-    /// memory) and is blind to `novelty` by construction, so this yields exactly
-    /// the pre-buffer state that [`stream_range`](Self::stream_range) merges
-    /// buffered ops over.
+    /// The spine is streamed as a half-loaded tree (persistent subtrees by
+    /// hash, live leaves from memory, see [`collect_stored_plan`]), blind to
+    /// `novelty`, so this yields exactly the pre-buffer state that
+    /// [`stream_range`](Self::stream_range) merges buffered ops over.
     fn persistent_range<R, Env>(
         &self,
         range: R,
@@ -1260,18 +1217,10 @@ where
     Ok(())
 }
 
-/// Appends every buffered op whose key falls in `range` to `pending`, walking
-/// the live spine root to leaf.
-///
-/// Push order is root-most first, which is the precedence order: ops flow
-/// downward, so a shallower buffer holds the more recent op for a key. Within a
-/// single node's buffer the last entry wins; the per-link collection walks the
-/// links in child order, which is key order, and a sealed link decodes only its
-/// winners. Persistent children are skipped: their buffers, if any, were
-/// sealed into the stored bytes and are read back by
-/// [`persistent_range`](HitchhikerTree::persistent_range) as part of the base.
-fn collect_novelty_in_range<Key, Value, R>(
-    node: &TransientNode<Key, Value>,
+/// Appends the winning buffered op per key of one index's own buffer whose key
+/// falls in `range` to `pending`, without descending into its children.
+pub(crate) fn collect_index_novelty<Key, Value, R>(
+    index: &TransientIndex<Key, Value>,
     range: &R,
     pending: &mut Vec<NoveltyEntry<Value>>,
 ) -> Result<(), DialogSearchTreeError>
@@ -1280,10 +1229,6 @@ where
     Value: self::Value + Clone,
     R: RangeBounds<Key>,
 {
-    let TransientNode::Index(index) = node else {
-        return Ok(());
-    };
-
     // A buffered key is raw bytes and a range bound is a typed key; `Key`'s
     // order agrees with its bytes, so the two compare through `as_ref`.
     let start = match range.start_bound() {
@@ -1298,7 +1243,139 @@ where
     };
     index
         .novelty
-        .collect_winners_in_range::<Key>(start, end, pending)?;
+        .collect_winners_in_range::<Key>(start, end, pending)
+}
+
+/// Reduces ops collected root-most first to one winner per key, in key order:
+/// the stable sort keeps the collection order among equal keys, and the first
+/// op for a key is the winner.
+pub(crate) fn winning_novelty<Value>(pending: &mut Vec<NoveltyEntry<Value>>) {
+    pending.sort_by(|left, right| left.key.cmp(&right.key));
+    pending.dedup_by(|later, earlier| later.key == earlier.key);
+}
+
+/// [`overlay_novelty`] only when there is something to overlay: a scan over a
+/// spine that buffers no writes in range returns `base` itself, with no
+/// second generator and no per-entry merge.
+pub(crate) fn overlay_buffered<Key, Value, Base>(
+    base: Base,
+    pending: Result<Vec<NoveltyEntry<Value>>, DialogSearchTreeError>,
+) -> futures_util::future::Either<
+    Base,
+    impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend,
+>
+where
+    Key: self::Key,
+    Value: self::Value + ConditionalSend,
+    Base: Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend,
+{
+    match pending {
+        Ok(pending) if pending.is_empty() => futures_util::future::Either::Left(base),
+        pending => futures_util::future::Either::Right(overlay_novelty(base, pending)),
+    }
+}
+
+/// Collects the winning buffered op per key of the live spine whose key falls
+/// in `range`, in key order.
+///
+/// Ops flow root to leaf, so for any key the covering op nearest the root is
+/// the most recent: [`collect_novelty_in_range`] pushes root-most first, the
+/// stable sort keeps that order among equal keys, and the first op for a key
+/// is the winner.
+pub(crate) fn collect_winning_novelty<Key, Value, R>(
+    node: &TransientNode<Key, Value>,
+    range: &R,
+    pending: &mut Vec<NoveltyEntry<Value>>,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value + Clone,
+    R: RangeBounds<Key>,
+{
+    collect_novelty_in_range::<Key, Value, R>(node, range, pending)?;
+    winning_novelty(pending);
+    Ok(())
+}
+
+/// Merges buffered ops, one winner per key in key order, over the stored
+/// entries of `base`: an [`Assert`](NoveltyOp::Assert) replaces or inserts an
+/// entry, a [`Retract`](NoveltyOp::Retract) hides one. A decode error in the
+/// collected ops is the stream's first item.
+pub(crate) fn overlay_novelty<Key, Value, Base>(
+    base: Base,
+    pending: Result<Vec<NoveltyEntry<Value>>, DialogSearchTreeError>,
+) -> impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend
+where
+    Key: self::Key,
+    Value: self::Value + ConditionalSend,
+    Base: Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend,
+{
+    async_stream::try_stream! {
+        futures_util::pin_mut!(base);
+
+        let mut buffered = pending?.into_iter().peekable();
+        let mut stored = futures_util::StreamExt::next(&mut base).await.transpose()?;
+
+        loop {
+            // Emit whichever side is next in key order; where both hold the
+            // same key the buffered op wins and the stored entry is dropped.
+            // A buffered op carries raw key bytes and a stored entry a typed
+            // key; `Key`'s order agrees with its bytes, so they compare
+            // through `as_ref`.
+            let take_buffered = match (buffered.peek(), &stored) {
+                (None, _) => false,
+                (Some(_), None) => true,
+                (Some(op), Some(entry)) => op.key.as_slice() <= entry.key.as_ref(),
+            };
+
+            if take_buffered {
+                let op = buffered.next().expect("peeked");
+                if stored.as_ref().is_some_and(|entry| entry.key.as_ref() == op.key.as_slice()) {
+                    stored = futures_util::StreamExt::next(&mut base).await.transpose()?;
+                }
+                if let NoveltyOp::Assert(value) = op.op {
+                    yield Entry::new(Key::try_from_bytes(&op.key)?, value);
+                }
+            } else {
+                match stored.take() {
+                    Some(entry) => {
+                        yield entry;
+                        stored = futures_util::StreamExt::next(&mut base).await.transpose()?;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+/// Appends every buffered op whose key falls in `range` to `pending`, walking
+/// the live spine root to leaf.
+///
+/// Push order is root-most first, which is the precedence order: ops flow
+/// downward, so a shallower buffer holds the more recent op for a key. Within a
+/// single node's buffer the last entry wins; the per-link collection walks the
+/// links in child order, which is key order, and a sealed link decodes only its
+/// winners. Persistent children are skipped: their buffers, if any, were
+/// sealed into the stored bytes and are read back by
+/// [`persistent_range`](HitchhikerTree::persistent_range) as part of the base.
+/// [`TransientTree::stream_range`](crate::TransientTree::stream_range) merges
+/// the same ops over its own spine.
+pub(crate) fn collect_novelty_in_range<Key, Value, R>(
+    node: &TransientNode<Key, Value>,
+    range: &R,
+    pending: &mut Vec<NoveltyEntry<Value>>,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value + Clone,
+    R: RangeBounds<Key>,
+{
+    let TransientNode::Index(index) = node else {
+        return Ok(());
+    };
+
+    collect_index_novelty::<Key, Value, R>(index, range, pending)?;
 
     // Descend only into children whose span can intersect the range, so the
     // walk costs the span rather than the spine.
@@ -1306,7 +1383,13 @@ where
     // Separators are lower bounds: child `at` spans `[sep(at), sep(at + 1))`
     // and the last child runs open-ended.
     for (at, child) in index.children.iter().enumerate() {
-        let lower = child.separator().ok();
+        // The first child is open-ended below, as the walker partitions: a
+        // key under every separator routes to it.
+        let lower = if at == 0 {
+            None
+        } else {
+            child.separator().ok()
+        };
         let upper = index
             .children
             .get(at + 1)
@@ -1369,7 +1452,13 @@ fn collect_stored_plan<Key, Value, R>(
             // Separators are lower bounds, so child `at` spans
             // `[sep(at), sep(at + 1))` and the last child runs open-ended.
             for (at, child) in index.children.iter().enumerate() {
-                let lower = child.separator().ok();
+                // The first child is open-ended below, as the walker
+                // partitions: a key under every separator routes to it.
+                let lower = if at == 0 {
+                    None
+                } else {
+                    child.separator().ok()
+                };
                 let upper = index
                     .children
                     .get(at + 1)
@@ -1432,7 +1521,7 @@ where
 
 /// Replays a list of buffered ops as canonical inserts/deletes on an edit batch.
 async fn replay_ops<Key, Value, D, Env>(
-    mut edit: TransientTree<Key, Value, D>,
+    edit: TransientTree<Key, Value, D>,
     ops: Vec<NoveltyEntry<Value>>,
     storage: &Env,
 ) -> Result<TransientTree<Key, Value, D>, DialogSearchTreeError>
@@ -1460,17 +1549,15 @@ where
     if edit.is_unplanted() && !ops.is_empty() {
         return edit.plant(ops, storage).await;
     }
-    for entry in ops {
-        // A buffered op carries raw key bytes; the canonical edit path takes a
-        // typed key, so reconstruct it here (the same round trip a leaf read
-        // makes).
-        let key = Key::try_from_bytes(&entry.key)?;
-        edit = match entry.op {
-            NoveltyOp::Assert(value) => edit.insert(key, value, storage).await?,
-            NoveltyOp::Retract => edit.delete(&key, storage).await?,
-        };
+    // Most writes buffer every op and replay none: return before building
+    // the replay, whose future is large enough that setting it up costs
+    // a measurable share of a write that does nothing else here.
+    if ops.is_empty() {
+        return Ok(edit);
     }
-    Ok(edit)
+    // The ops in order through the canonical edit path, which takes the
+    // ops that land on one force-split run together.
+    edit.replay(ops, storage).await
 }
 
 /// Whether any node in the stored subtree rooted at `hash` carries buffered
@@ -3349,6 +3436,65 @@ mod tests {
             !scanned.contains(&probe()),
             "the range scan must let the root-most retract hide the deeper assert"
         );
+        Ok(())
+    }
+
+    /// The probe as a range scan over an edit of the reopened tree reads
+    /// it: one write elsewhere lifts the root, whose sealed buffers then
+    /// ride the edit's spine.
+    async fn scanned_in_an_edit(op: NoveltyOp<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+        let (tree, _base, mut storage) = buffered_at_two_levels(op.clone()).await?;
+        let mut delta = Delta::zero();
+        let root = tree.persist(&mut delta)?;
+        spec_flush(&mut delta, &mut storage).await?;
+        assert_probe_spans_two_levels(&root, &storage, &op).await?;
+
+        let edit = SpecTree::at(crate::helpers::test_subject(), root)
+            .edit()
+            .insert(far_key(), vec![9], &storage)
+            .await?;
+        let expected = match &op {
+            NoveltyOp::Assert(value) => Some(value.clone()),
+            NoveltyOp::Retract => None,
+        };
+        assert_eq!(
+            edit.get(&probe(), &storage).await?,
+            expected,
+            "the point read of the edit resolves the root-most op"
+        );
+        let mut scanned = None;
+        let stream = edit.stream_range(.., &storage);
+        futures_util::pin_mut!(stream);
+        while let Some(entry) = futures_util::StreamExt::next(&mut stream)
+            .await
+            .transpose()?
+        {
+            if entry.key == probe() {
+                scanned = Some(entry.value);
+            }
+        }
+        Ok(scanned)
+    }
+
+    /// A range scan of an edit merges the buffers its spine carries, as a
+    /// point read of it does: the root-most op stands, not the deeper,
+    /// older one. A scan blind to them read the stale value, and a merge's
+    /// coverage repair that read it retired the live claim standing at
+    /// the same key.
+    #[dialog_common::test]
+    async fn it_scans_the_shallowest_op_in_an_edit_of_a_buffered_tree() -> Result<()> {
+        assert_eq!(
+            scanned_in_an_edit(NoveltyOp::Assert(vec![2])).await?,
+            Some(vec![2])
+        );
+        Ok(())
+    }
+
+    /// The retract flavor: a root-most buffered retract hides the key from
+    /// a range scan of an edit.
+    #[dialog_common::test]
+    async fn it_hides_a_shallow_retract_in_an_edit_of_a_buffered_tree() -> Result<()> {
+        assert_eq!(scanned_in_an_edit(NoveltyOp::Retract).await?, None);
         Ok(())
     }
 

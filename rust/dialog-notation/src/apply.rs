@@ -7,7 +7,7 @@
 //!   a write's premises read the branch as the forms before it left it, through
 //!   the transaction it is part of: what they asserted and retracted,
 //!   and what the rules they installed derive. A write under
-//!   `cardinality: :one` reads as the commit will leave its cell.
+//!   claim of one value a subject reads as the commit will leave its cell.
 //! - Every match of a write's premises is read before any of them is written, so
 //!   a write does not see itself.
 //! - A command a form issues, and what the inductive rules it fires
@@ -15,7 +15,7 @@
 //!   the same document reads the command itself, through the relations
 //!   of the layer commands are on, but not what rules make of it. What
 //!   a rule writes lands in the commit the forms' writes do, and under
-//!   `cardinality: :one` succeeds the newest claim, one a form of the
+//!   a claim of one value a subject succeeds the newest claim, one a form of the
 //!   same document wrote too.
 //! - The document commits once. A refusal or an error on the way writes
 //!   nothing. When another writer moves the branch first, the document
@@ -55,7 +55,6 @@ use dialog_repository::{Branch, CommitError, Revision, StackTransaction, Transac
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use crate::store::{LeftOut, Read, Rows};
-use crate::view::tree::Rendered;
 use crate::written::Segment;
 use crate::{Checked, Diagnostic, Error, Step, Syntax};
 
@@ -121,6 +120,15 @@ pub enum ApplyError {
     /// the document was applied.
     #[error("no rule is stored under {0}: `(retract rule:…)` names a stored rule's entity")]
     NotARule(Entity),
+    /// A rule's retraction names a rule the notation stored for a fold a
+    /// definition reads in a premise (`crate::phase::fold`): it is not
+    /// the author's to retract, as no definition reading the fold would
+    /// answer without it. Nothing of the document was applied.
+    #[error(
+        "{0} is a rule the notation stores for a fold a definition reads, `(?s :rel (count \
+         ?n))`: it is not retracted by itself; retract the definitions that read the fold"
+    )]
+    Generated(Entity),
 }
 
 mod sealed {
@@ -222,6 +230,43 @@ pub enum Did {
     /// A stored rule retracted, by its entity: every fact it was stored
     /// as, as stored.
     Uninstalled(Entity),
+    /// A rule whose value is structured, kept as the shape its selects
+    /// and subscriptions are kept by: nothing of it is written.
+    Shaped,
+    /// A revoke, `(retract (effect :todo/toggle! :name :app.todo/flip))`:
+    /// the attribute it fires on, the name, `None` for `:name _`, and the
+    /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
+    /// says. Empty where none matched, which is no error.
+    Revoked {
+        /// The attribute the effects fire on.
+        trigger: String,
+        /// The name revoked, or `None` for every name.
+        name: Option<String>,
+        /// The effects taken.
+        rules: Vec<Entity>,
+    },
+    /// What a revoke found under the `dialog.rule/trigger` index that the
+    /// rule's body does not bear out, the rule and what: a peer's, or one a
+    /// release wrote that this one does not read. The revoke tells an
+    /// effect by its body alone and took no part of this into what it
+    /// matched; the rule stays as it is (`dialog.rule/invalid` reports a
+    /// body set aside). Said so that what is set aside is seen.
+    Strayed(Entity, Stray),
+}
+
+/// What a revoke found beside a rule that its body does not bear out
+/// ([`Did::Strayed`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stray {
+    /// A `dialog.rule/name`, its value, that is not the name the body
+    /// holds: another name, or a value that is no name at all.
+    Name(dialog_corpus::Value),
+    /// The rule is found under the trigger revoked, and its body fires on
+    /// another, the one given, or on none.
+    Trigger(Option<String>),
+    /// The rule is found under the trigger revoked, and holds no body this
+    /// release decodes as an inductive rule: one set aside, or none.
+    Undecodable,
 }
 
 /// What a form installed.
@@ -290,7 +335,7 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
         transaction = match step {
             Step::Write(write) => {
                 let read: Rows<ConceptConclusion> = transaction
-                    .read(write.query.select.clone(), write.query.rule.as_slice(), env)
+                    .read(write.query.select.clone(), &write.query.rules(), env)
                     .await?;
                 did.push(Did::Read);
                 if !read.left_out.is_empty() {
@@ -347,8 +392,12 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                 ));
                 transaction.assert(Transient(concept.clone()))
             }
-            Step::Query(_) | Step::Select(_) | Step::View(_) => {
+            Step::Query(_) | Step::Subscribed(_) => {
                 did.push(Did::Asked);
+                transaction
+            }
+            Step::Shaped(_) => {
+                did.push(Did::Shaped);
                 transaction
             }
             // Read through the transaction, so a rule installed by a form
@@ -368,17 +417,46 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                     }) {
                         return Err(ApplyError::NotARule(rule.clone()));
                     }
+                // A rule the notation derives a fold by is named after
+                // the fold's relation, under its own domain.
+                let folded = format!("on:{}.", crate::phase::fold::FOLDED);
+                if facts.iter().any(|claim| {
+                    *claim.the()
+                        == dialog_query::Relation::from(
+                            dialog_query::rule::statement::derives_attr(),
+                        )
+                        && matches!(&claim.is, dialog_corpus::Value::Entity(on)
+                            if on.to_string().starts_with(&folded))
+                }) {
+                    return Err(ApplyError::Generated(rule.clone()));
+                }
                 for claim in facts {
-                    transaction = transaction.retract(dialog_query::AttributeStatement {
-                        the: claim.the.clone(),
+                    // The rule's storage, withdrawn as the engine's own.
+                    transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
+                        the: claim.the.clone().into(),
                         of: claim.of.clone(),
                         is: claim.is.clone(),
-                        cause: None,
-                        cardinality: Some(dialog_query::Cardinality::Many),
                     });
                 }
                 did.push(Did::Uninstalled(rule.clone()));
                 transaction
+            }
+            // Read through the transaction, so an effect installed by a
+            // form before it in the document is found too.
+            Step::Revoke { trigger, name } => {
+                let (staged, revoked, strayed) =
+                    revoke(transaction, trigger, name.as_deref(), env).await?;
+                did.extend(
+                    strayed
+                        .into_iter()
+                        .map(|(rule, stray)| Did::Strayed(rule, stray)),
+                );
+                did.push(Did::Revoked {
+                    trigger: trigger.clone(),
+                    name: name.clone(),
+                    rules: revoked,
+                });
+                staged
             }
         };
         if let Some(report) = forms.get_mut(*at) {
@@ -396,6 +474,95 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
 
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
+
+/// The effects stored firing on `trigger` that a revoke of `name` takes,
+/// every one on it where `name` is `None`, retracted in `transaction` as
+/// a rule's retraction retracts one: every `dialog.rule/*` fact stored
+/// under each, as stored. Given back with the effects it took, and what
+/// it found beside each candidate that the candidate's body does not bear
+/// out ([`Stray`]): a `dialog.rule/name` the body does not hold, a body
+/// firing on another trigger, or no body that decodes.
+///
+/// The candidates are the rules the `dialog.rule/trigger` index holds
+/// under `trigger`; each is told by the label its body holds, decoded,
+/// never by an index fact, which a peer may have written beside a rule
+/// whose body says otherwise. A body that does not decode here is a rule
+/// set aside (`dialog.rule/invalid`), taken by no revoke and reported.
+/// Finding none is no error: a revoke takes what is there.
+async fn revoke<T: Stage + Read<E>, E: Reader>(
+    mut transaction: T,
+    trigger: &str,
+    name: Option<&str>,
+    env: &E,
+) -> Result<(T, Vec<Entity>, Vec<(Entity, Stray)>), ApplyError> {
+    use dialog_corpus::Value;
+    use dialog_query::Term;
+    use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
+    let symbol = trigger
+        .parse::<dialog_corpus::Relation>()
+        .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;
+    let index = dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::from(dialog_query::Relation::from(trigger_attr())),
+        Term::var("rule"),
+        Term::Constant(Value::Symbol(symbol)),
+        Term::var("cause"),
+    );
+    let mut candidates: Vec<Entity> = Vec::new();
+    for claim in transaction.read(index, &[], env).await?.rows {
+        if !candidates.contains(&claim.of) {
+            candidates.push(claim.of.clone());
+        }
+    }
+    let source = dialog_query::Relation::from(source_attr());
+    let named = dialog_query::Relation::from(name_attr());
+    let mut revoked = Vec::new();
+    let mut strayed = Vec::new();
+    for rule in candidates {
+        let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+        let facts: Vec<_> = stored
+            .rows
+            .into_iter()
+            .filter(|claim| claim.the().to_string().starts_with(RULE_FACTS))
+            .collect();
+        let label = facts.iter().find_map(|claim| match &claim.is {
+            Value::Bytes(body) if *claim.the() == source => {
+                dialog_query::InductiveRule::decode(body)
+                    .ok()
+                    .map(|rule| rule.label().clone())
+            }
+            _ => None,
+        });
+        let Some(label) = label else {
+            strayed.push((rule, Stray::Undecodable));
+            continue;
+        };
+        for claim in &facts {
+            let holds = matches!(&claim.is, Value::Symbol(said)
+                if label.name.as_deref() == Some(said.as_str()));
+            if *claim.the() == named && !holds {
+                strayed.push((rule.clone(), Stray::Name(claim.is.clone())));
+            }
+        }
+        if label.trigger.as_deref() != Some(trigger) {
+            strayed.push((rule, Stray::Trigger(label.trigger.clone())));
+            continue;
+        }
+        let takes = name.is_none_or(|name| label.name.as_deref() == Some(name));
+        if !takes {
+            continue;
+        }
+        for claim in facts {
+            // The rule's storage, withdrawn as the engine's own.
+            transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
+                the: claim.the.clone().into(),
+                of: claim.of.clone(),
+                is: claim.is.clone(),
+            });
+        }
+        revoked.push(rule);
+    }
+    Ok((transaction, revoked, strayed))
+}
 
 /// Every fact stored under `rule`, whatever its attribute.
 fn rule_facts(rule: &Entity) -> dialog_query::attribute::query::all::AttributeQueryAll {
@@ -454,52 +621,43 @@ pub struct FormAnswer {
     pub form: usize,
     /// Its answer, or why it has none: its own, whatever the other
     /// forms answer.
-    pub answered: Result<Answer, LiveError>,
+    pub answered: Result<Vec<Syntax>, LiveError>,
     /// What its reads left out, each once: it may answer fewer rows than
     /// the store holds.
     pub left_out: Vec<LeftOut>,
 }
 
-/// What a form that asks answers.
-#[derive(Debug, Clone)]
-pub enum Answer {
-    /// A query's rows or a select's answers.
-    Rows(Vec<Syntax>),
-    /// A view, rendered once.
-    Rendered(Vec<Rendered>),
-}
-
 /// The answers to the queries, selects and views of `checked`, form by
-/// form, read from `branch` as it stands: after the caller committed
+/// form, read from `store` as it stands: after the caller committed
 /// what [`stage`] staged, what the whole document left. A form that
 /// cannot be answered says why in its own entry, and the forms after it
 /// are answered still.
-pub async fn answer<E: Reader>(branch: &Branch, checked: &Checked, env: &E) -> Answers {
-    let live = Live::new(branch.clone());
+///
+/// `store` is a [`Branch`] or a [`Stack`](dialog_repository::Stack) over
+/// one. A document staged through a stack is answered through the same
+/// stack: a form that reads a layer the stack holds reads it there, and
+/// read from the bare branch it would not.
+pub async fn answer<S, E>(store: &S, checked: &Checked, env: &E) -> Answers
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    for<'a> &'a S: Into<Live>,
+    E: Reader,
+{
+    let live: Live = store.into();
     let mut answers = Answers::default();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         let no_names = BTreeMap::new();
         let (answered, left_out, names) = match step {
-            Step::Query(query) => match rows(branch, query, env).await {
-                Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, &query.names),
+            Step::Query(query) => match rows(store, query, env).await {
+                Ok(read) => (Ok(read.rows), read.left_out, &query.names),
                 Err(error) => (Err(error), Vec::new(), &query.names),
             },
-            Step::Select(selection) => {
-                let names = selection
-                    .queries
-                    .first()
-                    .map_or(&no_names, |query| &query.names);
-                match live.selected(selection, env).await {
-                    Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, names),
-                    Err(error) => (Err(error), Vec::new(), names),
+            Step::Subscribed(subscription) => {
+                match subscription.answer_reported(&live, env).await {
+                    Ok((rows, left_out)) => (Ok(rows), left_out, &no_names),
+                    Err(error) => (Err(error), Vec::new(), &no_names),
                 }
             }
-            Step::View(plan) => match live.rendered(plan, plan.given.as_ref(), env).await {
-                Ok((rendered, left_out)) => {
-                    (Ok(Answer::Rendered(vec![rendered])), left_out, &no_names)
-                }
-                Err(error) => (Err(error), Vec::new(), &no_names),
-            },
             _ => continue,
         };
         for left in &left_out {
@@ -519,19 +677,14 @@ pub async fn answer<E: Reader>(branch: &Branch, checked: &Checked, env: &E) -> A
             Some(last) if last.form == *at => {
                 gather(&mut last.left_out, left_out);
                 last.answered = match (
-                    std::mem::replace(&mut last.answered, Ok(Answer::Rows(Vec::new()))),
+                    std::mem::replace(&mut last.answered, Ok(Vec::new())),
                     answered,
                 ) {
-                    (Ok(Answer::Rows(mut before)), Ok(Answer::Rows(more))) => {
+                    (Ok(mut before), Ok(more)) => {
                         before.extend(more);
-                        Ok(Answer::Rows(before))
-                    }
-                    (Ok(Answer::Rendered(mut before)), Ok(Answer::Rendered(more))) => {
-                        before.extend(more);
-                        Ok(Answer::Rendered(before))
+                        Ok(before)
                     }
                     (Err(error), _) | (Ok(_), Err(error)) => Err(error),
-                    (Ok(before), Ok(_)) => Ok(before),
                 };
             }
             _ => answers.forms.push(FormAnswer {
@@ -564,7 +717,7 @@ async fn rows<S: Read<E>, E: Reader>(
         });
     }
     let found: Rows<ConceptConclusion> = store
-        .read(query.select.clone(), query.rule.as_slice(), env)
+        .read(query.select.clone(), &query.rules(), env)
         .await?;
     Ok(Rows {
         rows: found
@@ -610,17 +763,57 @@ pub async fn apply<E: Writer>(
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
     let report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let diagnostics = checked
+    let mut diagnostics = Vec::new();
+    for diagnostic in checked
         .diagnostics
         .iter()
         .chain(&report.diagnostics)
         .chain(&answers.diagnostics)
-        .cloned()
-        .collect();
+    {
+        if let Some(attribute) = &diagnostic.unread
+            && !unread_on(branch, attribute, env).await
+        {
+            continue;
+        }
+        diagnostics.push(diagnostic.clone());
+    }
     Ok(Applied {
         revision,
         answers,
         diagnostics,
         report,
     })
+}
+
+/// Whether no rule `branch` holds reads `attribute`: the warning a check
+/// gives a send no rule the analyzer kept reads
+/// ([`Diagnostic::unread`]) stands only where none of the branch's does
+/// either, one this analyzer never saw (another session's, a peer's)
+/// included. A rule reads an attribute when its trigger index names it
+/// (`dialog.rule/on`, an inductive rule's premises) or its reverse index
+/// does (`dialog.rule/reads`, a deductive rule's body). Where the branch
+/// cannot be read, it is not known, and nothing is said.
+async fn unread_on<E: Reader>(branch: &Branch, attribute: &str, env: &E) -> bool {
+    use dialog_query::rule::statement::{on_attr, on_entity, reads_attr};
+    use dialog_query::stream::TryStreamExt as _;
+    let Ok(relation) = attribute.parse::<dialog_corpus::Relation>() else {
+        return false;
+    };
+    let Some(on) = on_entity(&relation) else {
+        return false;
+    };
+    for index in [on_attr(), reads_attr()] {
+        let selector = dialog_corpus::Selector::new()
+            .the(index)
+            .is(dialog_corpus::Value::Entity(on.clone()));
+        let Ok(rows) = branch.claims().select(selector).perform(env).await else {
+            return false;
+        };
+        let mut rows = std::pin::pin!(rows);
+        match rows.try_next().await {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return false,
+        }
+    }
+    true
 }

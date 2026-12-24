@@ -16,6 +16,7 @@ integration-tests = ["dialog-common/integration-tests"]
 web-integration-tests = ["dialog-common/web-integration-tests"]
 
 [dependencies]
+hashbrown = { workspace = true }
 tracing = { workspace = true }
 dialog-common = { workspace = true }
 dialog-capability = { workspace = true }
@@ -79,6 +80,7 @@ tokio = { workspace = true, features = [
 ] }
 
 [lints.rust]
+unsafe_code = "deny"
 # This cfg is used by the dialog_common::test proc macro for wasm inner tests
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)"] }
 

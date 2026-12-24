@@ -150,6 +150,34 @@ impl Volatile {
         (blocks, bytes)
     }
 
+    /// Keep only the blobs under `subject` whose base58 digest `keep`
+    /// accepts, and answer with how many blobs and bytes went: the blob
+    /// store's [`retain_blocks`](Self::retain_blocks). A `keep` that
+    /// accepts every digest lists the blobs held and drops none. A test
+    /// harness's aid, as that one is: a test that loses a blob a replica
+    /// wrote reaches the store through it.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn retain_blobs(
+        &self,
+        subject: &Did,
+        mut keep: impl FnMut(&str) -> bool,
+    ) -> (usize, usize) {
+        let mut sessions = self.sessions.write();
+        let Some(session) = sessions.get_mut(subject) else {
+            return (0, 0);
+        };
+        let (mut blobs, mut bytes) = (0, 0);
+        session.blobs.retain(|digest, blob| {
+            if keep(digest) {
+                return true;
+            }
+            blobs += 1;
+            bytes += blob.len();
+            false
+        });
+        (blobs, bytes)
+    }
+
     /// Returns a scoped key by prepending the mount prefix.
     fn scoped_key(&self, key: &str) -> String {
         if self.mount.is_empty() {

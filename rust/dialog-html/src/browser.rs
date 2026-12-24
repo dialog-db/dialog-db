@@ -137,6 +137,9 @@ impl BrowserHost {
                 if binding.stop_propagation {
                     event.stop_propagation();
                 }
+                if !binding.posts {
+                    return;
+                }
                 let data = binding
                     .reads
                     .iter()
@@ -430,9 +433,13 @@ impl HtmlHost for BrowserHost {
     fn create(&mut self, value: HtmlNode) -> Result<Node, HtmlError> {
         let node = match &value {
             HtmlNode::Text(text) => Node::from(self.document.create_text_node(text)),
-            HtmlNode::Element { tag, .. } => {
-                Node::from(self.document.create_element(tag).map_err(dom)?)
-            }
+            HtmlNode::Element { tag, namespace, .. } => Node::from(match namespace {
+                crate::Namespace::Html => self.document.create_element(tag).map_err(dom)?,
+                crate::Namespace::Svg => self
+                    .document
+                    .create_element_ns(Some(dialog_notation::view::SVG_NAMESPACE), tag)
+                    .map_err(dom)?,
+            }),
         };
         self.fresh.push(node.clone());
         if let HtmlNode::Element { .. } = value {
@@ -451,6 +458,7 @@ impl HtmlHost for BrowserHost {
             HtmlNode::Text(_) => Err(HtmlError::Host("make an element text".into())),
             HtmlNode::Element {
                 tag,
+                namespace,
                 attributes,
                 events,
             } => {
@@ -459,6 +467,11 @@ impl HtmlHost for BrowserHost {
                     .ok_or_else(|| HtmlError::Host("set an element's content on text".into()))?;
                 if !element.local_name().eq_ignore_ascii_case(&tag) {
                     return Err(HtmlError::Host("change an element's tag".into()));
+                }
+                let svg = element.namespace_uri().as_deref()
+                    == Some(dialog_notation::view::SVG_NAMESPACE);
+                if svg != (namespace == crate::Namespace::Svg) {
+                    return Err(HtmlError::Host("change an element's namespace".into()));
                 }
                 // Only what the view writes is set, or removed where its
                 // value says it is not there. An attribute the element or

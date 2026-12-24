@@ -78,7 +78,6 @@ fn generate(seed: u64, op_count: usize) -> Vec<Instruction> {
                     the,
                     of,
                     is: value(&mut rng),
-                    cause: None,
                 };
                 live.push(fact.clone());
                 Instruction::Assert(fact, dialog_corpus::Cardinality::Many)
@@ -90,7 +89,6 @@ fn generate(seed: u64, op_count: usize) -> Vec<Instruction> {
                     the: the.clone(),
                     of: of.clone(),
                     is: value(&mut rng),
-                    cause: None,
                 };
                 // A `last` write retires the one claim the read elects
                 // among the claims of its own stratum, which the model can
@@ -122,7 +120,6 @@ fn generate(seed: u64, op_count: usize) -> Vec<Instruction> {
                 the,
                 of,
                 is: Value::String("never-asserted".into()),
-                cause: None,
             }),
         };
         ops.push(instruction);

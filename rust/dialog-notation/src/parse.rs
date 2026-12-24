@@ -108,9 +108,48 @@ mod tests {
 
     #[dialog_common::test]
     fn it_prints_the_prelude_and_the_to_do_documents_as_they_were_written() -> Result<(), Error> {
-        back(include_str!("prelude.clj"))?;
+        back(include_str!("phase/prelude.clj"))?;
         back(include_str!("../tests/fixtures/todo.clj"))?;
         back(include_str!("../tests/fixtures/done.clj"))
+    }
+
+    #[dialog_common::test]
+    fn it_round_trips_the_fixture_documents() -> Result<(), Error> {
+        for document in [
+            include_str!("../tests/fixtures/chat.clj"),
+            include_str!("../tests/fixtures/chat-list.clj"),
+            include_str!("../tests/fixtures/core.clj"),
+            include_str!("../tests/fixtures/core-form.clj"),
+            include_str!("../tests/fixtures/core-form-keys.clj"),
+            include_str!("../tests/fixtures/grocery.clj"),
+            include_str!("../tests/fixtures/haiku-list.clj"),
+            include_str!("../tests/fixtures/haiku-todo.clj"),
+            include_str!("../tests/fixtures/layered-todo.clj"),
+            include_str!("../tests/fixtures/notebook.clj"),
+            include_str!("../tests/fixtures/notebook-views.clj"),
+            include_str!("../tests/fixtures/paged-query.clj"),
+            include_str!("../tests/fixtures/paged-query-lists.clj"),
+            include_str!("../tests/fixtures/table.clj"),
+            include_str!("../tests/fixtures/table-views.clj"),
+        ] {
+            back(document)?;
+        }
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    fn it_keeps_a_record_argument_and_its_comments() -> Result<(), Error> {
+        back(
+            "(:note/save
+  ; payload
+  {:name ; title
+   \"Milk\"
+   :of item:1
+   ; end of payload
+  } ; the record
+)
+(:note/save {:name \"Eggs\"})",
+        )
     }
 
     #[dialog_common::test]
@@ -263,7 +302,8 @@ mod tests {
         first.push(Segment::Item(0));
         assert_eq!(said(&first), vec!["the first"]);
         let mut repeat = part("tags");
-        repeat.push(Segment::Item(2));
+        // `... ?rest` is one part, and the comment after it its own.
+        repeat.push(Segment::Item(1));
         assert_eq!(said(&repeat), vec!["any more"]);
         Ok(())
     }

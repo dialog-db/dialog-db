@@ -30,6 +30,9 @@ use std::sync::{Arc, Mutex, Weak};
 mod asset;
 pub use asset::*;
 
+pub(crate) mod attributes;
+pub use attributes::{BranchAttributes, Declared, Revoked, SetAsideDeclaration};
+
 mod blob;
 pub use blob::*;
 
@@ -90,7 +93,7 @@ pub use replicate::*;
 mod reset;
 pub use reset::*;
 
-mod upgrade;
+pub(crate) mod upgrade;
 pub use upgrade::*;
 
 mod select;
@@ -124,7 +127,17 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod attributes_tests;
+#[cfg(test)]
+mod concept_layer_tests;
+#[cfg(test)]
+mod derived_optional_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
+#[cfg(test)]
+mod dormancy_tests;
+#[cfg(test)]
+mod effect_label_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
@@ -134,15 +147,25 @@ mod isolation_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
+mod keyed_read_tests;
+#[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
+mod laid_conclusion_tests;
+#[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod missed_cycle_race_tests;
+#[cfg(test)]
+mod missed_cycle_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
+#[cfg(test)]
+mod place_limit_tests;
 #[cfg(test)]
 mod premise_maintenance_tests;
 #[cfg(all(
@@ -151,15 +174,55 @@ mod premise_maintenance_tests;
 ))]
 mod read_amplification;
 #[cfg(test)]
+mod read_deduced_tests;
+#[cfg(test)]
 mod report_tests;
 #[cfg(test)]
+mod reserved_names_tests;
+#[cfg(test)]
+mod retract_cell_tests;
+#[cfg(test)]
+mod review_port_a_2_tests;
+#[cfg(test)]
+mod review_port_a_3_tests;
+#[cfg(test)]
+mod review_port_a_4_tests;
+#[cfg(test)]
+mod review_port_a_5_tests;
+#[cfg(test)]
+mod review_port_a_6_tests;
+#[cfg(test)]
+mod review_port_a_7_tests;
+#[cfg(test)]
+mod review_port_a_tests;
+#[cfg(test)]
+mod rule_cause_layer_tests;
+#[cfg(test)]
+mod rule_dispatch_tests;
+#[cfg(test)]
+mod rule_field_identity_tests;
+#[cfg(test)]
+mod rule_fold_tests;
+#[cfg(test)]
+mod rule_layer_tests;
+#[cfg(test)]
+mod rule_type_name_tests;
+#[cfg(test)]
+mod rule_writes_migration_tests;
+#[cfg(test)]
+mod rule_writes_tests;
+#[cfg(test)]
 mod segment_tests;
+#[cfg(test)]
+mod session_retraction_tests;
 #[cfg(test)]
 mod storable_rule_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;
+#[cfg(test)]
+mod subscribe_deduced_tests;
 #[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
@@ -168,6 +231,10 @@ mod supplied_tests;
 mod typed_read_tests;
 #[cfg(test)]
 mod undecodable_tests;
+#[cfg(test)]
+mod unlike_tests;
+#[cfg(test)]
+mod unparsed_key_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

@@ -59,8 +59,10 @@ impl ValueBound {
         if self.across {
             return None;
         }
-        match self.value.data_type().storage() {
-            view @ (ValueDataType::UnsignedInt | ValueDataType::SignedInt) => Some(view),
+        match self.value.lens() {
+            view @ (ValueDataType::UnsignedInt
+            | ValueDataType::SignedInt
+            | ValueDataType::DecimalPlaces(_)) => Some(view),
             _ => None,
         }
     }
@@ -77,6 +79,18 @@ impl ValueBound {
             }
             (Value::SignedInt(integer), true) => {
                 Value::SignedInt(integer.checked_add(1).unwrap_or(*integer))
+            }
+            (Value::Decimal(number), true) => {
+                let Some(ValueDataType::DecimalPlaces(scale)) = self.lens() else {
+                    unreachable!()
+                };
+                // The next unit is an exclusive upper edge. If it cannot
+                // be represented, let the residual lens check decide.
+                format!("1e-{scale}")
+                    .parse()
+                    .and_then(|unit| number.decimal_add(&unit))
+                    .and_then(Value::decimal)
+                    .unwrap_or(Value::Float(f64::INFINITY))
             }
             (value, _) => value.clone(),
         }

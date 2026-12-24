@@ -259,7 +259,13 @@ impl<'a> KeysQuery<'a> {
         // Pinned once, as a select pins its lines.
         let views = layer.pin();
         let overlay = layer.overlay_at(&views, &operator);
-        let composite = layer.composite(views);
+        // Only a read through a stack resolves its layers, once, boxed
+        // so a read through none carries no state for it.
+        let composite = if layer.layout().is_some() {
+            Box::pin(layer.resolve(views, crate::erased(env))).await?
+        } else {
+            layer.composite(views, None)
+        };
         let query_env = QueryEnv::over(composite, overlay, env);
         let Some(selector) = request.selector() else {
             return Ok(CollectionKeys::none());

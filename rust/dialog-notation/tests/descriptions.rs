@@ -17,7 +17,7 @@ use dialog_notation::{Analyzer, Checked, Declaration, check};
 /// `comment`, the lines above a concept and above its one line, checked.
 fn checked(comment: &str) -> Checked {
     let text = format!(
-        "{comment}(concept (todo ?t title: ?title)\n{line}  (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))\n",
+        "(claim (:todo/title text) :xyz.todo/title)\n{comment}(concept (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
         line = comment
             .lines()
             .map(|line| format!("  {line}\n"))
@@ -40,7 +40,11 @@ fn checked(comment: &str) -> Checked {
 /// The concept's description and its line's, as `comment` gives them.
 fn described(comment: &str) -> (Option<String>, Option<String>) {
     let checked = checked(comment);
-    let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
+    let Some(Declaration::Concept(concept)) = checked
+        .declarations()
+        .iter()
+        .find(|d| matches!(d, Declaration::Concept(_)))
+    else {
         panic!("a concept: {:?}", checked.declarations());
     };
     (
@@ -111,8 +115,8 @@ fn it_keeps_a_bulleted_list_as_written() {
 #[dialog_common::test]
 fn it_keeps_an_indented_code_block_as_written() {
     says(
-        "; For example:\n;\n;     (todo ?t title: ?title)\n;       ; a comment in it\n",
-        "For example:\n\n    (todo ?t title: ?title)\n      ; a comment in it",
+        "; For example:\n;\n;     (?t :todo/item {:title ?title})\n;       ; a comment in it\n",
+        "For example:\n\n    (?t :todo/item {:title ?title})\n      ; a comment in it",
     );
 }
 
@@ -127,14 +131,18 @@ fn it_takes_off_one_space_after_the_marker_and_no_more() {
 /// it, as one more line.
 #[dialog_common::test]
 fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
-    let text = "; Something to do,\n; on a list.\n(concept (todo ?t title: ?title)\n  (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)) ; kept\n";
+    let text = "(claim (:todo/title text) :xyz.todo/title)\n; Something to do,\n; on a list.\n(concept (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
     let checked = check(
         &mut Analyzer::new()
             .expect("the prelude")
             .with_policies(dialog_html::policies()),
         text,
     );
-    let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
+    let Some(Declaration::Concept(concept)) = checked
+        .declarations()
+        .iter()
+        .find(|d| matches!(d, Declaration::Concept(_)))
+    else {
         panic!("a concept: {:?}", checked.declarations());
     };
     assert_eq!(
@@ -153,7 +161,11 @@ fn it_keeps_a_concepts_identity_whatever_its_description_says() {
     assert_ne!(described(narrow), described(wide));
     let identities = |comment: &str| {
         let checked = checked(comment);
-        let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
+        let Some(Declaration::Concept(concept)) = checked
+            .declarations()
+            .iter()
+            .find(|d| matches!(d, Declaration::Concept(_)))
+        else {
             panic!("a concept: {:?}", checked.declarations());
         };
         concept
@@ -163,4 +175,57 @@ fn it_keeps_a_concepts_identity_whatever_its_description_says() {
             .collect::<Vec<_>>()
     };
     assert_eq!(identities(narrow), identities(wide));
+}
+
+/// Macro definitions declare no relation. Each claim produced by a call keeps
+/// the call's index and, for documents read from text, its original spelling.
+#[dialog_common::test]
+fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
+    use dialog_notation::{check_forms, check_trees, parse};
+    let forms = [
+        "(deduce {:when #{(?f :syntax/form `(app/declare-text ?r ?a))} :assert #{(?f :syntax/expansion* `(claim (?r text) ?a))} :name :declare-text})",
+        "(deduce {:when #{(?f :syntax/form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax/expansion* `(claim (?r entity) :app.test/id)) (?f :syntax/expansion* `(claim (?s text) :app.test/title))} :name :declare-pair})",
+        "(claim (:test/send {:text text}) :app.test/send)",
+        "(app/declare-text  :test/text :app.test/text)",
+        "(app/declare-pair :test/id\n              :test/title)",
+        "(claim (:test/count natural) :app.test/count)",
+    ];
+    let text = forms.join("\n");
+    let trees = parse(&text)?;
+    let expected = [
+        ("test/send", 2),
+        ("test/text", 3),
+        ("test/id", 4),
+        ("test/title", 4),
+        ("test/count", 5),
+    ];
+    for (checked, from_trees) in [
+        (check(&mut Analyzer::new()?, &text), false),
+        (check_forms(&mut Analyzer::new()?, &text), false),
+        (check_trees(&mut Analyzer::new()?, trees.clone()), true),
+    ] {
+        assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+        let mut actual = Vec::new();
+        for declaration in checked.declarations() {
+            let Declaration::Claim(claim) = declaration else {
+                panic!("{declaration:?}")
+            };
+            let index = claim.source.index;
+            actual.push((claim.claim.name.as_str(), index));
+            if from_trees {
+                assert_eq!(claim.source.span, None);
+                assert_eq!(
+                    trees[index].to_string(),
+                    parse(forms[index])?[0].to_string()
+                );
+            } else {
+                assert_eq!(
+                    claim.source.span.and_then(|span| span.text(&text)),
+                    Some(forms[index])
+                );
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+    Ok(())
 }

@@ -30,7 +30,7 @@ use std::str::FromStr;
 
 use std::cmp::Ordering;
 
-use dialog_corpus::{Composite, CompositeError, Entity, Relation, Value};
+use dialog_corpus::{Composite, CompositeError, Relation, Value};
 
 use crate::Error;
 
@@ -71,8 +71,9 @@ pub fn spelled(value: &Value) -> Option<String> {
 }
 
 /// The entity a URI is.
+#[cfg(test)]
 pub fn entity(uri: &str) -> Result<Value, Error> {
-    Entity::from_str(uri)
+    dialog_corpus::Entity::from_str(uri)
         .map(Value::Entity)
         .map_err(|error| refused("not an entity", error))
 }
@@ -120,10 +121,13 @@ pub fn entries(value: &Value) -> Result<Option<Entries>, Error> {
         .map_err(|key| Error::Read(format!("a map holds the key {key} more than once")))
 }
 
-/// The members of the list `value` is.
+/// The members of the list or the set `value` is: a set's in the order
+/// it keeps them.
 pub fn items(value: &Value) -> Result<Option<Vec<Value>>, Error> {
     match value {
-        Value::Composite(composite) if composite.is_list() => Ok(Some(composite.items().collect())),
+        Value::Composite(composite) if composite.is_list() || composite.is_set() => {
+            Ok(Some(composite.items().collect()))
+        }
         _ => Ok(None),
     }
 }

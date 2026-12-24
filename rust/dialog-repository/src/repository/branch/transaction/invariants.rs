@@ -35,7 +35,6 @@ fn salary(of: &Entity, value: u32, policy: Cardinality) -> AttributeStatement {
         ),
         of: of.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
         cardinality: Some(policy),
     }
 }
@@ -333,7 +332,6 @@ fn write(the: &str, of: &Entity, value: u32, policy: Cardinality) -> AttributeSt
         the: Relation::from(the.parse::<CorpusRelation>().expect("an attribute")),
         of: of.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
         cardinality: Some(policy),
     }
 }

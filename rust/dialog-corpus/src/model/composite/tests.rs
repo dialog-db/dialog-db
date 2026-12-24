@@ -98,7 +98,7 @@ fn id(value: &Value) -> Vec<u8> {
 impl Model {
     fn of(composite: &Composite) -> Model {
         match composite.kind() {
-            CompositeKind::List => Model::List(composite.items().collect()),
+            CompositeKind::List | CompositeKind::Set => Model::List(composite.items().collect()),
             CompositeKind::Map => {
                 let mut map: BTreeMap<Vec<u8>, (Value, Vec<Value>)> = BTreeMap::new();
                 for (key, value) in composite.entries() {
@@ -197,6 +197,7 @@ fn it_holds_what_a_plain_model_holds() {
                 assert_eq!(again.to_bytes(), composite.to_bytes(), "seed {seed}");
                 assert_eq!(again.reference(), composite.reference(), "seed {seed}");
             }
+            CompositeKind::Set => unreachable!("the generator makes maps and lists, never a set"),
         }
         let read = Composite::from_bytes(&composite.to_bytes()).expect("its bytes read back");
         assert_eq!(read, composite, "seed {seed}");
@@ -367,6 +368,93 @@ fn it_keeps_a_lists_order_and_repeats() {
             .unwrap()
             .reference()
     );
+}
+
+/// A set holds each member once, in the order a key's values are kept,
+/// whatever order it was given in: one value, of one encoding and one
+/// identity. It is none of the list of its members, the key holding each
+/// of them, or the empty list or map; the empty set is a value.
+#[dialog_common::test]
+fn it_keeps_a_set_of_members_each_once() {
+    let set = Composite::set([natural(3), text("a"), natural(1), natural(3)]).unwrap();
+    assert!(set.is_set() && !set.is_list() && !set.is_map());
+    assert_eq!(set.kind(), CompositeKind::Set);
+    assert_eq!(
+        set.items().collect::<Vec<_>>(),
+        [text("a"), natural(1), natural(3)]
+    );
+    let again = Composite::set([natural(1), Value::Float(3.0), text("a")]).unwrap();
+    assert_eq!(set, again, "one value whatever order and number type");
+    assert_eq!(set.to_bytes(), again.to_bytes());
+    assert_eq!(set.reference(), again.reference());
+    assert_eq!(
+        set.reference(),
+        SET_TYPE.set([
+            text("a").reference(),
+            natural(1).reference(),
+            natural(3).reference()
+        ])
+    );
+    let list = Composite::list([text("a"), natural(1), natural(3)]).unwrap();
+    assert_ne!(set, list);
+    assert_ne!(set.reference(), list.reference());
+    // A set held under a key is not the key holding each member.
+    let held = Composite::map([(text("k"), Value::Composite(set.clone()))]).unwrap();
+    let each = Composite::map([
+        (text("k"), text("a")),
+        (text("k"), natural(1)),
+        (text("k"), natural(3)),
+    ])
+    .unwrap();
+    assert_ne!(held.reference(), each.reference());
+    let empty = Composite::set([]).unwrap();
+    assert!(empty.is_set() && empty.is_empty());
+    assert_ne!(empty, Composite::list([]).unwrap());
+    assert_ne!(empty, Composite::map([]).unwrap());
+    assert_ne!(empty.reference(), Composite::list([]).unwrap().reference());
+    // Its bytes read back as it, nested or alone.
+    assert_eq!(Composite::from_bytes(&set.to_bytes()).unwrap(), set);
+    let nested = Composite::set([
+        Value::Composite(set.clone()),
+        Value::Composite(list.clone()),
+        natural(9),
+    ])
+    .unwrap();
+    let read = Composite::from_bytes(&nested.to_bytes()).unwrap();
+    assert_eq!(read, nested);
+    assert_eq!(read.len(), 3);
+    assert_eq!(
+        Value::Composite(set.clone()).data_type(),
+        ValueDataType::List,
+        "a set is typed as the list it is kept as"
+    );
+    assert!(ValueDataType::List.holds(&Value::Composite(set.clone())));
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(serde_json::from_value::<Composite>(json).unwrap(), set);
+}
+
+/// A set's members out of order, or one twice, are not its canonical
+/// bytes, and are refused.
+#[dialog_common::test]
+fn it_refuses_a_set_out_of_order_or_holding_a_member_twice() {
+    let set = Composite::set([natural(1), natural(2)]).unwrap();
+    let bytes = set.to_bytes().into_owned();
+    let seq = set.seq().unwrap();
+    let members = bytes[seq.items..].to_vec();
+    let half = members.len() / 2;
+    let mut swapped = bytes[..seq.items].to_vec();
+    swapped.extend_from_slice(&members[half..]);
+    swapped.extend_from_slice(&members[..half]);
+    assert!(matches!(refused(&swapped), CompositeError::NotCanonical));
+    let once = Composite::set([natural(1)]).unwrap();
+    let bytes = once.to_bytes().into_owned();
+    let seq = once.seq().unwrap();
+    let member = bytes[seq.items..].to_vec();
+    let mut twice = bytes[..once.body].to_vec();
+    twice.extend_from_slice(&[SET, 2, (2 * member.len()) as u8]);
+    twice.extend_from_slice(&member);
+    twice.extend_from_slice(&member);
+    assert!(matches!(refused(&twice), CompositeError::NotCanonical));
 }
 
 /// A record is the map whose every key is an attribute: told by its keys,
@@ -565,8 +653,8 @@ fn it_writes_the_layout_the_documentation_draws() {
     );
     // A record's keys are symbols in the table, its entries their places.
     let record = Composite::record([(relation("geo/lat"), Value::Boolean(true))]).unwrap();
-    let mut expected = vec![TABLE, 2, 11, ValueDataType::Boolean as u8, 1];
-    expected.extend_from_slice(&[ValueDataType::Symbol as u8]);
+    let mut expected = vec![TABLE, 2, 11, ValueDataType::Boolean.byte(), 1];
+    expected.extend_from_slice(&[ValueDataType::Symbol.byte()]);
     expected.extend_from_slice(b"geo/lat\0");
     expected.extend_from_slice(&[MAP, 1, 3, 1, TOKEN_REF, 0]);
     assert_eq!(record.to_bytes().as_ref(), expected);
@@ -580,20 +668,20 @@ fn it_writes_the_layout_the_documentation_draws() {
         ),
     ])
     .unwrap();
-    let mut expected = vec![TABLE, 5, 27, ValueDataType::Entity as u8];
+    let mut expected = vec![TABLE, 5, 27, ValueDataType::Entity.byte()];
     expected.extend_from_slice(b"tuple:\0");
-    expected.extend_from_slice(&[ValueDataType::String as u8, b'a', 0]);
-    expected.extend_from_slice(&[ValueDataType::String as u8, b'b', 0]);
-    expected.extend_from_slice(&[ValueDataType::String as u8]);
+    expected.extend_from_slice(&[ValueDataType::String.byte(), b'a', 0]);
+    expected.extend_from_slice(&[ValueDataType::String.byte(), b'b', 0]);
+    expected.extend_from_slice(&[ValueDataType::String.byte()]);
     expected.extend_from_slice(b"items\0");
-    expected.extend_from_slice(&[ValueDataType::String as u8]);
+    expected.extend_from_slice(&[ValueDataType::String.byte()]);
     expected.extend_from_slice(b"type\0");
     expected.extend_from_slice(&[
         MAP,
         2,
         12,
         3,
-        ValueDataType::Composite as u8,
+        ValueDataType::Composite.byte(),
         LIST,
         2,
         4,
@@ -833,7 +921,7 @@ fn it_refuses_a_key_no_entry_uses() {
     let mut atoms = atoms;
     atoms.push(
         more.into_iter()
-            .find(|atom| atom.first() == Some(&(ValueDataType::Number as u8)))
+            .find(|atom| atom.first() == Some(&(ValueDataType::Number.byte())))
             .unwrap(),
     );
     atoms.sort();
@@ -879,7 +967,7 @@ fn it_reserves_the_atom_reference_byte() {
     assert!(
         ValueDataType::ALL
             .iter()
-            .all(|kind| *kind as u8 != ValueDataType::ATOM_REFERENCE)
+            .all(|kind| kind.byte() != ValueDataType::ATOM_REFERENCE)
     );
     let mut key = vec![crate::ENTITY_KEY_TAG];
     key.extend_from_slice(b"test:a\0test/v\0");
@@ -887,7 +975,7 @@ fn it_reserves_the_atom_reference_byte() {
     assert!(crate::split_record_components(&key).is_none());
     let mut fine = key.clone();
     let at = fine.len() - 2;
-    fine[at] = ValueDataType::String as u8;
+    fine[at] = ValueDataType::String.byte();
     assert!(
         crate::split_record_components(&fine).is_some(),
         "the same key of a type parses"
@@ -1001,7 +1089,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
     // The natural 3 under `natural:`'s type byte and in its own encoding,
     // which a key outside the band holds: a composite holds every number in
     // the band, so it holds no atom of `natural:`.
-    let mut slot = vec![ValueDataType::UnsignedInt as u8];
+    let mut slot = vec![ValueDataType::UnsignedInt.byte()];
     crate::encode_key_value(&natural(3), 0, &mut slot);
     assert!(matches!(
         refused(&list_of(&slot)),
@@ -1009,7 +1097,7 @@ fn it_refuses_a_number_under_a_type_other_than_the_band() {
     ));
     // A number in the band's encoding with more bytes than it needs reads
     // as the number, and is not its encoding.
-    let mut slot = vec![ValueDataType::Number as u8];
+    let mut slot = vec![ValueDataType::Number.byte()];
     dialog_number::encode_f64(3.0, &mut slot);
     let canonical = Composite::list([natural(3)])
         .unwrap()
@@ -1029,7 +1117,7 @@ fn it_refuses_a_composite_in_the_table() {
 
 #[dialog_common::test]
 fn it_refuses_nan_in_bytes() {
-    let mut slot = vec![ValueDataType::Number as u8];
+    let mut slot = vec![ValueDataType::Number.byte()];
     dialog_number::encode_f64(f64::NAN, &mut slot);
     let mut bytes = vec![TABLE, 0, 0, LIST, 1, slot.len() as u8];
     bytes.extend(slot);
@@ -1440,7 +1528,7 @@ fn measure_reading_a_field_of_a_stored_syntax_tree() {
 /// reads past the end.
 #[dialog_common::test]
 fn it_refuses_a_boolean_atom_cut_short() {
-    let bytes = [TABLE, 1, 1, ValueDataType::Boolean as u8];
+    let bytes = [TABLE, 1, 1, ValueDataType::Boolean.byte()];
     assert!(Composite::split_atoms(&bytes).is_none());
     assert!(Composite::from_bytes(&bytes).is_err());
     let mut with_body = bytes.to_vec();
@@ -1553,4 +1641,203 @@ fn two_nested_under_a_key(composite: &Composite) -> bool {
             .any(|item| matches!(&item, Value::Composite(n) if two_nested(n)))
     }
     two_nested(composite)
+}
+
+/// Random content twice over: as a draft whose nested composites are
+/// drafts, and as the composite made a level at a call, each nested one
+/// finished before the one that holds it. A third of the nested parts
+/// are given to the draft as finished values, so a draft holds both.
+fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
+    let kind = random.below(4);
+    let count = match random.below(6) {
+        0 => random.below(40),
+        _ => random.below(7),
+    };
+    let mut parts = Vec::new();
+    let mut values = Vec::new();
+    for _ in 0..count {
+        let key = key(random, false);
+        if depth > 0 && random.below(3) == 0 {
+            let (draft, composite) = drafted(random, depth - 1);
+            let value = Value::Composite(composite);
+            parts.push((
+                key.clone(),
+                match random.below(3) {
+                    0 => CompositePart::Value(value.clone()),
+                    _ => CompositePart::Draft(draft),
+                },
+            ));
+            values.push((key, value));
+        } else {
+            let value = scalar_value(random);
+            parts.push((key.clone(), CompositePart::Value(value.clone())));
+            values.push((key, value));
+        }
+    }
+    let unkeyed = |parts: Vec<(Value, CompositePart)>| parts.into_iter().map(|(_, part)| part);
+    let items = values.iter().map(|(_, value)| value.clone());
+    match kind {
+        0 => (
+            CompositeDraft::list(unkeyed(parts)).expect("a draft"),
+            Composite::list(items).expect("a composite"),
+        ),
+        1 => (
+            CompositeDraft::set(unkeyed(parts)).expect("a draft"),
+            Composite::set(items).expect("a composite"),
+        ),
+        _ => (
+            CompositeDraft::map(parts).expect("a draft"),
+            Composite::map(values.iter().cloned()).expect("a composite"),
+        ),
+    }
+}
+
+/// A draft builds the composite the nested calls build: the same bytes,
+/// so the same value and the same reference, whatever is nested in it
+/// and whether a nested part is a draft or a finished value.
+#[dialog_common::test]
+fn it_builds_a_draft_as_the_composite_made_a_level_at_a_call() {
+    for seed in 1..=3_000 {
+        let mut random = Seeded(seed);
+        let (draft, composite) = drafted(&mut random, 4);
+        let built = draft.build().expect("a draft builds");
+        assert_eq!(built.to_bytes(), composite.to_bytes(), "seed {seed}");
+        assert_eq!(built, composite, "seed {seed}");
+        assert_eq!(built.reference(), composite.reference(), "seed {seed}");
+        assert!(built.is_root());
+    }
+}
+
+/// A draft refuses what a composite refuses, with the same error: NaN
+/// and a composite key where the part is given, and nesting past the
+/// limit where it is built.
+#[dialog_common::test]
+fn it_refuses_in_a_draft_what_a_composite_refuses() {
+    assert_eq!(
+        CompositeDraft::list([Value::Float(f64::NAN)]),
+        Err(CompositeError::NotANumber)
+    );
+    assert_eq!(
+        CompositeDraft::set([Value::Float(f64::NAN)]),
+        Err(CompositeError::NotANumber)
+    );
+    assert_eq!(
+        CompositeDraft::map([(text("a"), Value::Float(f64::NAN))]),
+        Err(CompositeError::NotANumber)
+    );
+    assert_eq!(
+        CompositeDraft::map([(Value::Float(f64::NAN), natural(1))]),
+        Err(CompositeError::NotANumber)
+    );
+    let key = Value::Composite(Composite::list([natural(1)]).expect("a composite"));
+    assert_eq!(
+        CompositeDraft::map([(key, natural(1))]),
+        Err(CompositeError::CompositeKey)
+    );
+
+    let nested = |depth: usize| {
+        let mut draft = CompositeDraft::list([natural(1)]);
+        for _ in 1..depth {
+            draft = draft.and_then(|draft| CompositeDraft::list([draft]));
+        }
+        draft
+    };
+    assert!(nested(MAX_DEPTH).and_then(|draft| draft.build()).is_ok());
+    assert_eq!(nested(MAX_DEPTH + 1), Err(CompositeError::TooDeep));
+    // A finished composite at the limit, held as a value, is as deep.
+    let finished = nested(MAX_DEPTH)
+        .and_then(|draft| draft.build())
+        .expect("a composite");
+    assert_eq!(
+        CompositeDraft::set([Value::Composite(finished)]),
+        Err(CompositeError::TooDeep)
+    );
+}
+
+/// The encoder writes what the plain one does: for random content, and
+/// for a set and a map of nested composites given in every order,
+/// whatever the limit past which a sequence has offsets.
+#[dialog_common::test]
+fn it_writes_what_the_plain_encoder_writes() {
+    for seed in 1..=3_000 {
+        let mut random = Seeded(seed);
+        let (_, composite) = drafted(&mut random, 4);
+        let node = composite.node();
+        for limit in [0, 1, 2, SCAN_LIMIT, 1000] {
+            assert_eq!(
+                encode::encode(&node, limit),
+                encode::plain::encode(&node, limit),
+                "seed {seed}, limit {limit}"
+            );
+        }
+        // What the draft holds is in the order given and repeats, where
+        // a composite's content is already in order.
+        let (given, _) = generate(&mut random, 3, false);
+        let unordered = Node::Map(
+            given
+                .iter()
+                .chain(given.iter().rev())
+                .map(|(key, value)| (encode::atom(key).unwrap(), encode::node(value).unwrap()))
+                .collect(),
+        );
+        let members = Node::Set(
+            given
+                .iter()
+                .rev()
+                .chain(given.iter())
+                .map(|(_, value)| encode::node(value).unwrap())
+                .collect(),
+        );
+        for node in [unordered, members] {
+            for limit in [0, SCAN_LIMIT] {
+                assert_eq!(
+                    encode::encode(&node, limit),
+                    encode::plain::encode(&node, limit),
+                    "seed {seed}, limit {limit}"
+                );
+            }
+        }
+    }
+}
+
+/// A view compared with itself is the same without a part of it read:
+/// a variable bound to a nested value and matched against the value it
+/// was bound from costs nothing by the value's size. Two views that are
+/// not one are still compared by what they hold.
+#[test]
+fn it_compares_a_view_with_itself_without_reading_it() {
+    let inner = Composite::list((0..40).map(natural)).expect("a list");
+    let outer = |name: &str| {
+        Composite::map([
+            (text("name"), text(name)),
+            (text("items"), Value::Composite(inner.clone())),
+        ])
+        .expect("a map")
+    };
+    let nested = |outer: &Composite| match outer.first(&text("items")) {
+        Some(Value::Composite(nested)) => nested,
+        other => panic!("a nested list, not {other:?}"),
+    };
+    let held = outer("a");
+    let (one, again) = (nested(&held), nested(&held));
+    assert!(!one.is_root(), "a view inside another's buffer");
+
+    let before = compared();
+    assert_eq!(one, again);
+    assert_eq!(one, one.clone());
+    assert_eq!(compared(), before, "one view is itself with nothing read");
+
+    // The same content in another buffer, at whatever place, is read.
+    let elsewhere = nested(&outer("another"));
+    assert_eq!(one, elsewhere);
+    assert!(compared() > before, "two views are compared by content");
+    assert_eq!(one, inner, "and a view is the composite on its own");
+
+    // Views of one buffer that differ are told apart.
+    let pair = Composite::list([
+        Value::Composite(Composite::list([natural(1)]).expect("a list")),
+        Value::Composite(Composite::list([natural(2)]).expect("a list")),
+    ])
+    .expect("a list");
+    assert_ne!(pair.item(0), pair.item(1));
 }

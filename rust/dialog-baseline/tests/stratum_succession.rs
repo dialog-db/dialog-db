@@ -18,12 +18,7 @@ fn cell() -> (Relation, Entity) {
 
 fn write(is: Value, cardinality: Option<Cardinality>) -> Instruction {
     let (the, of) = cell();
-    let fact = Fact {
-        the,
-        of,
-        is,
-        cause: None,
-    };
+    let fact = Fact { the, of, is };
     match cardinality {
         Some(cardinality) => Instruction::Assert(fact, cardinality),
         None => Instruction::Retract(fact),

@@ -6,8 +6,9 @@
 //! [`Exporter`] and [`Importer`] traits from `dialog-corpus`.
 //!
 //! Each CSV row represents a single fact with columns:
-//! `the` (attribute), `of` (entity), `as` (value type), `is` (value),
-//! `cause` (optional causal reference).
+//! `the` (attribute), `of` (entity), `as` (value type), `is` (value).
+//! The importer ignores any other column, such as the `cause` column
+//! earlier exports wrote.
 
 mod row;
 
@@ -20,7 +21,7 @@ pub use importer::CsvImporter;
 #[cfg(test)]
 mod tests {
     use dialog_corpus::Exporter;
-    use dialog_corpus::{Cause, Fact, Value};
+    use dialog_corpus::{Fact, Value};
     use futures_util::StreamExt;
     use std::io::Cursor;
 
@@ -35,19 +36,16 @@ mod tests {
                 the: "user/name".parse().unwrap(),
                 of: "user:alice".parse().unwrap(),
                 is: Value::String("Alice".into()),
-                cause: None,
             },
             Fact {
                 the: "user/email".parse().unwrap(),
                 of: "user:alice".parse().unwrap(),
                 is: Value::String("alice@example.com".into()),
-                cause: None,
             },
             Fact {
                 the: "user/name".parse().unwrap(),
                 of: "user:bob".parse().unwrap(),
                 is: Value::String("Bob".into()),
-                cause: None,
             },
         ]
     }
@@ -84,7 +82,6 @@ mod tests {
             assert_eq!(original.the, imported.the);
             assert_eq!(original.of, imported.of);
             assert_eq!(original.is, imported.is);
-            assert_eq!(original.cause, imported.cause);
         }
     }
 
@@ -96,7 +93,7 @@ mod tests {
 
         // Header + 3 data rows
         assert_eq!(content.lines().count(), 4);
-        assert!(content.starts_with("the,of,as,is,cause\n"));
+        assert!(content.starts_with("the,of,as,is\n"));
     }
 
     #[dialog_common::test]
@@ -118,49 +115,41 @@ mod tests {
                 the: "test/string".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::String("hello world".into()),
-                cause: None,
             },
             Fact {
                 the: "test/uint".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::UnsignedInt(12345),
-                cause: None,
             },
             Fact {
                 the: "test/sint".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::SignedInt(-42),
-                cause: None,
             },
             Fact {
                 the: "test/bool".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::Boolean(false),
-                cause: None,
             },
             Fact {
                 the: "test/float".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::Float(1.23),
-                cause: None,
             },
             Fact {
                 the: "test/bytes".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::Bytes(vec![0xDE, 0xAD, 0xBE, 0xEF]),
-                cause: None,
             },
             Fact {
                 the: "test/entity".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::Entity("ref:other".parse().unwrap()),
-                cause: None,
             },
             Fact {
                 the: "test/symbol".parse().unwrap(),
                 of: "item:1".parse().unwrap(),
                 is: Value::Symbol("meta/attribute".parse().unwrap()),
-                cause: None,
             },
         ];
 
@@ -173,27 +162,37 @@ mod tests {
         }
     }
 
+    /// A file an earlier export wrote, with a `cause` column, empty or
+    /// holding a reference, imports as the same facts without it. A cell
+    /// that is not base58, which an earlier import refused, is ignored too.
     #[dialog_common::test]
-    async fn it_roundtrips_cause() {
-        let base = Fact {
-            the: "test/name".parse().unwrap(),
-            of: "item:1".parse().unwrap(),
-            is: Value::String("v1".into()),
-            cause: None,
-        };
-        let cause = Cause::from(&base);
-        let updated = Fact {
-            the: "test/name".parse().unwrap(),
-            of: "item:1".parse().unwrap(),
-            is: Value::String("v2".into()),
-            cause: Some(cause.clone()),
-        };
+    async fn it_ignores_a_cause_column() {
+        let csv = "the,of,as,is,cause\n\
+                   test/name,item:1,text,v1,\n\
+                   test/name,item:2,text,v2,4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi\n\
+                   test/name,item:3,text,v3,0OIl-not-base58\n";
+        let imported = import_facts(csv.as_bytes().to_vec()).await;
 
-        let csv = export_facts(std::slice::from_ref(&updated)).await;
-        let imported = import_facts(csv).await;
-
-        assert_eq!(imported.len(), 1);
-        assert_eq!(imported[0].cause, Some(cause));
+        assert_eq!(
+            imported,
+            vec![
+                Fact {
+                    the: "test/name".parse().unwrap(),
+                    of: "item:1".parse().unwrap(),
+                    is: Value::String("v1".into()),
+                },
+                Fact {
+                    the: "test/name".parse().unwrap(),
+                    of: "item:2".parse().unwrap(),
+                    is: Value::String("v2".into()),
+                },
+                Fact {
+                    the: "test/name".parse().unwrap(),
+                    of: "item:3".parse().unwrap(),
+                    is: Value::String("v3".into()),
+                },
+            ]
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

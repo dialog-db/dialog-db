@@ -146,7 +146,7 @@ use serde::Serialize;
 
 use super::super::{ReadStamp, laid_writes};
 use super::{FoldInput, FoldSubscription, NestedFoldSubscription, Standing};
-use crate::{Branch, OpenStackEnv, Stack};
+use crate::{Branch, Entry, OpenStackEnv, Stack};
 
 /// The key of a row among the rows of its parent: its grouping fields'
 /// values, less the ones its parent level groups by. Two keys are one
@@ -373,7 +373,7 @@ fn put_value(out: &mut Vec<u8>, value: &Option<Value>) {
     match value {
         Some(value) => {
             out.push(1);
-            out.push(value.data_type() as u8);
+            out.push(value.data_type().byte());
             put_bytes(out, &value.to_bytes());
         }
         None => out.push(0),
@@ -1061,6 +1061,17 @@ where
         let mut counts = Vec::new();
         self.standing.level_counts(&mut counts);
         counts
+    }
+
+    /// What the rows every level holds left out, each once: what the
+    /// evaluations that gave them reported, read with nothing evaluated
+    /// again. A rule that did not compile here, which a level's
+    /// derivation reaches, is one ([`Entry::RuleSkipped`]); once it is
+    /// gone and a level evaluated afresh, it is no longer said.
+    pub fn left_out(&self) -> Vec<Entry> {
+        let mut left_out = Vec::new();
+        self.standing.left_out(&mut left_out);
+        left_out
     }
 
     /// Every row the subscription holds, at its current generation and

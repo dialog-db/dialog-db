@@ -1,10 +1,11 @@
 use super::Plan;
+use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
-use crate::concept::query::ConceptQuery;
+use crate::concept::query::nesting::Descent;
+use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::left_merge_join;
 use crate::optional::OptionalAttributeQuery;
-use crate::query::Application;
 use crate::selection::{Match, Selection};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -107,6 +108,67 @@ impl Conjunction {
         bounded
     }
 
+    /// This plan with each named variable narrowed on its scans and nested
+    /// concept reads: `narrowed` names a field whose caller narrowed it to a
+    /// type (a primitive, sized number view, prefix, or other refinement)
+    /// narrower than what the concept's own declaration carried. Stamping it
+    /// on the inner scan lets election ignore values of other types and lets
+    /// a value-pinned float lookup scan the widened interval of stored
+    /// numbers that read as the value instead of doing an exact key lookup on
+    /// the rounded representation.
+    pub fn narrowed(&self, narrowed: &[(String, Kind)]) -> Self {
+        let mut plan = self.clone();
+        for step in &mut plan.steps {
+            match step {
+                Plan::Scan(_, query) => {
+                    let Some(name) = query.is().name() else {
+                        continue;
+                    };
+                    let Some((_, caller)) = narrowed.iter().find(|(field, _)| field == name) else {
+                        continue;
+                    };
+                    let caller = caller.clone().required();
+                    let met = match query.is().kind() {
+                        Some(own) => own.intersect(&caller),
+                        None => Some(caller),
+                    };
+                    if let Some(kind) = met {
+                        **query = (**query).clone().with_type(kind);
+                    }
+                }
+                Plan::Concept(header, query) => {
+                    let touches = query.terms.iter().any(|(_, term)| {
+                        term.name()
+                            .is_some_and(|name| narrowed.iter().any(|(field, _)| field == name))
+                    });
+                    if !touches {
+                        continue;
+                    }
+                    query.terms = query.terms.map_terms(|term| {
+                        let Some(name) = term.name() else {
+                            return term.clone();
+                        };
+                        let Some((_, caller)) = narrowed.iter().find(|(field, _)| field == name)
+                        else {
+                            return term.clone();
+                        };
+                        let met = match term.kind() {
+                            Some(own) => own.intersect(caller),
+                            None => Some(caller.clone()),
+                        };
+                        match met {
+                            Some(kind) => Term::typed_var(name.to_string(), kind),
+                            None => term.clone(),
+                        }
+                    });
+                    header.narrowing = query.narrowing();
+                }
+                _ => {}
+            }
+        }
+        plan
+    }
+
     /// Evaluate this conjunction by executing all steps in order.
     /// Each step feeds its output as input to the next, building up bindings.
     ///
@@ -121,6 +183,33 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads the steps make polled on
+    /// `descent`: that of the read whose body this conjunction is, or
+    /// none where it is evaluated by itself (see
+    /// [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        // Evaluated by itself, a conjunction is the top of its
+        // evaluation, and each step that reads is polled inside the
+        // next as its input: with more than one, they are given one
+        // descent to share, so that however many they are they are
+        // polled with a bounded stack. One alone starts its own, when
+        // it comes to read a concept.
+        let descent = match self.steps.iter().filter(|step| step.reads()).nth(1) {
+            Some(_) => descent.root(),
+            None => descent,
+        };
+
         // A conjunction whose every step is an attribute scan sorted on the
         // same free variable is an equi-join on that variable (the shape a
         // concept's implicit rule always has). Such a run *can* be evaluated
@@ -132,13 +221,14 @@ impl Conjunction {
         // `evaluate_maybe_merge`. Any structurally ineligible conjunction
         // keeps the fold unchanged.
         if let Some(variable) = self.merge_variable() {
-            return self.evaluate_maybe_merge(selection, env, variable);
+            return self.evaluate_maybe_merge(selection, env, variable, descent);
         }
 
-        self.into_fold(selection, env)
+        self.fold_within(selection, env, descent)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.
+    #[cfg(test)]
     fn into_fold<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -147,9 +237,23 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
+        self.fold_within(selection, env, Descent::default())
+    }
+
+    /// The nested-loop fold: each step feeds its output to the next,
+    /// and the reads the steps make are polled on `descent`.
+    fn fold_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         self.steps.into_iter().fold(
             Box::pin(selection) as Pin<Box<dyn Selection + 'a>>,
-            |selection, plan| plan.evaluate_boxed(selection, env),
+            |selection, plan| plan.evaluate_boxed_within(selection, env, descent.clone()),
         )
     }
 
@@ -290,6 +394,21 @@ impl Conjunction {
             return false;
         }
 
+        // A concept read has no range to estimate before it runs: a rule
+        // may derive its rows. One whose value the row pins is read by
+        // that value and admits the entities that hold it, where a merge
+        // would read every other input up to them in entity order. So the
+        // fold drives from it and looks the others up by entity, as a
+        // pinned scan does. Without an estimate this is decided by the
+        // pin alone, as an optional field's is above.
+        let relation_pinned = self.steps.iter().any(|step| match step {
+            Plan::Concept(_, query) => MergeInput::relation_pinned(query, base),
+            _ => false,
+        });
+        if relation_pinned {
+            return false;
+        }
+
         let estimate =
             async |selector: Result<Selector<Constrained>, EvaluationError>| match selector {
                 Ok(selector) => Provider::<Estimate>::execute(env, selector)
@@ -349,12 +468,13 @@ impl Conjunction {
         selection: M,
         env: &'a Env,
         variable: String,
+        descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
     {
         // Erased at the entry; see `ConceptQuery::evaluate`.
-        self.evaluate_maybe_merge_erased(Box::pin(selection), env, variable)
+        self.evaluate_maybe_merge_erased(Box::pin(selection), env, variable, descent)
     }
 
     fn evaluate_maybe_merge_erased<'a, Env>(
@@ -362,6 +482,7 @@ impl Conjunction {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         variable: String,
+        descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -379,7 +500,7 @@ impl Conjunction {
                 Some(Ok(first)) if first.value_of(&variable).is_some()
             );
             if bound {
-                for await row in self.into_fold(selection, env) {
+                for await row in self.fold_within(selection, env, descent) {
                     yield row?;
                 }
                 return;
@@ -390,7 +511,9 @@ impl Conjunction {
                 .iter()
                 .filter_map(|step| match step {
                     Plan::Scan(_, query) => Some(MergeInput::Scan(query.clone())),
-                    Plan::Concept(_, query) => Some(MergeInput::Relation(query.clone())),
+                    Plan::Concept(header, query) => {
+                        Some(MergeInput::Relation(query.clone(), header.narrowing.clone()))
+                    }
                     Plan::OptionalScan(..) => None,
                     // merge_variable already proved every step merges.
                     _ => unreachable!("merge eligibility guarantees every step merges"),
@@ -461,11 +584,21 @@ impl Conjunction {
                     })
                 });
 
-                if !balanced || !free {
+                // A value the row binds where a scan reads through a sized
+                // float pins the scan to the interval of stored numbers
+                // reading as it: several values, the scan's rows sorted on
+                // them and not on the entity a merge joins on (#1071).
+                let pinned = run.iter().any(|row| {
+                    scans
+                        .iter()
+                        .any(|scan| matches!(scan, MergeInput::Scan(scan) if scan.pinned_by(row)))
+                });
+
+                if !balanced || !free || pinned {
                     // A selective attribute is pinned: the nested-loop fold
                     // reads fewer blocks by driving from the narrow scan.
                     let run = stream::iter(run.into_iter().map(Ok));
-                    for await row in self.clone().into_fold(run, env) {
+                    for await row in self.clone().fold_within(run, env, descent.clone()) {
                         yield row?;
                     }
                     continue;
@@ -513,11 +646,17 @@ impl Conjunction {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                Box::pin((**scan).clone().evaluate(env, seeded))
+                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
                             }
-                            MergeInput::Relation(query) => {
-                                Box::pin(query.clone().evaluate(seeded, env))
-                            }
+                            MergeInput::Relation(query, narrowing) => Box::pin(
+                                query.clone().evaluate_proved(
+                                    seeded,
+                                    env,
+                                    None,
+                                    narrowing.clone(),
+                                    descent.clone(),
+                                ),
+                            ),
                         });
                     }
 
@@ -546,9 +685,9 @@ impl Conjunction {
                                     Term::<Any>::from(query.cause()),
                                     Term::<Any>::from(query.layer()),
                                 ];
-                                let side: Pin<Box<dyn Selection + 'a>> = Box::pin(
-                                    Application::evaluate(query.clone(), base.clone().seed(), env),
-                                );
+                                let side: Pin<Box<dyn Selection + 'a>> = query
+                                    .clone()
+                                    .evaluate_within(env, base.clone().seed(), descent.clone());
                                 (side, absent)
                             })
                             .collect();
@@ -580,7 +719,7 @@ impl Conjunction {
 #[derive(Debug, Clone)]
 enum MergeInput {
     Scan(Box<DynamicAttributeQuery>),
-    Relation(ConceptQuery),
+    Relation(ConceptQuery, Option<Arc<ConceptNarrowing>>),
 }
 
 impl MergeInput {
@@ -601,12 +740,24 @@ impl MergeInput {
             .map(str::to_string)
     }
 
+    /// Whether `row` pins what an attribute concept read reads: its value,
+    /// or a collection's key, is a constant or a variable the row binds.
+    fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
+        let Some((name, _)) = query.predicate.attribute_field() else {
+            return false;
+        };
+        [name.to_string(), The::key_operand(name)]
+            .iter()
+            .filter_map(|operand| query.terms.get(operand))
+            .any(|term| row.contains(term))
+    }
+
     /// What this input reads given a row's bindings, for a stored scan;
     /// a relation resolves nothing ahead of evaluation.
     fn resolved_selector(&self, row: &Match) -> Option<Selector<Constrained>> {
         match self {
             MergeInput::Scan(scan) => scan.resolved_selector(row).ok(),
-            MergeInput::Relation(_) => None,
+            MergeInput::Relation(..) => None,
         }
     }
 }
@@ -732,6 +883,54 @@ mod tests {
             "with the name value pinned the name scan is selective and should fold"
         );
 
+        Ok(())
+    }
+
+    /// Two attribute concept reads over one entity merge when nothing pins
+    /// them, and fold when the row pins the value of one: a concept read
+    /// has no range to estimate, so a pinned one must not count as
+    /// balanced against the other (#966).
+    #[dialog_common::test]
+    async fn it_folds_concept_reads_when_one_is_pinned() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let read = |the: &str, field: &str| -> anyhow::Result<Premise> {
+            let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+                "with": { field: { "the": the } }
+            }))?;
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert(field.into(), Term::var(field));
+            Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate,
+            })))
+        };
+        let plan = Planner::from(vec![
+            read("stock/title", "title")?,
+            read("stock/price", "price")?,
+        ])
+        .plan(&Environment::new())?;
+        assert!(
+            plan.steps
+                .iter()
+                .all(|step| matches!(step, Plan::Concept(..)))
+        );
+        assert_eq!(plan.merge_variable().as_deref(), Some("this"));
+
+        assert!(
+            plan.scans_balanced_for(&Match::new(), &env).await,
+            "nothing pinned: the reads merge on the entity"
+        );
+        let mut pinned = Match::new();
+        pinned.bind(&Term::<Any>::var("title"), Value::String("Milk".into()))?;
+        assert!(
+            !plan.scans_balanced_for(&pinned, &env).await,
+            "the title pinned: the fold drives from it"
+        );
         Ok(())
     }
 

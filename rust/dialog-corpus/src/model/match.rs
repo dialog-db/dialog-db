@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 
 use crate::{NUMBER_BAND, encode_key_value_owned};
 use crate::{
-    NameShape, Selector, Value, ValueDataType, decode_bytes_cow, decode_value,
+    NameShape, Selector, Value, ValueDataType, decode_bytes_cow, decode_value, escape_bytes,
     key::value_payload,
     key::varkey::{KeyRef, ValuePayload, ValueRef, parse_key_layout},
     model::selector::{Constrained, ValueBound},
@@ -204,16 +204,21 @@ pub fn match_selector_and_key_ref(
 
     if let Some(prefix) = selector.value_prefix() {
         // A prefix predicate is a STRING predicate. An inline string decides
-        // directly against its order-preserving payload (raw UTF-8 for a
-        // NUL-free prefix); a spilled string decides from its in-key prefix
-        // unless the probe extends past it.
+        // directly against its order-preserving payload, which begins with
+        // the prefix's encoding exactly when the string begins with the
+        // prefix: the payload escapes each zero byte as `00 FF` and ends in
+        // a `00` terminator, so the raw bytes of a prefix holding a zero
+        // would match the string it extends (`A\0` against `A`'s `A 00`)
+        // and miss the strings that continue it. A spilled string decides
+        // from its in-key prefix unless the probe extends past it.
         if key.value_type != ValueDataType::String {
             return SelectorMatch::Excluded;
         }
         let bytes = prefix.as_bytes();
         match &key.value {
             ValueRef::Inline(payload) => {
-                if bytes.len() > payload.len() || &payload[..bytes.len()] != bytes {
+                let probe = escape_bytes(bytes);
+                if !payload.starts_with(&probe) {
                     return SelectorMatch::Excluded;
                 }
             }

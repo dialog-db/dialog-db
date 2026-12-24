@@ -93,7 +93,6 @@ impl Asset {
             the: ASSET_SIZE.parse::<Relation>()?,
             of: self.entity()?,
             is: Value::UnsignedInt(self.size as u128),
-            cause: None,
         })
     }
 }

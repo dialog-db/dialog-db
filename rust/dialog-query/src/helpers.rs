@@ -81,7 +81,7 @@ use tracing_subscriber::registry::LookupSpan;
 use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
-use ::dialog_query::source::SelectRules;
+use ::dialog_query::source::{AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -559,6 +559,31 @@ impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
     }
 }
 
+/// A registry's analysis sees every rule it holds: nothing is set aside
+/// after the fact.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<SetAside> for JoinEnv<'_, Env> {
+    async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
+        Ok(false)
+    }
+}
+
+impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {
+    fn execute(&self, _: ()) -> ::dialog_capability::Resume<'_, u64> {
+        ::dialog_capability::Resume::now(0)
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<DerivesRelation> for JoinEnv<'_, Env> {
+    async fn execute(
+        &self,
+        input: ::dialog_query::rule::statement::Reach,
+    ) -> Result<bool, EvaluationError> {
+        self.rules.derives_relation(&input)
+    }
+}
+
 #[dialog_capability::provider]
 impl<Env> Provider<dialog_corpus::Estimate> for JoinEnv<'_, Env>
 where
@@ -1017,7 +1042,8 @@ where
     }
 
     /// Import the real bug records from a `tonk export` CSV (the
-    /// `the,of,as,is,cause` layout) into the branch, asserting every
+    /// `the,of,as,is` layout, with the `cause` column earlier exports
+    /// wrote ignored) into the branch, asserting every
     /// `squash.bug/*` fact — including `detail` (the long free-text
     /// description) and `ident`, which the [`Bug`] concept join does not read
     /// but which are real facts that shape the tree. Returns each bug entity
@@ -1272,12 +1298,7 @@ where
                 entities.push(of.clone());
             }
             pending.push(Instruction::Assert(
-                Fact {
-                    the,
-                    of,
-                    is,
-                    cause: None,
-                },
+                Fact { the, of, is },
                 dialog_corpus::Cardinality::Many,
             ));
         }

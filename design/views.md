@@ -54,6 +54,11 @@ that has all four of these properties:
 
 ## Approach
 
+> **2026-12-12.** The general form of this approach, for any structured
+> result and not only markup, its change notation, its hard cases and
+> its build stages, is
+> [differential subscriptions](views/differential-subscriptions.md).
+
 Decided by the maintainer on 2026-11-30, with
 [direction](views/direction.md) for the alternatives and
 [examples](views/examples.md) for the worked cases:

@@ -446,7 +446,7 @@ impl FromStr for Uri {
         //
         // The rendering is kept only if a read would adopt it as stored:
         // `url` does not render every input to a string its own parse
-        // renders unchanged (`file://a/\H:#` renders `file://a/H:#`,
+        // renders unchanged (`file://a//C|` renders `file://a/C|`,
         // whose own parse renders otherwise). This is what makes every `Uri`,
         // and so every `Entity`, one a read takes back as stored, so a
         // write needs no check of its own.

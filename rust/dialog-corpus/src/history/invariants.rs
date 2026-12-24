@@ -70,7 +70,6 @@ async fn a_batch_lands_a_cells_writes_in_the_order_they_were_recorded() -> Resul
         the: the.clone(),
         of: entity.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
     };
     let mut tree = Corpus::empty_in(test_subject());
     apply(
@@ -152,7 +151,6 @@ async fn a_claim_succeeded_within_its_own_batch_leaves_no_standing_record() -> R
         the: the.clone(),
         of: entity.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
     };
     let mut tree = Corpus::empty_in(test_subject());
     apply(
@@ -223,7 +221,6 @@ async fn copies_of_a_head_land_the_same_tree() -> Result<()> {
         the: the.clone(),
         of: entity.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
     };
     let assert_all = |value: u32| Instruction::Assert(fact(value), Cardinality::Many);
     let retract = |value: u32| Instruction::Retract(fact(value));

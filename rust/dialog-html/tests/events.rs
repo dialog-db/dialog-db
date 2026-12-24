@@ -14,7 +14,8 @@ use dialog_notation::view::mount::{
     Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+use dialog_notation::view::shape::Subscription;
+use dialog_notation::{Analyzer, Step, check};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -23,33 +24,33 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// row, a number and an entity written in the binding, and what the
 /// button holds read off the event.
 const CARDS: &str = r#"
-    (concept (card ?c title: ?title)
-      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
-    (concept (card/rate card: ?c title: ?t stars: ?s tag: ?g said: ?x)
-      (xyz.card.rate/card of: ?r is: ?c as: :entity in: :control cardinality: :one)
-      (xyz.card.rate/title of: ?r is: ?t as: :text in: :control cardinality: :one)
-      (xyz.card.rate/stars of: ?r is: ?s as: :natural in: :control cardinality: :one)
-      (xyz.card.rate/tag of: ?r is: ?g as: :entity in: :control cardinality: :one)
-      (xyz.card.rate/said of: ?r is: ?x as: :text in: :control cardinality: :one))
-    (query (card/item ?c is: ?item)
-      (card ?c title: ?title)
-      (view ?item
-        [:button {:title ?title
-                  :on/click (card/rate card: ?c title: ?title stars: 3 tag: :work
-                                       said: .target.value)}
-          ?title]))
-    (select (card/item ?c is: ?item))"#;
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (claim (:card/rate {:card entity :title text :stars natural :tag entity :said text})
+      :xyz.card/rate)
+    (view/html (?c :card/item ?item)
+      (?c :card/title ?title)
+      (?item = [:button {:title ?title
+                         :onclick (:card/rate! {:card ?c :title ?title :stars 3 :tag :work
+                                               :said .target.value})}
+                 ?title]))"#;
 
-fn plan() -> Result<Plan> {
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(CARDS)?);
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
-            return Ok((**plan).clone());
+/// The subscription of a select of the cards, checked by [`CARDS`].
+fn subscription() -> Result<Subscription> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    for text in [CARDS, "(select (?c :card/item {:html ?item}))"] {
+        let checked = check(&mut analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
+        }
+        if let Some(subscription) = checked.steps().iter().find_map(|step| match step {
+            Step::Subscribed(subscription) => Some((**subscription).clone()),
+            _ => None,
+        }) {
+            return Ok(subscription);
         }
     }
-    Err(anyhow::anyhow!("no view: {:?}", analysis.diagnostics))
+    Err(anyhow::anyhow!("no view"))
 }
 
 /// A card's row: keyed by the card, its title `title`, absent where it
@@ -82,7 +83,7 @@ struct Drawn {
 
 impl Drawn {
     fn new(rows: Vec<LevelRow>) -> Result<Self> {
-        let places = Places::of(&plan()?)?;
+        let places = Places::shaped(&subscription()?.shaped, &dialog_html::policies())?;
         let [chain] = places.chains() else {
             anyhow::bail!("one chain: {:?}", places.chains());
         };
@@ -133,6 +134,7 @@ fn buttons(ops: &[WireOp]) -> Vec<(Option<String>, dialog_html::Binding)> {
                 tag,
                 attributes,
                 events,
+                ..
             } if tag == "button" => {
                 let title = attributes
                     .iter()
@@ -178,7 +180,7 @@ fn it_builds_the_command_a_click_posts() -> Result<()> {
         binding: binding.binding,
         data: vec![Datum::Text("five".into())],
     })?;
-    assert_eq!(command.name, "card/rate");
+    assert_eq!(command.name, "card/rate!");
     let field = |label: &str| {
         command
             .fields

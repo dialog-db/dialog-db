@@ -42,7 +42,6 @@ fn fact(of: &str) -> Fact {
         the: "post/title".parse().expect("attribute parses"),
         of: of.parse().expect("entity parses"),
         is: Value::String("body".to_string()),
-        cause: None,
     }
 }
 
@@ -106,7 +105,6 @@ macro_rules! passing_writers {
                         the: "writer/mark".parse().expect("attribute parses"),
                         of: format!("mark:{tag}-{i}").parse().expect("entity parses"),
                         is: Value::String("passing".to_string()),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )]))

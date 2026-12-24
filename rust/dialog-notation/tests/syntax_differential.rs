@@ -1,0 +1,599 @@
+//! The two ways rules about syntax are evaluated give the same answers.
+//!
+//! What a rule about syntax means is what the engine gives for the rule
+//! its author wrote (`Eval::Engine`). The inversion (`Eval::Inverted`),
+//! which matches each form before the engine is asked, is a way to get
+//! the same answer sooner. Here every rule set and every form the tests
+//! of the driver have is evaluated both ways, and the two results are
+//! compared: whether the rules are accepted, and for each form the forms
+//! it comes to, the rules it came through, what was warned of it, or
+//! why it is refused, word for word.
+//!
+//! Where the two differ today the difference is listed in [`GAPS`], by
+//! the name of its case and its reason. The test fails where a case
+//! differs that the table does not list, and where one it lists no
+//! longer differs: the table is the measure of what the engine cannot
+//! say yet. Each reason names its entry in
+//! `design/macros/engine-gaps.md`.
+//!
+//! # The cases
+//!
+//! [`OWN`] holds the cases written here, the smallest rule and form
+//! that shows each gap. `fixtures/syntax-differential.json` holds what
+//! `tests/syntax_rules_engine.rs` gives the driver, written down by the
+//! driver itself:
+//!
+//! ```text
+//! rm -f /tmp/record.jsonl
+//! SYNTAX_RECORD=/tmp/record.jsonl SLICE_COUNTS=1 SLICE_RULES=6 SLICE_LATER=1 \
+//!   cargo test -p dialog-notation --test syntax_rules_engine
+//! ```
+//!
+//! Each line of that file is one text of rules read, or one list of
+//! forms expanded by it, with the name of the test that asked. The
+//! fixture is those lines, each distinct pair once, named by its test
+//! and its place in it; a text of rules that was expanded is left out
+//! where it was only read.
+//!
+//! A case is named `test#n`; one of its parts is `test#n/rules`, whether
+//! the rules are accepted, or `test#n/k`, what form `k` comes to. The
+//! table lists a part by its name, or a whole case by the case's name
+//! where the rules are accepted one way and refused the other, so that
+//! every part of the case differs.
+
+#![allow(deprecated)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result};
+use dialog_notation::syntax_rules::{Eval, Rules, lower_by};
+use dialog_notation::{Syntax, read};
+use dialog_peer::helpers::test_session_with_peer;
+use serde::Deserialize;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// A text of rules and forms expanded by it.
+#[derive(Clone, Debug, Deserialize)]
+struct Case {
+    name: String,
+    rules: String,
+    forms: Vec<String>,
+}
+
+/// The cases written here: for each gap the inventory lists, the
+/// smallest rule and form that shows it, and beside each a case the
+/// engine does say, so that a gap is seen to be the one thing.
+const OWN: &[(&str, &str, &[&str])] = &[
+    (
+        "rest/last",
+        "(deduce (?f :syntax/expansion `(app/list ?first ... ?rest))
+           (?f :syntax/form `(app/head ?first ... ?rest)))",
+        &["(app/head 1 2 3)", "(app/head 1)"],
+    ),
+    (
+        "rest/part-after",
+        "(deduce (?f :syntax/expansion `(app/list ?last ... ?rest))
+           (?f :syntax/form `(app/last ... ?rest ?last)))",
+        &["(app/last 1 2 3)", "(app/last 1)"],
+    ),
+    (
+        "rest/each-part",
+        "(deduce (?f :syntax/expansion `(app/list ... (seen ?x)))
+           (?f :syntax/form `(app/each ... ?x)))",
+        &["(app/each 1 2 3)", "(app/each)"],
+    ),
+    (
+        "rest/pattern-each-part",
+        "(deduce (?f :syntax/expansion `(app/list ... ?x))
+           (?f :syntax/form `(app/unwrap ... (seen ?x))))",
+        &["(app/unwrap (seen 1) (seen 2))", "(app/unwrap (seen 1) 2)"],
+    ),
+    (
+        "set/one-member-and-rest",
+        "(claim (:t/member* any) :app.t/member)
+         (deduce (?f :t/member* ?m)
+           (?f :syntax/form `(app/set #{?m ... ?others})))
+         (deduce (?f :syntax/expansion `(app/members #{... ?all}))
+           (?f :syntax/form `(app/set ?any))
+           (?f :t/member* (distinct ?all)))",
+        &["(app/set #{1 2 3})", "(app/set #{})"],
+    ),
+    (
+        "set/gathered-as-parts",
+        "(claim (:t/member* any) :app.t/member)
+         (deduce (?f :t/member* ?m)
+           (?f :syntax/form `(app/set #{?m ... ?others})))
+         (deduce (?f :syntax/expansion `(app/list ... ?all))
+           (?f :syntax/form `(app/set ?any))
+           (?f :t/member* (distinct ?all)))",
+        &["(app/set #{1 2 3})"],
+    ),
+    (
+        "set/rest-read",
+        "(deduce (?f :syntax/expansion `(app/pair ?m #{... ?others}))
+           (?f :syntax/form `(app/pick #{(first ?m) ... ?others})))",
+        &["(app/pick #{(first 1) 2 3})", "(app/pick #{2 3})"],
+    ),
+    (
+        "set/two-members-named",
+        "(deduce (?f :syntax/expansion `(app/pair ?a ?b))
+           (?f :syntax/form `(app/both #{(left ?a) (right ?b) ... ?others})))",
+        &[
+            "(app/both #{(left 1) (right 2) 3})",
+            "(app/both #{(left 1)})",
+        ],
+    ),
+    (
+        "set/all-members-no-rest",
+        "(deduce (?f :syntax/expansion `(app/pair ?a ?b))
+           (?f :syntax/form `(app/exactly #{(left ?a) (right ?b)})))",
+        &[
+            "(app/exactly #{(left 1) (right 2)})",
+            "(app/exactly #{(right 2) (left 1)})",
+            "(app/exactly #{(left 1) (right 2) 3})",
+        ],
+    ),
+    (
+        "keys/after-positional",
+        "(deduce (?f :syntax/expansion `(app/list ?first ... ?rest))
+           (?f :syntax/form `(app/call ?first ... ?rest)))",
+        &["(app/call 1 2 :k 3)", "(app/call 1)"],
+    ),
+    (
+        "keys/pairs-after-parts",
+        "(deduce (?f :syntax/expansion `(app/do {:effect #{... ?fact} ... {?key ?value}}))
+           (?f :syntax/form `(app/facts #{... ?fact} ... {?key ?value})))",
+        &["(app/facts #{(a) (b)} :when #{(c)})", "(app/facts #{(a)})"],
+    ),
+    (
+        "keys/keyword-named-in-order",
+        "(deduce (?f :syntax/expansion `(app/do {:first ?x :second ?y ... {?key ?value}}))
+           (?f :syntax/form `(app/named ?x ?y ... {?key ?value})))",
+        &["(app/named :a 1 :b 2)", "(app/named 1 2 :b 2)"],
+    ),
+    (
+        "keys/pair-left-to-later-parts",
+        "(deduce (?f :syntax/expansion `(app/do {:first ?x :second ?y ... {?key ?value}}))
+           (?f :syntax/form `(app/later ... {?key ?value} ?x ?y)))",
+        &["(app/later :a 1 :b 2)", "(app/later :a 1 3 4)"],
+    ),
+    (
+        "keys/keyword-twice",
+        "(deduce (?f :syntax/expansion `(app/do {:first 1 ... {?key ?value}}))
+           (?f :syntax/form `(app/again ... {?key ?value})))",
+        &["(app/again :a 1 :a 2)", "(app/again :a 1 :b 2)"],
+    ),
+    (
+        "keys/left-out",
+        "(deduce (?f :syntax/expansion `(app/list ... ?premises))
+           (?f :syntax/form `(app/opt {:when #{... ?premises} ... ?keys})))",
+        &["(app/opt {:when #{(a) (b)} :x 1})", "(app/opt {:x 1})"],
+    ),
+    (
+        "ways/several",
+        "(claim (:t/pair* any) :app.t/pair)
+         (deduce (?f :t/pair* [?a ?b])
+           (?f :syntax/form `(app/pairs #{?a ?b ... ?others})))
+         (deduce (?f :syntax/expansion `(app/list ... ?all))
+           (?f :syntax/form `(app/pairs ?any))
+           (?f :t/pair* (distinct ?all)))",
+        &["(app/pairs #{1 2})"],
+    ),
+    (
+        "ways/expansion-of-each",
+        "(deduce (?f :syntax/expansion `(app/one ?m))
+           (?f :syntax/form `(app/any #{?m ... ?others})))",
+        &["(app/any #{1})", "(app/any #{1 2})"],
+    ),
+    (
+        "same/positional",
+        "(deduce (?f :syntax/expansion `(app/twice ?x))
+           (?f :syntax/form `(app/same ?x ?x)))",
+        &["(app/same 1 1)", "(app/same 1 2)", "(app/same (a 1) (a 1))"],
+    ),
+    (
+        "same/sets",
+        "(deduce (?f :syntax/expansion `(app/twice ?x))
+           (?f :syntax/form `(app/same ?x ?x)))",
+        &["(app/same #{1 2} #{2 1})", "(app/same #{1 2} #{1 3})"],
+    ),
+    (
+        "template/repeated-part",
+        "(deduce (?f :syntax/expansion `(app/list ... [?x ?x]))
+           (?f :syntax/form `(app/dup ... ?x)))",
+        &["(app/dup 1 2)"],
+    ),
+    (
+        "template/part-after-rest",
+        "(deduce (?f :syntax/expansion `(app/list ... ?rest ?first))
+           (?f :syntax/form `(app/rotate ?first ... ?rest)))",
+        &["(app/rotate 1 2 3)"],
+    ),
+    (
+        "template/fresh-variable",
+        "(deduce (?f :syntax/expansion `(deduce (?e :t/b ?v) (?e :t/a ?mid) (?mid :t/c ?v)))
+           (?f :syntax/form `(app/through ?e ?v)))",
+        &["(app/through ?x ?y)"],
+    ),
+    (
+        "unless/form-pattern",
+        "(deduce (?f :syntax/expansion `(app/plain ?x))
+           (?f :syntax/form `(app/greet ?x))
+           (unless (?f :syntax/form `(app/greet :world))))",
+        &["(app/greet :world)", "(app/greet :moon)"],
+    ),
+    (
+        "unless/form-pattern-shares-variable",
+        "(deduce (?f :syntax/expansion `(app/plain ?x))
+           (?f :syntax/form `(app/greet ?x ... ?rest))
+           (unless (?f :syntax/form `(app/greet ?x ?x))))",
+        &["(app/greet 1 1)", "(app/greet 1 2)"],
+    ),
+    (
+        "unless/gathered-relation",
+        "(claim (:t/item* any) :app.t/item)
+         (claim (:t/count integer) :app.t/count)
+         (deduce (?f :t/item* ?x)
+           (?f :syntax/form `(app/bag #{?x ... ?others})))
+         (deduce (?f :t/count ?n)
+           (?f :syntax/form `(app/bag ?any))
+           (?f :t/item* (count ?n)))
+         (deduce (?f :syntax/expansion `(app/empty))
+           (?f :syntax/form `(app/bag ?any))
+           (unless (?f :t/count ?n)))",
+        &["(app/bag #{})", "(app/bag #{1 2})"],
+    ),
+    (
+        "fold/gathered-read-again",
+        "(claim (:t/item* any) :app.t/item)
+         (claim (:t/count integer) :app.t/count)
+         (deduce (?f :t/item* ?x)
+           (?f :syntax/form `(app/bag #{?x ... ?others})))
+         (deduce (?f :t/count ?n)
+           (?f :syntax/form `(app/bag ?any))
+           (?f :t/item* (count ?n)))
+         (deduce (?f :syntax/expansion `(app/counted ?n))
+           (?f :syntax/form `(app/bag ?any))
+           (?f :t/count ?n))",
+        &["(app/bag #{1 2})"],
+    ),
+    (
+        "one/two-rules-one-value",
+        "(claim (:t/kind text) :app.t/kind)
+         (deduce (?f :t/kind \"a\") (?f :syntax/form `(app/kind ?x)))
+         (deduce (?f :t/kind \"b\") (?f :syntax/form `(app/kind ?x)))
+         (deduce (?f :syntax/expansion `(app/is ?k))
+           (?f :syntax/form `(app/kind ?x))
+           (?f :t/kind ?k))",
+        &["(app/kind 1)"],
+    ),
+    (
+        "formula/supplied-in-rule",
+        "(deduce (?f :syntax/expansion `(app/read ?t))
+           (?f :syntax/form `(app/parse ?s))
+           ({:text ?s} syntax/read {:at 0 :tree ?t}))",
+        &["(app/parse \"(a 1)\")"],
+    ),
+];
+
+/// A pattern names more than two members of one set. Each is taken out
+/// of what the one before it left (`collection/apart`), so a set of `n`
+/// members is read `n` times over for each, and nothing on the engine
+/// limits what a match may cost: the inversion refuses the form that
+/// costs too much, and the engine-alone lowering the rule.
+const SET_MANY_MEMBERS: &str = "2. more than two members of one set, and no limit on cost";
+
+/// The members a set pattern takes, or the entries of a map, written
+/// as the parts of a call or a list: the value keeps them as pairs of
+/// a key and a member, the empty set as one pair of a blank, and the
+/// parts are the members alone, none for the empty set.
+const SET_REST_READ: &str = "3. the members of a set written as parts in order";
+
+/// A key a form may leave out: more than three of them in one rule,
+/// what took its members read by a premise, or one of a form inside the
+/// form read. Nothing says "this field, or nothing where the record has
+/// none".
+const KEY_LEFT_OUT: &str = "6. a key a form may leave out";
+
+/// The set a premise gathers, written as the parts of a call or a
+/// list: nothing gives the members of a set as a list.
+const GATHERED_AS_PARTS: &str = "7. a gathered set written as parts in order";
+
+/// The keys, or the values, of the keyword pairs of a form written
+/// apart from each other: `... {?key ?value}` among the parts of the
+/// form a rule reads is read from the form kept with its pairs as named
+/// parts, where the two variables hold the pairs together as a record,
+/// and a template that writes `[... ?key]` wants the keys alone, in the
+/// order written. The same inside a form inside the one read, which is
+/// not kept with its pairs read out.
+const KEYWORD_PAIRS: &str = "4. the keys or the values of keyword pairs, apart";
+
+/// A key of a map that is a variable.
+const MAP_KEY_VARIABLE: &str = "9. a map key that is a variable";
+
+/// A quote inside a pattern, which the matcher reads as the form it
+/// quotes.
+const QUOTE_IN_PATTERN: &str = "10. a quote inside a pattern";
+
+/// A variable named twice is the same value both times on the engine,
+/// so two sets written in different orders are the same; the matcher
+/// compares the trees as written, and they are not.
+const SAME_BY_VALUE: &str = "11. a repeated variable compares by value";
+
+/// A form's keyword pairs are read out once where the form is kept,
+/// from its first keyword on, and the notation's matcher reads them
+/// from where the pattern says `... {?key ?value}`. The two differ for
+/// a pattern that names a keyword's place in order before the pairs, for
+/// one that names parts after them which the last pairs would fill, and
+/// for a form that says a keyword twice, which is kept with no pairs
+/// read out.
+const PAIRS_BY_PATTERN: &str = "13. keyword pairs read from where the pattern says";
+
+/// Both ways refuse the rule, in different words: the inversion says
+/// that no form could fit or nothing could be filled, the engine-alone
+/// lowering that it cannot say it yet, or each quotes the rule it
+/// lowered to.
+const WORDING: &str = "12. both refuse, in different words";
+
+/// The parts of the cases where the two ways differ today, each with
+/// its reason: the entry of `design/macros/engine-gaps.md` it belongs
+/// to. A case named whole is one whose rules the engine-alone lowering
+/// refuses and the inversion accepts. See the [module](self).
+const GAPS: &[(&str, &str)] = &[
+    (
+        "a_form_matched_in_too_many_ways_is_refused_alone#1",
+        SET_MANY_MEMBERS,
+    ),
+    (
+        "a_form_that_costs_too_much_to_match_is_refused_alone#1",
+        SET_MANY_MEMBERS,
+    ),
+    ("own/formula/supplied-in-rule/rules", WORDING),
+    ("own/keys/keyword-named-in-order/0", PAIRS_BY_PATTERN),
+    ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
+    ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),
+    ("own/same/sets/0", SAME_BY_VALUE),
+    ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
+    ("own/ways/several", GATHERED_AS_PARTS),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
+        WORDING,
+    ),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#11/rules",
+        WORDING,
+    ),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#12/rules",
+        WORDING,
+    ),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#13/rules",
+        WORDING,
+    ),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#7/rules",
+        WORDING,
+    ),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#8/rules",
+        WORDING,
+    ),
+    (
+        "what_a_rule_may_not_mean_is_refused_by_name#9/rules",
+        WORDING,
+    ),
+    ("what_the_engine_could_not_say_is_said#1", KEYWORD_PAIRS),
+    ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
+    ("what_the_engine_could_not_say_is_said#3", SET_REST_READ),
+    ("what_the_engine_could_not_say_is_said#6", MAP_KEY_VARIABLE),
+    ("what_the_engine_could_not_say_is_said#7", KEY_LEFT_OUT),
+    ("what_the_engine_could_not_say_is_said#8", KEY_LEFT_OUT),
+    ("what_the_engine_could_not_say_is_said#9", QUOTE_IN_PATTERN),
+];
+
+/// What one way gives for a case: by the part's name, what it came to
+/// as it is compared, and as it is shown where it differs.
+type Given = BTreeMap<String, (String, String)>;
+
+/// The trees `text` writes.
+fn trees(text: &str) -> Result<Vec<Syntax>> {
+    Ok(read(text)?
+        .iter()
+        .map(Syntax::try_from)
+        .collect::<Result<_, _>>()?)
+}
+
+/// A form as it is compared: by the reference of the value it is kept
+/// as, so that two forms are the same where a document that wrote
+/// either would mean the same tree, the members of a set and the fields
+/// of a struct in whatever order. A form kept as no value is compared
+/// by its text.
+fn said(form: &Syntax) -> String {
+    match form.entity() {
+        Ok(entity) => entity.to_string(),
+        Err(error) => format!("no value ({error}) {form}"),
+    }
+}
+
+/// A part that is compared by what it says.
+fn plain(said: String) -> (String, String) {
+    (said.clone(), said)
+}
+
+/// What `eval` gives for `case`.
+async fn given(case: &Case, eval: Eval) -> Result<Given> {
+    let mut given = Given::new();
+    let rules = format!("{}/rules", case.name);
+    let written = trees(&case.rules).with_context(|| format!("the rules of {}", case.name))?;
+    // One rule alone is lowered alone, as the tests that say what a
+    // rule may not mean lower it: nothing claims its relations.
+    if case.forms.is_empty() && written.len() == 1 {
+        given.insert(
+            rules,
+            plain(match lower_by(&written[0], eval) {
+                Ok(_) => "lowered".into(),
+                Err(error) => format!("refused: {error}"),
+            }),
+        );
+        return Ok(given);
+    }
+    let read = match Rules::of_by(&written, eval) {
+        Ok(read) => read,
+        Err(error) => {
+            given.insert(rules, plain(format!("refused: {error}")));
+            return Ok(given);
+        }
+    };
+    given.insert(rules, plain("accepted".into()));
+    if case.forms.is_empty() {
+        return Ok(given);
+    }
+    let mut forms = Vec::new();
+    for form in &case.forms {
+        forms.extend(trees(form).with_context(|| format!("a form of {}", case.name))?);
+    }
+    let (operator, _profile) = test_session_with_peer().await;
+    match read.expand(&forms, &operator).await {
+        Err(error) => {
+            for at in 0..forms.len() {
+                given.insert(
+                    format!("{}/{at}", case.name),
+                    plain(format!("the engine failed: {error}")),
+                );
+            }
+        }
+        Ok(expanded) => {
+            for (at, expanded) in expanded.into_iter().enumerate() {
+                let came = match expanded {
+                    Err(error) => plain(format!("refused: {error}")),
+                    Ok(expanded) => {
+                        let rest = format!(
+                            "through {:?} warnings {:?}",
+                            expanded.through, expanded.warnings
+                        );
+                        (
+                            format!(
+                                "{:?} {rest}",
+                                expanded.forms.iter().map(said).collect::<Vec<_>>()
+                            ),
+                            format!(
+                                "{:?} {rest}",
+                                expanded
+                                    .forms
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                            ),
+                        )
+                    }
+                };
+                given.insert(format!("{}/{at}", case.name), came);
+            }
+        }
+    }
+    Ok(given)
+}
+
+/// Every case: the ones written here, then the ones the driver wrote
+/// down.
+fn cases() -> Result<Vec<Case>> {
+    let mut cases: Vec<Case> = OWN
+        .iter()
+        .map(|(name, rules, forms)| Case {
+            name: format!("own/{name}"),
+            rules: rules.to_string(),
+            forms: forms.iter().map(ToString::to_string).collect(),
+        })
+        .collect();
+    let recorded: Vec<Case> =
+        serde_json::from_str(include_str!("fixtures/syntax-differential.json"))?;
+    cases.extend(recorded);
+    Ok(cases)
+}
+
+/// Every case evaluated both ways gives the same, but for the parts
+/// [`GAPS`] lists, and every part it lists differs.
+#[dialog_common::test]
+async fn the_engine_alone_and_the_inversion_give_the_same() -> Result<()> {
+    let cases = cases()?;
+    let mut differing: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut parts = 0;
+    for case in &cases {
+        let inverted = given(case, Eval::Inverted).await?;
+        let engine = given(case, Eval::Engine).await?;
+        let names: BTreeSet<&String> = inverted.keys().chain(engine.keys()).collect();
+        for name in names {
+            parts += 1;
+            let (one, other) = (inverted.get(name), engine.get(name));
+            if one.map(|(compared, _)| compared) != other.map(|(compared, _)| compared) {
+                let shown = |given: Option<&(String, String)>| match given {
+                    Some((_, shown)) => shown.clone(),
+                    None => "nothing: the rules were refused".to_string(),
+                };
+                differing.insert(name.clone(), (shown(one), shown(other)));
+            }
+        }
+    }
+    let listed: BTreeMap<&str, &str> = GAPS.iter().copied().collect();
+    assert_eq!(listed.len(), GAPS.len(), "a name is listed twice in GAPS");
+    let names: BTreeSet<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+    // A part is listed by its own name or by the name of its case.
+    let case_of = |part: &str| {
+        part.rsplit_once('/')
+            .map_or("", |(case, _)| case)
+            .to_string()
+    };
+    let mut wrong = Vec::new();
+    for (name, (inverted, engine)) in &differing {
+        if !listed.contains_key(name.as_str()) && !listed.contains_key(case_of(name).as_str()) {
+            wrong.push(format!(
+                "{name} differs and GAPS does not list it\n  inverted: {inverted}\n  engine:   \
+                 {engine}"
+            ));
+        }
+    }
+    for name in listed.keys() {
+        let differs = match names.contains(name) {
+            true => differing.keys().any(|part| case_of(part) == *name),
+            false => differing.contains_key(*name),
+        };
+        if !differs {
+            wrong.push(format!(
+                "{name} is listed in GAPS and the two ways give the same for it: take it out of \
+                 the table"
+            ));
+        }
+    }
+    // What both ways give for the parts whose names start as
+    // `SYNTAX_SHOW` says, and every difference with `SYNTAX_GAPS` set,
+    // for whoever fills a gap.
+    if let Ok(prefix) = std::env::var("SYNTAX_SHOW") {
+        for case in &cases {
+            if !case.name.starts_with(&prefix) {
+                continue;
+            }
+            let inverted = given(case, Eval::Inverted).await?;
+            let engine = given(case, Eval::Engine).await?;
+            for (name, (_, shown)) in &inverted {
+                let other = engine.get(name).map(|(_, shown)| shown.as_str());
+                println!("SHOW {name}\n  inverted: {shown}\n  engine:   {other:?}");
+            }
+        }
+    }
+    if std::env::var_os("SYNTAX_GAPS").is_some() {
+        for (name, (inverted, engine)) in &differing {
+            println!("GAP {name}\n  inverted: {inverted}\n  engine:   {engine}");
+        }
+    }
+    println!(
+        "{} cases, {parts} parts compared, {} differ, {} listed",
+        cases.len(),
+        differing.len(),
+        GAPS.len()
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    Ok(())
+}

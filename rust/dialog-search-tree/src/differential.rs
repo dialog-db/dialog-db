@@ -2814,6 +2814,22 @@ where
         &self.target.unresolved
     }
 
+    /// Whether the source tree names the block `hash`: its root, or a
+    /// link of one of its nodes the walk read.
+    ///
+    /// A node the walk reads is content-addressed, so the links it names
+    /// are the source tree's own. A store that holds the source tree whole
+    /// therefore holds every block this answers `true` for, without being
+    /// asked. That is what lets a caller adjudicating
+    /// [`unresolved_target`](Self::unresolved_target) against a
+    /// counterparty that holds the source tree skip a link the source
+    /// names: a write buffered against a child the replica never read
+    /// leaves that child on the target's frontier, though it is the
+    /// source's own node.
+    pub fn source_names(&self, hash: &Blake3Hash) -> bool {
+        self.source.seen.contains(hash)
+    }
+
     /// Returns a stream of the nodes present in the target tree but absent
     /// from the source tree.
     ///

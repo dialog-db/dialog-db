@@ -109,7 +109,6 @@ fn fact(of: &str, name: &str) -> Result<Fact> {
         the: "user/name".parse()?,
         of: of.parse()?,
         is: Value::String(name.into()),
-        cause: None,
     })
 }
 

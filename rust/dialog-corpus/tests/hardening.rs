@@ -10,8 +10,8 @@ use std::str::FromStr as _;
 use anyhow::Result;
 use dialog_corpus::tree::{Corpus, CorpusExt as _, spill_cache};
 use dialog_corpus::{
-    ArchiveDelta, Cause, Entity, Fact, FactView, Instruction, Relation, Selector, SortKey, Uri,
-    Value, sort_key,
+    ArchiveDelta, Entity, Fact, FactView, Instruction, Relation, Selector, SortKey, Uri, Value,
+    sort_key,
 };
 use dialog_search_tree::{Manifest, helpers::Blocks};
 use futures_util::TryStreamExt as _;
@@ -61,11 +61,6 @@ async fn it_derives_sort_keys_identical_to_the_field_path() -> Result<()> {
                 the: Relation::from_str("hardening/value")?,
                 of: entity(at as u32),
                 is: value,
-                cause: if at % 2 == 0 {
-                    Some(Cause([at as u8 + 1; 32]))
-                } else {
-                    None
-                },
             },
             dialog_corpus::Cardinality::Many,
         ));
@@ -114,7 +109,6 @@ async fn it_separates_sort_keys_by_value_identity() -> Result<()> {
         the: the.clone(),
         of: of.clone(),
         is,
-        cause: None,
     };
 
     // Same raw payload bytes, different types: must not collide.
@@ -183,43 +177,13 @@ async fn it_memoizes_uri_parses_transparently() -> Result<()> {
 }
 
 /// Among rows no revision tagged, the cardinality-one election
-/// (`FactView::elect`) prefers the higher cause, symmetrically:
+/// (`FactView::elect`) falls to the hash of the value, symmetrically:
 /// whichever argument order two replicas fold the same rows in, the same
-/// row survives. (Versioned rows are decided by their versions first; the
-/// unit tests beside `elect` pin that tier.) This policy used to be
-/// hardcoded in the query engine's winner loop; it now lives with the
-/// value layer, and this pins its semantics where they are owned.
-#[tokio::test]
-async fn it_elects_the_higher_cause_in_either_order() -> Result<()> {
-    let attr = Relation::from_str("person/name").expect("valid attribute");
-    let of = entity(1);
-
-    let older = Fact {
-        the: attr.clone(),
-        of: of.clone(),
-        is: Value::String("Alice".into()),
-        cause: Some(Cause([1u8; 32])),
-    };
-    let newer = Fact {
-        the: attr,
-        of,
-        is: Value::String("Alicia".into()),
-        cause: Some(Cause([2u8; 32])),
-    };
-
-    let winner = FactView::from(older.clone()).elect(newer.clone().into())?;
-    assert_eq!(winner.cause().cloned(), newer.cause, "higher cause wins");
-    let winner = FactView::from(newer.clone()).elect(older.into())?;
-    assert_eq!(
-        winner.cause().cloned(),
-        newer.cause,
-        "the election is commutative"
-    );
-    Ok(())
-}
-
-/// Equal causes fall to the fact-hash tiebreaker, which must also be
-/// order-insensitive; and a caused row must beat an uncaused one.
+/// row survives, the one whose value hashes greater. (Versioned rows are
+/// decided by their versions first; the unit tests beside `elect` pin that
+/// tier.) This policy used to be hardcoded in the query engine's winner
+/// loop; it now lives with the value layer, and this pins its semantics
+/// where they are owned.
 #[tokio::test]
 async fn it_breaks_election_ties_deterministically() -> Result<()> {
     let attr = Relation::from_str("person/name").expect("valid attribute");
@@ -229,34 +193,25 @@ async fn it_breaks_election_ties_deterministically() -> Result<()> {
         the: attr.clone(),
         of: of.clone(),
         is: Value::String("Alice".into()),
-        cause: Some(Cause([1u8; 32])),
     };
     let b = Fact {
-        the: attr.clone(),
-        of: of.clone(),
+        the: attr,
+        of,
         is: Value::String("Alicia".into()),
-        cause: Some(Cause([1u8; 32])),
     };
 
     let ab = FactView::from(a.clone()).elect(b.clone().into())?;
     let ba = FactView::from(b.clone()).elect(a.clone().into())?;
     assert_eq!(
-        Cause::from(&ab.to_owned()?),
-        Cause::from(&ba.to_owned()?),
-        "the fact-hash tiebreak elects the same row in either order"
+        ab.to_owned()?,
+        ba.to_owned()?,
+        "the value-hash tiebreak elects the same row in either order"
     );
-
-    let uncaused = Fact {
-        the: attr,
-        of,
-        is: Value::String("Anon".into()),
-        cause: None,
+    let greater = if b.is.tiebreak() > a.is.tiebreak() {
+        b
+    } else {
+        a
     };
-    let winner = FactView::from(uncaused.clone()).elect(a.clone().into())?;
-    assert_eq!(
-        winner.cause().cloned(),
-        a.cause,
-        "a caused row beats an uncaused one"
-    );
+    assert_eq!(ab.to_owned()?, greater, "the greater value hash wins");
     Ok(())
 }

@@ -275,7 +275,6 @@ async fn twin(
             the,
             of,
             is,
-            cause: None,
             cardinality: None,
         });
     }
@@ -521,7 +520,6 @@ async fn case(
             the,
             of,
             is,
-            cause: None,
             cardinality: None,
         });
     }
@@ -678,7 +676,6 @@ async fn commit(
             the,
             of,
             is,
-            cause: None,
             cardinality: Some(crate::Cardinality::Many),
         });
     }
@@ -1009,7 +1006,6 @@ async fn a_typed_read_reads_a_rule_installed_after_a_cached_read_as_a_stored_one
             the,
             of,
             is,
-            cause: None,
             cardinality: None,
         });
     }

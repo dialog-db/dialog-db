@@ -43,13 +43,12 @@ use crate::{Branch, HeldCaches, RemoteSite, Repository, Revision};
 /// The session every test commits and reads through.
 type Operator = Peer<VolatileSpace, Session>;
 
-/// A fact with no cause, as an application writes it.
+/// A fact, as an application writes it.
 fn fact(the: &str, of: Entity, is: Value) -> Result<Fact> {
     Ok(Fact {
         the: the.parse()?,
         of,
         is,
-        cause: None,
     })
 }
 
@@ -696,6 +695,47 @@ async fn it_selects_by_value_prefix() -> Result<()> {
     // A prefix that matches nothing returns nothing.
     let selected = select(&branch, Selector::new().is_starting_with("Zzz"), &operator).await?;
     assert!(selected.is_empty(), "no value begins with Zzz");
+    Ok(())
+}
+
+/// A value prefix on a named attribute finds every value of that attribute
+/// beginning with the prefix, whatever byte follows the prefix in the
+/// value. The prefix is an unterminated fragment of the value slot, so a
+/// range's lower edge that set the attribute after it (`Al ‖ person/name`)
+/// sorted above `Alice` (`i` < `p`) and the scan began past every match.
+#[dialog_common::test]
+async fn it_selects_by_value_prefix_on_a_named_attribute() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let alice = Entity::new()?;
+    let al = Entity::new()?;
+    let alzbeta = Entity::new()?;
+
+    assert_all(
+        &branch,
+        [
+            fact("person/name", alice.clone(), Value::String("Alice".into()))?,
+            fact("person/name", al, Value::String("Al".into()))?,
+            fact("person/name", alzbeta, Value::String("Alzbeta".into()))?,
+            fact("person/city", alice, Value::String("Albuquerque".into()))?,
+        ],
+        &operator,
+    )
+    .await?;
+
+    let name: Relation = "person/name".parse()?;
+    let selected = select(
+        &branch,
+        Selector::new().the(name).is_starting_with("Al"),
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        strings(&selected),
+        vec!["Al".to_string(), "Alice".into(), "Alzbeta".into()],
+        "every name beginning with Al, and no city"
+    );
     Ok(())
 }
 

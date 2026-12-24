@@ -99,7 +99,6 @@ async fn round_trip<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
                 the: "x/kept".parse()?,
                 of: Entity::new()?,
                 is: is.clone(),
-                cause: None,
             })
         })
         .collect::<Result<_>>()?;
@@ -313,7 +312,6 @@ async fn it_keeps_a_syntax_tree_and_reaches_a_node_in_place() -> Result<()> {
             the: "notation/form".parse()?,
             of: of.clone(),
             is: tree.clone(),
-            cause: None,
         }],
         &session,
     )

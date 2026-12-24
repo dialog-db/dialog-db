@@ -13,7 +13,7 @@ The goal, the maintainer's: `dialog-notation` has no dependency on `dialog-repos
   - `Watch<E>`, a standing query or fold with what is laid over it, its feed polled with the env by a method of `Watch`.
   - `Stage`, assert, retract and dispatch only, since its read is `Read`'s.
   - The env's provider bounds (`live::Reader`, 13, and `apply::Writer`, 18) leave the notation and sit on the implementations.
-- **No `Resolve` trait.** Resolution is a `Read`: once definitions are facts, `notation/analyze` reads them through `dialog_query::supplied::Facts` at the query's revision. Tonk's YAML analyzer resolves through a trait with a method per kind of name (`tonk-analyzer/src/analyzer/graph.rs:142-173`); the notation's definitions are facts read by a query, so it has no use for one.
+- **No `Resolve` trait.** Resolution is a `Read`: once definitions are facts, `syntax/analyze` reads them through `dialog_query::supplied::Facts` at the query's revision. Tonk's YAML analyzer resolves through a trait with a method per kind of name (`tonk-analyzer/src/analyzer/graph.rs:142-173`); the notation's definitions are facts read by a query, so it has no use for one.
 - **The overlay lease goes, by an engine change first.** A subscription takes a rule laid over every evaluation (`Subscription::with`, `FoldSubscription::with`, on `feat/subscribe-with-rule`), so `Watch` passes the rule and nothing is laid on the session overlay. `live.rs`'s `HOLDERS`, `LAYING` and the `dialog.n.live/*` facts go with it.
 - **`apply::apply`**, the commit and its retry, moves to `dialog-repository`. No trait for it.
 

@@ -61,6 +61,8 @@ pub fn main(args: Vec<OsString>) -> Result<()> {
 /// This holds only the daemon's state file. What the daemon generates,
 /// every test binary's bindings and the browser profile, goes in its work
 /// directory under [`work_root`].
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 pub fn default_state_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("WBG_POOL_DIR") {
         return PathBuf::from(dir);
@@ -81,6 +83,8 @@ pub fn default_state_dir() -> PathBuf {
 /// generates bindings for every crate's test binary, hundreds of megabytes,
 /// and filled it. A `WBG_POOL_DIR` override keeps everything in that one
 /// directory, as it always has.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn work_root(state_dir: &Path) -> PathBuf {
     if std::env::var_os("WBG_POOL_DIR").is_some() {
         return state_dir.to_path_buf();
@@ -235,6 +239,8 @@ fn sweep_stale_work_dirs(state_dir: &Path) {
 /// dead and a live daemon's work directory would be swept out from under
 /// it), so ask the kernel directly. `EPERM` means the pid exists but is
 /// someone else's, which still counts as alive.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn process_alive(pid: u32) -> bool {
     if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
         return true;

@@ -1247,7 +1247,6 @@ mod tests {
                 the: "document/body".parse()?,
                 of: "document:large".parse()?,
                 is: large,
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         ));

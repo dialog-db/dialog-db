@@ -16,25 +16,26 @@ use dialog_notation::view::mount::{
     Broadcast, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::{Places, Repeat};
-use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+use dialog_notation::{Analyzer, Step, check};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+/// Notebooks, each a section of its cards, a card an item of its title.
 const NOTEBOOKS: &str = r#"
-    (concept (notebook ?n name: ?name)
-      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
-    (concept (card ?c notebook: ?n title: ?title)
-      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
-      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
-    (query (card/item ?c notebook: ?n is: ?item)
-      (card ?c notebook: ?n title: ?title)
-      (view ?item [:li {:title ?title} ?title]))
-    (query (notebook/cards ?n is: ?view)
-      (notebook ?n name: ?name)
-      (card/item _ notebook: ?n is: (distinct ?items))
-      (view ?view [:section [:h2 ?name] [:ul ?items]]))
-    (select (notebook/cards ?n is: ?view))"#;
+    (claim (:notebook/name text) :xyz.notebook/name)
+    (claim (:card/notebook entity) :xyz.card/notebook)
+    (claim (:card/title text) :xyz.card/title)
+    (claim (:card/item {:html any}) :xyz.card/item)
+    (claim (:notebook/cards {:html any}) :xyz.notebook/cards)
+    (view/html (?c :card/item ?item)
+      (?c :card/title ?title)
+      (?item = [:li {:title ?title} ?title]))
+    (view/html (?n :notebook/cards ?view)
+      (?n :notebook/name ?name)
+      (?c :card/notebook ?n)
+      (?c :card/item {:html ?item})
+      (?view = [:section [:h2 ?name] [:ul ... #{?item}]]))"#;
 
 /// A page: nodes by index, each with its children in order.
 #[derive(Default)]
@@ -179,13 +180,22 @@ impl Applier {
     }
 }
 
-fn plan() -> Result<Plan> {
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(NOTEBOOKS)?);
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
-            return Ok((**plan).clone());
+/// The places of the view `select` selects, checked by `documents`.
+fn places(documents: &str, select: &str) -> Result<Places> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    for text in [documents, select] {
+        let checked = check(&mut analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
+        }
+        if let Some(subscription) = checked.steps().iter().find_map(|step| match step {
+            Step::Subscribed(subscription) => Some(subscription),
+            _ => None,
+        }) {
+            return Ok(Places::shaped(
+                &subscription.shaped,
+                &dialog_html::policies(),
+            )?);
         }
     }
     Err(anyhow::anyhow!("no view"))
@@ -212,7 +222,7 @@ fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> Leve
 /// gives one page; a removal's ids are all forgotten.
 #[dialog_common::test]
 fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
-    let places = Places::of(&plan()?)?;
+    let places = places(NOTEBOOKS, "(select (?n :notebook/cards {:html ?view}))")?;
     let [chain] = places.chains() else {
         anyhow::bail!("one chain: {:?}", places.chains());
     };
@@ -300,6 +310,47 @@ fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
     Ok(())
 }
 
+/// The contract is in version 5: an element says the namespace a page
+/// makes it in (`HtmlNode::Element::namespace`), which a version 4
+/// applier would not read, and would make an SVG element as an HTML one
+/// that draws nothing.
+#[dialog_common::test]
+fn it_keeps_version_five_where_an_element_says_its_namespace() -> Result<()> {
+    assert_eq!(VERSION, 5);
+    let mut host = WireHost::new();
+    assert_eq!(host.take(), [WireOp::Begin { version: 5 }]);
+    Ok(())
+}
+
+/// An element's namespace crosses the wire: SVG's as `"Svg"`, and an
+/// element written with no namespace is read as HTML's.
+#[dialog_common::test]
+fn it_sends_an_elements_namespace_and_reads_none_as_html() -> Result<()> {
+    let circle = HtmlNode::Element {
+        tag: "circle".into(),
+        namespace: dialog_html::Namespace::Svg,
+        attributes: vec![("r".into(), Some("4".into()))],
+        events: Vec::new(),
+    };
+    let sent = serde_json::to_value(&circle)?;
+    assert_eq!(sent["Element"]["namespace"], "Svg", "{sent}");
+    assert_eq!(serde_json::from_value::<HtmlNode>(sent)?, circle);
+    let unsaid: HtmlNode = serde_json::from_value(serde_json::json!({
+        "Element": { "tag": "p", "attributes": [], "events": [] }
+    }))?;
+    assert!(
+        matches!(
+            unsaid,
+            HtmlNode::Element {
+                namespace: dialog_html::Namespace::Html,
+                ..
+            }
+        ),
+        "{unsaid:?}"
+    );
+    Ok(())
+}
+
 /// A stream in a version the applier does not keep is refused whole.
 #[dialog_common::test]
 fn it_refuses_a_stream_of_another_version() -> Result<()> {
@@ -335,22 +386,12 @@ fn count(page: &Page, nodes: &[usize]) -> usize {
 #[dialog_common::test]
 fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     const DONE: &str = r#"
-        (concept (todo ?t done: ?done)
-          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
-        (query (todo/item ?t is: ?item)
-          (todo ?t done: ?done)
-          (view ?item [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))
-        (select (todo/item ?t is: ?item))"#;
-    let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
-        .analyze(&parse(DONE)?);
-    let mut found = None;
-    for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
-            found = Some((**plan).clone());
-        }
-    }
-    let places = Places::of(&found.ok_or_else(|| anyhow::anyhow!("no view"))?)?;
+        (claim (:todo/done boolean) :xyz.todo/done)
+        (claim (:todo/item {:html any}) :xyz.todo/item)
+        (view/html (?t :todo/item ?item)
+          (?t :todo/done ?done)
+          (?item = [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))"#;
+    let places = places(DONE, "(select (?t :todo/item {:html ?item}))")?;
     let [chain] = places.chains() else {
         anyhow::bail!("one chain: {:?}", places.chains());
     };

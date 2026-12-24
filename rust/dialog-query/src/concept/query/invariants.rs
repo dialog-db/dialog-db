@@ -1056,8 +1056,7 @@ async fn a_rule_deciding_on_a_last_value_inside_its_cycle_is_set_aside() -> anyh
     assert_eq!(set_aside.rule, decides.this());
     assert_eq!(
         set_aside
-            .tested
-            .as_ref()
+            .tested()
             .map(|tested| (&tested.by, tested.absence)),
         Some((&Some(decides.this()), Absence::Decided)),
         "the record says which rule decided, and that it did"
@@ -1178,7 +1177,6 @@ async fn write(
         the: the.parse()?,
         of: of.clone(),
         is: Value::String(value.into()),
-        cause: None,
     };
     let changes: Changes = [Instruction::Assert(fact, cardinality)]
         .into_iter()
@@ -1318,7 +1316,7 @@ async fn a_rule_deciding_on_a_concepts_field_inside_its_cycle_is_set_aside() -> 
     };
     assert_eq!(set_aside.rule, decides.this());
     assert_eq!(
-        set_aside.tested.as_ref().map(|tested| tested.absence),
+        set_aside.tested().map(|tested| tested.absence),
         Some(Absence::Decided)
     );
     let source = TestEnv::new(&branch, &operator, registry);

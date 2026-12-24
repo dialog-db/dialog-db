@@ -38,6 +38,7 @@ dialog-search-tree = { workspace = true }
 # Async utilities
 futures-util = { workspace = true }
 futures-core = { workspace = true }
+pin-project-lite = { workspace = true }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 auto_enums = { workspace = true }
@@ -64,7 +65,7 @@ dialog-common = { workspace = true, features = ["helpers"] }
 ed25519-dalek = { workspace = true }
 tokio-test = { workspace = true }
 dialog-corpus = { workspace = true, features = ["helpers"] }
-dialog-peer = { workspace = true }
+dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true, features = ["helpers", "audit"] }
 dialog-search-tree = { workspace = true, features = ["audit"] }
@@ -126,4 +127,5 @@ harness = false
 required-features = ["helpers"]
 
 [lints.rust]
+unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }

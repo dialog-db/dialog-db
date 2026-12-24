@@ -56,7 +56,6 @@ fn title(index: usize) -> Result<Instruction> {
             the: "bug/title".parse()?,
             of: format!("bug:{index}").parse()?,
             is: Value::String(format!("Bug #{index}: filed from the writer")),
-            cause: None,
         },
         Cardinality::Many,
     ))

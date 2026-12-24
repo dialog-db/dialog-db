@@ -312,7 +312,6 @@ async fn it_answers_a_segment_as_one_evaluation_for_each_field_does() -> Result<
             the: format!("{}/text", segment.head()).parse()?,
             of: lone,
             is: Value::String("alone".into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         })
         .commit()
@@ -359,7 +358,6 @@ async fn claim(branch: &Branch, operator: &Operator, this: &Entity, number: u64)
             the: dialog_query::the!("chat.message/number"),
             of: this.clone(),
             is: number.into(),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .commit()
@@ -692,7 +690,6 @@ async fn number_claim(branch: &Branch, operator: &Operator, this: &str, is: Valu
             the: dialog_query::the!("chat.message/number"),
             of: this.parse()?,
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .commit()
@@ -947,7 +944,6 @@ async fn it_answers_as_a_read_with_no_range_under_random_writes() -> Result<()> 
                 the: the.parse().expect("an attribute"),
                 of: this.clone(),
                 is,
-                cause: None,
                 cardinality: Some(cardinality),
             };
             let key = (the.to_string(), this.clone());
@@ -1075,7 +1071,6 @@ fn session_fact(the: &str, this: &str, is: Value) -> Result<AttributeStatement> 
         the: the.parse()?,
         of: this.parse()?,
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     })
 }
@@ -1353,14 +1348,12 @@ async fn window_read(
                 the: format!("{model}/at").parse()?,
                 of: this.clone(),
                 is: stored(position),
-                cause: None,
                 cardinality: Some(Cardinality::One),
             })
             .assert(AttributeStatement {
                 the: format!("{model}/body").parse()?,
                 of: this,
                 is: Value::String(format!("message {position}")),
-                cause: None,
                 cardinality: Some(Cardinality::One),
             });
     }
@@ -1370,7 +1363,6 @@ async fn window_read(
                 the: format!("{model}/{name}").parse()?,
                 of: window.clone(),
                 is: is.clone(),
-                cause: None,
                 cardinality: Some(Cardinality::One),
             });
         }

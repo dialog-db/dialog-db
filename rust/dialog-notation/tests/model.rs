@@ -18,45 +18,42 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-/// A concept with a field under `:one`, one under `:many`, and one under
-/// `:one` in a second domain, and two commands whose rules write it.
-const CONCEPT: &str = r#"(concept (r ?t o: ?o m: ?m s: ?s)
-  (xyz.r/o of: ?t is: ?o as: :text cardinality: :one)
-  (xyz.r/m of: ?t is: ?m as: :text cardinality: :many)
-  (abc.r/s of: ?t is: ?s as: :text cardinality: :one))
-(concept (r/drop subject: ?t)
-  (xyz.r.drop/subject of: ?c is: ?t as: :entity in: :control cardinality: :many))
-(concept (r/set subject: ?t to: ?v)
-  (xyz.r.set/subject of: ?c is: ?t as: :entity in: :control cardinality: :many)
-  (xyz.r.set/to of: ?c is: ?v as: :text in: :control cardinality: :many))
-(rule (retract (r ?t)) (r/drop subject: ?t))
-(rule (assert (r ?t o: ?v m: ?v s: ?v)) (r/set subject: ?t to: ?v))"#;
+/// Three claimed relations — `:r/o` (`:one`), `:r/m*` (`:many`), and `:r/s`
+/// (`:one` in a second domain) — and two commands whose rules write them.
+const CONCEPT: &str = r#"(claim (:r/o text) :xyz.r/o)
+(claim (:r/m* text) :xyz.r/m)
+(claim (:r/s text) :abc.r/s)
+(claim (:r/drop {:subject entity}) :xyz.r/drop)
+(claim (:r/set {:subject entity :to text}) :xyz.r/set)
+(induce {:when    #{(_ :r/drop! {:subject ?t})
+                    (?t :r/o ?v)}
+         :retract #{(?t :r/o ?v)}})
+(induce {:when    #{(_ :r/drop! {:subject ?t})
+                    (?t :r/m* ?v)}
+         :retract #{(?t :r/m* ?v)}})
+(induce {:when    #{(_ :r/drop! {:subject ?t})
+                    (?t :r/s ?v)}
+         :retract #{(?t :r/s ?v)}})
+(induce {:when   #{(_ :r/set! {:subject ?t :to ?v})}
+         :assert #{(?t :r/o ?v) (?t :r/m* ?v) (?t :r/s ?v)}})"#;
 
-/// Each field: its domain, its name, and whether it is under `:one`.
-const FIELDS: [(&str, &str, bool); 3] = [
-    ("xyz.r", "o", true),
-    ("xyz.r", "m", false),
-    ("abc.r", "s", true),
-];
+/// Each relation: its short name, and whether it is under `:one`.
+const FIELDS: [(&str, bool); 3] = [(":r/o", true), (":r/m*", false), (":r/s", true)];
 
 /// One write, of one entity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Op {
-    /// The whole record through the concept, each field holding the
-    /// value.
+    /// All three relations asserted with the same value.
     Assert(&'static str),
-    /// The whole record through the concept, each field holding the
-    /// value, retracted.
+    /// All three relations retracted with the same value.
     Retract(&'static str),
-    /// A retract through the concept by the entity alone.
-    Drop,
-    /// `o: "A"` asserted through the attribute's relation.
+    /// `:r/o "A"` asserted on its own.
     Put,
-    /// `o: "A"` retracted through the attribute's relation.
+    /// `:r/o "A"` retracted on its own.
     Take,
-    /// The command whose rule retracts the record by its entity alone.
+    /// The command whose rules retract every field of the entity.
     Dropping,
-    /// The command whose rule asserts the record with each field `"A"`.
+    /// The command whose rule asserts every field with `"A"`.
     Setting,
 }
 
@@ -67,12 +64,11 @@ impl Op {
 }
 
 /// The writes at the top level.
-const WRITES: [Op; 7] = [
+const WRITES: [Op; 6] = [
     Op::Assert("A"),
     Op::Assert("B"),
     Op::Retract("A"),
     Op::Retract("B"),
-    Op::Drop,
     Op::Put,
     Op::Take,
 ];
@@ -82,15 +78,15 @@ const COMMANDS: [Op; 2] = [Op::Dropping, Op::Setting];
 
 /// The form of `op` on the entity `x:{entity}`.
 fn form(entity: u32, op: Op) -> String {
-    let record = |value: &str| format!(r#"(r x:{entity} o: "{value}" m: "{value}" s: "{value}")"#);
+    let record =
+        |value: &str| format!(r#"(x:{entity} :r/o "{value}" :r/m* "{value}" :r/s "{value}")"#);
     match op {
         Op::Assert(value) => format!("(assert {})", record(value)),
         Op::Retract(value) => format!("(retract {})", record(value)),
-        Op::Drop => format!("(retract (r x:{entity}))"),
-        Op::Put => format!(r#"(assert (xyz.r x:{entity} o: "A"))"#),
-        Op::Take => format!(r#"(retract (xyz.r x:{entity} o: "A"))"#),
-        Op::Dropping => format!("(assert (r/drop subject: x:{entity}))"),
-        Op::Setting => format!(r#"(assert (r/set subject: x:{entity} to: "A"))"#),
+        Op::Put => format!(r#"(assert (x:{entity} :r/o "A"))"#),
+        Op::Take => format!(r#"(retract (x:{entity} :r/o "A"))"#),
+        Op::Dropping => format!("(:r/drop! {{:subject x:{entity}}})"),
+        Op::Setting => format!(r#"(:r/set! {{:subject x:{entity} :to "A"}})"#),
     }
 }
 
@@ -137,11 +133,11 @@ impl State {
         self.0
             .iter()
             .flat_map(|((which, at), claims)| {
-                let (domain, field, _) = FIELDS[*at];
+                let (relation, _) = FIELDS[*at];
                 let entity = entities[*which];
                 claims
                     .iter()
-                    .map(move |value| format!(r#"({domain} x:{entity} {field}: "{value}")"#))
+                    .map(move |value| format!(r#"(x:{entity} {relation} "{value}")"#))
             })
             .collect()
     }
@@ -151,17 +147,17 @@ impl State {
 /// reads.
 fn changes(view: &State, which: usize, op: Op) -> Vec<(Cell, Change)> {
     let mut made = Vec::new();
-    for (at, (_, _, one)) in FIELDS.iter().enumerate() {
+    for (at, (_, one)) in FIELDS.iter().enumerate() {
         let cell = (which, at);
         match op {
             Op::Assert(value) => made.push((cell, Change::Assert(value, *one))),
             Op::Retract(value) => made.push((cell, Change::Retract(value))),
-            Op::Drop | Op::Dropping => {
+            Op::Dropping => {
                 for value in view.0.get(&cell).into_iter().flatten() {
                     made.push((cell, Change::Retract(value)));
                 }
             }
-            Op::Put if at == 0 => made.push((cell, Change::Assert("A", false))),
+            Op::Put if at == 0 => made.push((cell, Change::Assert("A", *one))),
             Op::Take if at == 0 => made.push((cell, Change::Retract("A"))),
             Op::Setting => made.push((cell, Change::Assert("A", *one))),
             Op::Put | Op::Take => {}
@@ -266,12 +262,13 @@ fn forms(sequence: &[(usize, Op)], entities: [u32; 2]) -> Vec<String> {
 /// each attribute's relation, by entity.
 async fn held(notebook: &mut Notebook) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (domain, field, _) in FIELDS {
-        let read = format!("(select ({domain} ?e {field}: ?v) ({domain} ?e {field}: ?v))");
+    for (relation, _) in FIELDS {
+        let read = format!("(select (?e {relation} ?v))");
         for claim in notebook.submit(&read).await?.0 {
             let entity = claim
+                .trim_start_matches('(')
                 .split_whitespace()
-                .nth(1)
+                .next()
                 .unwrap_or_default()
                 .to_string();
             all.entry(entity).or_default().insert(claim);
@@ -289,15 +286,21 @@ struct Differs {
     branch: BTreeSet<String>,
 }
 
-/// Each sequence of `alphabet` up to `length` applied both ways on one
+/// Each sequence of `alphabet` up to `length` whose place in the
+/// enumeration is `shard` modulo `shards`, applied both ways on one
 /// branch, each on entities of its own, and held to the model, saying
 /// the shortest that differs; and how many sequences the command rule
 /// makes leave one thing as a document each and another as one
 /// document.
-async fn hold(alphabet: &[Op], length: usize) -> Result<()> {
+async fn hold(alphabet: &[Op], length: usize, shard: usize, shards: usize) -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CONCEPT).await?;
-    let all = sequences(alphabet, length);
+    let all: Vec<_> = sequences(alphabet, length)
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| at % shards == shard)
+        .map(|(_, sequence)| sequence)
+        .collect();
     let entities = |at: usize, way: u32| {
         let base = (at as u32) * 4 + way * 2 + 1;
         [base, base + 1]
@@ -370,19 +373,48 @@ async fn hold(alphabet: &[Op], length: usize) -> Result<()> {
     Ok(())
 }
 
-/// Every sequence of a few writes, at the top level and through the
-/// commands' rules.
+/// The sequences of a few writes, at the top level and through the
+/// commands' rules, whose place is `shard` modulo [`SHARDS`]: the four
+/// shards together are every sequence. Each shard is a test of its own,
+/// so none runs past a browser test's time limit: the rules the commands
+/// fire, one for each relation, make a sequence dearer than writes alone.
+async fn hold_with_commands(shard: usize) -> Result<()> {
+    let alphabet: Vec<Op> = WRITES.iter().chain(COMMANDS.iter()).copied().collect();
+    hold(&alphabet, LENGTH_WITH_COMMANDS, shard, SHARDS).await
+}
+
+/// [`hold_with_commands`], the first shard.
 #[dialog_common::test]
 async fn it_leaves_what_the_model_of_writes_and_commands_leaves() -> Result<()> {
-    let alphabet: Vec<Op> = WRITES.iter().chain(COMMANDS.iter()).copied().collect();
-    hold(&alphabet, LENGTH_WITH_COMMANDS).await
+    hold_with_commands(0).await
+}
+
+/// [`hold_with_commands`], the second shard.
+#[dialog_common::test]
+async fn it_leaves_what_the_model_of_writes_and_commands_leaves_second() -> Result<()> {
+    hold_with_commands(1).await
+}
+
+/// [`hold_with_commands`], the third shard.
+#[dialog_common::test]
+async fn it_leaves_what_the_model_of_writes_and_commands_leaves_third() -> Result<()> {
+    hold_with_commands(2).await
+}
+
+/// [`hold_with_commands`], the fourth shard.
+#[dialog_common::test]
+async fn it_leaves_what_the_model_of_writes_and_commands_leaves_fourth() -> Result<()> {
+    hold_with_commands(3).await
 }
 
 /// Every sequence of a few more writes at the top level.
 #[dialog_common::test]
 async fn it_leaves_what_the_model_of_writes_leaves() -> Result<()> {
-    hold(&WRITES, LENGTH).await
+    hold(&WRITES, LENGTH, 0, 1).await
 }
+
+/// The shards the sequences with commands are held in.
+const SHARDS: usize = 4;
 
 const LENGTH_WITH_COMMANDS: usize = 3;
 const LENGTH: usize = 3;

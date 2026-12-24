@@ -44,6 +44,8 @@ struct Counting;
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = unsafe { System.alloc(layout) };
@@ -155,6 +157,7 @@ fn value_bytes(value: &Value) -> Vec<u8> {
         Value::UnsignedInt(number) => number.to_le_bytes().to_vec(),
         Value::SignedInt(number) => number.to_le_bytes().to_vec(),
         Value::Float(number) => number.to_le_bytes().to_vec(),
+        Value::Decimal(number) => number.to_bytes(),
         Value::Composite(composite) => composite.to_bytes().into_owned(),
     }
 }
@@ -230,7 +233,6 @@ fn main() -> anyhow::Result<()> {
         let mut entities: HashSet<&str> = HashSet::new();
         let mut attributes: HashSet<&str> = HashSet::new();
         let mut values: HashSet<Vec<u8>> = HashSet::new();
-        let mut causes = 0usize;
         for artifact in &artifacts {
             entity_all += artifact.of.as_str().len();
             entities.insert(artifact.of.as_str());
@@ -239,7 +241,6 @@ fn main() -> anyhow::Result<()> {
             let bytes = value_bytes(&artifact.is);
             value_all += bytes.len();
             values.insert(bytes);
-            causes += artifact.cause.is_some() as usize;
         }
         let distinct = |set: &dyn Fn() -> usize| set();
         let entity_distinct = distinct(&|| entities.iter().map(|s| s.len()).sum());
@@ -268,9 +269,9 @@ fn main() -> anyhow::Result<()> {
 
         // Layer 3: the same result as shared tokens and rows of ids: each
         // distinct entity, attribute and value once, and a row of three
-        // 4-byte ids plus its cause (a 32-byte hash when it has one).
+        // 4-byte ids.
         let tokens = entity_distinct + attribute_distinct + value_distinct;
-        let ids = artifacts.len() * 3 * 4 + causes * 32;
+        let ids = artifacts.len() * 3 * 4;
         println!(
             "\ntoken model of that result: {} MiB of distinct tokens + {} MiB of rows = {} MiB, against {} MiB held today ({:.1}x)",
             mib(tokens),
@@ -286,14 +287,12 @@ fn main() -> anyhow::Result<()> {
         // Where a row's heap goes: take the result apart field by field and
         // see what dropping each frees.
         let row = std::mem::size_of::<Fact>();
-        let (mut relations, mut entities, mut values, mut causes) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut relations, mut entities, mut values) = (Vec::new(), Vec::new(), Vec::new());
         let count = artifacts.len();
         for artifact in artifacts {
             relations.push(artifact.the);
             entities.push(artifact.of);
             values.push(artifact.is);
-            causes.push(artifact.cause);
         }
         let freed = |before: usize| before.saturating_sub(held());
         let mut parts = Vec::new();
@@ -301,7 +300,6 @@ fn main() -> anyhow::Result<()> {
             ("attribute", Box::new(move || drop(relations)) as Box<dyn FnOnce()>),
             ("entity", Box::new(move || drop(entities))),
             ("value", Box::new(move || drop(values))),
-            ("cause", Box::new(move || drop(causes))),
         ] {
             let before = held();
             drop_it();

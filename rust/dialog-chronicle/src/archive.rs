@@ -544,6 +544,8 @@ const MAPPED: u64 = 64 << 20;
 /// not map the file again, and pages a read faulted in stay mapped for the
 /// next one; the file is mapped again only each time it doubles. The index
 /// pages checked so far carry over too.
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn snapshot(file: &File, slot: Slot, previous: Option<&Snapshot>) -> io::Result<Snapshot> {
     let pages = previous.map_or_else(Default::default, |previous| previous.pages.clone());
     if let Some(previous) = previous
@@ -3313,6 +3315,8 @@ impl Chronicle {
     /// close stand down; then this one lets go under `dropping`, and the
     /// reopen's last handle closes the file. `self.inner` is taken: the
     /// handle is not used again.
+    // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+    #[allow(unsafe_code)]
     fn let_go(&mut self) {
         let dropping = self.inner.dropping.clone();
         loop {
@@ -4258,7 +4262,6 @@ mod tests {
                 the: Relation::from_str("test/profile")?,
                 of: Entity::from_str(&format!("test:{name}"))?,
                 is: composite.clone(),
-                cause: None,
             };
             let key = EntityKey::from_fact(&fact, &manifest).0;
             Ok(Buffer::from(segment_block(vec![key], &manifest)?))

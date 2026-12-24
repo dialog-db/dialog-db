@@ -8,7 +8,8 @@ use crate::row::CsvRow;
 
 /// Imports facts from CSV rows.
 ///
-/// Expects columns: `the`, `of`, `as` (value type), `is`, `cause`.
+/// Expects columns: `the`, `of`, `as` (value type), `is`. Any other
+/// column, such as the `cause` column earlier exports wrote, is ignored.
 ///
 /// Implements [`Stream`] yielding one [`Fact`] per CSV row.
 ///

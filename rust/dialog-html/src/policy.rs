@@ -374,7 +374,10 @@ fn named(name: &str) -> Result<(), &'static str> {
         .is_some_and(|first| first.starts_with("on"))
         || segments.iter().skip(1).any(|segment| *segment == "on");
     if handler {
-        return Err("an attribute named on… is a handler: an event is :on/<type>");
+        return Err(
+            "an attribute named on… is a handler: a handler is a send under the event's \
+             HTML key, `:onclick (:todo/pick! {:item ?t})`",
+        );
     }
     if segments.len() > 1 && !matches!(segments[0], "data" | "aria") && !HYPHENATED.contains(&name)
     {
@@ -483,6 +486,30 @@ mod tests {
         for text in ["[:br]", "[:img {:alt \"a\"}]", "[:input {:value ?title}]"] {
             assert!(read(text).is_ok(), "{text}");
         }
+    }
+
+    /// An HTML element written with `:xmlns` naming SVG's namespace would
+    /// be made as an SVG element, which no HTML view makes: refused, as
+    /// `[:svg …]` itself is. `:xmlns` is no way past the elements a view
+    /// makes.
+    #[test]
+    fn it_refuses_an_element_an_xmlns_would_make_in_svgs_namespace() {
+        let svg = dialog_notation::view::SVG_NAMESPACE;
+        for text in [
+            format!("[:a {{:xmlns \"{svg}\" :href \"/x\"}} [:span \"t\"]]"),
+            format!("[:div {{:xmlns \"{svg}\"}} [:br]]"),
+        ] {
+            let refused = read(&text);
+            assert!(
+                matches!(&refused, Err(Error::Refused(said)) if said.contains("SVG's namespace")),
+                "{text}: {refused:?}"
+            );
+        }
+        let html = dialog_notation::view::HTML_NAMESPACE;
+        assert!(
+            read(&format!("[:div {{:xmlns \"{html}\"}} [:p \"x\"]]")).is_ok(),
+            "HTML's namespace, named, is the HTML view's own"
+        );
     }
 
     /// An element a view does not make is refused saying so; only one
@@ -696,7 +723,7 @@ mod tests {
             "[:input {:type \"text\" :value ?v :placeholder ?p :tabindex 0}]",
             "[:form {:accept-charset \"utf-8\"}]",
             "[:div {:subject ?s :data-table ?t}]",
-            "[:tonk-notebook {:draft true :with [?b \"@\" ?r] :data-subject ?s}]",
+            "[:example-notebook {:draft true :with [?b \"@\" ?r] :data-subject ?s}]",
             "[:td {:colspan 2 :rowspan ?n}]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
@@ -776,7 +803,7 @@ mod tests {
                 read(text)
             );
         }
-        // The elements the fixtures and tonk's tour make, custom ones
+        // The elements the fixtures and an embedder's tour make, custom ones
         // among them.
         for text in [
             "[:div [:section [:article [:h2 ?t] [:p ?x] [:ul [:li [:span ?s]]] [:ol [:li ?y]]]]]",
@@ -784,7 +811,7 @@ mod tests {
             "[:form [:button {:on/click (todo/add text: ?t)} \"Add\"]]",
             "[:table [:tr [:td ?x]]]",
             "[:video {:poster [\"/p/\" ?n]}]",
-            "[:tonk-notebook [:notebook-save] [:view-source ?s] [:tonk-table] [:tonk-notebook-index]]",
+            "[:example-notebook [:notebook-save] [:view-source ?s] [:example-table] [:example-notebook-index]]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
         }

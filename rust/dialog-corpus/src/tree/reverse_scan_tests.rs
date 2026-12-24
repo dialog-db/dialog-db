@@ -35,7 +35,6 @@ fn logged(of: &str, number: usize, is: Value) -> anyhow::Result<Fact> {
         the: entry(number).parse()?,
         of: of.parse()?,
         is,
-        cause: None,
     })
 }
 
@@ -72,13 +71,11 @@ async fn chat() -> anyhow::Result<(Corpus, Blocks)> {
         the: "chat.channel/name".parse()?,
         of: channel()?,
         is: Value::String("general".into()),
-        cause: None,
     });
     facts.push(Fact {
         the: "chat.channel.zone/n00001".parse()?,
         of: channel()?,
         is: Value::String("zone".into()),
-        cause: None,
     });
     let store = Blocks::new();
     let mut tree = Corpus::empty_in(test_subject());

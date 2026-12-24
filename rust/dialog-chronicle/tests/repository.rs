@@ -31,7 +31,6 @@ fn fact(entity: &str, name: &str) -> anyhow::Result<Fact> {
         the: Relation::from_str("person/name")?,
         of: Entity::from_str(entity)?,
         is: Value::String(name.to_string()),
-        cause: None,
     })
 }
 
@@ -586,7 +585,6 @@ async fn it_reads_the_greatest_keys_through_nodes_served_in_place() -> anyhow::R
                         the: Relation::from_str(&format!("todo.list/n{number:03}"))?,
                         of: list.clone(),
                         is: Value::String(format!("item {number}")),
-                        cause: None,
                     },
                     Cardinality::Many,
                 ))
@@ -882,6 +880,8 @@ fn committer(
 /// this process's own, until the returned file is closed: as a process
 /// folding a long integration in holds it.
 #[cfg(unix)]
+// Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
+#[allow(unsafe_code)]
 fn hold_turn(path: &Path) -> anyhow::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let file = std::fs::OpenOptions::new()

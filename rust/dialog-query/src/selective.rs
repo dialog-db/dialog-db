@@ -132,7 +132,7 @@ impl Selective {
 fn first(listed: &[Value], value: &Value) -> usize {
     listed
         .iter()
-        .position(|candidate| candidate == value)
+        .position(|candidate| is_listed_as(candidate, value))
         .map_or(0, |position| listed.len() - position)
 }
 
@@ -142,8 +142,22 @@ fn first(listed: &[Value], value: &Value) -> usize {
 fn last(listed: &[Value], value: &Value) -> usize {
     listed
         .iter()
-        .position(|candidate| candidate == value)
+        .position(|candidate| is_listed_as(candidate, value))
         .map_or(0, |position| position + 1)
+}
+
+/// Whether the listed value `listed` is the value `value`: the same
+/// value, or one number held as two types (the natural 2 and the integer
+/// 2), which an attribute's identity takes as one value
+/// ([`Value::reference`]). A claim of a number read back as another type
+/// than the list holds it ranks where the list places it.
+// Always inlined: `pick` and the cardinality-one election call it per
+// candidate, and it is cheap enough that the call costs more than it does.
+#[inline(always)]
+fn is_listed_as(listed: &Value, value: &Value) -> bool {
+    listed == value
+        || (listed.data_type() != value.data_type()
+            && listed.cmp_number(value) == Some(Ordering::Equal))
 }
 
 /// The order of two values, falling back on their encoding for values
@@ -252,6 +266,32 @@ impl Hash for Ranking {
 mod tests {
     use super::*;
 
+    /// A listed number ranks a claim of the same number held as another
+    /// type where the list places it: the natural `2` listed, the
+    /// integer `2` or the float `2.0` claimed. A claim the list does not
+    /// hold ranks below every listed one.
+    #[dialog_common::test]
+    fn it_ranks_a_listed_number_claimed_as_another_type_where_it_is_listed() {
+        let listed = [Value::UnsignedInt(2), Value::UnsignedInt(5)];
+        for claimed in [Value::SignedInt(2), Value::Float(2.0)] {
+            for aggregate in [Selective::Top, Selective::Min] {
+                assert_eq!(
+                    aggregate.order(&listed, &claimed, &Value::UnsignedInt(7)),
+                    Ordering::Greater,
+                    "{aggregate} {claimed:?}"
+                );
+            }
+            assert_eq!(
+                Selective::Max.order(&listed, &claimed, &Value::UnsignedInt(5)),
+                Ordering::Less
+            );
+            assert_eq!(
+                Selective::Max.order(&listed, &claimed, &Value::UnsignedInt(7)),
+                Ordering::Greater
+            );
+        }
+    }
+
     /// One number held as two types (the natural `3` and the float
     /// `3.0`) is one value to a pick: their value, standing and hash are
     /// all equal, and the election's tie takes the narrowest type, as a
@@ -292,8 +332,8 @@ mod tests {
         assert!(Selective::Max.prefers(&[], (&Value::UnsignedInt(4), None), (&float, None)));
         assert!(Selective::Min.prefers(&[], (&Value::Float(2.5), None), (&natural, None)));
     }
+    use dialog_corpus::Standing;
     use dialog_corpus::history::Edition;
-    use dialog_corpus::{Cause, Standing};
 
     fn text(value: &str) -> Value {
         Value::String(value.to_string())
@@ -316,10 +356,7 @@ mod tests {
     }
 
     fn standing(edition: u8) -> Standing {
-        Standing::new(
-            Some((Edition::new(u64::from(edition)), [0; 32])),
-            Cause([edition; 32]),
-        )
+        Standing::new(Some((Edition::new(u64::from(edition)), [0; 32])))
     }
 
     #[test]

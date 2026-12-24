@@ -11,12 +11,16 @@
 //! Induction stops a commit whose rules still write after
 //! [`MAX_ROUNDS`](super::MAX_ROUNDS) rounds. Counting to `bound` takes
 //! `bound` rounds that write and one that finds nothing left to do, so
-//! a bound of `MAX_ROUNDS - 1` is the largest a commit settles, and a
-//! bound of `MAX_ROUNDS` fails it with `InductionDivergence`.
+//! a bound of `MAX_ROUNDS - 1` is the largest a commit settles. Past it
+//! the rule's firings are set aside, whole, and reported under
+//! `dialog.rule/set-aside`: the commit lands with what it staged, since
+//! what a rule derives never fails a commit (the rule may be a peer's).
+//! A commit installing the rule itself is refused with
+//! `InductionDivergence`, its writer being the one who can act.
 //!
 //! Under cardinality many the same rule keeps every value it writes:
 //! the cell accumulates `0` to the bound, and counting past the round
-//! limit fails the commit the same way.
+//! limit is set aside the same way.
 //!
 //! Run on the volatile and the filesystem providers.
 
@@ -29,7 +33,7 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
 use crate::{Branch, CommitError};
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::InductiveRule;
@@ -163,9 +167,13 @@ async fn accumulates_under_many<S: PeerSpace>(
     Ok(())
 }
 
-/// Counting past the round bound fails the commit, and writes nothing,
-/// under either cardinality.
-async fn fails_past_the_round_bound<S: PeerSpace>(
+/// Counting past the round bound with a rule an earlier commit installed
+/// sets the rule's firings aside, whole, under either cardinality: the
+/// commit lands with what it staged, `v = 0`, alone, and the branch's
+/// `session:` says why under `dialog.rule/set-aside` of the rule. The
+/// rule may be one a peer wrote, and what a rule derives never fails the
+/// commit that fires it.
+async fn sets_aside_past_the_round_bound<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
@@ -175,16 +183,65 @@ async fn fails_past_the_round_bound<S: PeerSpace>(
         (i64::from(MAX_ROUNDS), Cardinality::Many),
     ] {
         let (branch, committed) = count(session, peer, bound, cardinality).await?;
-        assert!(
-            matches!(committed, Err(CommitError::InductionDivergence(_))),
-            "counting up to {bound} under {cardinality:?} fails with InductionDivergence, got {committed:?}"
-        );
+        committed?;
         assert_eq!(
             claims(&branch, session).await?,
-            Vec::<Value>::new(),
-            "the failed commit writes nothing"
+            vec![natural(0)?],
+            "counting up to {bound} under {cardinality:?} lands the staged value alone"
+        );
+        let rule = count_up(bound, cardinality)?.this();
+        let reasons: Vec<Fact> = branch.overlay().scan(
+            &Selector::new()
+                .the("dialog.rule/set-aside".parse()?)
+                .of(rule),
+        );
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            matches!(&reasons[0].is, Value::String(reason) if reason.contains("did not settle")),
+            "{reasons:?}"
         );
     }
+    Ok(())
+}
+
+/// A commit that installs the rule and stages `v = 0` together is
+/// refused when counting runs past the round bound: the rule is this
+/// commit's writer's, who can act on it, so `InductionDivergence` says
+/// so and nothing is written, the rule included.
+async fn refuses_installing_past_the_round_bound<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let rule = count_up(i64::from(MAX_ROUNDS), Cardinality::One)?;
+    let installed = rule.this();
+    let mut zero = Changes::new();
+    zero.associate(relation(), entity(), Value::SignedInt(0), Cardinality::One);
+    let committed = branch
+        .transaction()
+        .assert(rule)
+        .assert(zero)
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(committed, Err(CommitError::InductionDivergence(_))),
+        "installing a rule that does not settle is refused, got {committed:?}"
+    );
+    assert_eq!(claims(&branch, session).await?, Vec::<Value>::new());
+    let stream = branch
+        .claims()
+        .select(
+            Selector::new()
+                .the("dialog.rule/source".parse()?)
+                .of(installed),
+        )
+        .perform(session)
+        .await?;
+    let bodies: Vec<_> = stream.collect().await;
+    assert!(bodies.is_empty(), "the rule is not installed");
     Ok(())
 }
 
@@ -201,9 +258,15 @@ async fn it_accumulates_under_cardinality_many_on_a_volatile_branch() -> Result<
 }
 
 #[dialog_common::test]
-async fn it_fails_past_the_round_bound_on_a_volatile_branch() -> Result<()> {
+async fn it_sets_aside_past_the_round_bound_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    fails_past_the_round_bound(&session, &peer).await
+    sets_aside_past_the_round_bound(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_refuses_installing_past_the_round_bound_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    refuses_installing_past_the_round_bound(&session, &peer).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser
@@ -230,12 +293,12 @@ async fn it_accumulates_under_cardinality_many_on_a_filesystem_branch() -> Resul
 }
 
 /// Native only, as above; the web run of
-/// `it_fails_past_the_round_bound_on_a_volatile_branch` pins the same
-/// scenario there.
+/// `it_sets_aside_past_the_round_bound_on_a_volatile_branch` pins the
+/// same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_fails_past_the_round_bound_on_a_filesystem_branch() -> Result<()> {
+async fn it_sets_aside_past_the_round_bound_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    fails_past_the_round_bound(&session, &peer).await
+    sets_aside_past_the_round_bound(&session, &peer).await
 }
