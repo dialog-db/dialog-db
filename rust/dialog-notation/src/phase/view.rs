@@ -2718,7 +2718,17 @@ fn posted(
                             &types,
                             premises,
                             relations,
-                        ) {
+                        )
+                        .or_else(|| {
+                            super::resolve::unheld(
+                                &write,
+                                name,
+                                &field.kind,
+                                &types,
+                                premises,
+                                relations,
+                            )
+                        }) {
                             return Err(at(error));
                         }
                         if let Some(bound) = types.get(name)

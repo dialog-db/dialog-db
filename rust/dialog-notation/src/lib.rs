@@ -689,6 +689,10 @@ impl Unlisted {
                  `{claim}`",
                 self.variable
             ),
+            // A case written out, by an equality or as a fallback.
+            None if self.bound.starts_with(':') => {
+                format!("write one of the cases it lists in place of {}", self.bound)
+            }
             None => format!(
                 "read {} through a claim of `{}` over the attribute it is read from, in a \
                  premise beside this write",

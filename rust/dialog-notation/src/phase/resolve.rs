@@ -601,7 +601,9 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
                 continue;
             };
             let write = member.form.to_string();
-            if let Some(error) = unsaid(&write, name, &declared, &types, &premises, relations) {
+            let refused = unsaid(&write, name, &declared, &types, &premises, relations)
+                .or_else(|| unheld(&write, name, &declared, &types, &premises, relations));
+            if let Some(error) = refused {
                 return Some((member.written(&[]), error));
             }
             let Some(unfit) = types
@@ -1221,6 +1223,125 @@ pub(crate) fn unsaid(
         bound: Type::Any.form().to_string(),
         claim,
     })))
+}
+
+/// The refusal of `write`, which gives `variable` where `declared` stands,
+/// where a `coalesce` gives `variable` and its source or its fallback may be
+/// what `declared` does not hold: `:huge` where the claim lists `[:done
+/// :todo]` ([`Error::Unlisted`]), text where it is a natural
+/// ([`Error::Mistyped`]). What a `coalesce` gives is either of the two, so
+/// each is held to the claim, through as many as give one another; where
+/// another premise reads the result as what `declared` holds, no other value
+/// of it is written. Of several refused, the first by its text is said,
+/// whatever order the premises are in.
+pub(crate) fn unheld(
+    write: &str,
+    variable: &str,
+    declared: &Type,
+    types: &std::collections::BTreeMap<String, super::view::Bound>,
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Option<Error> {
+    use super::view::Bound;
+    if !premises.iter().any(|premise| {
+        matches!(
+            formula_parts(premise),
+            Some((Syntax::Map(_), "coalesce", _))
+        )
+    }) {
+        return None;
+    }
+    // What each variable is without what a `coalesce` gives it.
+    let others: Vec<Syntax> = premises
+        .iter()
+        .filter(|premise| !matches!(formula_parts(premise), Some((_, "coalesce", _))))
+        .cloned()
+        .collect();
+    let read = super::view::types_written(&others, relations);
+    // Whether every value of `bound` is one `declared` holds, as far as the
+    // check can tell; one of `any` is asked of, not taken.
+    fn held(declared: &Type, bound: &Bound) -> bool {
+        match (declared, bound) {
+            (_, Bound::Typed(Type::Any)) => false,
+            (Type::Enum(listing), Bound::Typed(Type::Enum(cases))) => {
+                cases.iter().all(|case| listing.contains(case))
+            }
+            (Type::Enum(_), Bound::Typed(_)) => false,
+            (_, Bound::All(kinds)) => kinds
+                .iter()
+                .any(|kind| held(declared, &Bound::Typed(kind.clone()))),
+            (_, Bound::Tied(each)) => each.iter().any(|bound| held(declared, bound)),
+            (declared, bound) => super::view::unfit(declared, bound).is_none(),
+        }
+    }
+    let mut asked = std::collections::BTreeSet::new();
+    let mut open = vec![variable];
+    // What may be given that is not held, as said, and the variable it is
+    // read as, where it is one.
+    let mut found: std::collections::BTreeSet<(String, Option<&str>)> = Default::default();
+    while let Some(name) = open.pop() {
+        if !asked.insert(name) || read.get(name).is_some_and(|bound| held(declared, bound)) {
+            continue;
+        }
+        let tied = tied_to(name, premises);
+        let mut computed = false;
+        for premise in premises {
+            let Some((Syntax::Map(entries), "coalesce", Syntax::Variable(result))) =
+                formula_parts(premise)
+            else {
+                continue;
+            };
+            if !tied.contains(result.as_str()) {
+                continue;
+            }
+            computed = true;
+            for (_, given) in entries {
+                match given {
+                    Syntax::Variable(given) => open.push(given),
+                    given if declared.misfit(given).is_some() => {
+                        found.insert((given.to_string(), None));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // What is written itself is asked of by the checks of what no
+        // `coalesce` gives.
+        if computed || name == variable {
+            continue;
+        }
+        let bound = types.get(name);
+        match declared {
+            Type::Enum(_) => {
+                let said = bound.map_or_else(|| Type::Any.form().to_string(), Bound::said);
+                found.insert((said, Some(name)));
+            }
+            // A read of `any` is narrowed to the type asked ([`narrowed`]).
+            declared => {
+                if let Some(said) = bound.and_then(|bound| super::view::unfit(declared, bound)) {
+                    found.insert((said, Some(name)));
+                }
+            }
+        }
+    }
+    let (bound, through) = found.pop_first()?;
+    let variable = format!("?{variable}");
+    Some(match declared {
+        Type::Enum(listing) => Error::Unlisted(Box::new(crate::Unlisted {
+            write: write.to_string(),
+            variable,
+            listing: declared.form().to_string(),
+            bound,
+            claim: through.and_then(|name| unclaimed(name, listing, premises, relations).flatten()),
+        })),
+        declared => Error::Mistyped(Box::new(crate::Mistyped {
+            write: write.to_string(),
+            variable,
+            declared: declared.form().to_string(),
+            bound,
+            folds: false,
+        })),
+    })
 }
 
 /// The first write of `asserted` whose value, or a member of its record,
