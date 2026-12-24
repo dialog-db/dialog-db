@@ -10,7 +10,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Selection, one_a_place};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Environment, EvaluationError, SortOrder, Term};
+use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
 use core::pin::Pin;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
@@ -48,6 +48,16 @@ const MERGE_COST_BALANCE: usize = 3;
 /// wide as what is asked for.
 const MERGE_PROBE_BALANCE: usize = 6;
 
+/// The ratio where the narrow scan is of one number and the loop's probes
+/// read leaves nothing else reads.
+///
+/// A number's estimate used to count far more than it holds, so nearly every
+/// read of one merged, and took a few round trips on a cold replica. Counted
+/// as they are, a number that a twentieth of the entities hold still takes
+/// fewer by the merge. Past that the loop, which looks up the rows it holds
+/// together, takes about as many and reads less.
+const MERGE_NUMBER_BALANCE: usize = 20;
+
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality
 /// one. It reads the entity leaf of every fact it admits, and the other
@@ -59,6 +69,18 @@ fn checks_cells(query: &DynamicAttributeQuery, selector: &Selector<Constrained>)
         && (selector.value().is_some()
             || selector.value_lower().is_some()
             || selector.value_upper().is_some())
+}
+
+/// Whether `query` reads one number, written in it or bound by `base`.
+fn asks_a_number(query: &DynamicAttributeQuery, base: &Match) -> bool {
+    let value = match query.is() {
+        Term::Constant(value) => Some(value),
+        Term::Variable { name, .. } => name
+            .as_ref()
+            .and_then(|name| base.get(name))
+            .and_then(Binding::as_value),
+    };
+    value.is_some_and(|value| value.data_type().is_number())
 }
 
 /// An ordered sequence of [`Plan`] steps produced by the query planner.
@@ -538,6 +560,8 @@ impl Conjunction {
             if size < min_size {
                 balance = if checks {
                     MERGE_COST_BALANCE as u64
+                } else if asks_a_number(query, base) {
+                    MERGE_NUMBER_BALANCE as u64
                 } else {
                     MERGE_PROBE_BALANCE as u64
                 };

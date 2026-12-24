@@ -67,6 +67,40 @@ fn held() -> Result<Changes> {
     Ok(facts.into_iter().collect())
 }
 
+/// A read of `the` under `declared`: how many rows it finds, and the most
+/// round trips it may take under cardinality one and under many.
+type Case = (&'static str, &'static str, usize, u64, u64);
+
+const SHARED: [Case; 4] = [
+    ("cell/third", "decimal:0", ENTITIES, ONE, MANY),
+    ("cell/third", "integer:", ENTITIES.div_ceil(3), ONE, MANY),
+    ("cell/third", "natural:", ENTITIES.div_ceil(3), ONE, MANY),
+    ("cell/quarter", "integer:", ENTITIES / 4, ONE, MANY),
+];
+
+/// What another upstream holds: a number an eighth of the entities share,
+/// one no two do, and a text to each.
+fn held_by_few() -> Result<Changes> {
+    let mut facts = Vec::new();
+    for at in 0..ENTITIES {
+        let of = format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761));
+        let number = |number: usize| Value::UnsignedInt(number as u128);
+        facts.push(fact("cell/eighth", &of, number(at % 8))?);
+        facts.push(fact("cell/each", &of, number(at))?);
+        facts.push(fact("cell/text", &of, Value::String(format!("{at:0>60}")))?);
+    }
+    Ok(facts.into_iter().collect())
+}
+
+/// The number an eighth holds takes 6 trips under cardinality many, where
+/// looking each entity up one after another takes 13. Under cardinality one
+/// each number is checked against its cell and the reads of a leaf overlap
+/// as chance has it: up to 14.
+const FEW: [Case; 2] = [
+    ("cell/eighth", "natural:", ENTITIES / 8, 16, 8),
+    ("cell/each", "natural:", 1, 6, 6),
+];
+
 /// `the` under `declared`, asked for `1`, beside a text where `fields` is 2.
 fn query(the: &str, declared: &str, cardinality: &str, fields: usize) -> Result<ConceptQuery> {
     let mut with = serde_json::json!({
@@ -85,7 +119,11 @@ fn query(the: &str, declared: &str, cardinality: &str, fields: usize) -> Result<
     Ok(ConceptQuery { predicate, terms })
 }
 
-async fn assert_reads_a_number_in_few_trips<S, Make, Made>(peers: Make) -> Result<()>
+async fn assert_reads_a_number_in_few_trips<S, Make, Made>(
+    peers: Make,
+    held: Changes,
+    cases: &[Case],
+) -> Result<()>
 where
     S: PeerSpace,
     Make: Fn() -> Made,
@@ -116,7 +154,7 @@ where
     upstream.set_upstream(served).perform(&operator).await?;
     upstream
         .transaction()
-        .integrate(held()?)
+        .integrate(held)
         .commit()
         .publish()
         .perform(&operator)
@@ -124,12 +162,7 @@ where
     upstream.push().perform(&operator).await?.context("push")?;
 
     let mut wrong = Vec::new();
-    for (the, declared, rows) in [
-        ("cell/third", "decimal:0", ENTITIES),
-        ("cell/third", "integer:", ENTITIES.div_ceil(3)),
-        ("cell/third", "natural:", ENTITIES.div_ceil(3)),
-        ("cell/quarter", "integer:", ENTITIES / 4),
-    ] {
+    for &(the, declared, rows, one, many) in cases {
         for (cardinality, fields, ahead) in [
             ("one", 1, false),
             ("one", 1, true),
@@ -181,7 +214,7 @@ where
                 .try_collect()
                 .await?;
             let took = env.round_trips();
-            let trips = if cardinality == "one" { ONE } else { MANY };
+            let trips = if cardinality == "one" { one } else { many };
             if found.len() != rows || !(1..=trips).contains(&took) {
                 wrong.push(format!(
                     "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}: \
@@ -198,7 +231,16 @@ where
 /// #1320, and the merge that a range of numbers is sorted for.
 #[dialog_common::test]
 async fn it_reads_a_number_in_few_trips_on_a_volatile_replica() -> Result<()> {
-    assert_reads_a_number_in_few_trips(|| async { Ok(test_session_with_peer().await) }).await
+    let peers = || async { Ok(test_session_with_peer().await) };
+    assert_reads_a_number_in_few_trips(peers, held()?, &SHARED).await
+}
+
+/// A number that an eighth of the entities hold, and one that a single one
+/// holds.
+#[dialog_common::test]
+async fn it_reads_a_number_few_hold_in_few_trips_on_a_volatile_replica() -> Result<()> {
+    let peers = || async { Ok(test_session_with_peer().await) };
+    assert_reads_a_number_in_few_trips(peers, held_by_few()?, &FEW).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser a
@@ -209,5 +251,17 @@ async fn it_reads_a_number_in_few_trips_on_a_volatile_replica() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_number_in_few_trips_on_a_filesystem_replica() -> Result<()> {
     let root = tempfile::tempdir()?;
-    assert_reads_a_number_in_few_trips(|| filesystem_session_with_peer(root.path())).await
+    let peers = || filesystem_session_with_peer(root.path());
+    assert_reads_a_number_in_few_trips(peers, held()?, &SHARED).await
+}
+
+/// Native only, as the test above is: the web run of
+/// `it_reads_a_number_few_hold_in_few_trips_on_a_volatile_replica` pins the
+/// same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_number_few_hold_in_few_trips_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let peers = || filesystem_session_with_peer(root.path());
+    assert_reads_a_number_in_few_trips(peers, held_by_few()?, &FEW).await
 }
