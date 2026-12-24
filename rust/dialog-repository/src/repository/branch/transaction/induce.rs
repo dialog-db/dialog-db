@@ -99,6 +99,7 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::source::Unplaced;
+use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
@@ -2304,12 +2305,19 @@ fn seed<'r>(
             if !Reach::of(relation).covers(&row.the) {
                 continue;
             }
-            if !bind_seed(
-                &mut matched,
-                &mut scope,
-                query.terms.get(name),
-                row.is.clone(),
-            ) {
+            let term = query.terms.get(name);
+            // A constant is met by the number stored, and a variable takes
+            // the number the field's type reads of it, as the premise reads
+            // the row: no row of an `integer` is read as a 2.5. A value the
+            // type does not read is no fact of the field.
+            let value = match (term, field.descriptor().content_type()) {
+                (Some(Term::Constant(_)), _) | (_, None) => row.is.clone(),
+                (_, Some(declared)) if row.is.data_type().is_number() => {
+                    Kind::from(declared).view(row.is.clone())?
+                }
+                _ => row.is.clone(),
+            };
+            if !bind_seed(&mut matched, &mut scope, term, value) {
                 return None;
             }
             // A collection premise binds the entry's key too: the
@@ -3021,7 +3029,7 @@ mod tests {
     use dialog_effects::memory::Resolve;
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_query::rule::statement::on_entities;
-    use dialog_query::{ConceptDescriptor, InductiveRule};
+    use dialog_query::{AttributeStatement, ConceptDescriptor, InductiveRule};
     use dialog_search_tree::nodes;
     use futures_util::StreamExt as _;
     use serde_json::json;
@@ -5596,6 +5604,84 @@ mod tests {
             values(&branch, &operator, "issue/assignee", &issue).await?,
             vec![Value::String("member-0".to_string())]
         );
+        Ok(())
+    }
+
+    /// A commit's row seeds a rule by the number its field's type reads of
+    /// it, as an evaluation in full reads it: of one value and of many, one
+    /// field alone and two of one entity in one commit.
+    #[dialog_common::test]
+    async fn it_seeds_the_number_the_fields_type_reads() -> Result<()> {
+        for (declared, number, read) in [
+            ("integer:", Value::Float(2.5), Value::SignedInt(2)),
+            ("natural:", Value::Float(2.5), Value::UnsignedInt(2)),
+            (
+                "float:",
+                Value::UnsignedInt((1 << 53) + 1),
+                Value::Float(9007199254740992.0),
+            ),
+        ] {
+            for cardinality in ["one", "many"] {
+                let (operator, profile) = test_session_with_peer().await;
+                let repo = test_repo(&operator, &profile).await;
+                let branch = repo.branch("main").open().perform(&operator).await?;
+                let rule: InductiveRule = serde_json::from_value(json!({
+                    "assert!": { "with": {
+                        "a": { "the": "seen/a", "as": declared, "cardinality": "many" },
+                        "b": { "the": "seen/b", "as": declared, "cardinality": "many" }
+                    } },
+                    "when": [ {
+                        "assert": { "with": {
+                            "a": { "the": "item/a", "as": declared, "cardinality": cardinality },
+                            "b": { "the": "item/b", "as": declared, "cardinality": cardinality }
+                        } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "a": { "?": { "name": "a" } },
+                            "b": { "?": { "name": "b" } }
+                        }
+                    } ]
+                }))?;
+                let write = |the: &str, is: &Value| -> Result<AttributeStatement> {
+                    Ok(AttributeStatement {
+                        the: the.parse::<dialog_corpus::Relation>()?.into(),
+                        of: "item:1".parse()?,
+                        is: is.clone(),
+                        cardinality: Some(match cardinality {
+                            "one" => dialog_query::Cardinality::One,
+                            _ => dialog_query::Cardinality::Many,
+                        }),
+                    })
+                };
+                let first = Value::UnsignedInt(1);
+                branch
+                    .transaction()
+                    .assert(rule)
+                    .commit()
+                    .publish()
+                    .perform(&operator)
+                    .await?;
+                for value in [&first, &number] {
+                    branch.refresh(&operator).await?;
+                    branch
+                        .transaction()
+                        .assert(write("item/a", value)?)
+                        .assert(write("item/b", value)?)
+                        .commit()
+                        .publish()
+                        .perform(&operator)
+                        .await?;
+                }
+                branch.refresh(&operator).await?;
+                for seen in ["seen/a", "seen/b"] {
+                    let held = values(&branch, &operator, seen, &"item:1".parse()?).await?;
+                    assert!(
+                        held.len() == 2 && held.iter().any(|held| held.same_number(&read)),
+                        "{declared} {cardinality} {seen}: {held:?}"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
