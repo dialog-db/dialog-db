@@ -9441,6 +9441,9 @@ What this changes for you:
 - An equality written both ways in one rule is one premise.
 - `(1 = ?v)` built through the engine's descriptors is `(?v = 1)` too. There
   an equality with a map or a list of terms keeps the side it is given on.
+- `({:of ?x :with 1} math/sum ?r)` and `({:of 1 :with ?x} math/sum ?r)` stay
+  two rules, and `math/product` alike: `:of` and `:with` are names of fields, so
+  exchanging them writes another rule, though both answer the same rows.
 
 Why: what is written differently and means one thing has one identity.
 
@@ -9452,6 +9455,10 @@ Why: what is written differently and means one thing has one identity.
   again under its identity, once where both spellings were stored. One that
   arrives later from a peer that has not upgraded is set aside the same way
   and changes no answer. The format of a body is as it was.
+  Opening a branch does not run the upgrade: an embedder calls
+  `Branch::upgrade_rules`, or `Branch::migrate`, which includes it. A replica
+  that never does loses what such a rule concludes or writes until the rule is
+  submitted again.
 - An older release reads the body this one writes. It gives an equality with
   the constant second the same identity, and so answers the rule. A rule that
   equates two variables may have another identity there, and is then set aside

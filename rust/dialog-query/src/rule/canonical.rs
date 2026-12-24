@@ -783,6 +783,16 @@ fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, T
     Ok(turned.map_or(Cow::Borrowed(premises), Cow::Owned))
 }
 
+/// [`oriented`], of premises already owned, in place.
+fn orient(premises: &mut [Premise], subject: bool) -> Result<(), TypeError> {
+    for premise in premises {
+        if let Some(turned) = self::turned(premise, subject)? {
+            *premise = turned;
+        }
+    }
+    Ok(())
+}
+
 /// `premise` with its sides exchanged, where it is an equality whose
 /// second side comes first (see [`oriented`]).
 fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
@@ -790,11 +800,13 @@ fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError
         return Ok(None);
     };
     let constant = |side: &Term<Any>| matches!(side, Term::Constant(_));
-    let first = if constant(this) == constant(is) {
-        let (one, other) = nameless(premise, subject)?;
-        one.cmp(&other).then(encode(this)?.cmp(&encode(is)?))
-    } else {
-        constant(this).cmp(&constant(is))
+    let first = match (this.name(), is.name()) {
+        // The order their encodings are in, a name's length first.
+        (Some(one), Some(other)) if interchangeable(premise, subject)? => {
+            (one.len(), one).cmp(&(other.len(), other))
+        }
+        _ if constant(this) != constant(is) => constant(this).cmp(&constant(is)),
+        _ => nameless(this, subject)?.cmp(&nameless(is, subject)?),
     };
     if first != Ordering::Greater {
         return Ok(None);
@@ -809,33 +821,32 @@ fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError
     }))
 }
 
-/// Whether `premise` is an equality of two terms that only their
-/// variables' names tell apart, so that no side is the first.
+/// Whether `premise` is an equality of two variables that only their names
+/// tell apart, so that no side is the first. Two of one type are, unless
+/// one is `this`, the `subject`: nothing is encoded to tell.
 fn interchangeable(premise: &Premise, subject: bool) -> Result<bool, TypeError> {
-    if sides(premise).is_none() {
+    let Some((this, is)) = sides(premise) else {
+        return Ok(false);
+    };
+    let (Some(one), Some(other)) = (this.name(), is.name()) else {
+        return Ok(false);
+    };
+    if subject && (one == "this") != (other == "this") {
         return Ok(false);
     }
-    let (this, is) = nameless(premise, subject)?;
-    Ok(this == is)
+    Ok(this.kind() == is.kind() || nameless(this, subject)? == nameless(is, subject)?)
 }
 
-/// The two terms `premise`, an equality, compares, each encoded with its
-/// variable's name held out, but for `this` where it is the `subject`;
-/// both empty where it is none.
-fn nameless(premise: &Premise, subject: bool) -> Result<(Vec<u8>, Vec<u8>), TypeError> {
-    let Some((this, is)) = sides(premise) else {
-        return Ok(Default::default());
-    };
-    let holed = |side: &Term<Any>| {
-        let holes: Rename = side
-            .name()
-            .filter(|name| !(subject && *name == "this"))
-            .map(|name| (name.to_string(), HOLE.to_string()))
-            .into_iter()
-            .collect();
-        encode(&rename_term(side, &holes))
-    };
-    Ok((holed(this)?, holed(is)?))
+/// `side`, a side of an equality, encoded with its variable's name held
+/// out, but for `this` where it is the `subject`.
+fn nameless(side: &Term<Any>, subject: bool) -> Result<Vec<u8>, TypeError> {
+    let holes: Rename = side
+        .name()
+        .filter(|name| !(subject && *name == "this"))
+        .map(|name| (name.to_string(), HOLE.to_string()))
+        .into_iter()
+        .collect();
+    encode(&rename_term(side, &holes))
 }
 
 /// `slots`, those of an equality, with neither side told from the other.
@@ -1014,7 +1025,8 @@ fn spell_writes(
     let subject = renamed.subject().is_some();
     let (assert_keys, assert) = sorted(Polarity::Assert, renamed.assert, asserted)?;
     let (retract_keys, retract) = sorted(Polarity::Retract, renamed.retract, retracted)?;
-    let mut premises = oriented(&rename_premises(premises, names)?, subject)?.into_owned();
+    let mut premises = rename_premises(premises, names)?;
+    orient(&mut premises, subject)?;
     // Fields and slots only their variables told apart are told apart now
     // that the variables are named, as `spell` tells them apart.
     for (at, classes) in classes.iter().enumerate() {
@@ -2021,7 +2033,8 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         })
         .collect::<Result<_, TypeError>>()?;
     let conclusion = ConceptDescriptor::try_from(fields)?;
-    let renamed = oriented(&rename_premises(rule.premises, names)?, true)?.into_owned();
+    let mut renamed = rename_premises(rule.premises, names)?;
+    orient(&mut renamed, true)?;
     // Sized up front: collected through a `Result` the vector would grow
     // one push at a time, and every rule identity is spelled here.
     let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed.len());
