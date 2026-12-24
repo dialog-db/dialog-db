@@ -46,8 +46,7 @@ order the definitions arrived in.
 What this changes for you:
 
 - Two definitions of one concept may bind a member to different types.
-  Both are held and both answer; the second was refused, `Error::Unlike`.
-  Heads with different members are refused as before.
+  Both are held and both answer; the second was refused.
 - **Write the type** where a rule computes from what a concept binds:
   `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
   refused. A type written on a value nothing else types counts now.
@@ -87,9 +86,8 @@ What this changes for you:
 
   The refusal says the claim to write before the concept,
   `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
-  domain of your own; `Unlisted::claim` holds it. A session that has read
-  the concept already refuses that claim, `Error::Supplants`
-  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+  domain of your own; `Unlisted::claim` holds it. Where the concept is
+  defined already, retract its rules first, or in the same text.
 - A definition that reads some of the cases a written claim lists derives
   into that claim. It was refused, "no claim of … with its record is
   declared".
@@ -101,9 +99,7 @@ What this changes for you:
   written into: into a `text` it is refused, `Error::Mistyped`, where it
   was taken.
 - A definition that reads its own concept says by its own text whether a
-  member may be missing. Beside a definition that always gives the member,
-  one that reads it through `(option …)` is refused, `Error::Unlike`,
-  whichever is written first.
+  member may be missing, whichever definition is written first.
 - A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
@@ -11886,6 +11882,65 @@ Why: a rule could not say a value by its shape, so a command could not be
 given a record, an entity could not be derived from one, and a syntax tree
 could not be taken apart in a rule. The pattern is the notation's struct
 with variables in it, one thing both ways.
+
+### Breaking: a concept can be given other members, and is held as its definitions are, not as the first one was
+
+[#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1355](https://github.com/dialog-db/dialog-db/issues/1355).
+
+A session refused a definition of a concept whose record has other members
+than an earlier one's, also after the earlier one was retracted, while a new
+session took it. Now both are taken, in every session and order.
+
+What this changes for you:
+
+- `Error::Unlike` is gone. Two definitions of other members both answer; of a
+  concept that holds one value a subject, one record is elected whole, which
+  may be the older definition's. The check warns, naming the other definition
+  and the `(retract rule:…)` that takes it away.
+- To change a concept's members, retract the old definition and write the new
+  one, in one text or in two.
+- Once its last definition is retracted a concept's name is no relation: a
+  read or a write through it is `Error::Undeclared` until it is defined or
+  claimed again. A text that retracts it is held to that throughout, also
+  where a use of the concept is written before the retraction.
+- **Of a rule one text both defines and retracts, the last statement stands
+  however often it is written**, as of a fact. Retracted, defined and
+  retracted, it is gone, where it stayed; defined, retracted and defined, it
+  stands, where it was gone.
+- **A text may not retract one of several rules a form of it stands for**, as
+  a macro's that concludes two concepts: `Error::RetractedPart`. Retract it in
+  a text after that one, which lets its concept go: a use of the concept was
+  still taken while another rule of the form was left.
+- A retraction that leaves a rule kept before reading nothing, as no
+  definition left gives what it reads, is warned of.
+- A claim of a defined concept's name that a read of the concept fits too,
+  `any` or a record that shares a member with one of its definitions
+  (`{:m any :z text}` beside `{:m ?v}`), is refused, `Error::Supplants`, under
+  the concept's own attribute too: it was taken, and reads of the concept were
+  then ambiguous, or answered nothing. Written first, such a claim refuses the
+  concept, as before. Retract the concept's
+  rules and write the claim and the concept, in one text or in two. A claim of
+  another value, `text`, is kept beside the concept, as before.
+- `Error::Derived` names what the definitions left read, in one order.
+
+Why: the same text was refused or taken depending on what the session had read.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+
+### A value read through a claim of `any` is refused into a listing however it is written
+
+[#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1368](https://github.com/dialog-db/dialog-db/issues/1368).
+
+A value read through a claim of `any` was refused where a rule or an effect
+asserted it into a listing, `[:done]`, and taken where one retracted it,
+wrote it under a key, or sent it from a view.
+
+What this changes for you:
+
+- Those are `Error::Unlisted` at the check too. Read the value through a
+  claim of the listing as well, or tie it to a listed case, `(?v = :done)`.
+
+Why: an unlisted case was stored under a claim that does not list it.
 
 ### A value can be a composite: a map, a record or a list, held as one value and read in place
 
