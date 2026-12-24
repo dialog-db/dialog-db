@@ -186,7 +186,8 @@ fn redomained(tree: Syntax, from: &str, to: &str) -> Syntax {
                 .map(|item| redomained(item, from, to))
                 .collect(),
         ),
-        Syntax::Variable(_) | Syntax::Blank => tree,
+        // What is said of a form is taken off it before a fold is read.
+        Syntax::Variable(_) | Syntax::Blank | Syntax::Said(..) => tree,
     }
 }
 
@@ -1594,7 +1595,9 @@ pub(super) fn unnamed(tree: &Syntax) -> Syntax {
             Syntax::Map(entries)
         }
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(unnamed).collect()),
-        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => tree.clone(),
+        Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) | Syntax::Said(..) => {
+            tree.clone()
+        }
     }
 }
 
