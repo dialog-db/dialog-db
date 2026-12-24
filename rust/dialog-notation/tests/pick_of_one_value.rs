@@ -44,13 +44,14 @@ fn forms(premise: &str) -> Vec<String> {
 /// keeps a step of it.
 fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let claims = check(&mut analyzer, CLAIMS);
+    let claims = check(&analyzer, CLAIMS);
     assert!(
         claims.diagnostics().is_empty(),
         "{:?}",
         claims.diagnostics()
     );
-    let checked = check(&mut analyzer, document);
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, document);
     Ok((
         checked
             .diagnostics()
@@ -64,7 +65,7 @@ fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
 #[dialog_common::test]
 fn it_refuses_a_pick_of_a_relation_of_one_value_in_every_form() -> Result<()> {
     for word in ["max", "min"] {
-        for layer in ["", " :in ?layer", " :in :session"] {
+        for layer in ["", " :in ?layer", " :in :session", " :in _"] {
             for document in forms(&format!("(?x :k/r ({word} ?v){layer})")) {
                 let (errors, kept) = checked(&document)?;
                 assert!(
@@ -81,14 +82,14 @@ fn it_refuses_a_pick_of_a_relation_of_one_value_in_every_form() -> Result<()> {
     Ok(())
 }
 
-/// A starred relation has every value of a subject to elect among, and
-/// any relation read `:in _` the value of each layer.
+/// A starred relation has every value of a subject to elect among, in a
+/// layer or across them.
 #[dialog_common::test]
 fn it_takes_a_pick_that_has_several_values_in_every_form() -> Result<()> {
     for word in ["max", "min"] {
         for premise in [
             format!("(?x :k/s* ({word} ?v))"),
-            format!("(?x :k/r ({word} ?v) :in _)"),
+            format!("(?x :k/s* ({word} ?v) :in _)"),
         ] {
             for document in forms(&premise) {
                 let (errors, kept) = checked(&document)?;
@@ -119,9 +120,8 @@ async fn pulled(ours: &mut Notebook, theirs: &Notebook) -> Result<()> {
 /// premise over a starred relation compiles to: a release before this one
 /// stored it, and so may a peer.
 fn stored_before() -> Result<DeductiveRule> {
-    let mut analyzer = Analyzer::new()?;
     let checked = check(
-        &mut analyzer,
+        &Analyzer::new()?,
         "(claim (:k/r* integer) :mx.k/r)
          (claim (:o/m* integer) :mx.o/m)
          (deduce (?x :o/m* ?v) (?x :k/r* (max ?v)))",

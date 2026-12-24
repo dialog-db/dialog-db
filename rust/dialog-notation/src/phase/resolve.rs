@@ -1857,12 +1857,11 @@ fn resolved(
     };
     // A relation of one value a subject has nothing to elect among, in
     // one layer or, read in a free one, in each (R45). Read `:in _` it
-    // has the value of each layer to elect among. A collection read
-    // whole is refused below, elected or not.
-    let across = super::applied_layer(form) == Some(&Syntax::Blank);
+    // has the value of each layer to elect among, and no premise says so:
+    // it is the one that elects among all a subject was ever given. A
+    // collection read whole is refused below, elected or not.
     if let Some((_, selector)) = elected
         && claim.selector() == Selector::One
-        && !across
         && !matches!(claim.value, Type::Keyed { .. })
     {
         let word = match selector {

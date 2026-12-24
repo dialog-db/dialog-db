@@ -387,7 +387,6 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
         "{said:?}"
     );
     for body in [
-        "(?t :todo/title (max ?x) :in _)",
         "(?t :todo/title ?x :in _)",
         "(?t :todo/title ?x :in :session)",
     ] {

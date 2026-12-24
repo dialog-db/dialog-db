@@ -1010,9 +1010,10 @@ pub enum Error {
     /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
     /// whose name has no star: a subject holds one value of it, so there
     /// is nothing to elect among, and the election would count a value a
-    /// concurrent write lost to the relation's own. Read `:in _` it
-    /// elects among the layers' values, and is accepted. The premise as
-    /// written, the relation and the electing word.
+    /// concurrent write lost to the relation's own. Read `:in _` it is
+    /// refused alike: the greatest of the layers' values is elected in a
+    /// concept's head. The premise as written, the relation and the
+    /// electing word.
     #[error(
         "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: read it \
          plainly, `(?e {1} ?v)`, or claim it as `{1}*` to hold many. The `{2}` of its values in \
