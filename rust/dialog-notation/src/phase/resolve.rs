@@ -2920,10 +2920,10 @@ pub(crate) fn tied_across_number_types(
 /// that may be missing is (#1077). Beside a read that requires the value,
 /// a fact that must be there or a `=` tying it, a missing value matches
 /// nothing, so what the fact holds where it is there must agree with that
-/// read. Reads that all may be missing are not compared: they match where
-/// every one is missing. A sized number, `float32` among them, reads every
-/// number, so it narrows nothing, while a natural and an integer read
-/// beside it still contradict.
+/// read. Reads that all may be missing and have no type in common are not
+/// refused: they match where every one is missing. A sized number, `float32`
+/// among them, reads every number, so it narrows nothing, while a natural
+/// and an integer read beside it still contradict.
 /// Two number types meet as the numbers both hold ([`meet_values`]):
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
 /// by exact value (#1078).
@@ -3011,57 +3011,50 @@ pub(crate) fn read_as_disjoint_types(
     // option is written, `(option ?y)`, `(option (float ?y))` or
     // `(option (option ?y))`; a record's member that may be missing
     // is read as its type and joins as any read does.
-    // The reads of the premise at a place, and whether their values are
-    // `required`.
-    type Asked = (usize, Vec<(String, String, bool)>, bool);
-    let mut asked: Vec<Asked> = Vec::new();
-    for (at, name, word) in made {
-        asked.push((at, vec![(name, word, false)], true));
-    }
-    for (at, premise) in premises.iter().enumerate() {
-        // Reads that all may be missing are compared as they are written:
-        // which of them is left out follows that order (#1535).
-        let (must, may): (Vec<_>, Vec<_>) = typed_reads(&members_of(premise), relations)
-            .into_iter()
-            .partition(|(name, _, _)| required.contains(&find(&root, name)));
-        asked.push((at, must, true));
-        asked.push((at, may, false));
-    }
-    // The others are asked in one order however the premises are written,
-    // so the refusal says the same: what a formula makes or a constant is
-    // first, and each premise by its text. The later of two is named
-    // first, so a read of a type is named before the constant beside it.
-    let formula: Vec<bool> = premises
-        .iter()
-        .map(|premise| formula_parts(premise).is_some())
+    // The reads are asked in one order however the premises are written, so
+    // the refusal says the same: what a formula makes or a constant is
+    // first, and each premise by its text. The later of two is named first,
+    // so a read of a type is named before the constant beside it.
+    type Asked = (usize, Vec<(String, String, bool)>);
+    let mut asked: Vec<Asked> = made
+        .into_iter()
+        .map(|(at, name, word)| (at, vec![(name, word, false)]))
         .collect();
-    asked.sort_by_cached_key(|(at, _, must)| match must {
-        true => (false, !formula[*at], premises[*at].to_string()),
-        false => (true, false, String::new()),
+    for (at, premise) in premises.iter().enumerate() {
+        asked.push((at, typed_reads(&members_of(premise), relations)));
+    }
+    asked.sort_by_cached_key(|(at, _)| {
+        let premise = &premises[*at];
+        (formula_parts(premise).is_none(), premise.to_string())
     });
-    for (at, reads, _) in asked {
+    // A value that may be missing in every read, and of no type they all
+    // hold, matches where it is missing in every one and nowhere else,
+    // whatever two of the reads have in common. So none of its reads is
+    // refused, whichever is written first (#1077, #1535).
+    let mut common: std::collections::BTreeMap<String, Option<u8>> = Default::default();
+    for (name, word, _) in asked.iter().flat_map(|(_, reads)| reads) {
+        if let Some(read) = primitives(word) {
+            common
+                .entry(find(&root, name))
+                .and_modify(|kinds| *kinds = kinds.and_then(|kinds| meet_values(kinds, read)))
+                .or_insert(Some(read));
+        }
+    }
+    let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
+    for (at, reads) in asked {
         let premise = &premises[at];
         // The premise at a place, where it is not this one.
         let other = |there: usize| premises.get(there).filter(|_| there != at);
         for (name, word, optional) in reads {
-            // A value only facts that may be missing read is compared only
-            // for number types: reads of no common type match where all
-            // are missing (#1077), but two number types would meet through
-            // a lens (below).
-            let must = required.contains(&find(&root, &name));
-            if !must && !optional {
+            let value = find(&root, &name);
+            if missing(&value) {
                 continue;
             }
             let Some(read) = primitives(&word) else {
                 continue;
             };
-            let (may, reads) = met
-                .entry(find(&root, &name))
-                .or_insert_with(|| (read, Vec::new()));
+            let (may, reads) = met.entry(value).or_insert_with(|| (read, Vec::new()));
             let Some(both) = meet_values(*may, read) else {
-                if !must {
-                    continue;
-                }
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
                 let (first, was, _, there, _) = reads
