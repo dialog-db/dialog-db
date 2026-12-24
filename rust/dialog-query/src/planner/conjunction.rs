@@ -37,27 +37,27 @@ use std::sync::Arc;
 /// to a narrow band and pushes the ratio well past this threshold.
 const MERGE_COST_BALANCE: usize = 3;
 
-/// The ratio where the narrow scan is of one number, the loop's probes read
-/// leaves nothing else reads (see [`checks_cells`]), and those leaves would
-/// have to be fetched: about how many facts a leaf holds.
+/// The ratio up to which the scans are merged where the narrow one is of one
+/// number and the loop's probes read leaves nothing else reads (see
+/// [`checks_cells`]), whatever is held: a merge hands over its first row at
+/// once and takes no more round trips.
+const MERGE_NUMBER_BALANCE: usize = 20;
+
+/// The ratio up to which they are merged where those leaves would have to be
+/// fetched: about how many facts a leaf holds.
 ///
 /// The loop reads up to a leaf for each row of the narrow scan, and a merge
 /// the leaves the widest scan's facts lie on. Up to this ratio the merge reads
 /// the fewer of them, and so takes no more round trips, a site answering a
-/// bounded number of reads at once. With the leaves at hand the loop is
-/// several times the faster from [`MERGE_COST_BALANCE`] on.
+/// bounded number of reads at once. With the leaves at hand the loop is many
+/// times the faster.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
-/// The ratio up to which a number is merged where the narrow scan has more
-/// rows than [`LOOKED_AT`], so that what the loop reads is not known to be at
-/// hand: a merge of so few facts more costs little where it is.
-const MERGE_UNKNOWN_BALANCE: usize = 20;
-
-/// The most rows of the narrow scan that are looked at to say whether what
-/// the loop reads is at hand. Each is looked at, for one leaf that is not held
-/// costs the loop a round trip that the merge does not take. A look costs
-/// about as much as the look-up itself does.
-const LOOKED_AT: usize = 1024;
+/// How many rows of the narrow scan are looked at to say whether what the
+/// loop reads is at hand. The first row waits for the look, so it is short. A
+/// replica may hold the leaves of these rows alone, and the loop then fetches
+/// the rest: it takes the trips it always took there.
+const LOOKED_AT: usize = 8;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality
@@ -599,10 +599,10 @@ impl Conjunction {
         }
         if !within(MERGE_COST_BALANCE) {
             let fetching = match narrow {
-                Some(narrow) if within(MERGE_FETCHING_BALANCE) => !self
-                    .probes_at_hand(narrow, base, env)
-                    .await
-                    .unwrap_or(!within(MERGE_UNKNOWN_BALANCE)),
+                Some(_) if within(MERGE_NUMBER_BALANCE) => true,
+                Some(narrow) if within(MERGE_FETCHING_BALANCE) => {
+                    !self.probes_at_hand(narrow, base, env).await
+                }
                 _ => false,
             };
             if !fetching {
@@ -617,32 +617,33 @@ impl Conjunction {
         true
     }
 
-    /// Whether what the loop would look up for the rows of `narrow`, the scan
-    /// it drives from, is all held locally; `None` where there are more rows
-    /// than [`LOOKED_AT`] and those looked at are held. The first that is not
-    /// ends the look, so where little is held it costs next to nothing: either
-    /// plan reads the rows of `narrow`.
+    /// Whether what the loop would look up for the first rows of `narrow`,
+    /// the scan it drives from, is held locally. Those rows are at hand once
+    /// the scan is estimated, which reads the leaves its range begins and ends
+    /// on.
     async fn probes_at_hand<'a, Env>(
         &self,
         narrow: &DynamicAttributeQuery,
         base: &Match,
         env: &'a Env,
-    ) -> Option<bool>
+    ) -> bool
     where
         Env: crate::Scope<'a>,
     {
         // The plan that is chosen meets an error again, and reports it.
-        let selector = narrow.resolved_selector(base).ok()?;
-        let mut rows = Provider::<Select>::execute(env, selector).await.ok()?;
+        let Ok(selector) = narrow.resolved_selector(base) else {
+            return true;
+        };
+        let Ok(rows) = Provider::<Select>::execute(env, selector).await else {
+            return true;
+        };
         let entity = Term::<Any>::from(narrow.of());
-        let mut looked = 0;
+        let mut rows = rows.take(LOOKED_AT);
         while let Some(row) = rows.next().await {
-            if looked == LOOKED_AT {
-                return None;
-            }
-            looked += 1;
+            let Some(of) = row.ok().and_then(|row| row.entity().ok()) else {
+                return true;
+            };
             let mut found = base.clone();
-            let of = row.ok()?.entity().ok()?;
             if found.bind(&entity, Value::Entity(of)).is_err() {
                 continue;
             }
@@ -654,11 +655,11 @@ impl Conjunction {
                 if let Ok(selector) = query.resolved_selector(&found)
                     && !Provider::<AtHand>::execute(env, selector).await
                 {
-                    return Some(false);
+                    return false;
                 }
             }
         }
-        Some(true)
+        true
     }
 
     /// Evaluate a structurally merge-eligible conjunction, choosing per query
@@ -1154,9 +1155,10 @@ mod tests {
         Ok(())
     }
 
-    /// What a few entities hold is looped over where all the loop looks up is
-    /// at hand. Where it has to be fetched, a number that an eighth of them
-    /// hold is merged, which reads fewer leaves. Under cardinality one it is
+    /// A number that an eighth of the entities hold is merged. What fewer hold
+    /// is looped over where all the loop looks up is at hand. Where it has to
+    /// be fetched, a number that one in 64 holds is merged, which reads fewer
+    /// leaves. Under cardinality one it is
     /// not: its scan checks each fact against its cell, and so reads the
     /// leaves of the look-ups anyway. Nor is a number that one entity holds,
     /// of which there are fewer than a leaf's facts.
@@ -1180,6 +1182,7 @@ mod tests {
                         .is(format!("role-{}", i % 8)),
                 )
                 .assert(the!("thing/rank").of(entity.clone()).is((i % 8) as u128))
+                .assert(the!("thing/shelf").of(entity.clone()).is((i % 64) as u128))
                 .assert(the!("thing/place").of(entity).is(i as u128));
         }
         tx.commit().publish().perform(&operator).await?;
@@ -1189,11 +1192,14 @@ mod tests {
         let role = Value::String("role-1".to_string());
         let rank = Value::UnsignedInt(1);
         let cold = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
-        for (cardinality, pinned_by, value, merges) in [
-            (Cardinality::Many, the!("thing/rank"), &rank, true),
-            (Cardinality::Many, the!("thing/place"), &rank, false),
-            (Cardinality::One, the!("thing/rank"), &rank, false),
-            (Cardinality::Many, the!("thing/role"), &role, false),
+        // Held by one in 8, one in 64 and a single one: whether it merges with
+        // what it looks up at hand, and where that has to be fetched.
+        for (cardinality, pinned_by, value, held, merges) in [
+            (Cardinality::Many, the!("thing/rank"), &rank, true, true),
+            (Cardinality::Many, the!("thing/shelf"), &rank, false, true),
+            (Cardinality::Many, the!("thing/place"), &rank, false, false),
+            (Cardinality::One, the!("thing/shelf"), &rank, false, false),
+            (Cardinality::Many, the!("thing/role"), &role, false, false),
         ] {
             let scan = |the, value: &str, cause: &str| {
                 Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
@@ -1211,8 +1217,9 @@ mod tests {
             .plan(&Environment::new())?;
             let mut pinned = Match::new();
             pinned.bind(&Term::<Any>::var("pinned"), value.clone())?;
-            assert!(
-                !plan.scans_balanced_for(&pinned, &env).await,
+            assert_eq!(
+                plan.scans_balanced_for(&pinned, &env).await,
+                held,
                 "at hand: {cardinality:?} {pinned_by} {value:?}"
             );
             assert_eq!(
