@@ -139,6 +139,8 @@ mod derived_optional_tests;
 #[cfg(test)]
 mod derived_standing_tests;
 #[cfg(test)]
+mod derives_lookup_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod dormancy_tests;
@@ -243,6 +245,8 @@ mod session_retraction_tests;
 mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;
+#[cfg(test)]
+mod stored_pick_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
