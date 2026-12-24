@@ -255,6 +255,9 @@ impl<'a> Ways<'a> {
             let Some((at, name)) = missing else {
                 return given;
             };
+            // It is determined by what tells the part's rows apart, which
+            // stays the part's then.
+            once[at].extend(given[at].tells.iter().cloned());
             once[at].insert(name);
         }
     }
@@ -548,11 +551,20 @@ impl<'a> Ways<'a> {
         }
         // A premise that ties what is one value to another such is a check
         // of the row, whatever else goes through either.
+        // So too where the way ends at it: what an item is by and what the
+        // page leads to are the same one, and each way there is asked.
         let elsewhere = if at == 0 { &others } else { &shut };
+        let met: BTreeSet<&String> = premises
+            .iter()
+            .flat_map(|premise| &self.read[*premise])
+            .filter(|name| follows_row.contains(*name))
+            .collect();
         for premise in (0..self.premises.len()).filter(|premise| self.binds[*premise]) {
             let names = &self.read[premise];
             let checks = names.len() > 1
-                && names.iter().any(|name| on_way.contains(name))
+                && names
+                    .iter()
+                    .any(|name| on_way.contains(name) || met.contains(name))
                 && !names.iter().any(|name| elsewhere.contains(name))
                 && self.is_check(premise, &from);
             if checks {

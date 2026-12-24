@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use dialog_corpus::{Change, Changes, Entity, Fact, Instruction, Relation, Update as _, Value};
 use dialog_query::rule::statement::Reach;
+use dialog_query::selection::Standing;
 use dialog_query::{
     Any, Environment, EvaluationError, InductiveRule, Match, Planner, Premise, Proposition, Term,
 };
@@ -44,6 +45,7 @@ use futures_util::future::join;
 use super::{Emits, SOURCE, emit_matches, evaluation, planning};
 use crate::placement::{channel_layer, memory_layer};
 use crate::repository::branch::session::{Composite, QueryEnv};
+use crate::rules::Earlier;
 use crate::{CommitError, Staged};
 
 /// What a round reacts to: the instructions of the round before it, or of
@@ -175,11 +177,14 @@ pub(super) fn before<'a>(view: &QueryEnv<'a>, landing: usize) -> QueryEnv<'a> {
 /// induction, undone in it. It is undone in memory over the trees `view`
 /// reads, so a replica holding part of the branch is asked for nothing of
 /// the trees the arrivals replaced. A retraction staged over a tree leaves
-/// the tree's rule answering, so a rule that arrived is left out by name.
+/// the tree's rule answering, so a rule that arrived is left out by name,
+/// and one that left is put back at the install it had (`dated`), which
+/// decides what is set aside.
 pub(super) fn arrivals_undone<'a, 's>(
     view: &QueryEnv<'a>,
     composite: &Composite,
     arrived: impl Iterator<Item = (&'s Entity, &'s Instruction)> + Clone,
+    dated: &[(Entity, Entity, Entity, Standing)],
 ) -> QueryEnv<'a> {
     let mut undone: Vec<(&Entity, Changes)> = Vec::new();
     // What arrived is retracted first, so a fact retracted and asserted
@@ -224,7 +229,9 @@ pub(super) fn arrivals_undone<'a, 's>(
             _ => None,
         })
         .collect();
-    composite.without = (!without.is_empty()).then(|| Arc::new(without));
+    let dated = dated.to_vec();
+    composite.earlier =
+        (!without.is_empty() || !dated.is_empty()).then(|| Arc::new(Earlier { without, dated }));
     view.recomposed(composite, layers)
 }
 

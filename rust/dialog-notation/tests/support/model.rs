@@ -315,9 +315,12 @@ impl Spread {
                 },
                 false => found.clone(),
             };
-            // What is only on the way to an item does not make it two. An
-            // entry's row is the entry's, whatever it shows of it.
-            let kept = self.link == Link::Keyed || self.shows.between || self.through;
+            // What is only on the way to an item does not make it two, nor
+            // what a spread inside starts at and does not find its rows by.
+            // An entry's row is the entry's, whatever it shows of it.
+            let hangs = |inner: &Spread| inner.link != Link::Loose;
+            let through = self.through && self.inside.iter().any(hangs);
+            let kept = self.link == Link::Keyed || self.shows.between || through;
             if !kept && !once.insert(shown.clone()) {
                 continue;
             }
@@ -487,8 +490,8 @@ pub fn canon(html: &str) -> String {
 /// refused.
 pub fn page(notebook: &Notebook, body: &[String]) -> Result<Page, String> {
     let view = format!("(view/html (?p :s/view ?view) {})", body.join(" "));
-    let mut analyzer = analyzer().map_err(|error| error.to_string())?;
-    let checked = check(&mut analyzer, &format!("{DOC}\n{view}"));
+    let analyzer = analyzer().map_err(|error| error.to_string())?;
+    let checked = check(&analyzer, &format!("{DOC}\n{view}"));
     if let Some(refused) = checked.refusals().next() {
         return Err(refused.message.clone());
     }

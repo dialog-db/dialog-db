@@ -190,14 +190,18 @@ of the premises nor how far one thing is from another plays a part.
    repeat to it is read in each repeat whose way it hangs on, `unless` and a
    comparison too: over `(?p :p/by ?o) (?p :p/to* ?m) (?m :m/by ?o)` a list
    of `?m` holds the owner's messages, also with a list of `?o` beside it.
-4. *What a row's own way and that of a repeat inside it both go through* is
-   the row's, and tells its rows apart: in `... #{[:p ?a ... #{[:b ?t]}]}`
+4. *What a repeat inside a row hangs on* is the row's, and tells its rows
+   apart: what is on the row's own way and is the first there that the
+   repeat's way comes to. A row stands once for each. In `... #{[:p ?a ... #{[:b ?t]}]}`
    over `(?p :p/has* ?m) (?m :m/by ?a) (?m :m/tag* ?t)` the author stands
    once for each message, each with the tags of its own (to confirm by the
    maintainer; the other reading is the author once, with the tags of all).
    Not so where a repeat inside shows it. That one beside shows it makes no
-   difference. Nor so where the row is reached without it: it is the
-   repeat's then. Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
+   difference. Nor so for what lies beyond the thing it hangs on: two tags
+   that a message and an item share make one row of the item, since the
+   repeat needs the message alone. Nor so where the row is reached without
+   it, or where the rows above determine it, shown or not: it is the
+   repeat's then, or one for the page. Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
    :m/by ?o) (?m :m/text ?x)`, in `... #{[:p ?r ... #{[:li ?x]}]}`, a room
    stands once, with the messages its owner wrote and with none too, though
    its way to `?o` could go through a message.
@@ -629,6 +633,15 @@ old path to the new, the card's subtree going with it (§1, example (i);
 `tests/conformance.rs`, `BOARD_EDITS`): a row's identity is its own
 variables, `?c`, which no parent scopes, so the mount finds the row that
 left one parent arriving under another in the same frame.
+
+Only within one repeat. A row that leaves one list of a view for another
+list, a to-do that goes from open to done, is removed and drawn anew,
+since each list draws its rows with markup of its own
+([#1453](https://github.com/dialog-db/dialog-db/issues/1453)).
+
+And only one move deep. A row that leaves or enters another that moves in
+the same frame is drawn anew: the outer row goes first, and with it the
+place the inner one left or goes to.
 
 ### 3.2 A field of cardinality many inside a row
 
