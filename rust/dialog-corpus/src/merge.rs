@@ -51,10 +51,13 @@ use dialog_capability::Provider;
 use dialog_effects::archive::prelude::ArchiveScope;
 use std::collections::{BTreeSet, HashMap};
 use std::iter::repeat_n;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use dialog_common::ConditionalSync;
-use dialog_search_tree::{Change, DialogSearchTreeError, Differential, Entry};
+use dialog_search_tree::{
+    Change, ConditionalSendFuture, DialogSearchTreeError, Differential, Entry,
+};
 use futures_util::future::try_join_all;
 
 use crate::Value;
@@ -338,29 +341,39 @@ impl Settled {
     }
 
     /// Settles the rest by the history `tree` holds.
-    async fn by_history<Backend>(
+    ///
+    /// Few records come here, so the future is boxed: what it holds, a merge
+    /// would hold for every record it screens. Its type is erased, so that
+    /// the reads in it add nothing to the type of every future above.
+    fn by_history<'a, Backend>(
         self,
-        record_key: &Key,
-        tree: &Corpus,
-        storage: &Backend,
-    ) -> Result<Vec<Covered>, DialogSearchTreeError>
+        record_key: &'a Key,
+        tree: &'a Corpus,
+        storage: &'a Backend,
+    ) -> ByHistory<'a>
     where
         Backend: Provider<nodes::Read<CorpusNode>>
             + Provider<nodes::Preload<CorpusNode>>
             + ConditionalSync
             + Clone,
     {
-        let wrote = wrote_retracted(record_key, self.unsettled, tree, storage).await?;
-        let mut covered = self.covered;
-        covered.retain_mut(|Covered { key, taken, .. }| {
-            if !is_retracted(record_key, key) {
-                taken.retain(|version| !wrote.contains(version));
-            }
-            !taken.is_empty()
-        });
-        Ok(covered)
+        Box::pin(async move {
+            let wrote = wrote_retracted(record_key, self.unsettled, tree, storage).await?;
+            let mut covered = self.covered;
+            covered.retain_mut(|Covered { key, taken, .. }| {
+                if !is_retracted(record_key, key) {
+                    taken.retain(|version| !wrote.contains(version));
+                }
+                !taken.is_empty()
+            });
+            Ok(covered)
+        })
     }
 }
+
+/// The future of [`Settled::by_history`].
+type ByHistory<'a> =
+    Pin<Box<dyn ConditionalSendFuture<Output = Result<Vec<Covered>, DialogSearchTreeError>> + 'a>>;
 
 /// Whether the entry at `key` holds the value the retraction at `record_key`
 /// retracts, for an entry of the cell the record is of.
@@ -579,9 +592,7 @@ where
             covering = if settled.unsettled.is_empty() {
                 settled.covered
             } else {
-                // Boxed, since few records come here: what this future
-                // holds, it holds for every record a merge screens.
-                Box::pin(settled.by_history(&entry.key, local, storage)).await?
+                settled.by_history(&entry.key, local, storage).await?
             };
         } else {
             crate::pass_over(
