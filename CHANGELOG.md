@@ -9100,9 +9100,11 @@ Why: what is written differently and means one thing has one identity.
 #### Compatibility and migration
 
 - A stored rule whose identity moves is under an entity that is not its
-  identity now, so it answers nothing on this release until
-  `Branch::upgrade_rules` is run, which installs it again under its identity,
-  once where both spellings were stored. The format of a body is as it was.
+  identity now, so it answers nothing on this release and is reported under
+  `dialog.rule/error` until `Branch::upgrade_rules` is run, which installs it
+  again under its identity, once where both spellings were stored. One that
+  arrives later from a peer that has not upgraded is set aside the same way
+  and changes no answer. The format of a body is as it was.
 - An older release reads the body this one writes. It gives an equality with
   the constant second the same identity, and so answers the rule. A rule that
   equates two variables may have another identity there, and is then set aside

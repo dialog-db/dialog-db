@@ -5,7 +5,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
+use dialog_corpus::Entity;
 use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/spellings.rs"]
 mod spellings;
@@ -13,12 +15,21 @@ use spellings::spellings;
 
 const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
     (claim (:c/other* any) :xyz.c/other)
+    (claim (:c/entity* entity) :xyz.c/entity)
     (claim (:c/natural* natural) :xyz.c/natural)
     (claim (:c/float* float) :xyz.c/float)
     (claim (:c/float32* float32) :xyz.c/single)
     (claim (:c/r* {:m any}) :xyz.c/r)
     (claim (:out/v* any) :xyz.out/v)
     (claim (:out/w* any) :xyz.out/w)";
+
+/// The rule `this`, whose stored body is `read` back as.
+fn stored(this: Entity, read: Option<Entity>) -> String {
+    match read {
+        Some(read) if read == this => this.to_string(),
+        read => format!("{this} is read back as {read:?}"),
+    }
+}
 
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
@@ -34,8 +45,14 @@ fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
         .steps()
         .iter()
         .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this().to_string()),
-            Step::Induce(rule) => Some(rule.this().to_string()),
+            Step::Deduce(rule) => {
+                let read = DeductiveRule::decode(&rule.encode()).map(|read| read.this());
+                Some(stored(rule.this(), read.ok()))
+            }
+            Step::Induce(rule) => {
+                let read = InductiveRule::decode(&rule.encode()).map(|read| read.this());
+                Some(stored(rule.this(), read.ok()))
+            }
             _ => None,
         })
         .collect()))
@@ -75,6 +92,9 @@ fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
             ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "{:a 1}"),
             ("(?t :c/any* ?v) (?s :c/any* ?w)", "?v", "?w"),
             ("(?t :c/any* ?v) (?t :c/other* (option ?w))", "?w", "1"),
+            ("(?t :c/any* ?v) (?s :c/any* ?t)", "?s", "?t"),
+            ("(?t :c/any* ?v) (?t :c/entity* ?w)", "?w", "?t"),
+            ("(?t :c/any* ?v) (?t :c/any* ?w)", "?w", "?t"),
             ("(?t :c/any* ?v) (?t :c/other* (option ?w))", "?w", "?v"),
         ] {
             for polarity in ["%", "(unless %)"] {
@@ -89,7 +109,11 @@ fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
                         };
                     }
                 }
-                if found.len() != 1 || found.keys().any(|rule| !rule.starts_with("rule:")) {
+                if found.len() != 1
+                    || found
+                        .keys()
+                        .any(|rule| !rule.starts_with("rule:") || rule.contains(' '))
+                {
                     wrong.push(format!(
                         "{form} {read} {polarity} {one} {other}: {found:#?}"
                     ));

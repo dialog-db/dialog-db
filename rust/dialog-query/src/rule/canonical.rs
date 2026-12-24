@@ -209,7 +209,7 @@ pub(crate) fn canonicalize(
     reduce: &[(String, ReduceSpec)],
 ) -> Result<Canonical, TypeError> {
     reserved(conclusion)?;
-    let premises = &*self::oriented(premises)?;
+    let premises = &*self::oriented(premises, true)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
     let unjoined = self::unjoined(premises)?;
@@ -328,7 +328,7 @@ pub(crate) fn canonicalize(
         if let Some(classes) = classes {
             class_slots(&mut slots, classes);
         }
-        if interchangeable(premise)? {
+        if interchangeable(premise, true)? {
             one_side(&mut slots);
         }
         atoms.push(Atom { shape, slots });
@@ -497,7 +497,11 @@ fn respell(
         .iter()
         .flat_map(|(_, write)| write.variables())
         .collect();
-    let premises = &*self::oriented(premises)?;
+    // The one entity of a concept's head is named `this` before it gets
+    // here, and keeps the name.
+    let subject = writes.subject().map(String::from);
+    let this = subject.as_deref() == Some("this");
+    let premises = &*self::oriented(premises, this)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling; a layered field
     // bound to a blank is left out, as `canonicalize` leaves it.
@@ -551,8 +555,7 @@ fn respell(
     // `compile_writes`), and structure tells it apart from every other
     // variable: it keeps its name and is not labelled, which spares the
     // labelling a variable that occurs in nearly every premise.
-    let subject = writes.subject().map(String::from);
-    if subject.as_deref() == Some("this") {
+    if this {
         locals.remove("this");
     }
     let locals: Vec<String> = locals.into_iter().collect();
@@ -603,7 +606,8 @@ fn respell(
         if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
             class_slots(&mut slots, classes);
         }
-        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise)? {
+        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise, this)?
+        {
             one_side(&mut slots);
         }
         atoms.push(Atom { shape, slots });
@@ -762,15 +766,17 @@ impl Keyed {
 /// whichever is written first: `(1 = ?v)` is `(?v = 1)`, one premise and
 /// one rule. A variable stands before a constant. Two variables are in the
 /// order of their types and then of their names, which under the names a
-/// labelling gives is the order the identity spells.
+/// labelling gives is the order the identity spells. `this`, where it is
+/// the `subject` of the rule, is a name every spelling has, so it is told
+/// apart from the other variables as a constant is.
 ///
 /// An equality with a map or a list of terms on a side is left as it is
 /// given: the identities that hold one are pinned with the pattern on
 /// either side, and the notation gives it one.
-fn oriented(premises: &[Premise]) -> Result<Cow<'_, [Premise]>, TypeError> {
+fn oriented(premises: &[Premise], subject: bool) -> Result<Cow<'_, [Premise]>, TypeError> {
     let mut turned: Option<Vec<Premise>> = None;
     for (at, premise) in premises.iter().enumerate() {
-        if let Some(premise) = self::turned(premise)? {
+        if let Some(premise) = self::turned(premise, subject)? {
             turned.get_or_insert_with(|| premises.to_vec())[at] = premise;
         }
     }
@@ -779,13 +785,13 @@ fn oriented(premises: &[Premise]) -> Result<Cow<'_, [Premise]>, TypeError> {
 
 /// `premise` with its sides exchanged, where it is an equality whose
 /// second side comes first (see [`oriented`]).
-fn turned(premise: &Premise) -> Result<Option<Premise>, TypeError> {
+fn turned(premise: &Premise, subject: bool) -> Result<Option<Premise>, TypeError> {
     let Some((this, is)) = sides(premise) else {
         return Ok(None);
     };
     let constant = |side: &Term<Any>| matches!(side, Term::Constant(_));
     let first = if constant(this) == constant(is) {
-        let (one, other) = nameless(premise)?;
+        let (one, other) = nameless(premise, subject)?;
         one.cmp(&other).then(encode(this)?.cmp(&encode(is)?))
     } else {
         constant(this).cmp(&constant(is))
@@ -805,23 +811,25 @@ fn turned(premise: &Premise) -> Result<Option<Premise>, TypeError> {
 
 /// Whether `premise` is an equality of two terms that only their
 /// variables' names tell apart, so that no side is the first.
-fn interchangeable(premise: &Premise) -> Result<bool, TypeError> {
+fn interchangeable(premise: &Premise, subject: bool) -> Result<bool, TypeError> {
     if sides(premise).is_none() {
         return Ok(false);
     }
-    let (this, is) = nameless(premise)?;
+    let (this, is) = nameless(premise, subject)?;
     Ok(this == is)
 }
 
 /// The two terms `premise`, an equality, compares, each encoded with its
-/// variable's name held out; both empty where it is none.
-fn nameless(premise: &Premise) -> Result<(Vec<u8>, Vec<u8>), TypeError> {
+/// variable's name held out, but for `this` where it is the `subject`;
+/// both empty where it is none.
+fn nameless(premise: &Premise, subject: bool) -> Result<(Vec<u8>, Vec<u8>), TypeError> {
     let Some((this, is)) = sides(premise) else {
         return Ok(Default::default());
     };
     let holed = |side: &Term<Any>| {
         let holes: Rename = side
             .name()
+            .filter(|name| !(subject && *name == "this"))
             .map(|name| (name.to_string(), HOLE.to_string()))
             .into_iter()
             .collect();
@@ -1003,9 +1011,10 @@ fn spell_writes(
         dedup_in_step(&mut keys, &mut list);
         Ok((keys, list))
     };
+    let subject = renamed.subject().is_some();
     let (assert_keys, assert) = sorted(Polarity::Assert, renamed.assert, asserted)?;
     let (retract_keys, retract) = sorted(Polarity::Retract, renamed.retract, retracted)?;
-    let mut premises = oriented(&rename_premises(premises, names)?)?.into_owned();
+    let mut premises = oriented(&rename_premises(premises, names)?, subject)?.into_owned();
     // Fields and slots only their variables told apart are told apart now
     // that the variables are named, as `spell` tells them apart.
     for (at, classes) in classes.iter().enumerate() {
@@ -2012,7 +2021,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         })
         .collect::<Result<_, TypeError>>()?;
     let conclusion = ConceptDescriptor::try_from(fields)?;
-    let renamed = oriented(&rename_premises(rule.premises, names)?)?.into_owned();
+    let renamed = oriented(&rename_premises(rule.premises, names)?, true)?.into_owned();
     // Sized up front: collected through a `Result` the vector would grow
     // one push at a time, and every rule identity is spelled here.
     let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed.len());
