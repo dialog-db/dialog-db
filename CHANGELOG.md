@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an attribute on a rule that nothing reads is refused
 
-[#1240](https://github.com/dialog-db/dialog-db/issues/1240).
+[#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
 
 An attribute written on an `induce`, `effect`, `deduce`, `concept` or
 `view/html` that nothing reads there was ignored. `(induce {:when …
