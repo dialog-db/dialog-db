@@ -120,6 +120,15 @@ impl<K: Ord + Clone, V: Clone> Chunks<K, V> {
         self.len == 0
     }
 
+    /// The value held under `key`.
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        let chunks = self.slice();
+        if chunks.is_empty() {
+            return None;
+        }
+        chunks[locate(chunks, key)].entries.get(key)
+    }
+
     pub(crate) fn contains_key(&self, key: &K) -> bool {
         let chunks = self.slice();
         !chunks.is_empty() && chunks[locate(chunks, key)].entries.contains_key(key)

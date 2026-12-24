@@ -147,8 +147,14 @@ impl Cardinality {
     /// ([`Value::tiebreak`]). This is the order a cardinality-one read
     /// elects by, and what an aggregator falls back to among equals.
     pub fn newer(candidate: Contender<'_>, incumbent: Contender<'_>) -> bool {
-        candidate.1 > incumbent.1
-            || (candidate.1 == incumbent.1 && value_beats(candidate.0, incumbent.0))
+        // By the order, never by `==`, which tells two standings of one
+        // version read from two layers apart: neither would be the newer,
+        // and the first to arrive would win.
+        match candidate.1.cmp(&incumbent.1) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => value_beats(candidate.0, incumbent.0),
+        }
     }
 
     /// The claim a write under this cardinality succeeds among
@@ -1731,6 +1737,27 @@ mod tests {
             (&triage, Some(&claim)),
             (&todo, Some(&successor))
         ));
+    }
+
+    /// The layer a claim was read from is no part of the election: two
+    /// claims of one version read from two layers tie, and the hash of
+    /// the value decides, whichever comes first.
+    #[dialog_common::test]
+    fn the_layer_a_claim_was_read_from_decides_no_tie() {
+        use super::{Cardinality, Edition, Standing, Value};
+        let layer: crate::Entity = "session:".parse().expect("a layer");
+        let version = Some((Edition::new(3), [1; 32]));
+        let primary = Standing::new(version);
+        let session = Standing::new(version).within(Some(&layer));
+        let texts: Vec<Value> = ["a", "b"].map(|text| Value::String(text.into())).into();
+        let winner = usize::from(texts[1].tiebreak() > texts[0].tiebreak());
+        for standings in [[&primary, &session], [&session, &primary]] {
+            for order in [[0, 1], [1, 0]] {
+                let claims = order.map(|at: usize| (&texts[at], Some(standings[at])));
+                let elected = Cardinality::One.elect(claims).map(|index| order[index]);
+                assert_eq!(elected, Some(winner));
+            }
+        }
     }
 
     /// Between claims that stand equal, `last` elects by the hash of the
