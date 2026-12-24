@@ -2701,7 +2701,7 @@ Why: what the check accepts must run (`.claude/rules/design-principles.md`). Fou
 
 ### Breaking: a rule whose head says a value that may be missing is refused, whichever read it comes from
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), fixes [#1358](https://github.com/dialog-db/dialog-db/issues/1358).
+[#1456](https://github.com/dialog-db/dialog-db/pull/1456), fixes [#1358](https://github.com/dialog-db/dialog-db/issues/1358).
 
 `(concept (?t :c/r {:x ?x :all (max ?y)}) BODY)` was refused where its body
 read `(?t :todo/flag (option ?y))`, since only an optional premise binds `?y`.
