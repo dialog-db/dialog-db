@@ -16,3 +16,5 @@ Put the corpus at `$ZZ/corp/corpus.json`. In a checkout of each version, copy th
     ZZ=<dir> python3 compare.py
 
 Two texts differ from run to run, `check.rs#56` and `check.rs#74`: the debug print of a `select` holds a hash map.
+
+`unless_by_rows.rs` was used on #1508 and serves #1509: 18 bodies with an `unless`, a tied constant against the constant written in place, at 1, 15, 16 and 17 rows, in every form and live. On 55297bab2 3,360 of 25,920 answers are wrong.
