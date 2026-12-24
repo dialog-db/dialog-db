@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{induce, succession_in_own};
+use super::induce::induce;
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -28,6 +28,7 @@ use super::{
 };
 use crate::Channel;
 use crate::Ephemeral;
+use crate::Moment;
 use crate::placement::{
     Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
@@ -78,6 +79,7 @@ use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::StreamExt as _;
 use std::iter::once;
+use std::iter::repeat_n;
 use std::mem::take;
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -145,6 +147,9 @@ pub struct TransactionBatch {
     /// once the chain publishes, one instant per tick that wrote a layer.
     /// Empty for a chain committed on the branch alone.
     shares: Vec<Vec<(Entity, Changes)>>,
+    /// How many ticks of [`shares`](Self::shares) each commit of this
+    /// chain wrote, in order: a commit's ticks are written at one time.
+    commits: Vec<usize>,
     /// The stack's memory layers, by name, that take the shares.
     memories: Vec<(Entity, Ephemeral)>,
     /// The branch's session overlay, and the facts the staged links
@@ -373,12 +378,15 @@ impl TransactionBatch {
         // into for the first time is created, which records it in the
         // stack's own layer.
         let own = session_layer();
+        let written = Moment::next();
         for (layer, share) in self.shares.iter().skip(self.absorbed).flatten() {
             let held = |(held, _): &(Entity, Ephemeral)| held == layer;
             if is_session(layer) && !stack.composite.memories.iter().any(held) {
-                stack.composite.absorb(&own, &discovery(layer, own.clone()));
+                stack
+                    .composite
+                    .absorb(&own, &discovery(layer, own.clone()), written);
             }
-            stack.composite.absorb(layer, share);
+            stack.composite.absorb(layer, share, written);
         }
         stack.channels = stack.channels.iter().map(Channel::apart).collect();
         let mut landing =
@@ -388,7 +396,7 @@ impl TransactionBatch {
             if is_channel(layer) && !stack.composite.channels.contains(layer) {
                 stack
                     .composite
-                    .absorb(&own, &discovery(layer, channel_layer()));
+                    .absorb(&own, &discovery(layer, channel_layer()), written);
                 stack.composite.channels.push(layer.clone());
                 stack.channels.push(Channel::new(layer.clone()));
             }
@@ -509,6 +517,7 @@ impl BatchPublish {
             contexts,
             induced,
             shares,
+            commits,
             memories,
             overlay,
             overlay_retractions,
@@ -582,7 +591,7 @@ impl BatchPublish {
             settle()?;
             retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
-            apply_shares(&memories, registry, shares)?;
+            apply_shares(&memories, registry, shares, &commits)?;
             land()?;
             if let Some(stack) = &stack {
                 schedule(stack, false, wrote);
@@ -602,7 +611,7 @@ impl BatchPublish {
         // commit is published: a refused publish shows in no layer. Each
         // tick lands as its own instant, in the order the ticks ran.
         let wrote = writes(&shares);
-        apply_shares(&memories, registry, shares)?;
+        apply_shares(&memories, registry, shares, &commits)?;
         if let Some(stack) = &stack {
             schedule(stack, true, wrote);
         }
@@ -1025,6 +1034,7 @@ impl TransactionCommit<&Branch> {
                 records: branch.records(),
                 contexts: branch.contexts(),
                 induced,
+                commits: vec![shares.len()],
                 shares,
                 memories,
                 overlay,
@@ -1061,6 +1071,7 @@ impl TransactionCommit<&Branch> {
                     records: branch.records(),
                     contexts: branch.contexts(),
                     induced,
+                    commits: vec![shares.len()],
                     shares,
                     memories,
                     overlay,
@@ -1163,6 +1174,11 @@ impl TransactionCommit<TransactionBatch> {
         batch.dispatched.merge(dispatched);
         batch.ticks += ticks;
         batch.declared.extend(declared);
+        // An amended tip is one commit with the link it amends.
+        match batch.commits.last_mut().filter(|_| amending) {
+            Some(ticks) => *ticks += shares.len(),
+            None => batch.commits.push(shares.len()),
+        }
         batch.shares.extend(shares);
         batch.overlay_retractions.extend(retractions);
 
@@ -1222,12 +1238,21 @@ fn merge_shares(shares: &mut Vec<(Entity, Changes)>, more: Vec<(Entity, Changes)
 /// layer the stack, `registry`, does not hold yet is created by the
 /// first share of it; a share of any other layer the stack does not
 /// hold was refused or dropped at commit, so none is left over here.
+///
+/// `commits` says how many of the ticks each commit wrote. Every row a
+/// commit writes, into whichever layer and at whichever tick, is written
+/// at one time ([`Moment`]).
 pub(super) fn apply_shares(
     memories: &[(Entity, Ephemeral)],
     registry: Option<&Registry>,
     ticks: Vec<Vec<(Entity, Changes)>>,
+    commits: &[usize],
 ) -> Result<(), CommitError> {
-    for shares in ticks {
+    let numbered = commits.iter().flat_map(|ticks| {
+        let written = Moment::next();
+        repeat_n(written, *ticks)
+    });
+    for (shares, written) in ticks.into_iter().zip(numbered) {
         for (layer, changes) in shares {
             if let Some((_, memory)) = memories.iter().find(|(held, _)| *held == layer) {
                 // A discovery record written into the stack's own layer
@@ -1241,9 +1266,9 @@ pub(super) fn apply_shares(
                         }
                     }
                 }
-                memory.apply(changes)?;
+                memory.apply_at(changes, written)?;
             } else if let Some(registry) = registry.filter(|_| is_session(&layer)) {
-                registry.bind_session(&layer).apply(changes)?;
+                registry.bind_session(&layer).apply_at(changes, written)?;
             }
         }
     }
@@ -1811,14 +1836,6 @@ where
     // read each layer as that tick leaves it, and they are stimulus of
     // the first round, as the link's writes into the primary are.
     for (layer, share) in &shares {
-        // A line's session overlay is read live, and its row of a cell
-        // stands above a write staged for it; a stack's own layer is a
-        // memory layer of the composite, which the rounds read with the
-        // ticks applied, and needs none of this.
-        if *layer == session_layer() && stack.is_none() {
-            let source = view.to_source();
-            changes.merge(succession_in_own(source.overlay(), share).into_layer(layer.clone()));
-        }
         changes.merge(share.clone().into_layer(layer.clone()));
     }
     let (induced, rounds, ran, mut aside, asserted) = induce(

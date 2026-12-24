@@ -90,6 +90,7 @@ use dialog_query::attribute::The;
 use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
+use dialog_query::source::Unplaced;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
@@ -98,6 +99,7 @@ use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
+use crate::Moment;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
@@ -226,6 +228,8 @@ where
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
+    // The deductions the rounds' reads left out for lying in no one layer.
+    let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
     if stimulus.is_empty() {
         return Ok((induced, ticks, 0, aside, asserted));
@@ -327,6 +331,7 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
+            unplaced.clear();
             asserted = Vec::new();
             round = 0;
             continue;
@@ -431,7 +436,7 @@ where
         let mut layered = composite.clone();
         let mut shares: Vec<Staged> = Vec::new();
         for (layer, share) in written.shares() {
-            if !layered.absorb(layer, share) {
+            if !layered.absorb(layer, share, Moment::PENDING) {
                 shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
@@ -615,6 +620,9 @@ where
             late.extend(contributed.iter().cloned());
         }
 
+        // What the round's reads left out for lying in no one layer.
+        unplaced.extend(view.unplaced());
+
         // A round is one instant: its rules fire in no order the outcome
         // may depend on, so a claim one rule retracts and another asserts
         // in it is retracted and asserted at once, and holds afterwards
@@ -672,6 +680,11 @@ where
     }
 
     aside.extend(unsettled_reasons);
+    // Said of the rule that made them, whichever rules read them.
+    aside.extend(unplaced.into_iter().filter_map(|unplaced| {
+        let rule = unplaced.rule.clone()?;
+        Some((rule.clone(), format!("rule {rule}: {unplaced}")))
+    }));
     Ok((induced, ticks, round, aside, asserted))
 }
 
@@ -2457,27 +2470,6 @@ async fn emit_matches<'a>(
                     shared.push((layer, Instruction::Retract(fact), Polarity::Retract));
                 }
                 (Some(layer), Polarity::Assert) => {
-                    // The session's own layer is read live, and its row of
-                    // the cell stands above a write staged for it: a head
-                    // of cardinality one landing there retracts that row, so the
-                    // rounds after read the head as the publish will leave
-                    // it. A memory layer the composite holds needs none of
-                    // this: the round view reads it with the ticks applied.
-                    if layer == session_layer()
-                        && cardinality == dialog_corpus::Cardinality::One
-                        && let Some(own) = view.session_store()
-                    {
-                        let cell = Selector::new().the(fact.the.clone()).of(fact.of.clone());
-                        for held in own.scan(&cell) {
-                            if held.is != fact.is {
-                                shared.push((
-                                    layer.clone(),
-                                    Instruction::Retract(held),
-                                    Polarity::Assert,
-                                ));
-                            }
-                        }
-                    }
                     shared.push((
                         layer,
                         Instruction::Assert(fact, cardinality),
@@ -2737,31 +2729,6 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
     Ok(cells)
 }
 
-/// What the writes of `share` of cardinality one into the session's own layer
-/// succeed: the rows `own` holds of each such cell, other than the one
-/// written, as retractions. The session's own layer is read live and
-/// its row of a cell stands above a write staged for it, so without the
-/// retraction a round would read the row the layer held, not the write.
-pub(crate) fn succession_in_own(own: &Ephemeral, share: &Changes) -> Changes {
-    let mut retractions = Changes::new();
-    for (of, the, change) in share.iter() {
-        let Change::Assert(is, dialog_corpus::Cardinality::One) = change else {
-            continue;
-        };
-        for held in own.scan(&Selector::new().the(the.clone()).of(of.clone())) {
-            if held.is != *is {
-                dialog_corpus::Update::dissociate(
-                    &mut retractions,
-                    the.clone(),
-                    of.clone(),
-                    held.is,
-                );
-            }
-        }
-    }
-    retractions
-}
-
 /// The writes into layers among `changes`, as instructions: what a round's
 /// heads landing in a layer give the next round as stimulus, beside the
 /// writes bound for the primary.
@@ -2796,7 +2763,9 @@ async fn is_novel<'a>(view: &QueryEnv<'a>, instruction: &Instruction) -> Result<
 }
 
 /// [`is_novel`], judged within `layer` when one is named: a head landing
-/// in a layer is novel unless that layer holds it.
+/// in a layer is novel unless that layer holds it. One under cardinality
+/// one is novel unless a read of the layer returns it: the layer may hold
+/// it beside a newer value, which the write succeeds.
 async fn is_novel_in<'a>(
     view: &QueryEnv<'a>,
     instruction: &Instruction,
@@ -2810,6 +2779,9 @@ async fn is_novel_in<'a>(
         .of(fact.of.clone())
         .is(fact.is.clone());
     if let Some(layer) = layer {
+        if let Instruction::Assert(fact, dialog_corpus::Cardinality::One) = instruction {
+            return Ok(!super::succession::reads_as(view, layer, fact).await?);
+        }
         selector = selector.in_layer(layer.clone());
     }
     let present = !select(view, selector).await?.is_empty();
@@ -2903,6 +2875,8 @@ mod oracle {
     ) -> Result<(), CommitError> {
         let (mut expected_novelty, mut expected_held_claims, mut expected_transients, mut aside) =
             before;
+        // What these reads leave out is not the firing's to report.
+        let view = &view.isolated();
         let per_row = seeded_matches(rule, rows, view, Seeding::PerRow, &mut aside).await?;
         if !per_row.is_empty() {
             let mut expected = Emits {
