@@ -21,15 +21,19 @@ use dialog_capability::history::Origin;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, region_entry};
 use dialog_corpus::{Changes, Selector};
+use dialog_query::rule::statement::Reach;
+use futures_util::future::join_all;
 use futures_util::{StreamExt as _, join, stream};
+use std::iter::once;
 
 use super::batch::{elected_keys, written_keys};
 use super::induce::{Dispatch, LOOKUPS, RuleEnv, committed, derives};
-use crate::placement::{is_channel, is_session};
+use crate::placement::{branch_revision_attr, is_channel, is_session};
 use crate::repository::archive::erased;
 use crate::repository::archive::routes::once_asked;
 use crate::repository::source::View;
 use crate::rules::Watch;
+use crate::stack::durable::DurableLayer;
 use crate::{Index, Routes, Staged};
 
 /// An environment that holds anything under this key has its commits read
@@ -131,4 +135,35 @@ impl Ahead<'_> {
         };
         let _ = join!(rules, record, count, cells);
     }
+}
+
+/// Look up the rules that concern the pointer of a stack's layer in the
+/// tree of the primary at `primary` and of each of `lines`: what the
+/// dispatch that closes a sync starts with, once the sync has merged the
+/// layers. For the blocks alone, where the replica may have to fetch them,
+/// so what fails is dropped: the dispatch reads them again and answers for
+/// it.
+pub(crate) async fn foretell_pointing<Env: RuleEnv>(
+    primary: View<'_>,
+    lines: &[DurableLayer],
+    env: &Env,
+) {
+    if !Routes::of(env).fetches(primary.subject().did()) {
+        return;
+    }
+    let keys = Reach::Relation(branch_revision_attr()).probes();
+    let layers = lines
+        .iter()
+        .map(|line| line.view_at(line.revision.as_ref()));
+    let looks = once(primary).chain(layers).map(|view| {
+        let keys = &keys;
+        async move {
+            let dispatch = Dispatch::resolve(view);
+            let _ = join!(
+                dispatch.look_up(Watch::Reads, keys, env),
+                dispatch.look_up(Watch::On, keys, env),
+            );
+        }
+    });
+    join_all(looks.collect::<Vec<_>>()).await;
 }

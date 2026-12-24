@@ -6,11 +6,13 @@ use dialog_corpus::Changes;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
-use futures_util::future::join;
+use futures_util::join;
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
+use crate::repository::branch::transaction::ahead::foretell_pointing;
 use crate::repository::branch::transaction::probe_lines;
+use crate::repository::source::{Live, View};
 use crate::stack::durable::{Durables, Pinned, merge};
 
 use crate::{
@@ -223,7 +225,18 @@ impl SyncStack<'_> {
         // one made of a tree that turns out not to read is dropped, with
         // whatever it failed with, and made again without that tree.
         let merging = Box::pin(merge_layers(&durables, &before, &after, env));
-        let mut lines = durables.lines(&after);
+        let every = durables.lines(&after);
+        let mut lines = every.clone();
+        // Where a revision moved or a merge writes a pointer, the dispatch
+        // below looks up the rules that concern the pointer in every layer.
+        // That is known now, so it is asked for here.
+        let pointing = async {
+            if moved || every.iter().any(|line| !line.contested.is_empty()) {
+                let head = primary.revision();
+                let view = View::at(Live::Branch(primary), head.as_ref());
+                Box::pin(foretell_pointing(view, &every, env)).await;
+            }
+        };
         if !doubted {
             let mut stood = before.revisions.iter().map(Option::as_ref);
             lines.retain(|line| {
@@ -234,10 +247,11 @@ impl SyncStack<'_> {
         }
         let merged = if (moved || doubted) && !lines.is_empty() {
             let probing = Box::pin(probe_lines(&durables, &lines, env));
-            let (faulted, merged) = join(probing, merging).await;
+            let (faulted, merged, ()) = join!(probing, merging, pointing);
             (!faulted?).then_some(merged).transpose()?
         } else {
-            Some(merging.await?)
+            let (merged, ()) = join!(merging, pointing);
+            Some(merged?)
         };
         let merged = match merged {
             Some(merged) => merged,
