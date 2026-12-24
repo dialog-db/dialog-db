@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a fold naming no layer folds the layer its definition is read in
+
+For [#1261](https://github.com/dialog-db/dialog-db/issues/1261) (agents,
+2026-12-24, to confirm).
+
+A member of a definition that folds and names no layer, `(?t :todo/tag*
+(count ?n))`, folds what the layer the definition is read in holds, as its
+other members read that layer. It was folded once, across every layer, and
+the result lay in the primary.
+
+What this changes for you:
+
+- With the tags `m` and `both` in the primary, and `both`, `s1` and `s2` in
+  the session, `(concept (?t :h/alone* {:n ?n}) (?t :todo/tag* (count ?n)))`
+  read bare or `:in :memory` counts `2`. It counted `4`, the session's tags
+  among them, also where the read named no layer.
+- Read `:in :session` it counts `3`, where it answered `0`, or no row.
+- Read `:in ?layer` it answers a row for each layer, `2` and `3`, so `both`
+  counts in each. Read `:in _` it counts across every layer, once: `4`.
+- `distinct`, `max` and `min` do the same, and so does a fold under `unless`.
+- Write `:in _` on the member to fold across every layer wherever the
+  definition is read.
+- A member reading a relation derived on a cycle of rules still reads every
+  layer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and a rule keeps its identity: a stored rule
+  whose fold names no layer answers by the layer read once a replica is
+  upgraded. A replica of an older release that syncs the rule answers as
+  before until it is.
+
+Why: a wrong answer nothing reports.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
