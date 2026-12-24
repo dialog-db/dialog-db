@@ -14,9 +14,10 @@ use crate::types::Any;
 use crate::{Binding, Environment, EvaluationError, SortOrder, Term};
 use core::pin::Pin;
 use dialog_capability::Provider;
-use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{AtHand, Estimate, Likelihood, Preload, PreloadRequest, Selector};
+use dialog_corpus::{
+    AtHand, Estimate, Likelihood, Preload, PreloadRequest, Select, Selector, Value,
+};
 use futures_util::future::join_all;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
@@ -47,10 +48,11 @@ const MERGE_COST_BALANCE: usize = 3;
 /// several times the faster from [`MERGE_COST_BALANCE`] on.
 const MERGE_FETCHING_BALANCE: usize = 256;
 
-/// How many rows of the narrow scan are looked at to say whether what the
-/// loop reads is at hand: a replica that read another number before may hold
-/// the leaf of one.
-const LOOKED_AT: usize = 8;
+/// How many rows of the narrow scan are looked at, spread over it, to say
+/// whether what the loop reads is at hand. A replica may hold the leaves of
+/// some rows alone: those another number shares, or those a reader that
+/// stopped early got to.
+const LOOKED_AT: u64 = 32;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality
@@ -593,7 +595,7 @@ impl Conjunction {
         if !within(MERGE_COST_BALANCE) {
             let fetching = match narrow {
                 Some(narrow) if within(MERGE_FETCHING_BALANCE) => {
-                    !self.probes_at_hand(narrow, base, env).await
+                    !self.probes_at_hand(narrow, min_size, base, env).await
                 }
                 _ => false,
             };
@@ -609,32 +611,47 @@ impl Conjunction {
         true
     }
 
-    /// Whether what the loop would look up for the first rows of `narrow`,
-    /// the scan it drives from, is held locally. Those rows are at hand once
-    /// the scan is estimated, which reads the leaves its range begins and ends
-    /// on.
+    /// Whether what the loop would look up for the rows of `narrow`, the scan
+    /// it drives from, is held locally, by [`LOOKED_AT`] of its `size` rows.
+    /// The first that is not ends the look, so where little is held it costs
+    /// next to nothing: the leaves `narrow` begins and ends on were read to
+    /// estimate it, and either plan reads the rest.
     async fn probes_at_hand<'a, Env>(
         &self,
         narrow: &DynamicAttributeQuery,
+        size: u64,
         base: &Match,
         env: &'a Env,
     ) -> bool
     where
         Env: crate::Scope<'a>,
     {
-        let rows = narrow
-            .clone()
-            .evaluate_within(env, base.clone().seed(), Descent::default());
-        let mut rows = Box::pin(rows.take(LOOKED_AT));
-        while let Some(row) = rows.next().await {
-            // The plan that is chosen meets the error again, and reports it.
-            let Ok(row) = row else { return true };
+        let Ok(selector) = narrow.resolved_selector(base) else {
+            return true;
+        };
+        // The plan that is chosen meets an error again, and reports it.
+        let Ok(mut rows) = Provider::<Select>::execute(env, selector).await else {
+            return true;
+        };
+        let every = size.div_ceil(LOOKED_AT).max(1);
+        let entity = Term::<Any>::from(narrow.of());
+        let mut at = 0;
+        while let Some(Ok(row)) = rows.next().await {
+            at += 1;
+            if at % every != 1 % every {
+                continue;
+            }
+            let mut found = base.clone();
+            let Ok(of) = row.entity() else { continue };
+            if found.bind(&entity, Value::Entity(of)).is_err() {
+                continue;
+            }
             for step in &self.steps {
                 let Plan::Scan(_, query) = step else { continue };
                 if ptr::eq(query.as_ref(), narrow) {
                     continue;
                 }
-                if let Ok(selector) = query.resolved_selector(&row)
+                if let Ok(selector) = query.resolved_selector(&found)
                     && !Provider::<AtHand>::execute(env, selector).await
                 {
                     return false;
