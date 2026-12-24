@@ -7,6 +7,8 @@
 //! remote, which the browser has none of. `claimed_names_cost.rs` holds the
 //! fetches on both.
 #![cfg(not(target_arch = "wasm32"))]
+// Seeds with the one-shot commit.
+#![allow(deprecated)]
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
@@ -22,6 +24,8 @@ use dialog_repository::{
 use dialog_storage::provider::FileSystem;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
+
+use crate::claimed_names_cost::REMOTE;
 
 /// How many claims the database holds, and facts beside them.
 const HELD: usize = 400;
@@ -97,8 +101,12 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         .await?;
     let address = SiteAddress::Fs(FsAddress::new(location));
     let origin = contact(&seed.signer("origin").await?.did());
-    let connect = origin.clone().add_address(address).name("origin");
-    connect.clone().perform(&operator).await?;
+    origin
+        .clone()
+        .add_address(address.clone())
+        .name("origin")
+        .perform(&operator)
+        .await?;
     let remote = origin
         .clone()
         .connect()
@@ -129,7 +137,7 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         let mut transaction = stack.transaction();
         for at in 0..HELD {
             use dialog_corpus::Statement as _;
-            let the: dialog_query::attribute::The = format!("app.k{at}/v").parse()?;
+            let the: dialog_query::Relation = format!("app.k{at}/v").parse()?;
             transaction = transaction.assert(
                 the.of(format!("own:{at}").parse::<dialog_corpus::Entity>()?)
                     .is(format!("{at:0>400}"))
@@ -158,7 +166,12 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
         queue.set_budget(dialog_corpus::FetchBudget::ZERO);
     }
     let replica = peer.space("replica").open().perform(&session).await?;
-    connect.perform(&session).await?;
+    origin
+        .clone()
+        .add_address(address)
+        .name("origin")
+        .perform(&session)
+        .await?;
     let remote = origin
         .connect()
         .repository(repository.did())
@@ -222,19 +235,26 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     Ok(cost)
 }
 
+/// With the names of a document looked up in the database, evaluating it
+/// takes no more round trips than with an analyzer told them before. One
+/// document takes one more: that of a single name over three layers.
 #[tokio::test(start_paused = true)]
-async fn zz_table() -> Result<()> {
+async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let mut dearer = Vec::new();
     for layers in [1, 3] {
         for ahead in [false, true] {
             for (name, text) in documents() {
-                let mut row = format!("ROW {layers} ahead={ahead} {name:16}");
-                for names in [Names::Told, Names::Stored] {
-                    let cost = cost(&text, names, layers, ahead).await?;
-                    row.push_str(&format!(" {names:?} {}/{}", cost.trips, cost.requests));
+                let told = cost(&text, Names::Told, layers, ahead).await?;
+                let stored = cost(&text, Names::Stored, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!("{layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}");
+                if stored.trips > told.trips {
+                    dearer.push((layers, name, stored.trips - told.trips));
                 }
-                eprintln!("{row}");
             }
         }
     }
+    assert_eq!(dearer, [(3, "one name", 1), (3, "one name", 1)]);
     Ok(())
 }

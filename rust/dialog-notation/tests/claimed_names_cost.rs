@@ -19,6 +19,10 @@ use dialog_varsig::Principal as _;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+/// Held by a test that fetches from the simulated remote: its requests are
+/// counted for the process.
+pub(crate) static REMOTE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// How many claims the database holds, and facts beside them.
 const HELD: usize = 400;
 
@@ -148,6 +152,7 @@ async fn cost(text: &str) -> Result<(Cost, usize)> {
 /// A document that claims every name it uses reads nothing of the database.
 #[dialog_common::test]
 async fn it_asks_nothing_for_a_document_that_claims_its_own_names() -> Result<()> {
+    let _alone = REMOTE.lock().await;
     let own: String = (0..16).map(|at| claim(at) + &select(at)).collect();
     let (cost, taken) = cost(&own).await?;
     assert_eq!((cost.read, cost.fetched, taken), (0, 0, 0));
@@ -158,6 +163,7 @@ async fn it_asks_nothing_for_a_document_that_claims_its_own_names() -> Result<()
 /// does: all are asked for together, and then every claim found.
 #[dialog_common::test]
 async fn it_asks_for_every_name_together() -> Result<()> {
+    let _alone = REMOTE.lock().await;
     let (one, taken) = cost(&select(7)).await?;
     assert_eq!(taken, 1);
     let names: String = (0..16).map(|at| select(at * 23)).collect();

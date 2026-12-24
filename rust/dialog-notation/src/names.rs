@@ -13,6 +13,11 @@
 //!   cannot: the use is refused with the claims to choose from
 //!   ([`Error::Contested`](crate::Error::Contested)).
 //!
+//! What applying the document reads first, whatever the names come to, is
+//! read beside the names: the index of the rules, and what the entities
+//! it writes hold. So a replica that holds none of it waits for the names
+//! no longer than for these (`tests/evaluation_trips.rs`).
+//!
 //! Only text checked anew looks a name up. What is compiled holds the
 //! relation in full, so no stored rule, standing query or document already
 //! applied changes with what the database comes to call a claim.
@@ -28,7 +33,8 @@ use dialog_corpus::{Entity, Value};
 use dialog_query::Term;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
-use futures_util::future::try_join_all;
+use dialog_query::rule::statement::{derives_attr, on_attr, on_entity};
+use futures_util::future::{join, join_all, try_join_all};
 
 use crate::analyze::Analyzer;
 use crate::check::{Checked, check, check_forms};
@@ -70,8 +76,14 @@ async fn against<S: Read<E>, E: Reader>(
     env: &E,
     check: fn(&mut Analyzer, &str) -> Checked,
 ) -> Result<Checked, EvaluationError> {
-    let wanted = wanted(&parse_document(text).trees, analyzer);
-    let mut held = held(wanted.keys().cloned().collect(), store, env).await?;
+    let trees = parse_document(text).trees;
+    let wanted = wanted(&trees, analyzer);
+    let (held, ()) = join(
+        held(wanted.keys().cloned().collect(), store, env),
+        ahead(&trees, &wanted, store, env),
+    )
+    .await;
+    let mut held = held?;
     let relations = analyzer.relations_mut();
     let mut taken = Vec::new();
     for (name, claims) in std::mem::take(&mut held.claims) {
@@ -170,6 +182,78 @@ async fn held<S: Read<E>, E: Reader>(
         }
     }
     Ok(held)
+}
+
+/// How many entities a document writes are read ahead. A document of more
+/// waits for the rest as it is applied, one round trip together.
+const AHEAD: usize = 64;
+
+/// Read what applying `trees` reads whatever `wanted` comes to, so that it
+/// is there once the names are: one entry of each index a write looks its
+/// rules up in, and one fact of each entity the document writes. Nothing is
+/// read of a document that wants no name.
+///
+/// What it answers is not used, a failure neither: whatever needs the same
+/// blocks reads them again, and says what is wrong with them.
+async fn ahead<S: Read<E>, E: Reader>(
+    trees: &[Syntax],
+    wanted: &BTreeMap<String, usize>,
+    store: &S,
+    env: &E,
+) {
+    // The relation a name comes to is not known yet, so the entry asked for
+    // is the name's own: it is by the entries that are there.
+    let Some(on) = wanted
+        .keys()
+        .find_map(|name| on_entity(&name.parse().ok()?))
+    else {
+        return;
+    };
+    let rules = [on_attr(), derives_attr()].map(|index| {
+        AttributeQueryAll::new(
+            Term::from(dialog_query::Relation::from(index)),
+            Term::var("of"),
+            Term::Constant(Value::Entity(on.clone())),
+            Term::var("cause"),
+        )
+    });
+    let entities = written(trees).into_iter().take(AHEAD).filter_map(|of| {
+        Some(AttributeQueryAll::new(
+            Term::from(META_NAME.parse::<dialog_query::Relation>().ok()?),
+            Term::from(of),
+            Term::var("is"),
+            Term::var("cause"),
+        ))
+    });
+    let reads = rules.into_iter().chain(entities);
+    join_all(reads.map(|query| async move {
+        let _ = store.read(query, &[], env).await;
+    }))
+    .await;
+}
+
+/// The entities `trees` write facts about by their own name, each once.
+fn written(trees: &[Syntax]) -> BTreeSet<Entity> {
+    let mut found = BTreeSet::new();
+    let mut open: Vec<&Syntax> = trees
+        .iter()
+        .filter(|tree| matches!(tree.applies(), Some("assert" | "retract")))
+        .collect();
+    while let Some(part) = open.pop() {
+        if let Syntax::Application(operator, operand) = part {
+            // `(x:1 :todo/title "milk")`: the subject is what is applied.
+            let subjects = [Some(&**operator), operand.items.first()];
+            for subject in subjects.into_iter().flatten() {
+                if let Syntax::Constant(Value::Entity(of)) = subject
+                    && subject.as_label().is_none()
+                {
+                    found.insert(of.clone());
+                }
+            }
+            open.extend(&operand.items);
+        }
+    }
+    found
 }
 
 /// The short names `trees` use as relations and do not claim, each with the
