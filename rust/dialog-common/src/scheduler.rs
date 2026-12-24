@@ -696,9 +696,8 @@ where
 /// stops sooner once nothing is left unpolled.
 ///
 /// That work goes on does not depend on the number. Too many turns cost
-/// turns. With too few, a page that is about to end asks for blocks ahead that
-/// it does not come to: a page of ten rows sent one to four requests more with
-/// one turn.
+/// turns. With one, a page of ten rows sent one to four requests more, a round
+/// trip later. Why is not shown.
 ///
 /// The number is measured, not derived: first pages of 1 to 2,000 rows of
 /// 3,000 entities, over 6, 200 and 1,000 connections, took no more round trips
