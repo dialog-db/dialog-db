@@ -96,20 +96,25 @@ impl Owing {
 }
 
 /// The cell of [`Owed`], as one handle of a branch reads and writes it.
+///
+/// Clones share it, and cost no allocation: a read clones its branch.
 #[derive(Debug, Clone)]
-pub(crate) struct OwedCell {
+pub(crate) struct OwedCell(Arc<Held>);
+
+#[derive(Debug)]
+struct Held {
     cell: Cell<Owed>,
     /// The mark this handle knows nothing to be owed at, which spares its
     /// next commit the read.
-    clear: Arc<RwLock<Option<Revision>>>,
+    clear: RwLock<Option<Revision>>,
 }
 
 impl OwedCell {
     pub(crate) fn of(branch: &BranchReference) -> Self {
-        Self {
+        Self(Arc::new(Held {
             cell: branch.cell("owed"),
-            clear: Arc::default(),
-        }
+            clear: RwLock::default(),
+        }))
     }
 
     /// What is owed at `mark`. Read after the mark was, as it is written
@@ -118,7 +123,7 @@ impl OwedCell {
     where
         Env: Provider<Resolve>,
     {
-        if self.clear.read().as_ref() == Some(mark) {
+        if self.0.clear.read().as_ref() == Some(mark) {
             return Ok(Vec::new());
         }
         if !self.resolve(env).await? {
@@ -126,7 +131,7 @@ impl OwedCell {
         }
         let owed = self.held(mark);
         if owed.is_empty() {
-            *self.clear.write() = Some(mark.clone());
+            *self.0.clear.write() = Some(mark.clone());
         }
         Ok(owed)
     }
@@ -147,7 +152,7 @@ impl OwedCell {
         Env: Provider<Resolve> + ConditionalSync,
     {
         let known = mark.content();
-        let clear = known.is_some() && *self.clear.read() == known;
+        let clear = known.is_some() && *self.0.clear.read() == known;
         let standing = async {
             mark.resolve().perform(env).await?;
             Ok::<_, CommitError>(())
@@ -171,7 +176,7 @@ impl OwedCell {
         }
         let owed = self.held(&at);
         if owed.is_empty() {
-            *self.clear.write() = Some(at.clone());
+            *self.0.clear.write() = Some(at.clone());
         }
         Ok(Some((at, owed)))
     }
@@ -183,7 +188,7 @@ impl OwedCell {
     where
         Env: Provider<Resolve>,
     {
-        match self.cell.resolve().perform(env).await {
+        match self.0.cell.resolve().perform(env).await {
             Ok(_) => Ok(true),
             Err(ResolveError::Decode(reason)) => {
                 tracing::warn!(
@@ -197,7 +202,8 @@ impl OwedCell {
     }
 
     fn held(&self, mark: &Revision) -> Vec<Debt> {
-        self.cell
+        self.0
+            .cell
             .content()
             .and_then(|owed| owed.marks.into_iter().find(|owed| owed.at == *mark))
             .map(|owed| owed.layers)
@@ -222,7 +228,7 @@ impl OwedCell {
         Env: Provider<Publish> + Provider<Resolve>,
     {
         while self.held(tip) != debts {
-            let mut owed = self.cell.content().unwrap_or_default();
+            let mut owed = self.0.cell.content().unwrap_or_default();
             owed.marks.retain(|owed| {
                 owed.at != *tip
                     && standing.is_none_or(|standing| {
@@ -235,7 +241,7 @@ impl OwedCell {
                     layers: debts.clone(),
                 });
             }
-            match self.cell.publish(owed).perform(env).await {
+            match self.0.cell.publish(owed).perform(env).await {
                 Ok(()) => {}
                 Err(PublishError::VersionMismatch { .. }) => {
                     if !self.resolve(env).await? {
@@ -245,7 +251,7 @@ impl OwedCell {
                 Err(error) => return Err(error.into()),
             }
         }
-        *self.clear.write() = debts.is_empty().then(|| tip.clone());
+        *self.0.clear.write() = debts.is_empty().then(|| tip.clone());
         Ok(())
     }
 }
