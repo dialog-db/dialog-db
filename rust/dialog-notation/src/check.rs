@@ -441,7 +441,7 @@ fn checked_without(
                     .extend(warned(&compiled, &trees, *origin));
                 checked
                     .diagnostics
-                    .extend(unlabeled(&tree, &compiled, &trees, *origin));
+                    .extend(unlabeled(&tree, &compiled, &trees, *origin, &trial));
                 forms.extend(std::iter::repeat_n(*origin, compiled.len()));
                 steps.extend(compiled);
             }
@@ -821,18 +821,47 @@ fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// A warning on a rule of `tree`, a primitive form `steps` compile, that
-/// is an `induce` written with `:name` and no `:on`: its name is a fact
-/// about the form, stored nowhere, so no revoke finds it. It is taken,
-/// as it was before an effect could be written; the warning names the
-/// rule and says how to make it one a revoke takes.
-fn unlabeled(tree: &Syntax, steps: &[Step], trees: &[Syntax], origin: usize) -> Option<Diagnostic> {
+/// A warning on a rule of `tree`, a primitive form `steps` compile, whose
+/// `:name` is stored nowhere. An `induce` with no `:on` is one: no revoke
+/// finds it by its name, and the warning says how to make it one a revoke
+/// takes. So is a `deduce` its author names otherwise than by the relation
+/// it derives into, which is what a concept's says.
+fn unlabeled(
+    tree: &Syntax,
+    steps: &[Step],
+    trees: &[Syntax],
+    origin: usize,
+    analyzer: &Analyzer,
+) -> Option<Diagnostic> {
     use crate::phase::Kind;
-    use crate::phase::primitive::Definition;
-    if !steps.iter().any(|step| matches!(step, Step::Induce(_))) {
+    use crate::phase::primitive::{Definition, The};
+    if !steps
+        .iter()
+        .any(|step| matches!(step, Step::Induce(_) | Step::Deduce(_)))
+    {
         return None;
     }
     let definition = Definition::read(tree).ok()?;
+    if definition.kind == Kind::Deduce {
+        let written = trees.get(origin)?;
+        if !matches!(written.applies(), Some("deduce" | "deduce*")) {
+            return None;
+        }
+        let name = definition.key("name")?.as_label()?.to_string();
+        let own = definition.assert.iter().any(|fact| {
+            matches!(&fact.the, The::Attribute(attribute) if analyzer.calls(&name, attribute))
+        });
+        return (!own).then(|| {
+            Diagnostic::warned(
+                Some(written.clone()),
+                vec![Segment::Item(origin)],
+                format!(
+                    "the name of this `deduce`, `:name :{name}`, is not stored, and nothing finds \
+                     the rule by it: leave it out"
+                ),
+            )
+        });
+    }
     if definition.kind != Kind::Induce || definition.key("on").is_some() {
         return None;
     }
@@ -1031,7 +1060,7 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
                 checked
                     .diagnostics
-                    .extend(unlabeled(&tree, &steps, &trees, *origin));
+                    .extend(unlabeled(&tree, &steps, &trees, *origin, analyzer));
                 compiled.push((*origin, tree, steps));
             }
             Err(error) => {

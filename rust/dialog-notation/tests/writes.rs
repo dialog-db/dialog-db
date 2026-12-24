@@ -39,9 +39,9 @@ const TITLES: &str = "(select (?t :a/title ?x))";
 const INTEGERS: &str = "(select (?t :out/integer* ?v))";
 
 /// The error `text` is refused with at the check, by a fresh analyzer
-/// that read `CLAIMS`.
+/// that read `CLAIMS` and draws pages.
 fn refused(text: &str) -> Result<Option<Error>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     check(&mut analyzer, CLAIMS);
     let checked = check(&mut analyzer, text);
     Ok(checked
@@ -101,9 +101,11 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
             "(deduce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
         ),
         4 => format!("(concept (?t :k/copy ?x) {attributes} (?t :a/title ?x))"),
-        _ => format!("(concept (?t :k/copy {{:x ?x}}) {attributes} (?t :a/title ?x))"),
+        5 => format!("(concept (?t :k/copy {{:x ?x}}) {attributes} (?t :a/title ?x))"),
+        6 => format!("(deduce* [(?t :out/text* ?x)] {attributes} (?t :a/title ?x))"),
+        _ => format!("(view/html (?t :k/page ?h) {attributes} (?t :a/title ?x) (?h = [:p ?x]))"),
     };
-    for at in 0..6 {
+    for at in 0..8 {
         for (attributes, named) in [
             (":in :session", &["`:in`"][..]),
             (":foo 1", &["`:foo`"]),
@@ -132,16 +134,34 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         (0, ":name :a/copy :on :a/title"),
         (2, ":name :a/copy"),
         (3, ":name :a/copy"),
+        (6, ":name :a/copy"),
     ] {
         let form = form(at, attributes);
         let error = refused(&form)?;
         assert!(error.is_none(), "{form}: {error:?}");
     }
+    for at in [0, 2, 3, 6] {
+        for name in ["5", r#""n""#, "_"] {
+            let form = form(at, &format!(":name {name}"));
+            let error = refused(&form)?;
+            assert!(
+                matches!(&error, Some(Error::Unnamed(key, said)) if key == "name" && said == name),
+                "{form}: {error:?}"
+            );
+        }
+        let form = form(at, ":name :a/copy :name :a/other");
+        let error = refused(&form)?;
+        assert!(
+            matches!(&error, Some(Error::Refused(said))
+                if said.contains("name") && said.contains("twice")),
+            "{form}: {error:?}"
+        );
+    }
 
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     let before = notebook.branch.revision();
-    for at in 0..6 {
+    for at in 0..8 {
         let document = format!(
             r#"(assert (z:2 :a/title "two")) {}"#,
             form(at, ":in :session")
@@ -156,6 +176,85 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         );
     }
     assert_eq!(notebook.branch.revision(), before, "nothing is written");
+    Ok(())
+}
+
+/// The name of a `deduce` is stored nowhere, so its author is told so where
+/// it is another than the relation it derives into, by which a concept names
+/// its own. Of a concept nothing is said.
+#[dialog_common::test]
+fn it_warns_of_a_name_on_a_deduce_that_is_not_stored() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    check(&mut analyzer, CLAIMS);
+    let mut told = |form: &str| -> Vec<String> {
+        for checked in [
+            check(&mut analyzer.clone(), form),
+            check_forms(&mut analyzer, form),
+        ] {
+            assert_eq!(checked.refusals().count(), 0, "{form}");
+            let said = checked.diagnostics().iter();
+            let said: Vec<_> = said.map(|said| said.message.clone()).collect();
+            if !said.is_empty() {
+                return said;
+            }
+        }
+        Vec::new()
+    };
+    for (form, warned) in [
+        (
+            "(deduce (?t :out/text* ?x) :name :a/z (?t :a/title ?x))",
+            true,
+        ),
+        (
+            "(deduce* [(?t :out/text* ?x)] :name :a/z (?t :a/title ?x))",
+            true,
+        ),
+        (
+            "(deduce {:when #{(?t :a/title ?x)} :assert #{(?t :out/text* ?x)} :name :a/z})",
+            true,
+        ),
+        (
+            "(deduce (?t :out/text* ?x) :name :out/text* (?t :a/title ?x))",
+            false,
+        ),
+        ("(deduce (?t :out/text* ?x) (?t :a/title ?x))", false),
+        ("(concept (?t :k/copy ?x) (?t :a/title ?x))", false),
+        ("(concept (?t :k/copied* {:x ?x}) (?t :a/title ?x))", false),
+    ] {
+        let said = told(form);
+        assert_eq!(said.len(), usize::from(warned), "{form}: {said:?}");
+        assert!(
+            said.iter()
+                .all(|said| said.contains("`:name :a/z`, is not stored")),
+            "{form}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A claim's `:description` is held to what any form's is: text, once.
+#[dialog_common::test]
+fn it_refuses_a_description_of_a_claim_that_is_not_text() -> Result<()> {
+    for said in [":description 5", ":description", ":description :a/b"] {
+        for form in [
+            format!("(claim (:n/one text) :xyz.n/one {said})"),
+            format!("(claim (:n/one text) {{:the :xyz.n/one}} {said})"),
+        ] {
+            let error = refused(&form)?;
+            assert!(
+                matches!(&error, Some(Error::Unread(unread)) if unread == &["`:description`"]),
+                "{form}: {error:?}"
+            );
+        }
+    }
+    let twice = r#"(claim (:n/one text) :xyz.n/one :description "a" :description "b")"#;
+    let error = refused(twice)?;
+    assert!(
+        matches!(&error, Some(Error::Refused(said)) if said.contains("says `:description` twice")),
+        "{error:?}"
+    );
+    let once = r#"(claim (:n/one text) :xyz.n/one :description "a")"#;
+    assert!(refused(once)?.is_none());
     Ok(())
 }
 

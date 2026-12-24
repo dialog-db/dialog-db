@@ -14,15 +14,15 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: an attribute on a rule that nothing reads is refused
+### Breaking: an attribute on a form that nothing reads is refused
 
 [#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
 
-An attribute written on an `induce`, `effect`, `deduce`, `concept` or
-`view/html` that nothing reads there was ignored. `(induce {:when …
-:assert … :in :session})` reads as a rule that writes into the session,
-and it wrote into the primary. It is now refused at the check, as it is
-since #1239 on a form that writes once.
+An attribute written on an `induce`, `effect`, `deduce`, `deduce*`,
+`concept` or `view/html` that nothing reads there was ignored. `(induce
+{:when … :assert … :in :session})` reads as a rule that writes into the
+session, and it wrote into the primary. It is now refused at the check, as
+it is since #1239 on a form that writes once.
 
 What this changes for you:
 
@@ -32,8 +32,22 @@ What this changes for you:
 - A layer is written inside the fact: `(assert (?t :a/u ?x :in
   :session))`.
 - `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
+- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on every
+  rule, `Error::Unnamed`. It was on an effect alone.
+- The `:name` of a `deduce` is stored nowhere, and a `deduce` that says
+  another than the relation it derives into is taken with a warning, as an
+  `induce` with a name and no `:on` is.
+- A `claim` refuses a `:description` that is not text, with
+  `Error::Unread`, and one said twice. Both were ignored.
 
 Why: what the notation accepts means what it says.
+
+#### Compatibility and migration
+
+- A rule installed from a form with an attribute nothing reads stays
+  installed and runs as before: the attribute was never stored. Nothing is
+  rewritten, and there is nothing to run. Checking the document again
+  refuses it.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -133,10 +147,6 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
-- A rule installed from a form with an attribute nothing reads (#1240)
-  stays installed and runs as before: the attribute was never stored.
-  Nothing is rewritten, and there is nothing to run. Checking the
-  document again refuses it.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and

@@ -311,6 +311,13 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             }
         }
     }
+    if let Some(name) = primitive.key("name")
+        && name.as_label().is_none()
+        && !primitive.writes_once()
+    {
+        let error = Error::Unnamed("name".into(), name.to_string());
+        return Err((Vec::new(), error));
+    }
     if let Some(unread) = unread(&primitive) {
         return Err((Vec::new(), unread));
     }
@@ -525,7 +532,8 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
 }
 
 /// The attributes of `definition` nothing reads, [`Error::Unread`]. A rule
-/// is called by its `:name`, and one that writes fires on its `:on`; a form
+/// that writes is called by its `:name` and fires on its `:on`, and the
+/// `deduce` a concept is says its relation as its `:name`; a form
 /// that writes once ([`Definition::writes_once`]) is neither. A layer is
 /// part of a fact, so `:in` beside the facts says nothing of either. All of
 /// them are named, sorted, so the order they are written in changes
