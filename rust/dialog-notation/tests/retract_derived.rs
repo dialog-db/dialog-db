@@ -159,6 +159,19 @@ async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
         ("(retract (todo:1 :todo/loud _))", ""),
         (r#"(retract (todo:1 :todo/loud "S" :in session:a))"#, "-"),
         (r#"(retract (todo:1 :todo/loud "S" :in session:a))"#, "0"),
+        // It hides what the form before wrote beneath, and leaves what one
+        // wrote into another session layer.
+        (
+            r#"(assert (todo:1 :todo/loud "P")) (retract (todo:1 :todo/loud "P" :in session:a))"#,
+            "+-",
+        ),
+        (
+            r#"(assert (todo:1 :todo/loud "B" :in session:b))
+               (retract (todo:1 :todo/loud "B" :in session:a))"#,
+            "+0",
+        ),
+        (r#"(retract (todo:1 :todo/loud "B" :in session:a))"#, "0"),
+        (r#"(retract (todo:1 :todo/loud "B" :in session:b))"#, "-"),
     ] {
         let checked = check(&mut analyzer, text);
         let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
@@ -208,6 +221,21 @@ async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
         assert_eq!(
             did(&mut analyzer, &branch, env, text).await?,
             expected,
+            "{text}"
+        );
+    }
+    // A value the branch stored, whose place a form takes, is not there,
+    // also where a rule derives the relation.
+    let rule = "(deduce (?t :todo/title ?x) (?t :todo/loud ?x))";
+    for (setup, stored, new) in [("", "A", "B"), (rule, "C", "D")] {
+        let held = format!(r#"{setup} (assert (todo:1 :todo/title "{stored}"))"#);
+        did(&mut analyzer, &branch, env, &held).await?;
+        let text = format!(
+            r#"(assert (todo:1 :todo/title "{new}")) (retract (todo:1 :todo/title "{stored}"))"#
+        );
+        assert_eq!(
+            did(&mut analyzer, &branch, env, &text).await?,
+            "+0",
             "{text}"
         );
     }

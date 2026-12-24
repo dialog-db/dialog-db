@@ -11456,8 +11456,9 @@ fact went on being read.
 What this changes for you:
 
 - `Did::NotStored` is new: the facts a retract names that were not stored in
-  the layer it names. `Did::Retracted` holds only those that were. A match on
-  `Did` needs an arm for it.
+  the layer it names. `Did::Retracted` holds only those that were. A retract
+  from a session layer also takes, by hiding it, a fact that reads in the
+  primary or a durable layer. A match on `Did` needs an arm for it.
 - A retract of a derived fact is still accepted: where the fact is stored
   beside its derivation, it is taken.
 - If you stage a document yourself, have the transaction `tell` and give the
@@ -11504,8 +11505,11 @@ What this changes for you:
   transaction retracts without asserting it first: the layer, the fact, and
   whether it was `held`.
 - For the primary and a durable layer, `held` is whether that layer stored the
-  fact. For a session layer it is whether any layer did, since a retraction
-  there hides what is stored beneath it.
+  fact. For a session layer it is whether that layer stored it, or it read as
+  stored in the primary or a durable layer, where the retraction hides it.
+- A retraction from a durable layer of a fact it stores, which a session layer
+  hides and a rule derives, takes the fact. It was dropped, and the fact stayed
+  stored.
 - What a rule retracts as the commit runs is not listed.
 - `BufferedBatch::apply_telling` is the same for a batch on a tree.
 

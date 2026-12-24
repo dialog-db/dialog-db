@@ -596,7 +596,9 @@ impl Mistyped {
 fn by_name(name: &str, rules: &[String]) -> String {
     let refused = format!("`(retract :{name})` names no rule: a rule is retracted by its entity");
     match rules {
-        [] => format!("{refused}, `(retract rule:…)`"),
+        [] => {
+            format!("{refused}, `(retract rule:…)`, and a fact by its subject, relation and value")
+        }
         _ => {
             let each: Vec<String> = rules
                 .iter()

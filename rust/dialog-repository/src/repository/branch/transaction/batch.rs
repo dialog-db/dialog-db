@@ -2092,7 +2092,9 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// lines beneath, and a fact of the same value written there later would
 /// be hidden by a retraction of something that was never written. So it
 /// is not placed. A retraction of a fact some layer holds written is
-/// kept: that is the what-if a session layer is for.
+/// kept: that is the what-if a session layer is for. So is one of a fact
+/// the durable layer it names holds, though a session layer hides it from
+/// every read of the composite.
 ///
 /// Called for `shares` that [retract](retracts_into_layers) something.
 /// `asked`, with the durable layers, is told what was found of the facts
@@ -2104,7 +2106,7 @@ async fn without_deduced_retractions(
     mut asked: Option<(&mut Asked, &[Entity])>,
     env: &Erased,
 ) -> Result<Vec<(Entity, Changes)>, CommitError> {
-    let view = QueryEnv::over(composite.clone(), metadata, env);
+    let view = QueryEnv::over(composite.clone(), metadata.clone(), env);
     let mut kept = Vec::with_capacity(shares.len());
     for (layer, mut share) in shares {
         let retracted: Vec<(Entity, CorpusRelation, Value)> = share
@@ -2124,9 +2126,13 @@ async fn without_deduced_retractions(
                     of: of.clone(),
                     is: is.clone(),
                 };
-                asked.found(&layer, fact, stands == Stands::Written);
+                let held = stands == Stands::Written
+                    && taken_from(composite, &layer, &view, (&the, &of, &is)).await?;
+                asked.found(&layer, fact, held);
             }
-            if stands == Stands::Deduced {
+            if stands == Stands::Deduced
+                && !stored_in(composite, &layer, &metadata, (&the, &of, &is), env).await?
+            {
                 let cell = share
                     .take_cell(&the, &of)
                     .into_iter()
@@ -2138,6 +2144,76 @@ async fn without_deduced_retractions(
         kept.push((layer, share));
     }
     Ok(kept)
+}
+
+/// Whether the durable layer `layer` of `composite` stores `the` of `of` as
+/// `is`, read alone: what a session layer hides from a read of the composite
+/// is there all the same. A memory layer's rows are never hidden from one.
+async fn stored_in(
+    composite: &Composite,
+    layer: &Entity,
+    metadata: &Ephemeral,
+    (the, of, is): (&CorpusRelation, &Entity, &Value),
+    env: &Erased,
+) -> Result<bool, CommitError> {
+    let mut lines = composite.sources.iter().zip(&composite.names);
+    let Some((source, _)) = lines.find(|(_, name)| name.as_ref() == Some(layer)) else {
+        return Ok(false);
+    };
+    let view = QueryEnv::over(Composite::of(source.clone()), metadata.clone(), env);
+    written(&view, the, of, is).await
+}
+
+/// Whether a retraction from the memory layer `layer` takes the fact that
+/// `view`, over `composite`, finds written: the layer stores it, or it reads
+/// in the primary or a durable layer, where the retraction hides it. What
+/// another memory layer alone stores goes on reading.
+async fn taken_from(
+    composite: &Composite,
+    layer: &Entity,
+    view: &QueryEnv<'_>,
+    (the, of, is): (&CorpusRelation, &Entity, &Value),
+) -> Result<bool, CommitError> {
+    let selector = Selector::new()
+        .the(the.clone())
+        .of(of.clone())
+        .is(is.clone());
+    let mut elsewhere = false;
+    for (held, memory) in &composite.memories {
+        if !memory.scan(&selector).is_empty() {
+            if held == layer {
+                return Ok(true);
+            }
+            elsewhere = true;
+        }
+    }
+    if !elsewhere {
+        return Ok(true);
+    }
+    let durables = composite.names.iter().flatten().cloned();
+    for line in once(memory_layer()).chain(durables) {
+        let selector = selector.clone().in_layer(line);
+        let mut rows = Provider::<Select<'_>>::execute(view, selector).await?;
+        if rows.next().await.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether some layer `view` reads holds `the` of `of` written as `is`.
+async fn written(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    is: &Value,
+) -> Result<bool, CommitError> {
+    let selector = Selector::new()
+        .the(the.clone())
+        .of(of.clone())
+        .is(is.clone());
+    let mut rows = Provider::<Select<'_>>::execute(view, selector).await?;
+    Ok(rows.next().await.is_some())
 }
 
 /// How a fact reads.
@@ -2159,12 +2235,7 @@ async fn stands(
     of: &Entity,
     is: &Value,
 ) -> Result<Stands, CommitError> {
-    let selector = Selector::new()
-        .the(the.clone())
-        .of(of.clone())
-        .is(is.clone());
-    let mut written = Provider::<Select<'_>>::execute(view, selector).await?;
-    if written.next().await.is_some() {
+    if written(view, the, of, is).await? {
         return Ok(Stands::Written);
     }
     let read = AttributeQuery::new(

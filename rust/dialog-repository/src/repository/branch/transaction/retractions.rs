@@ -25,9 +25,11 @@ pub struct Retraction {
     /// Whether the retraction took the fact out. For the primary and a
     /// durable layer, whether that layer stored it, or for the primary the
     /// branch's session overlay, which its commit takes it out of too. For
-    /// a session layer, whether any layer stored it, since a retraction
-    /// there hides a fact stored beneath it. A fact only a rule derives is
-    /// not stored.
+    /// a session layer, whether that layer stored it, or the stack read it
+    /// as stored in the primary or a durable layer before the commit: a
+    /// retraction from a session layer hides it there. One another session
+    /// layer hides already is not read, and one another session layer stores
+    /// goes on reading. A fact only a rule derives is not stored.
     pub held: bool,
 }
 

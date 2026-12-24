@@ -127,8 +127,7 @@ fn loud_rule() -> Result<DeductiveRule> {
 
 /// A fact held in each layer, or nowhere, retracted from each: the primary
 /// and a durable layer tell of what they store themselves, and a session
-/// layer, whose retraction hides what is stored beneath it, of what any
-/// layer stores.
+/// layer, whose retraction hides what is stored beneath it, of that too.
 async fn from_each_layer<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let layers = ["memory:", "memory:notes", "session:a"];
     for (held, expected) in [
@@ -185,6 +184,55 @@ async fn derived<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> R
             commit(&stack, operator, retract()).await?,
             [format!("{from} doc:1 doc/loud x true")]
         );
+    }
+    Ok(())
+}
+
+/// A fact a session layer hides is still stored in the layer beneath: a
+/// retraction from there takes it, whether a rule derives it too or not,
+/// and one from another session layer finds nothing to hide. What a session
+/// layer stores, another hides from no read, and takes nothing of.
+async fn hidden<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for rule in [false, true] {
+        for (at, beneath) in [
+            ("memory:", true),
+            ("memory:notes", true),
+            ("session:c", false),
+        ] {
+            let (branch, stack) = fixture(operator, peer).await?;
+            let mut transaction = stack.transaction();
+            if rule {
+                transaction = transaction.assert(loud_rule()?);
+            }
+            transaction
+                .integrate(asserted(&memory_layer(), "doc:1", "doc/title", "x"))
+                .integrate(asserted(&layer(at), "doc:1", "doc/loud", "x"))
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+            let retract = |from: &str| retracted(&layer(from), "doc:1", "doc/loud", "x");
+            for (from, held) in [
+                ("session:a", beneath),
+                ("session:b", false),
+                (at, true),
+                (at, false),
+            ] {
+                assert_eq!(
+                    commit(&stack, operator, retract(from)).await?,
+                    [format!("{from} doc:1 doc/loud x {held}")],
+                    "in {at}, derived: {rule}"
+                );
+            }
+            // It is gone from the layer, not hidden in this stack alone.
+            branch.refresh(operator).await?;
+            let fresh = branch.stack().perform(operator).await?;
+            assert_eq!(
+                commit(&fresh, operator, retract(at)).await?,
+                [format!("{at} doc:1 doc/loud x false")],
+                "in {at}, derived: {rule}"
+            );
+        }
     }
     Ok(())
 }
@@ -464,6 +512,11 @@ on_both!(
     derived,
     it_tells_that_a_derived_fact_was_not_stored,
     it_tells_that_a_derived_fact_was_not_stored_on_the_filesystem
+);
+on_both!(
+    hidden,
+    it_takes_a_fact_a_session_layer_hides,
+    it_takes_a_fact_a_session_layer_hides_on_the_filesystem
 );
 on_both!(
     settled,
