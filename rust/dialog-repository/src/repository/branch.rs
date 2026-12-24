@@ -244,6 +244,8 @@ mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;
 #[cfg(test)]
+mod stored_pick_tests;
+#[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;

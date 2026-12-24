@@ -45,6 +45,9 @@ use serde_json::json;
 /// The documents upstream holds, each with a body.
 const DOCUMENTS: usize = 1_500;
 
+/// The round trips opening a stack takes, whatever number of layers it has.
+const OPENED: u64 = 4;
+
 type Operator = Peer<VolatileSpace, Session>;
 
 fn fact(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -184,6 +187,8 @@ enum Commit {
     /// durable layer, each of which holds a body of every document: a
     /// title, or a body, which nothing reads. Then a second kind.
     KindsAfterLayerPull(&'static str),
+    /// Nothing: the replica opens its stack, over the same layers.
+    Open,
 }
 
 struct Site {
@@ -257,7 +262,7 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
         .publish()
         .perform(&operator)
         .await?;
-    if matches!(commit, Commit::KindsAfterLayerPull(_)) {
+    if matches!(commit, Commit::KindsAfterLayerPull(_) | Commit::Open) {
         upstream.refresh(&operator).await?;
         let stack = upstream.stack().perform(&operator).await?;
         let bodies = layered(stored.layers, "doc/body", 0..DOCUMENTS, "body")?;
@@ -369,6 +374,17 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
             fact("doc/kind", "doc:6", "new")?,
         ],
         Commit::Effect => vec![fact("doc/body", "doc:7", "new")?],
+        Commit::Open => {
+            simulation::lockstep(true);
+            let trips = simulation::longest_chain();
+            let gets = simulation::get_ledger();
+            let stack = branch.stack().perform(&session).await?;
+            let trips = simulation::longest_chain() - trips;
+            let blocks = simulation::get_ledger().since(&gets).unique_blocks();
+            simulation::lockstep(false);
+            anyhow::ensure!(stack.set_aside().is_empty(), "every layer is read");
+            return Ok(vec![(trips, blocks)]);
+        }
     };
     let mut costs = Vec::new();
     for write in writes {
@@ -599,11 +615,11 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // second at the earliest. None is more than it took there, the first
     // alone or the two together: 5, 11 and 32 round trips for the first
     // with a head of any layer, by one, three and ten layers, and 6, 12 and
-    // 33 with a derived one.
+    // 33 with a derived one. The layers are read together (#1349), so the
+    // bounds do not follow how many there are.
     let pulled = Commit::KindsAfterLayerPull;
     let mut moved = Vec::new();
-    for (at, layers) in [1, 3, 10].into_iter().enumerate() {
-        let most = |bounds: [[u64; 2]; 3]| bounds[at];
+    for layers in [1, 3, 10] {
         let any = |trigger| on(1, trigger, layers, all);
         let within = |head| Stored {
             head: Some(head),
@@ -614,38 +630,28 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 "no effect",
                 on(0, stored, layers, all),
                 pulled("doc/title"),
-                most([[2, 3], [4, 5], [11, 12]]),
+                [2, 3],
             ),
-            (
-                "nothing reads it",
-                any(stored),
-                pulled("doc/body"),
-                most([[3, 4], [5, 6], [12, 13]]),
-            ),
+            ("nothing reads it", any(stored), pulled("doc/body"), [3, 4]),
             (
                 "a head of the primary",
                 within("memory:"),
                 pulled("doc/title"),
-                most([[3, 4], [5, 6], [12, 13]]),
+                [3, 4],
             ),
             (
                 "a head of the layer",
                 within("memory:layer-0"),
                 pulled("doc/title"),
-                most([[3, 4], [5, 6], [12, 13]]),
+                [3, 4],
             ),
             (
                 "a head of any layer",
                 any(stored),
                 pulled("doc/title"),
-                most([[4, 5], [6, 7], [13, 14]]),
+                [4, 5],
             ),
-            (
-                "a derived head",
-                any(derived),
-                pulled("doc/title"),
-                most([[6, 7], [8, 9], [15, 16]]),
-            ),
+            ("a derived head", any(derived), pulled("doc/title"), [6, 7]),
         ]);
     }
     for (at, (name, stored, commit, most)) in moved.into_iter().enumerate() {
@@ -665,6 +671,20 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 over.push(format!(
                     "{case}: {first} then {second}, at most {once} and {both}"
                 ));
+            }
+        }
+    }
+
+    // Opening the stack reads every layer's pointer and declarations: each
+    // of them at once, so its round trips do not follow how many there are.
+    for (at, layers) in [1, 3, 10].into_iter().enumerate() {
+        for ahead in [true, false] {
+            let stored = on(0, stored, layers, all);
+            let (trips, blocks) = cost(200 + at, stored, Commit::Open, ahead).await?[0];
+            let case = format!("{layers} layers opened, read-ahead {ahead}");
+            println!("{case}: {trips} round trips, {blocks} blocks");
+            if trips > OPENED {
+                over.push(format!("{case}: {trips}, at most {OPENED}"));
             }
         }
     }
