@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A cold read of a stack asks its layers together
+
+[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#1587](https://github.com/dialog-db/dialog-db/issues/1587).
+
+A read through a stack asked each layer in turn for its rows, for whether a
+rule derives the relation, for the rules, and for how broad a range is. It now
+asks all layers at once and takes what they answer in the layers' order.
+
+What this changes for you:
+
+- On a replica that holds none of the layers, the round trips of a lookup no
+  longer follow how many there are: 3 over 2, 3 or 8 layers. It took 4, 6
+  and 16.
+- A read that names one layer took a round trip for every other layer too. It
+  takes 3 over 8 layers, where it took 9.
+- A read of a whole relation still waits for the next leaf of each layer where
+  it reaches it: 7 round trips over 8 layers, where it took 20.
+- After a pull that moved every layer, a commit whose write triggers a derived
+  head takes 6 round trips. It took 7, 9 and 16 with 1, 3 and 10 layers.
+- The same blocks are fetched, and the answers are the same. Where several
+  layers do not read, the error is that of the first of them.
+
+Why: no layer's answer depends on another's, so a stack this replica has not
+read yet was as slow as it is deep.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).

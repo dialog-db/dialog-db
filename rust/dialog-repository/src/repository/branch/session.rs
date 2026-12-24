@@ -1778,6 +1778,22 @@ pub(crate) async fn select_from_source<'a>(
     Ok(select.execute_boxed(reads).await?)
 }
 
+/// What `read` answers of each of `sources`, handed its place among them, in
+/// their order, read together: a stack of cold lines waits for the slowest
+/// and not for each in turn. A line alone is read in place.
+async fn of_each<'a, T, F>(sources: &'a [Source], read: impl Fn(usize, &'a Source) -> F) -> Vec<T>
+where
+    F: Future<Output = T>,
+{
+    match sources {
+        [only] => vec![read(0, only).await],
+        lines => {
+            let lines = lines.iter().enumerate();
+            join_all(lines.map(|(line, source)| read(line, source))).await
+        }
+    }
+}
+
 /// The direction a read walks its lines in: forward, as a query reads,
 /// or in reverse, as a read of the greatest keys does. A type, so that
 /// [`QueryEnv::select_ordered`] has an instance for each direction, and
@@ -2496,9 +2512,12 @@ impl Provider<Estimate> for QueryEnv<'_> {
         input: Selector<Constrained>,
     ) -> Result<Option<u64>, DialogCorpusError> {
         let mut total: Option<u64> = None;
-        for source in &self.sources {
-            let select = crate::Select::from_view(source.as_view(), input.clone());
-            if let Some(estimate) = select.estimate(self.env as &dyn TreeEnv).await? {
+        let env: &dyn TreeEnv = self.env;
+        let estimates = of_each(&self.sources, |_, source| {
+            crate::Select::from_view(source.as_view(), input.clone()).estimate(env)
+        });
+        for estimate in estimates.await {
+            if let Some(estimate) = estimate? {
                 total = Some(total.unwrap_or(0).saturating_add(estimate));
             }
         }
@@ -3575,7 +3594,7 @@ impl QueryEnv<'_> {
     /// layers holding the same rule facts ([`RuleKey`]), whether the
     /// answer was yes or no, so asking again touches no storage until a
     /// rule changes on some layer. Otherwise one point read of the value
-    /// index per line, until one names the key.
+    /// index per line, all at once.
     pub(crate) async fn derives_key(&self, name: &str) -> Result<bool, EvaluationError> {
         if let Some(derived) = self.given_derivations() {
             return Ok(derived.contains(name));
@@ -3619,31 +3638,51 @@ impl QueryEnv<'_> {
         if self.held_in_memory(&selector) {
             return Ok(true);
         }
+        let answers = of_each(&self.sources, |line, source| {
+            self.line_derives(line, source, selector.clone())
+        })
+        .await;
+        // In the lines' order: a line that names the key answers for the
+        // ones after it, whether or not those could be read.
+        for answer in answers {
+            if answer? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the committed tree of the line `line` holds a claim
+    /// `selector` matches, of a rule that stands there.
+    async fn line_derives(
+        &self,
+        line: usize,
+        source: &Source,
+        selector: Selector<Constrained>,
+    ) -> Result<bool, EvaluationError> {
         let failed = |error: DialogCorpusError| {
             EvaluationError::Store(format!("derives index lookup: {error:?}"))
         };
-        for (line, source) in self.sources.iter().enumerate() {
-            // A verdict judges a read that fails (`rule_rows`), which takes
-            // the rows whole; any other reader stops at the first rule that stands.
-            let mut rows = match self.verdict {
-                Some(_) => {
-                    let rows = self.rule_rows(source, selector.clone()).await;
-                    stream::iter(rows.map_err(failed)?.into_iter().map(Ok)).left_stream()
+        // A verdict judges a read that fails (`rule_rows`), which takes
+        // the rows whole; any other reader stops at the first rule that stands.
+        let mut rows = match self.verdict {
+            Some(_) => {
+                let rows = self.rule_rows(source, selector).await;
+                stream::iter(rows.map_err(failed)?.into_iter().map(Ok)).left_stream()
+            }
+            None => select_from_source(source, self.env, selector)
+                .await
+                .map_err(failed)?
+                .right_stream(),
+        };
+        while let Some(row) = rows.try_next().await.map_err(failed)? {
+            match row.to_owned() {
+                Ok(claim) if self.stands(line, &claim.of) => return Ok(true),
+                Ok(_) => {}
+                Err(DialogCorpusError::CorruptEntry(reason)) => {
+                    dialog_corpus::pass_over(row.key(), reason);
                 }
-                None => select_from_source(source, self.env, selector.clone())
-                    .await
-                    .map_err(failed)?
-                    .right_stream(),
-            };
-            while let Some(row) = rows.try_next().await.map_err(failed)? {
-                match row.to_owned() {
-                    Ok(claim) if self.stands(line, &claim.of) => return Ok(true),
-                    Ok(_) => {}
-                    Err(DialogCorpusError::CorruptEntry(reason)) => {
-                        dialog_corpus::pass_over(row.key(), reason);
-                    }
-                    Err(error) => return Err(failed(error)),
-                }
+                Err(error) => return Err(failed(error)),
             }
         }
         Ok(false)
@@ -4874,8 +4913,16 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for (line, source) in self.sources.iter().enumerate() {
-            let mut durable = self.durable_rules(line, source, index, key).await?;
+        // The lines are read together, so a stack of cold layers waits for
+        // the slowest of them and not for each in turn. What is gathered,
+        // and which line's error is the answer, follow the lines' order,
+        // whichever answers first.
+        let durables = of_each(&self.sources, |line, source| {
+            self.durable_rules(line, source, index, key)
+        })
+        .await;
+        for (line, durable) in durables.into_iter().enumerate() {
+            let mut durable = durable?;
             let mut overlaid = self.overlay_rules(self.line_overlay(line), index, key, manifest)?;
             if self.verdict_on().is_some() {
                 durable.retain(|rule| !self.withdraws(rule, &|layer| self.binds_line(layer, line)));
