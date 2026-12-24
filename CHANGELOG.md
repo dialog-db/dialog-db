@@ -1716,6 +1716,10 @@ Why: a buffered write is an entry of the tree like any other.
 #### Compatibility and migration
 
 - What a replica stores and syncs keeps its form, and nothing is rewritten.
+- A tree that such a delete has already damaged is not repaired. In it a look-up
+  of a key finds nothing where a scan finds its value. Some keys are found again
+  after further edits near them, most are not. This was seen in trees of small
+  nodes alone: no way to it is known at the default sizes.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
