@@ -76,13 +76,27 @@ impl BrowserPool {
         }
     }
 
+    /// Opens a tab at `url` from the page in `opener`, so that the two can
+    /// reach each other: a keeper hands its compiled module to a test's tab
+    /// (see [`keepers`](super::keepers)).
+    pub async fn open_from(&self, opener: &str, url: &str) -> Result<String> {
+        let cdp = self.client().await?;
+        open_tab_from(&cdp, opener, url).await
+    }
+
+    /// The connection to the running browser, for a call that may wait on a
+    /// page: one that no longer answers then holds up nobody else.
+    async fn client(&self) -> Result<CdpClient> {
+        let inner = self.inner.lock().await;
+        let browser = inner.as_ref().context("browser is not running")?;
+        Ok(browser.cdp.clone())
+    }
+
     /// Reads `#output` / `#console_output` from a page that never reported,
     /// so a timed-out test still surfaces whatever the harness printed.
     pub async fn scrape_output(&self, target_id: &str) -> Result<(String, String)> {
-        let inner = self.inner.lock().await;
-        let browser = inner.as_ref().context("browser is not running")?;
-        let session = browser
-            .cdp
+        let cdp = self.client().await?;
+        let session = cdp
             .call(
                 "Target.attachToTarget",
                 json!({ "targetId": target_id, "flatten": true }),
@@ -99,8 +113,7 @@ impl BrowserPool {
              output: (document.getElementById('output') || {}).textContent || '',\
              console_output: (document.getElementById('console_output') || {}).textContent || ''\
          })";
-        let evaluated = browser
-            .cdp
+        let evaluated = cdp
             .call(
                 "Runtime.evaluate",
                 json!({ "expression": expression, "returnByValue": true }),
@@ -165,10 +178,90 @@ async fn open_tab(cdp: &CdpClient, url: &str) -> Result<String> {
     Ok(target_id)
 }
 
+/// How long a keeper's page has to open a tab before it is taken for dead and
+/// replaced. One replaced though it lives costs compiling its module again.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+
+/// Opens a tab at `url` with `window.open` in the page of `opener`, and gives
+/// it focus as [`open_tab`] does.
+///
+/// The browser does not say which tab a page opened, so it is looked for by
+/// its address, which no other tab has.
+async fn open_tab_from(cdp: &CdpClient, opener: &str, url: &str) -> Result<String> {
+    let session = attach(cdp, opener).await?;
+    // A page whose renderer died answers nothing, so it is not given the
+    // time a call has.
+    let opened = tokio::time::timeout(
+        ANSWERS_WITHIN,
+        cdp.call(
+            "Runtime.evaluate",
+            json!({
+                "expression": format!("window.open({}, '_blank') !== null", json!(url)),
+                "userGesture": true,
+                "returnByValue": true,
+            }),
+            Some(&session),
+        ),
+    )
+    .await
+    .context("the keeper page does not answer")
+    .flatten();
+    let _ = cdp
+        .call(
+            "Target.detachFromTarget",
+            json!({ "sessionId": session }),
+            None,
+        )
+        .await;
+    if opened?.pointer("/result/value") != Some(&Value::Bool(true)) {
+        bail!("the keeper page could not open a tab");
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let target_id = loop {
+        let targets = cdp.call("Target.getTargets", json!({}), None).await?;
+        let found = targets
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|target| target.get("url").and_then(Value::as_str) == Some(url))
+            .and_then(|target| target.get("targetId"))
+            .and_then(Value::as_str);
+        if let Some(found) = found {
+            break found.to_string();
+        }
+        if tokio::time::Instant::now() > deadline {
+            bail!("a test's tab did not open");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+
+    if let Err(error) = focus_tab(cdp, &target_id).await {
+        let _ = cdp
+            .call("Target.closeTarget", json!({ "targetId": target_id }), None)
+            .await;
+        return Err(error.context("failed to give a test's tab focus"));
+    }
+    Ok(target_id)
+}
+
 /// Turns focus emulation on for a tab. The session it attaches for that is
 /// the tab's to keep: Chrome ends it when the tab closes, and the client
 /// holds nothing per session.
 async fn focus_tab(cdp: &CdpClient, target_id: &str) -> Result<()> {
+    let session = attach(cdp, target_id).await?;
+    cdp.call(
+        "Emulation.setFocusEmulationEnabled",
+        json!({ "enabled": true }),
+        Some(&session),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Attaches to a tab and gives the session that calls to it name.
+async fn attach(cdp: &CdpClient, target_id: &str) -> Result<String> {
     let session = cdp
         .call(
             "Target.attachToTarget",
@@ -176,17 +269,11 @@ async fn focus_tab(cdp: &CdpClient, target_id: &str) -> Result<()> {
             None,
         )
         .await?;
-    let session_id = session
+    Ok(session
         .get("sessionId")
         .and_then(Value::as_str)
-        .context("Target.attachToTarget returned no sessionId")?;
-    cdp.call(
-        "Emulation.setFocusEmulationEnabled",
-        json!({ "enabled": true }),
-        Some(session_id),
-    )
-    .await?;
-    Ok(())
+        .context("Target.attachToTarget returned no sessionId")?
+        .to_string())
 }
 
 struct Browser {
@@ -541,6 +628,63 @@ mod test {
                     json!("session-1"),
                 ),
             ]
+        );
+    }
+
+    /// The browser names no tab for a `window.open`, so the tab is the one
+    /// at the address, also when it is not there at the first look.
+    #[tokio::test]
+    async fn it_finds_and_focuses_the_tab_a_keeper_opens() {
+        static LOOKED: AtomicU64 = AtomicU64::new(0);
+        let (endpoint, calls) = scripted_devtools_endpoint(|method| match method {
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "session-1" } }),
+            "Runtime.evaluate" => json!({ "result": { "result": { "value": true } } }),
+            "Target.getTargets" if LOOKED.fetch_add(1, Ordering::SeqCst) == 0 => {
+                json!({ "result": { "targetInfos": [{ "targetId": "keeper", "url": "http://k/" }] } })
+            }
+            "Target.getTargets" => json!({ "result": { "targetInfos": [
+                { "targetId": "keeper", "url": "http://k/" },
+                { "targetId": "tab-1", "url": "http://t-1/" },
+            ] } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+        let client = CdpClient::connect(&endpoint).await.unwrap();
+
+        let target = open_tab_from(&client, "keeper", "http://t-1/")
+            .await
+            .unwrap();
+
+        assert_eq!(target, "tab-1");
+        let calls = calls.lock().unwrap();
+        let attached: Vec<&Value> = calls
+            .iter()
+            .filter(|(method, ..)| method == "Target.attachToTarget")
+            .map(|(_, params, _)| &params["targetId"])
+            .collect();
+        assert_eq!(attached, [&json!("keeper"), &json!("tab-1")]);
+        assert_eq!(
+            calls.last().unwrap().0,
+            "Emulation.setFocusEmulationEnabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn it_says_so_when_a_keeper_opens_no_tab() {
+        let (endpoint, _) = scripted_devtools_endpoint(|method| match method {
+            "Target.attachToTarget" => json!({ "result": { "sessionId": "session-1" } }),
+            "Runtime.evaluate" => json!({ "result": { "result": { "value": false } } }),
+            _ => json!({ "result": {} }),
+        })
+        .await;
+        let client = CdpClient::connect(&endpoint).await.unwrap();
+
+        let error = open_tab_from(&client, "keeper", "http://t-1/")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("could not open a tab"),
+            "unexpected error: {error:#}"
         );
     }
 

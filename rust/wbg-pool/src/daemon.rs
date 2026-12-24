@@ -6,6 +6,7 @@
 mod browser;
 mod codegen;
 mod harness;
+mod keepers;
 mod server;
 
 use crate::protocol::DaemonState;
@@ -122,6 +123,7 @@ pub struct Daemon {
     pub state_dir: PathBuf,
     pub work_dir: PathBuf,
     pub browser: browser::BrowserPool,
+    pub keepers: keepers::Keepers,
     pub binaries: BinaryCache,
     pub runs: Mutex<HashMap<u64, server::RunSlot>>,
     pub run_counter: AtomicU64,
@@ -156,6 +158,7 @@ async fn run(state_dir: PathBuf, idle_timeout: u64) -> Result<()> {
         state_dir: state_dir.clone(),
         work_dir: work_dir.clone(),
         browser: browser::BrowserPool::new(work_dir.join("browser-profile")),
+        keepers: keepers::Keepers::default(),
         binaries: tokio::sync::Mutex::new(HashMap::new()),
         runs: Mutex::new(HashMap::new()),
         run_counter: AtomicU64::new(1),

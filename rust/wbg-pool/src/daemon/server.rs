@@ -1,12 +1,14 @@
 //! HTTP surface of the daemon: the control API used by runner shims, plus
 //! the per-run pages and per-binary assets served to the browser.
 
+use super::keepers::KEPT_SITE;
 use super::{codegen, harness, Daemon};
 use crate::protocol::{RunReport, RunRequest};
 use crate::suite::{self, TestMode};
 use anyhow::{Context, Result};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -17,6 +19,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 const INDEX_TEMPLATE: &str = include_str!("index.html");
+const KEEPER_TEMPLATE: &str = include_str!("keeper.html");
 
 pub struct RunSlot {
     pub index_html: String,
@@ -39,6 +42,7 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/api/health", get(health))
         .route("/api/run", post(run))
         .route("/api/shutdown", post(shutdown))
+        .route("/k/{binary_id}/", get(keeper))
         .route("/r/{run_id}/", get(run_index))
         .route("/r/{run_id}/run.js", get(run_js))
         .route("/r/{run_id}/worker.js", get(run_worker_js))
@@ -47,15 +51,39 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/__wasm_bindgen/coverage", post(coverage))
         .route("/a/{binary_id}/{*path}", get(asset))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
-        .layer(axum::middleware::map_response(isolate_origin_headers))
+        .layer(axum::middleware::from_fn(origin_headers))
         .with_state(daemon)
 }
 
 /// COOP/COEP headers matching wasm-bindgen-test-runner's defaults, required
 /// for tests that use SharedArrayBuffer and friends. Opt out with
 /// WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION, same as the stock runner.
-async fn isolate_origin_headers(mut response: Response) -> Response {
-    if std::env::var_os("WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION").is_none() {
+///
+/// Pages of the [`KEPT_SITE`] are not isolated: that would keep a keeper from
+/// sharing its module with them.
+async fn origin_headers(request: Request, next: Next) -> Response {
+    let kept = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .is_some_and(is_kept);
+    with_origin_headers(kept, next.run(request).await)
+}
+
+/// Whether `host`, as a request names it, is below the [`KEPT_SITE`].
+fn is_kept(host: &str) -> bool {
+    host.split(':')
+        .next()
+        .and_then(|name| name.strip_suffix(KEPT_SITE))
+        .is_some_and(|name| name.ends_with('.'))
+}
+
+fn with_origin_headers(kept: bool, mut response: Response) -> Response {
+    if kept {
+        response
+            .headers_mut()
+            .insert("Origin-Agent-Cluster", HeaderValue::from_static("?0"));
+    } else if std::env::var_os("WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION").is_none() {
         response.headers_mut().insert(
             "Cross-Origin-Opener-Policy",
             HeaderValue::from_static("same-origin"),
@@ -222,13 +250,18 @@ async fn execute_run(daemon: &Arc<Daemon>, request: RunRequest) -> Result<RunRep
 
     // A unique loopback host per run: every test gets its own web origin,
     // and with it fresh IndexedDB, OPFS, localStorage, caches and cookies.
-    let url = format!("http://t-{run_id}.localhost:{}/r/{run_id}/", daemon.port);
-
-    let target = daemon
-        .browser
-        .create_tab(&url)
-        .await
-        .context("failed to open a browser tab")?;
+    let target = if mode == TestMode::DedicatedWorker {
+        let url = format!("http://t-{run_id}.{KEPT_SITE}:{}/r/{run_id}/", daemon.port);
+        let page = format!("http://keeper.{KEPT_SITE}:{}/k/{}/", daemon.port, binary.id);
+        daemon
+            .keepers
+            .open(&daemon.browser, &binary.id, &page, &url)
+            .await
+    } else {
+        let url = format!("http://t-{run_id}.localhost:{}/r/{run_id}/", daemon.port);
+        daemon.browser.create_tab(&url).await
+    }
+    .context("failed to open a browser tab")?;
     guard.owns_tab(target.clone());
 
     let timeout = Duration::from_secs(request.timeout_secs.max(1));
@@ -293,6 +326,18 @@ async fn ensure_binary(daemon: &Arc<Daemon>, request: &RunRequest) -> Result<Arc
         .await?
         .clone();
     Ok(binary)
+}
+
+async fn keeper(State(daemon): State<Arc<Daemon>>, Path(binary_id): Path<String>) -> Response {
+    let wasm = format!(
+        "http://assets.localhost:{}/a/{binary_id}/{}_bg.wasm",
+        daemon.port,
+        codegen::MODULE_NAME
+    );
+    let html = KEEPER_TEMPLATE
+        .replace("{KEPT_SITE}", KEPT_SITE)
+        .replace("{MODULE_WASM}", &wasm);
+    ([(header::CONTENT_TYPE, "text/html")], html).into_response()
 }
 
 async fn run_index(State(daemon): State<Arc<Daemon>>, Path(run_id): Path<u64>) -> Response {
@@ -392,12 +437,35 @@ async fn asset(
 mod test {
     use super::*;
 
-    #[tokio::test]
-    async fn it_closes_browser_connections_after_each_response() {
-        let response = isolate_origin_headers(StatusCode::OK.into_response()).await;
-        assert_eq!(
-            response.headers().get(header::CONNECTION),
-            Some(&HeaderValue::from_static("close"))
-        );
+    #[test]
+    fn it_closes_browser_connections_after_each_response() {
+        for kept in [false, true] {
+            let response = with_origin_headers(kept, StatusCode::OK.into_response());
+            assert_eq!(
+                response.headers().get(header::CONNECTION),
+                Some(&HeaderValue::from_static("close"))
+            );
+        }
+    }
+
+    /// `document.domain`, by which a test's page reads its keeper's module,
+    /// works in neither an isolated page nor one keyed by origin.
+    #[test]
+    fn it_isolates_every_page_but_those_of_the_kept_site() {
+        for (host, kept) in [
+            ("keeper.wbg.localhost:80", true),
+            ("t-1.wbg.localhost", true),
+            ("t-1.localhost:80", false),
+            ("assets.localhost:80", false),
+            ("notwbg.localhost", false),
+        ] {
+            assert_eq!(is_kept(host), kept, "{host}");
+        }
+        let kept = with_origin_headers(true, StatusCode::OK.into_response());
+        assert_eq!(kept.headers()["Origin-Agent-Cluster"], "?0");
+        assert!(!kept.headers().contains_key("Cross-Origin-Opener-Policy"));
+        let other = with_origin_headers(false, StatusCode::OK.into_response());
+        assert!(!other.headers().contains_key("Origin-Agent-Cluster"));
+        assert_eq!(other.headers()["Cross-Origin-Opener-Policy"], "same-origin");
     }
 }

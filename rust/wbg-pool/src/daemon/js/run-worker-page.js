@@ -46,17 +46,30 @@ function handleHarnessMessage(event) {
     }
 }
 
+// The module as this binary's keeper compiled it (keepers.rs). Without it the
+// worker loads the module itself: slower, and otherwise the same.
+async function keptModule() {
+    try {
+        document.domain = '{KEPT_SITE}';
+        return await window.opener.kept;
+    } catch (error) {
+        console.warn('wbg-pool: no module from the keeper, loading it: ' + error);
+        return undefined;
+    }
+}
+
 async function main() {
     document.getElementById('output').textContent = 'Loading Wasm module...\n';
 
     let port;
+    let module;
     {SPAWN}
 
     port.addEventListener('message', handleHarnessMessage);
     if (port.start) {
         port.start();
     }
-    port.postMessage({TESTS});
+    port.postMessage({ tests: {TESTS}, module });
 }
 
 main().catch(error => report(false, error));
