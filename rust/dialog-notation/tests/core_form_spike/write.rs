@@ -658,7 +658,9 @@ impl Writer {
                         _ => self.term(value)?,
                     })
                 }
-                "cause" | "in" | "deduced" | "key" => options.push((text(key), self.term(value)?)),
+                "by" | "cause" | "in" | "deduced" | "key" => {
+                    options.push((text(key), self.term(value)?))
+                }
                 other => bail!("a read holds no `{other}`"),
             }
         }

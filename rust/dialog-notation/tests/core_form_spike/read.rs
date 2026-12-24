@@ -565,7 +565,7 @@ impl Reader {
                     head.insert(key, self.data(&value)?);
                 }
                 "cardinality" => many = string(&value)? == "many",
-                "cause" | "in" | "deduced" | "key" => {
+                "by" | "cause" | "in" | "deduced" | "key" => {
                     cells.insert(key, self.term(&value)?);
                 }
                 other => bail!("a read holds no `{other}`"),

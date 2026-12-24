@@ -29,7 +29,11 @@ use anyhow::{Result, anyhow, bail};
 use base58::ToBase58;
 use dialog_corpus::{Composite, Entity, Value};
 
-use super::value::{Form, Layout, bytes, call, form, map, set, text, word};
+use ipld_core::ipld::Ipld;
+
+use super::read::Reader;
+use super::value::{Form, Layout, bytes, call, form, map, set, shown, text, word};
+use super::write::Writer;
 use super::{Outcome, corpus, outcome};
 
 /// The first version of the canonical core form.
@@ -388,7 +392,61 @@ fn the_rules_a_lifted_number_would_move() -> Result<()> {
 /// came in; the same rule without it is of the first.
 #[test]
 fn an_added_construct_moves_no_value() -> Result<()> {
+    let layout = Layout::TwoKinds;
     assert_eq!(digest(&values()?)?, CORPUS);
+
+    let rule = |by: bool| -> Result<Value> {
+        let mut cells = serde_json::json!({
+            "of": { "?": { "name": "this", "type": { "type": { "entity": {} } } } },
+            "is": { "?": { "name": "~0" } }
+        });
+        if by {
+            cells["by"] = serde_json::json!({ "?": { "name": "~1" } });
+        }
+        let body = body(serde_json::json!({
+            "deduce": { "~0": { "the": "x.doc/found" } },
+            "when": [{
+                "assert": { "the": { "symbol:": "x.doc/meta" }, "cardinality": "one" },
+                "where": cells
+            }]
+        }))?;
+        let value = Writer { layout }.rule(&body)?;
+        // The engine of this branch does not know `by`, so the body
+        // read back is held to the body written, not to the engine:
+        // its premises are the premises written (the reader spells a
+        // head as the list of its writes, which the engine reads as
+        // the same head).
+        let back = Reader::new(layout).rule(&value)?;
+        assert_eq!(Writer { layout }.rule(&back.body)?, value);
+        let when = |body: &[u8]| -> Result<Option<Ipld>> {
+            let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+            Ok(ipld
+                .get("rule")?
+                .and_then(|rule| rule.get("when").ok().flatten())
+                .cloned())
+        };
+        assert_eq!(when(&back.body)?, when(&body)?);
+        assert!(when(&body)?.is_some());
+        Ok(value)
+    };
+    let (asks, plain) = (rule(true)?, rule(false)?);
+    assert_ne!(asks, plain);
+    assert!(shown(&asks).contains("{:by ?1}"), "{}", shown(&asks));
+    assert_eq!(
+        (lowest(layout, &asks)?, lowest(layout, &plain)?),
+        (2, FIRST)
+    );
+    let name = |value: &Value| -> Result<String> {
+        identifier(
+            layout,
+            "rule",
+            &stamped(layout, value, lowest(layout, value)?)?,
+        )
+    };
+    assert!(name(&asks)?.starts_with("rule:002."));
+    assert!(name(&plain)?.starts_with("rule:001."));
+    // A reader of the first version alone is told by the identifier.
+    assert_eq!(named(&name(&asks)?).map(|(_, version, _)| version), Ok(2));
     Ok(())
 }
 
