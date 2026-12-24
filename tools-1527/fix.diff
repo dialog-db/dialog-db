@@ -1,0 +1,18 @@
+850a851,856
+>         // A row that leaves or enters one which moves too is drawn anew.
+>         let from: BTreeSet<Path> = moves.values().cloned().collect();
+>         let into: BTreeSet<Path> = moves.keys().cloned().collect();
+>         moves.retain(|new, old| {
+>             !under(&from, &old[..old.len() - 1]) && !under(&into, &new[..new.len() - 1])
+>         });
+860c866,868
+<             if !carried.contains(path) && !under(&removed, path) {
+---
+>             // `carry` removes what a moved row no longer holds.
+>             let with_moved = (1..path.len()).any(|length| carried.contains(&path[..length].to_vec()));
+>             if !carried.contains(path) && !with_moved && !under(&removed, path) {
+1120c1128,1129
+<             (rows.contains_key(&path) && were.get(held) != Some(now)).then_some(moved)
+---
+>             (held.len() > from.len() && rows.contains_key(&path) && were.get(held) != Some(now))
+>                 .then_some(moved)
