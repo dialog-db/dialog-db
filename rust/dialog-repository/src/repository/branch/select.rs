@@ -2,7 +2,7 @@ use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::tree::CorpusExt;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{DialogCorpusError, Fact, FactStream, FactView, Selector};
 use dialog_effects::archive::Get;
@@ -302,6 +302,28 @@ impl Select<'_> {
         };
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
         tree.estimate(store, self.selector).await
+    }
+
+    /// Read the nodes that this select and one of `other` both begin with,
+    /// so that the two can then run at once and find them in the node cache
+    /// (see [`CorpusExt::read_shared_route`]).
+    pub(crate) async fn read_shared_route<S>(
+        self,
+        other: Selector<Constrained>,
+        store: S,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(());
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        CorpusExt::read_shared_route(tree, store, self.selector, other).await
     }
 
     /// [`execute`](Self::execute) materializing every row from the scan's
