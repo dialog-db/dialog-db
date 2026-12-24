@@ -13,7 +13,7 @@ pub mod selector;
 pub use selector::{AttributeBound, Selector, ValueBound};
 
 mod estimate;
-pub use estimate::Estimate;
+pub use estimate::{AtHand, Estimate};
 
 mod query;
 pub use query::{

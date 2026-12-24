@@ -16,10 +16,11 @@ use core::pin::Pin;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
+use dialog_corpus::{AtHand, Estimate, Likelihood, Preload, PreloadRequest, Selector};
 use futures_util::future::join_all;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
+use std::ptr;
 use std::sync::Arc;
 
 /// Largest ratio of the widest to narrowest scan range estimate that still
@@ -35,21 +36,21 @@ use std::sync::Arc;
 /// to a narrow band and pushes the ratio well past this threshold.
 const MERGE_COST_BALANCE: usize = 3;
 
-/// The ratio where the narrow scan is of one number and the loop's probes
-/// read leaves nothing else reads (see [`checks_cells`]).
+/// The ratio where the narrow scan is of one number, the loop's probes read
+/// leaves nothing else reads (see [`checks_cells`]), and those leaves would
+/// have to be fetched: about how many facts a leaf holds.
 ///
-/// A number's estimate used to count far more than it holds, so nearly every
-/// read of one merged, and took a few round trips on a cold replica. Counted
-/// as they are, a number that a twentieth of the entities hold still takes
-/// fewer by the merge. Past that the loop, which looks up the rows it holds
-/// together, takes about as many. It fetches more blocks then, nearly a leaf
-/// an entity, and with the tree at hand it is several times the faster.
-///
-/// The ratios say nothing of what the replica holds already. Merging only
-/// where blocks have to be fetched would take fewer round trips the first
-/// time and spare the time of a merge later, but the two plans read other
-/// blocks: the same read, asked again, would look up what it never fetched.
-const MERGE_NUMBER_BALANCE: usize = 20;
+/// The loop reads up to a leaf for each row of the narrow scan, and a merge
+/// the leaves the widest scan's facts lie on. Up to this ratio the merge reads
+/// the fewer of them, and so takes no more round trips, a site answering a
+/// bounded number of reads at once. With the leaves at hand the loop is
+/// several times the faster from [`MERGE_COST_BALANCE`] on.
+const MERGE_FETCHING_BALANCE: usize = 256;
+
+/// How many rows of the narrow scan are looked at to say whether what the
+/// loop reads is at hand: a replica that read another number before may hold
+/// the leaf of one.
+const LOOKED_AT: usize = 8;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality
@@ -474,9 +475,9 @@ impl Conjunction {
     /// the store cannot estimate is treated as maximally broad, which keeps
     /// the balanced (all-broad) case eligible and only ever errs toward the
     /// fold.
-    async fn scans_balanced_for<Env>(&self, base: &Match, env: &Env) -> bool
+    async fn scans_balanced_for<'a, Env>(&self, base: &Match, env: &'a Env) -> bool
     where
-        Env: Provider<Estimate> + ConditionalSync,
+        Env: crate::Scope<'a>,
     {
         let selectors: Vec<_> = self
             .steps
@@ -558,7 +559,9 @@ impl Conjunction {
             };
         let mut min_size = u64::MAX;
         let mut max_size = 0u64;
-        let mut balance = MERGE_COST_BALANCE as u64;
+        // The narrowest scan, where it is of a number whose rows the loop
+        // would look up in leaves of their own.
+        let mut narrow = None;
         // Each estimate descends the tree on its own, so the descents are made
         // together: one after another each would wait for the one before it.
         let checks: Vec<bool> = selectors
@@ -578,21 +581,64 @@ impl Conjunction {
             // wrongly merged on a missing estimate.
             // The narrowest scan is the one the loop would drive from.
             if size < min_size {
-                balance = if !checks && asks_a_number(query, base) {
-                    MERGE_NUMBER_BALANCE as u64
-                } else {
-                    MERGE_COST_BALANCE as u64
-                };
+                narrow = (!checks && asks_a_number(query, base)).then_some(query);
             }
             min_size = min_size.min(size);
             max_size = max_size.max(size);
         }
-        if min_size == 0 || max_size > min_size.saturating_mul(balance) {
+        let within = |balance: usize| max_size <= min_size.saturating_mul(balance as u64);
+        if min_size == 0 {
             return false;
+        }
+        if !within(MERGE_COST_BALANCE) {
+            let fetching = match narrow {
+                Some(narrow) if within(MERGE_FETCHING_BALANCE) => {
+                    !self.probes_at_hand(narrow, base, env).await
+                }
+                _ => false,
+            };
+            if !fetching {
+                return false;
+            }
         }
         for selector in optional {
             if estimate(selector).await > min_size.saturating_mul(MERGE_COST_BALANCE as u64) {
                 return false;
+            }
+        }
+        true
+    }
+
+    /// Whether what the loop would look up for the first rows of `narrow`,
+    /// the scan it drives from, is held locally. Those rows are at hand once
+    /// the scan is estimated, which reads the leaves its range begins and ends
+    /// on.
+    async fn probes_at_hand<'a, Env>(
+        &self,
+        narrow: &DynamicAttributeQuery,
+        base: &Match,
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        let rows = narrow
+            .clone()
+            .evaluate_within(env, base.clone().seed(), Descent::default());
+        let mut rows = Box::pin(rows.take(LOOKED_AT));
+        while let Some(row) = rows.next().await {
+            // The plan that is chosen meets the error again, and reports it.
+            let Ok(row) = row else { return true };
+            for step in &self.steps {
+                let Plan::Scan(_, query) = step else { continue };
+                if ptr::eq(query.as_ref(), narrow) {
+                    continue;
+                }
+                if let Ok(selector) = query.resolved_selector(&row)
+                    && !Provider::<AtHand>::execute(env, selector).await
+                {
+                    return false;
+                }
             }
         }
         true
@@ -1091,13 +1137,10 @@ mod tests {
         Ok(())
     }
 
-    /// A number that an eighth of the entities hold: fields of cardinality
-    /// many merge, since the loop's probes would read entity leaves nothing
-    /// else reads. Fields of cardinality one fold, since the pinned scan
-    /// checks each fact against its cell and so reads those leaves anyway,
-    /// and so does a text that as many hold.
+    /// A number or a text that an eighth of the entities hold: with all it
+    /// reads at hand the loop is the faster, whatever the cardinality.
     #[dialog_common::test]
-    async fn it_merges_for_longer_where_the_probes_are_reads_of_their_own() -> anyhow::Result<()> {
+    async fn it_folds_a_number_few_hold_where_all_is_at_hand() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1123,10 +1166,10 @@ mod tests {
 
         let role = Value::String("role-1".to_string());
         let rank = Value::UnsignedInt(1);
-        for (cardinality, pinned_by, value, merges) in [
-            (Cardinality::Many, the!("thing/rank"), &rank, true),
-            (Cardinality::One, the!("thing/rank"), &rank, false),
-            (Cardinality::Many, the!("thing/role"), &role, false),
+        for (cardinality, pinned_by, value) in [
+            (Cardinality::Many, the!("thing/rank"), &rank),
+            (Cardinality::One, the!("thing/rank"), &rank),
+            (Cardinality::Many, the!("thing/role"), &role),
         ] {
             let scan = |the, value: &str, cause: &str| {
                 Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
@@ -1144,9 +1187,8 @@ mod tests {
             .plan(&Environment::new())?;
             let mut pinned = Match::new();
             pinned.bind(&Term::<Any>::var("pinned"), value.clone())?;
-            assert_eq!(
-                plan.scans_balanced_for(&pinned, &env).await,
-                merges,
+            assert!(
+                !plan.scans_balanced_for(&pinned, &env).await,
                 "{cardinality:?} {value:?}"
             );
         }

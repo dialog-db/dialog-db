@@ -319,6 +319,14 @@ pub(crate) mod test {
         }
     }
 
+    /// A test environment has no remote: all it reads is at hand.
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
+        async fn execute(&self, _: Selector<Constrained>) -> bool {
+            true
+        }
+    }
+
     // Preload hints have no listener in the test env: refuse them so
     // evaluation stops composing hints after the first.
     #[dialog_capability::provider]
