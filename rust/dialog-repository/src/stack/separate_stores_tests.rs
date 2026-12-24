@@ -95,6 +95,8 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod rewritten_fact_tests;
+
 /// One replica: a peer with a store of its own, its repository, and the
 /// stack on the branch it syncs with the remote.
 struct Apart<S: PeerSpace> {
