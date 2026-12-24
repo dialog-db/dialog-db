@@ -37,10 +37,10 @@ const CLAIMS: &str = r#"
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
 fn refusals(document: &str) -> Vec<dialog_notation::Error> {
-    let mut analyzer = dialog_notation::Analyzer::new()
+    let analyzer = dialog_notation::Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    dialog_notation::check(&mut analyzer, &format!("{CLAIMS}\n{document}"))
+    dialog_notation::check(&analyzer, &format!("{CLAIMS}\n{document}"))
         .refusals()
         .filter_map(|said| said.refusal.clone())
         .collect()

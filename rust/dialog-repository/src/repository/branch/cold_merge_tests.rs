@@ -197,7 +197,7 @@ async fn merge_over<S: PeerSpace>(
         .perform(&env)
         .await?
         .context("the pull merges")?;
-    let took = (env.fetched().len(), env.rounds());
+    let took = (env.fetched().len(), env.round_trips());
 
     assert_ne!(
         Some(merged),
