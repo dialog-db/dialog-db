@@ -32,7 +32,8 @@ use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{
-    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced, Unsettled,
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Settled, Unplaced,
+    Unsettled, Verdict,
 };
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
@@ -64,8 +65,8 @@ use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
-    Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    Without, assemble, builtin, builtin_derived, builtin_derives, builtin_deriving,
+    Derivations, FactsKey, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver,
+    Selecting, Without, assemble, builtin, builtin_derived, builtin_derives, builtin_deriving,
     conclusion_attr, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
     error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr,
     source_bytes, source_selector,
@@ -2979,12 +2980,35 @@ impl Provider<LeaveOut> for QueryEnv<'_> {
 }
 
 #[dialog_capability::provider]
+impl Provider<Settled> for QueryEnv<'_> {
+    async fn execute(&self, input: Settled) -> Verdict {
+        match (self.facts_key(), self.sources.first()) {
+            (Some(facts), Some(source)) => {
+                let cache = source.as_view().rule_cache();
+                cache.settled(facts, &input.component)
+            }
+            _ => Verdict::default(),
+        }
+    }
+}
+
+#[dialog_capability::provider]
 impl Provider<Unsettled> for QueryEnv<'_> {
     /// Kept for `dialog.rule/quarantined` and `dialog.rule/error` to answer,
     /// and said in the read's report, as a rule set aside is. The key is
     /// named only where there is something to note or to take back.
     async fn execute(&self, input: Unsettled) {
-        let Unsettled { component, rules } = input;
+        let Unsettled {
+            component,
+            rules,
+            over,
+        } = input;
+        if let (Some(over), Some(facts)) = (over, self.facts_key())
+            && let Some(source) = self.sources.first()
+        {
+            let cache = source.as_view().rule_cache();
+            cache.settle(facts, over, component.clone(), rules.clone());
+        }
         let skipped = LeftOut::of(
             rules
                 .iter()
@@ -3481,6 +3505,23 @@ impl<'a> QueryEnv<'a> {
                 .collect(),
             without: self.without(),
         }
+    }
+
+    /// All that this query reads, rules and facts, where that can be named in
+    /// full. Not for a query whose reads are recorded, which has to make every
+    /// one a rule left out makes too: a change of what it reads may let it
+    /// end. Nor for one through a stack's layers, or beside staged writes.
+    fn facts_key(&self) -> Option<FactsKey> {
+        let plain = self.demand.is_none() && self.layered.is_none() && self.layers.is_empty();
+        plain.then(|| FactsKey {
+            rules: self.rule_key(),
+            lines: self
+                .sources
+                .iter()
+                .map(|source| source.as_view().root())
+                .collect(),
+            overlays: self.overlays().map(Ephemeral::revision).collect(),
+        })
     }
 
     /// `dialog.rule/quarantined` rows: one per rule the program analysis

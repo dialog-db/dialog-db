@@ -1086,3 +1086,56 @@ async fn it_judges_alike_live_and_anew_at_the_edge_of_each_limit() -> Result<()>
     let (session, peer) = test_session_with_peer().await;
     edge_scenario(&session, &peer).await
 }
+
+/// Which rules a recursion does not end with is found once for the same facts:
+/// a query asked again is told, and a commit, a retraction, a pull and a rule
+/// each have it found anew.
+#[dialog_common::test]
+async fn it_judges_once_until_what_is_read_changes() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let other = repo.branch("other").open().perform(session).await?;
+    let mut held = installing(&starting()?);
+    number(&mut held, "n/start", "a:1", 0)?;
+    number(&mut held, "n/bound", "a:1", 2)?;
+    arrive(&main, session, held).await?;
+    arrive(&main, session, installing(&endless()?)).await?;
+    let left_out = [endless()?.this()];
+    let mut judged = main.rule_cache().times_judged();
+    let mut again = async |answer: Rows, left_out: &[Entity], anew: bool| -> Result<()> {
+        assert_eq!(counted(&main, session).await?, answer);
+        let now = main.rule_cache().times_judged();
+        assert_eq!(now - judged, usize::from(anew));
+        judged = now;
+        // Told what was found, and the same is reported.
+        assert_eq!(counted(&main, session).await?, answer);
+        assert_eq!(main.rule_cache().times_judged(), judged);
+        assert_left_out(&main, session, left_out).await
+    };
+    again(expected(&[("a:1", 0)]), &left_out, true).await?;
+
+    let mut fact = Changes::new();
+    number(&mut fact, "n/start", "a:2", 5)?;
+    let commit = main.transaction().assert(fact);
+    commit.commit().publish().perform(session).await?;
+    again(expected(&[("a:1", 0), ("a:2", 5)]), &left_out, true).await?;
+
+    let mut fact = Changes::new();
+    number(&mut fact, "n/start", "a:2", 5)?;
+    let commit = main.transaction().retract(fact);
+    commit.commit().publish().perform(session).await?;
+    again(expected(&[("a:1", 0)]), &left_out, true).await?;
+
+    let mut fact = Changes::new();
+    number(&mut fact, "n/start", "a:3", 7)?;
+    arrive(&other, session, fact).await?;
+    let pull = main.pull(Download::MinimalRanges).from(&other);
+    pull.perform(session).await?;
+    again(expected(&[("a:1", 0), ("a:3", 7)]), &left_out, true).await?;
+
+    arrive(&main, session, installing(&bounded()?)).await?;
+    let answer = expected(&[("a:1", 0), ("a:1", 1), ("a:1", 2), ("a:3", 7)]);
+    again(answer, &left_out, true).await
+}

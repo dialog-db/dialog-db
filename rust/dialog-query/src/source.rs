@@ -91,6 +91,34 @@ pub struct Unsettled {
     pub component: Vec<crate::Entity>,
     /// The rules left out of it, in the order they were installed.
     pub rules: Vec<Quarantine>,
+    /// What the environment answered to [`Settled`] before the evaluation
+    /// began: over which facts it was.
+    pub over: Option<u64>,
+}
+
+/// Command asking the environment which rules it was last told a recursion
+/// is evaluated without ([`Unsettled`]), over the very rules and facts read
+/// now. Which they are follows from those alone, so an evaluation need not
+/// find out again. An environment that keeps nothing, or that has to know all
+/// that a rule reads, answers the default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+}
+
+/// What an environment kept of a recursion ([`Settled`]).
+#[derive(Debug, Clone, Default)]
+pub struct Verdict {
+    /// Names the rules and facts read now, to hand back with what is found.
+    pub over: Option<u64>,
+    /// The rules left out, where that is known.
+    pub rules: Option<Vec<Quarantine>>,
+}
+
+impl Command for Settled {
+    type Input = Settled;
+    type Output = Verdict;
 }
 
 impl Command for Unsettled {
@@ -308,6 +336,13 @@ pub(crate) mod test {
     impl Provider<SetAside> for TestEnv<'_> {
         async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
             Ok(false)
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<Settled> for TestEnv<'_> {
+        async fn execute(&self, _: Settled) -> Verdict {
+            Verdict::default()
         }
     }
 

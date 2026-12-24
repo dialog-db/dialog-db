@@ -74,6 +74,7 @@ use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
 use dialog_query::session::Quarantine;
+use dialog_query::source::Verdict;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
 use dialog_query::{
@@ -83,6 +84,7 @@ use dialog_query::{
 use dialog_search_tree::{Cache, KeyRanges, Manifest};
 use parking_lot::{Mutex, RwLock};
 
+use crate::EphemeralRevision;
 use crate::{Revision, schema};
 use dialog_common::Blake3Hash;
 
@@ -553,6 +555,18 @@ pub(crate) struct RuleKey {
     pub(crate) without: Without,
 }
 
+/// All that a query of lines alone reads: their rules, the root of each
+/// line's tree, and what each overlay holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FactsKey {
+    pub(crate) rules: RuleKey,
+    pub(crate) lines: Vec<Root>,
+    pub(crate) overlays: Vec<EphemeralRevision>,
+}
+
+/// The rules each recursion is evaluated without, by its concepts.
+type Verdicts = BTreeMap<Vec<Entity>, Vec<Quarantine>>;
+
 /// How many heads a rule cache holds the trigger footprint of
 /// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
 /// a stack, each at the head a commit builds on and the one it mints.
@@ -633,6 +647,17 @@ struct RuleCacheInner {
     /// the facts it reads. In memory only, as `learned` is, and kept for the
     /// newest few keys.
     unsettled: Vec<(RuleKey, BTreeMap<Vec<Entity>, Vec<Quarantine>>)>,
+    /// The same, by all the rules and facts read, so a query over them again
+    /// need not judge again. Any commit, pull or write to an overlay gives
+    /// another key. The newest few keys are kept, each under a number that
+    /// names it.
+    settled: VecDeque<(FactsKey, u64, Verdicts)>,
+    /// The number of the next key of `settled`.
+    settled_next: u64,
+    /// How many times a recursion was judged, for a test to tell a verdict
+    /// kept from one found again.
+    #[cfg(test)]
+    times_judged: usize,
     /// The relations, by their `on:` entities, whose rules this branch's
     /// program analysis is not shown: a test's stand-in for a cycle the
     /// analysis does not see (see [`hide_from_analysis`]).
@@ -1016,6 +1041,59 @@ impl RuleCache {
     pub(crate) fn carry_rules_root(&self, previous: Root, root: Root) {
         let rules = self.rules_root(previous);
         self.inner.write().rules_root = Some((root, rules));
+    }
+
+    /// What was found of the recursion through `component` over `facts`, and
+    /// the number that names them.
+    pub(crate) fn settled(&self, facts: FactsKey, component: &[Entity]) -> Verdict {
+        let mut inner = self.inner.write();
+        if let Some((_, over, verdicts)) = inner.settled.iter().find(|(at, ..)| *at == facts) {
+            return Verdict {
+                over: Some(*over),
+                rules: verdicts.get(component).cloned(),
+            };
+        }
+        let over = inner.settled_next;
+        inner.settled_next += 1;
+        if inner.settled.len() == SPELLINGS {
+            inner.settled.pop_front();
+        }
+        inner.settled.push_back((facts, over, BTreeMap::new()));
+        Verdict {
+            over: Some(over),
+            rules: None,
+        }
+    }
+
+    /// Keeps that the recursion through `component` is evaluated without
+    /// `rules` over `facts`, if those are still the ones `over` named when the
+    /// evaluation began.
+    pub(crate) fn settle(
+        &self,
+        facts: FactsKey,
+        over: u64,
+        component: Vec<Entity>,
+        rules: Vec<Quarantine>,
+    ) {
+        let mut inner = self.inner.write();
+        let kept = inner.settled.iter_mut();
+        for (at, named, verdicts) in kept {
+            if *named == over && *at == facts {
+                let known = verdicts.insert(component, rules).is_some();
+                #[cfg(test)]
+                {
+                    inner.times_judged += usize::from(!known);
+                }
+                let _ = known;
+                return;
+            }
+        }
+    }
+
+    /// How many times a recursion was judged.
+    #[cfg(test)]
+    pub(crate) fn times_judged(&self) -> usize {
+        self.inner.read().times_judged
     }
 
     /// Every rule a recursion over layers holding the rule facts `key` names

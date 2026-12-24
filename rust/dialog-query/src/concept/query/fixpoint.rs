@@ -69,7 +69,7 @@ use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::{Binding, Layers, Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine, QuarantineReason};
-use crate::source::{SelectRules, Unsettled};
+use crate::source::{SelectRules, Settled, Unsettled};
 use crate::term::Term;
 use crate::types::{Any, Typed};
 use crate::{Entity, Environment, Value};
@@ -267,6 +267,20 @@ struct LeftOut {
     /// Whether one of them was not judged. Which are not follows from what
     /// judging the others cost, so any change may alter it.
     unjudged: bool,
+}
+
+impl LeftOut {
+    fn of(rules: &[Quarantine]) -> Self {
+        LeftOut {
+            unjudged: rules.iter().any(|left| {
+                matches!(
+                    left.reason,
+                    QuarantineReason::Unsettled { judged: false, .. }
+                )
+            }),
+            rules: rules.iter().map(|left| left.rule.clone()).collect(),
+        }
+    }
 }
 
 /// The rows of each concept, by [`row_key`], each once for each place it
@@ -1849,6 +1863,30 @@ where
         return delta_rounds(root, &members, table, Limit::LARGE, env, descent).await;
     }
     let component: Vec<Entity> = nodes.into_iter().cloned().collect();
+    let asked = Settled {
+        component: component.clone(),
+    };
+    let verdict = Provider::<Settled>::execute(env, asked).await;
+    let over = verdict.over;
+    if let Some(rules) = verdict.rules {
+        // Judged over the same rules and facts: evaluated without them.
+        let left_out = LeftOut::of(&rules);
+        for member in members.values_mut() {
+            member.rules.retain(|split| {
+                let rule = split.rule.compiled_identity();
+                !rule.is_some_and(|rule| left_out.rules.contains(&rule))
+            });
+        }
+        delta_rounds(root, &members, table, Limit::LARGE, env, descent).await?;
+        table.left_out = left_out;
+        let told = Unsettled {
+            component,
+            rules,
+            over,
+        };
+        Provider::<Unsettled>::execute(env, told).await;
+        return Ok(());
+    }
     // Each rule once, though it may conclude several members.
     let mut suspects: BTreeMap<Entity, (Option<Installed>, Entity)> = BTreeMap::new();
     let mut unnamed = false;
@@ -1878,7 +1916,15 @@ where
         ended => {
             ended?;
             let rules = Vec::new();
-            Provider::<Unsettled>::execute(env, Unsettled { component, rules }).await;
+            Provider::<Unsettled>::execute(
+                env,
+                Unsettled {
+                    component,
+                    rules,
+                    over,
+                },
+            )
+            .await;
             return Ok(());
         }
     }
@@ -1907,20 +1953,20 @@ where
 
     // Each rule in turn beside those kept: with few more rows, kept. Else it
     // may have no end.
-    let mut over = Vec::new();
+    let mut suspected = Vec::new();
     for (at, rule) in waiting.iter_mut().enumerate() {
         let limit = Limit::small(table.made.as_ref());
         match alone {
-            true => over.push(at),
+            true => suspected.push(at),
             false => match attempt(root, &mut members, rule, table, limit, env, descent).await? {
                 Some(with) => *table = with,
-                None => over.push(at),
+                None => suspected.push(at),
             },
         }
     }
     let mut rules = Vec::new();
     let mut stopped = 0;
-    for at in &over {
+    for at in &suspected {
         let judged = alone || stopped < MAX_STOPPED;
         if !alone && judged {
             let rule = &mut waiting[*at];
@@ -1943,16 +1989,16 @@ where
             },
         });
     }
-    table.left_out = LeftOut {
-        unjudged: rules.iter().any(|left| {
-            matches!(
-                left.reason,
-                QuarantineReason::Unsettled { judged: false, .. }
-            )
-        }),
-        rules: rules.iter().map(|left| left.rule.clone()).collect(),
-    };
-    Provider::<Unsettled>::execute(env, Unsettled { component, rules }).await;
+    table.left_out = LeftOut::of(&rules);
+    Provider::<Unsettled>::execute(
+        env,
+        Unsettled {
+            component,
+            rules,
+            over,
+        },
+    )
+    .await;
     Ok(())
 }
 
