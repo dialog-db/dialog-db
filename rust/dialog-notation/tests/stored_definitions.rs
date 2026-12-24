@@ -317,3 +317,126 @@ async fn a_claim_a_concept_and_a_rule_as_stored() -> Result<()> {
     );
     Ok(())
 }
+
+/// Two members of a set in a pattern, written in either order with
+/// other names: #1189 asks that these be one identity.
+const SET_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/pair
+  (?f :syntax/form `(app/pair #{(first ?a) (second ?b)})))"#;
+const SET_OTHER: &str = r#"(deduce (?g :syntax/expansion `(app/both ?x ?y)) :name :app/pair
+  (?g :syntax/form `(app/pair #{(second ?y) (first ?x)})))"#;
+
+/// Two members a labelling cannot tell apart but by what the template
+/// does with them.
+const ALIKE_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/alike
+  (?f :syntax/form `(app/alike #{(item ?a) (item ?b)})))"#;
+const ALIKE_OTHER: &str = r#"(deduce (?f :syntax/expansion `(app/both ?b ?a)) :name :app/alike
+  (?f :syntax/form `(app/alike #{(item ?a) (item ?b)})))"#;
+
+/// Two named parts of a pattern, written in either order.
+const KEYS_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/done ?w ?e)) :name :app/opt
+  (?f :syntax/form `(app/opt {:when ?w :effect ?e})))"#;
+const KEYS_OTHER: &str = r#"(deduce (?f :syntax/expansion `(app/done ?when ?effect)) :name :app/opt
+  (?f :syntax/form `(app/opt {:effect ?effect :when ?when})))"#;
+
+/// Whether two spellings lower to one set of entities, said and not
+/// asserted: the document reports what is so.
+fn compared(label: &str, one: &str, other: &str) {
+    match (
+        lowered(label, one),
+        lowered(&format!("{label}-other"), other),
+    ) {
+        (Ok(one), Ok(other)) => println!(
+            "STORED {label} two spellings one set of entities: {} ({} and {} rules)",
+            one == other,
+            one.len(),
+            other.len()
+        ),
+        (one, other) => println!(
+            "STORED {label} not lowered: {:?} / {:?}",
+            one.err().map(|error| error.to_string()),
+            other.err().map(|error| error.to_string())
+        ),
+    }
+}
+
+#[test]
+fn members_and_keys_in_either_order() {
+    compared("set-order", SET_ONE, SET_OTHER);
+    compared("set-alike", ALIKE_ONE, ALIKE_OTHER);
+    compared("key-order", KEYS_ONE, KEYS_OTHER);
+}
+
+/// What ordinary definitions come to as the value the notation keeps a
+/// form as: the size option C of the document would store, before any
+/// canonical respelling.
+#[test]
+fn ordinary_forms_as_values() -> Result<()> {
+    authored(
+        "form-rule",
+        "(deduce (?t :todo/loud ?x) (?t :todo/text ?x))",
+    )?;
+    authored("form-claim", "(claim (:todo/text text) :xyz.todo/text)")?;
+    authored(
+        "form-concept",
+        "(concept (?t :todo/pending {:text ?x})\n  (?t :todo/text ?x :todo/state :open))",
+    )?;
+    Ok(())
+}
+
+/// A source map as the document proposes it, in dag-cbor: the names as
+/// written by their stored names, the order of the premises as written,
+/// each short name with what it resolved to, and a span of columns for
+/// each premise and conclusion.
+fn map_bytes(label: &str, map: serde_json::Value) -> Result<()> {
+    let bytes = serde_ipld_dagcbor::to_vec(&map)?;
+    println!("STORED {label} proposed source map: {} bytes", bytes.len());
+    Ok(())
+}
+
+#[test]
+fn proposed_source_maps() -> Result<()> {
+    use serde_json::json;
+    map_bytes(
+        "a",
+        json!({
+            "format": 1,
+            "names": {"~0": "f", "~2": "t"},
+            "when": [0],
+            "assert": [0],
+            "references": {"syntax/form": "the:placeholder-of-forty-four-characters-in-base58",
+                           "syntax/expansion": "the:placeholder-of-forty-four-characters-in-base58"},
+            "name": "app/overdue",
+            "spans": {"assert": [[8, 54]], "when": [[78, 113]]},
+        }),
+    )?;
+    map_bytes(
+        "b-induce",
+        json!({
+            "format": 1,
+            "names": {"~0": "f", "~1": "premises", "~2": "asserts", "~3": "retracts", "~4": "keys"},
+            "when": [3, 0, 1, 2],
+            "assert": [0],
+            "references": {"syntax/form": "the:placeholder-of-forty-four-characters-in-base58",
+                           "syntax/induction*": "the:placeholder-of-forty-four-characters-in-base58",
+                           "app.do/writes*": "the:placeholder-of-forty-four-characters-in-base58",
+                           "app.do/assert*": "the:placeholder-of-forty-four-characters-in-base58",
+                           "app.do/retract*": "the:placeholder-of-forty-four-characters-in-base58"},
+            "name": "app.do/induce",
+            "spans": {"assert": [[8, 104]], "when": [[131, 192], [195, 220], [223, 265], [268, 307]]},
+        }),
+    )?;
+    map_bytes(
+        "c",
+        json!({
+            "format": 1,
+            "names": {"~0": "f", "~1": "fact", "~2": "premise", "~3": "key", "~4": "value"},
+            "when": [0],
+            "assert": [0],
+            "references": {"syntax/form": "the:placeholder-of-forty-four-characters-in-base58",
+                           "syntax/expansion": "the:placeholder-of-forty-four-characters-in-base58"},
+            "name": "app/assert-each",
+            "spans": {"assert": [[8, 120]], "when": [[150, 221]]},
+        }),
+    )?;
+    Ok(())
+}
