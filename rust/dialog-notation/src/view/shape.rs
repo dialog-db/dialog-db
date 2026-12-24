@@ -2569,14 +2569,19 @@ fn assign(
         let key = spread::parts(&written[at])
             .and_then(|(_, key)| key)
             .map(ToString::to_string);
+        let introduces = line_reads
+            .iter()
+            .filter_map(entry)
+            .any(|(_, named)| key.is_some() && named.iter().eq(key.iter()));
         // The keys of the entries that hold what is the row's.
         let mut keyed: Vec<Vec<String>> = line_reads
             .iter()
             .filter_map(entry)
             .filter(|(held, _)| {
                 held.iter().any(|name| {
-                    // What a keyed spread's row does not show orders no row.
-                    let shows = key.is_none() || shown[at].contains(name);
+                    // Beside the entry whose key it names, one that holds
+                    // what the row does not show orders no row.
+                    let shows = !introduces || shown[at].contains(name);
                     own(name) && !fixed.contains(name) && shows
                 })
             })

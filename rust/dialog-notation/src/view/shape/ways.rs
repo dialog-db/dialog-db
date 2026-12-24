@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Part, above, determined, entry, is_entity, names, reach, read_parts, typed_entity};
+use super::{Part, above, determined, entry, is_entity, names, reach, read_parts};
 use crate::Syntax;
 
 /// What a part reads, and what tells its rows apart.

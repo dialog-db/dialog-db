@@ -2670,6 +2670,67 @@ async fn it_draws_a_row_of_a_set_once_with_the_set_inside_it() -> Result<()> {
     Ok(())
 }
 
+/// A row that shows an author, with the tags of the message that led there
+/// inside it, stands once for each message, since each has tags of its own
+/// (to confirm). Without the tags it stands once.
+#[dialog_common::test]
+async fn it_keeps_a_row_for_each_way_that_a_set_inside_it_goes_through() -> Result<()> {
+    finds(
+        &[
+            "(?p :s/title _)",
+            "(?p :s/has* ?m)",
+            "(?m :s/by ?a)",
+            "(?a :s/name ?n)",
+            "(?m :s/tag* ?t)",
+            "(?view = [:main ... #{[:p ?n [:div ... #{[:b ?t]}]]}])",
+        ],
+        "<main><p>n3<div><b>r</b></div></p><p>n3<div></div></p></main>",
+    )
+    .await
+}
+
+/// A count beside a list is how many rows the list has, also where two
+/// ways lead to one of them.
+#[dialog_common::test]
+async fn it_counts_an_item_that_two_ways_lead_to_once() -> Result<()> {
+    for relation in [":s/by", ":s/to*"] {
+        finds(
+            &[
+                "(?p :s/title _)",
+                "(?p :s/has* ?m)",
+                &format!("(?m {relation} ?a)"),
+                "(?view = [:main [:s (count ?a)] ... #{[:p {:of ?a}]}])",
+            ],
+            r#"<main><s>1</s><p of="e:3"></p></main>"#,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Two lists of what nothing above them leads to, one of things and one of
+/// their authors: neither is found from the other, so the premise between
+/// them is of neither, and is refused as the one that joins them. Under
+/// something that leads to the things, the authors are found through them.
+#[dialog_common::test]
+async fn it_refuses_a_premise_between_two_lists_that_nothing_leads_to() -> Result<()> {
+    let view = "(?view = [:main [:div ... #{[:p {:of ?m}]}] [:div ... #{[:p {:of ?a} ?n]}]])";
+    let premises = "(?m :s/tag* _) (?m :s/by ?a) (?a :s/name ?n)";
+    let refused = refusal(
+        &[model::DOC],
+        &format!("(view/html (?p :s/view ?view) (?p :s/title _) {premises} {view})"),
+    );
+    assert!(
+        matches!(&refused, Error::Shape(ShapeError::Crossed { premise }) if premise.contains("by")),
+        "{refused:?}"
+    );
+    finds(
+        &["(?p :s/has* ?m)", "(?m :s/by ?a)", "(?a :s/name ?n)", view],
+        r#"<main><div><p of="e:1"></p><p of="e:2"></p></div><div><p of="e:3">n3</p></div></main>"#,
+    )
+    .await
+}
+
 /// Views that a review of #1450 found refused or drawn otherwise, each with
 /// what it was found under: every one is drawn, and the same in whatever
 /// order its premises stand.
