@@ -1195,7 +1195,10 @@ Both answer `7` in both layers. A read that names no layer, or is written
 `:in _`, answers it once, and a fold counts it once. A definition of many
 members costs a row for each layer, not one for each choice of layers. What
 a value stands by is the newest of its derivations. A deduction that lies in
-no one layer is reported only where its value is answered in none.
+no one layer is reported only where its value is answered in none. One
+entry can name the layers of several deductions of a value together, more
+than any one of them read, and the report of a live query can keep entries of
+earlier evaluations.
 
 A definition that reads a relation derived on a cycle of rules is still
 placed by one derivation of each row: the newest, then the one read from
@@ -2412,6 +2415,39 @@ name a rule what it is not.
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
 
+### In a browser, a read of a large object goes on when nobody waits for it
+
+For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
+
 ### A write takes a listing within the claim's, whatever order its cases are written in
 
 [#1306](https://github.com/dialog-db/dialog-db/pull/1306), fixing
@@ -3165,6 +3201,53 @@ What this changes for you:
 - Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value under cardinality many is one
+entry that holds both writes. A merge took an entry the other side had
+changed as one it had removed, and passed on only the writes the receiver
+had not seen. A write both sides held was dropped that way, and a later merge
+could drop the fact, on every replica and for good. Two replicas and one
+remote were enough. Saving a record writes its many-valued fields again,
+changed or not, and installing a rule again writes all of its facts, so either
+could be lost whole. A cardinality one value was lost the same way when two
+replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of
+a fact, each covering some of its writes, the second was worked out from the
+entry as it stood before the first, and the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- One way to lose a fact is left,
+  [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
+  commit writes two values of one attribute of an entity and one of them is
+  retracted, a merge can take the other away too. Written in two commits,
+  both are safe.
+- Nothing is repaired. A fact already lost is not brought back by the
+  upgrade: assert it again. A retracted fact that stayed is there until it is
+  retracted again.
+- A fact that lost only one of its writes still answers, but which revision
+  wrote it last can read wrong.
+- A group is safe only once every replica in it is upgraded. An older one can
+  still lose a fact, or bring a retracted one back, and the others take that
+  over.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  An older release reads what this one writes, and there is nothing to run.
+- Facts already lost do not return with the upgrade, and a group is safe only
+  once every replica is upgraded, since an older one passes its losses on.
 
 ### A value read through a fact-level `(option …)` keeps its type
 
@@ -3984,6 +4067,32 @@ Why: data a replica did not write must not stop it committing, and what is accep
 #### Compatibility and migration
 
 - Nothing stored changes, and nothing is rewritten. A rule already stored whose head writes a reserved attribute stays stored; its firings are set aside and reported. Such a rule can no longer be written again by this release, which refuses it at the commit.
+
+### The rows a body builds no longer double with each member read with a blank
+
+[#1414](https://github.com/dialog-db/dialog-db/pull/1414), the first part of
+[#1390](https://github.com/dialog-db/dialog-db/issues/1390).
+
+A body reading many relations with a blank value or a blank entity,
+`(?t :n/a* _) (_ :n/b _)` and so on, built a row for each choice of what the
+blanks meet: `2^n` equal rows for `n` members of two values each, a cost
+another replica could cause by writing a second value. After each such member the rows that bind the same
+are now made one for each layer they were read from, as for members read
+`:in _`.
+
+What this changes for you:
+
+- Answers and counts are as before: equal rows were counted once already.
+- Two kinds of blank still multiply the rows with each member: a concept read
+  by a pattern, `(?t :c/k* {:v _})`, and an entry read with a blank key,
+  `(?t :n/e {_ _})`.
+- Two blank members of many values each still build a row for each pair of
+  their values: only the growth with the number of members is gone.
+- `Match::standing()` of such a row is the newest over all choices of the
+  blanks, where it was that of one of them.
+- `dialog_query::Conjunction::placed` is set for such a body too.
+
+Why: what another replica writes may not stop a working one.
 
 ### A read does not bind its own layer, and an optional value binds none
 
