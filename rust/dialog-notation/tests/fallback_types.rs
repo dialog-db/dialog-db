@@ -30,10 +30,12 @@ const CLAIMS: &str = "(claim (:c/r {:m (option [:done :todo]) :n any}) :xyz.c/r)
 /// The error `text` is refused with beside [`CLAIMS`].
 fn refused(text: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    let claims = check(&analyzer, CLAIMS);
+    if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, text);
     Ok(checked
         .refusals()
         .next()
