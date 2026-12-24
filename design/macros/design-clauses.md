@@ -975,6 +975,10 @@ A name written with the at sign and a definition's identity, decided, Irakli (20
 - Follows: every stored effect's entity changes, so a migration, to be one with the stored form's (#1189). Not measured: what revoking an effect by name costs when the name is read from the fact and not from the body.
 - Nothing is built.
 
+What a name is for, Irakli's clarification (2026-12-24). His words: "To clarify rules are identified by relation, and name metadata can just be used in case where there are multiple rules for the same relation and mostly there to find them in order to print or retract or replace"
+- It corrects the session's wording in the entry before this one, "the one way to name a definition": a rule is found by the relation it concludes, and a name is a fact used to tell apart several rules of one relation, to print, retract or replace one. A rule need not have a name. With R67: "Alternatives are by head".
+- Unchanged by it: the name is outside identity; it is written `@name value`; it is a fact about each definition the form gives.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
