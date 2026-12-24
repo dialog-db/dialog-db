@@ -692,12 +692,18 @@ where
     }
 }
 
-/// The turns the keeper gives the joiners before it polls what they left. A
-/// wave of answers wakes many at once, and a reader works through its share
-/// over several turns. Polled too early, work ahead takes the slots the wave
-/// freed and asks for blocks the reader was about to give up: with one turn,
-/// a page of ten rows asked for two or three blocks more. Too many turns cost
-/// only turns, which end once nothing is left unpolled.
+/// The turns the keeper gives the joiners before it polls what they left. It
+/// stops sooner once nothing is left unpolled.
+///
+/// That work goes on does not depend on the number. Too many turns cost
+/// turns. With too few, a page that is about to end asks for blocks ahead that
+/// it does not come to: a page of ten rows sent one to four requests more with
+/// one turn.
+///
+/// The number is measured, not derived: first pages of 1 to 2,000 rows of
+/// 3,000 entities, over 6, 200 and 1,000 connections, took no more round trips
+/// than without a keeper with 16, 32, 64 and 256 turns, and one more in one of
+/// 120 cases with 8.
 const PATIENCE: usize = 32;
 
 /// The task that polls the work whose joiners are away.
