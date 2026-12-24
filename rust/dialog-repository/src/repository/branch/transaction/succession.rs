@@ -35,7 +35,7 @@ use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
-use crate::rules::derives_attr;
+use crate::rules::{derived_relation, derives_attr};
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
@@ -856,7 +856,10 @@ async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, C
     let Some(on) = on else {
         return Ok(false);
     };
-    view.rules_derive(on)
+    let Some(name) = derived_relation(on) else {
+        return Ok(false);
+    };
+    view.derives_key(name)
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
