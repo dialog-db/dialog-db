@@ -68,10 +68,10 @@ use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
     FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said, SaidOver,
-    Selecting, Without, assemble, builtin, builtin_derived, builtin_deriving, conclusion_attr,
-    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
-    head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes,
-    source_selector, transient_attr,
+    Selecting, SettledHere, Without, assemble, builtin, builtin_derived, builtin_deriving,
+    conclusion_attr, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
+    error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr,
+    source_bytes, source_selector, transient_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3018,7 +3018,11 @@ impl Provider<Settled> for QueryEnv<'_> {
             return Ok(Verdict::default());
         };
         let cache = source.as_view().rule_cache();
-        let (over, mut kept, before) = cache.settled(&facts, &input.component);
+        let SettledHere {
+            over,
+            mut kept,
+            before,
+        } = cache.settled(&facts, &input.component);
         if let Some((at, last)) = before
             && Box::pin(self.still_holds(&at, &facts, &last)).await
         {

@@ -578,6 +578,26 @@ pub(crate) struct Kept {
     pub(crate) plain: bool,
 }
 
+/// What was found of each recursion over one set of facts.
+#[derive(Debug)]
+struct Settled {
+    facts: FactsKey,
+    /// The number that names `facts` while this is held.
+    over: u64,
+    /// By the concepts of each recursion.
+    verdicts: BTreeMap<Vec<Entity>, Arc<Kept>>,
+}
+
+/// What a cache holds of one recursion ([`RuleCache::settled`]).
+pub(crate) struct SettledHere {
+    /// The number that names the facts asked about.
+    pub(crate) over: u64,
+    /// What was found over them.
+    pub(crate) kept: Option<Arc<Kept>>,
+    /// Where nothing was, what was last found over others, with those.
+    pub(crate) before: Option<(FactsKey, Arc<Kept>)>,
+}
+
 /// The rules each recursion is evaluated without, by its concepts.
 type Verdicts = BTreeMap<Vec<Entity>, Vec<Quarantine>>;
 
@@ -666,7 +686,7 @@ struct RuleCacheInner {
     /// another key, under which a verdict is kept on while no fact its
     /// recursion reads changed. The newest few keys are kept, each under a
     /// number that names it.
-    settled: VecDeque<(FactsKey, u64, BTreeMap<Vec<Entity>, Arc<Kept>>)>,
+    settled: VecDeque<Settled>,
     /// The number of the next key of `settled`.
     settled_next: u64,
     /// How many times a recursion was judged, for a test to tell a verdict
@@ -1082,23 +1102,17 @@ impl RuleCache {
     /// other lines under the same rules laid over them, with what those were:
     /// it holds here too if no rule and none of its [`Kept::reads`] changed
     /// since.
-    pub(crate) fn settled(
-        &self,
-        facts: &FactsKey,
-        component: &[Entity],
-    ) -> (u64, Option<Arc<Kept>>, Option<(FactsKey, Arc<Kept>)>) {
+    pub(crate) fn settled(&self, facts: &FactsKey, component: &[Entity]) -> SettledHere {
         let mut inner = self.inner.write();
-        let found = inner.settled.iter().find(|(at, ..)| at == facts);
-        let (over, kept) = match found {
-            Some((_, over, verdicts)) => (Some(*over), verdicts.get(component).cloned()),
-            None => (None, None),
-        };
+        let held = inner.settled.iter().find(|held| held.facts == *facts);
+        let kept = held.and_then(|held| held.verdicts.get(component).cloned());
+        let over = held.map(|held| held.over);
         let before = kept.is_none().then(|| {
             let mut newest = inner.settled.iter().rev();
-            newest.find_map(|(at, _, verdicts)| {
-                let kept = verdicts.get(component)?;
-                (at.rules.lays_what(&facts.rules) && kept.reads.is_some())
-                    .then(|| (at.clone(), kept.clone()))
+            newest.find_map(|held| {
+                let kept = held.verdicts.get(component)?;
+                (held.facts.rules.lays_what(&facts.rules) && kept.reads.is_some())
+                    .then(|| (held.facts.clone(), kept.clone()))
             })
         });
         let over = over.unwrap_or_else(|| {
@@ -1107,11 +1121,18 @@ impl RuleCache {
             if inner.settled.len() == SPELLINGS {
                 inner.settled.pop_front();
             }
-            let new = (facts.clone(), over, BTreeMap::new());
-            inner.settled.push_back(new);
+            inner.settled.push_back(Settled {
+                facts: facts.clone(),
+                over,
+                verdicts: BTreeMap::new(),
+            });
             over
         });
-        (over, kept, before.flatten())
+        SettledHere {
+            over,
+            kept,
+            before: before.flatten(),
+        }
     }
 
     /// Keeps what was found of the recursion through `component` over `facts`,
@@ -1125,10 +1146,10 @@ impl RuleCache {
         kept: Arc<Kept>,
     ) -> bool {
         let mut inner = self.inner.write();
-        let mut keys = inner.settled.iter_mut();
-        match keys.find(|(at, named, _)| *named == over && at == facts) {
-            Some((_, _, verdicts)) if !verdicts.contains_key(&component) => {
-                verdicts.insert(component, kept);
+        let mut all = inner.settled.iter_mut();
+        match all.find(|held| held.over == over && held.facts == *facts) {
+            Some(held) if !held.verdicts.contains_key(&component) => {
+                held.verdicts.insert(component, kept);
                 true
             }
             _ => false,
