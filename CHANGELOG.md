@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
+[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
 
 A relation written among a form's parts, `@key value`, is a fact about each
 definition the form gives, and no part of the form:
