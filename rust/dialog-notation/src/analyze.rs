@@ -1240,6 +1240,19 @@ impl Analyzer {
         &self.state.sent
     }
 
+    /// Whether `name` is a name of the relation kept under `attribute`: the
+    /// attribute itself, or a claim's of it, with its star or without.
+    pub(crate) fn calls(&self, name: &str, attribute: &str) -> bool {
+        let bare = |name: &str| name.trim_end_matches('*').to_string();
+        name == attribute
+            || self
+                .state
+                .relations
+                .kept_under(attribute)
+                .iter()
+                .any(|claim| bare(&claim.name) == bare(name))
+    }
+
     /// Whether a rule kept on a branch through this analyzer, and not
     /// retracted since, reads `attribute` as a premise.
     pub(crate) fn kept_reading(&self, attribute: &str) -> bool {

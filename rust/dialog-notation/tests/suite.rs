@@ -198,6 +198,8 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_reads.rs"]
+mod optional_reads;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
@@ -260,6 +262,10 @@ mod review_port_a_6;
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "said_of_definitions.rs"]
+mod said_of_definitions;
+#[path = "said_of_forms.rs"]
+mod said_of_forms;
 #[path = "send.rs"]
 mod send;
 #[path = "shaped.rs"]
@@ -306,6 +312,8 @@ mod within;
 mod writes;
 #[path = "written_constants.rs"]
 mod written_constants;
+#[path = "written_number_heads.rs"]
+mod written_number_heads;
 #[path = "written_types.rs"]
 mod written_types;
 

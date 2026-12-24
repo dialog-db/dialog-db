@@ -271,7 +271,7 @@ async fn it_reads_through_a_cold_handle() -> Result<()> {
         .perform(&operator)
         .await?;
 
-    let cold = repo.snapshot(revision);
+    let cold = repo.snapshot(revision)?;
     assert_eq!(names(&cold, &operator).await?, vec!["Alice".to_string()]);
     assert_eq!(
         people(cold.query(), &operator).await?,
@@ -296,7 +296,7 @@ async fn it_fails_when_the_root_is_absent() -> Result<()> {
         .await?;
     revision.tree = TreeReference::from([7u8; 32]);
 
-    let snapshot = repo.snapshot(revision);
+    let snapshot = repo.snapshot(revision)?;
     let result = snapshot
         .claims()
         .select(Selector::new().the("test/name".parse()?))
