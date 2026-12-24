@@ -129,11 +129,15 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
 mod cold_merge_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod derived_optional_tests;
+#[cfg(test)]
+mod derived_standing_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
@@ -141,11 +145,19 @@ mod dormancy_tests;
 #[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
+mod elected_number_tests;
+#[cfg(test)]
 mod entity_column_tests;
+#[cfg(test)]
+mod equality_sides_tests;
+#[cfg(test)]
+mod first_fact_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod kept_plan_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
@@ -157,6 +169,10 @@ mod laid_conclusion_tests;
 #[cfg(test)]
 mod log_tests;
 #[cfg(test)]
+mod long_recursion_tests;
+#[cfg(test)]
+mod long_rule_tests;
+#[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
@@ -164,6 +180,8 @@ mod missed_cycle_tests;
 mod named_layer_tests;
 #[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -179,6 +197,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod repeated_term_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
@@ -199,6 +219,8 @@ mod review_port_a_6_tests;
 mod review_port_a_7_tests;
 #[cfg(test)]
 mod review_port_a_tests;
+#[cfg(test)]
+pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
@@ -243,6 +265,8 @@ mod unfit_value_tests;
 mod unlike_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod variable_relation_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

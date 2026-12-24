@@ -17,14 +17,17 @@
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause`, `in` and `deduced` when they are not the plain blank.
+//! value, `cause` and `deduced` when they are not the plain blank. `in`
+//! is left out for a read that says nothing of its layer, which reads in
+//! the layer its rule is read in; a blank `in`, `{ "?": {} }`, reads
+//! across every layer, whatever layer the rule is read in.
 //! `deduced` says whether a fact was deduced: `true` reads deduced facts
 //! only, `false` written facts only, a variable both, binding which each
 //! row is; left out, both.
 
 use serde::{Deserialize, Serialize, de};
 
-use crate::attribute::Relation;
+use crate::attribute::{Relation, layer};
 use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
 use crate::types::{Any, Typed};
@@ -70,7 +73,8 @@ struct Terms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "plain_blank"
+        skip_serializing_if = "layer::unsaid",
+        with = "layer"
     )]
     layer: Term<Entity>,
     #[serde(
@@ -181,6 +185,7 @@ pub(crate) mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use crate::attribute::every_layer;
     use crate::optional::OptionalAttributeQuery;
     use crate::proposition::Proposition;
     use crate::selective::{Ranking, Selective};
@@ -191,7 +196,7 @@ pub(crate) mod tests {
     /// reads, small enough to name each case: the relation constant or
     /// a variable, the entity a variable or constant, the value a
     /// variable, blank or constant, the cause blank or a variable, the
-    /// layer blank, a variable or constant, one or many claims, a pick
+    /// layer blank, every one, a variable or constant, one or many claims, a pick
     /// for a read of one, and optional or not.
     pub(crate) fn every_read() -> Vec<(String, Proposition)> {
         let alice: Entity = "id:alice".parse().expect("an entity");
@@ -215,6 +220,7 @@ pub(crate) mod tests {
         ];
         let layers = [
             ("in=blank", Term::<Entity>::blank()),
+            ("in=every", every_layer()),
             ("in=var", Term::<Entity>::var("layer")),
             ("in=const", Term::<Entity>::from(layer.clone())),
         ];
@@ -303,6 +309,31 @@ pub(crate) mod tests {
                 bytes,
                 "{name}: spells again to the same bytes"
             );
+        }
+    }
+
+    /// A read across every layer spells its `in` and one saying nothing
+    /// of its layer spells none, and each is read back as itself, plain
+    /// and optional.
+    #[dialog_common::test]
+    fn it_tells_every_layer_from_no_layer_said() {
+        for (name, proposition) in every_read() {
+            let json = serde_json::to_value(&proposition)
+                .unwrap_or_else(|error| panic!("{name}: spells: {error}"));
+            let spelled = json["where"].get("in").cloned();
+            if name.contains("in=every") {
+                assert_eq!(spelled, Some(serde_json::json!({ "?": {} })), "{name}");
+            } else if name.contains("in=blank") {
+                assert_eq!(spelled, None, "{name}");
+            }
+            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
+            let read: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
+            let layer = |proposition: &Proposition| match proposition {
+                Proposition::Attribute(query) => query.layer().clone(),
+                Proposition::OptionalAttribute(query) => query.query().layer().clone(),
+                other => panic!("{name}: an attribute read, not {other:?}"),
+            };
+            assert_eq!(layer(&read), layer(&proposition), "{name}");
         }
     }
 

@@ -1,6 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
+use crate::attribute::layer::by_place;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
@@ -248,6 +249,11 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_unconstrained`].
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.every().is_unconstrained()
+    }
+
     /// The read of every claim, the one this read elects among.
     fn every(&self) -> &AttributeQueryAll {
         match self {
@@ -468,6 +474,12 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
+        self.reading(of, is)
+    }
+
+    /// This read of the entity `of` and the value `is`, every other term
+    /// as it is: how a caller names a blank it needs bound.
+    pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
         let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,
@@ -634,6 +646,7 @@ impl DynamicAttributeQuery {
                 descriptor = descriptor.in_layer(Term::var(LAYER));
                 terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
             }
+            layer if by_place(layer) => descriptor = descriptor.in_layer(layer.clone()),
             _ => {}
         }
         if !self.deduced().is_blank() {

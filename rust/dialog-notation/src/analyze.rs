@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::phase::claim::{Clause, Concept, Defined};
+use crate::phase::claim::{Concept, Defined};
 use crate::primitive::QUOTE;
 use crate::written::Segment;
 use crate::{Error, Syntax};
@@ -177,7 +177,18 @@ impl State {
             }
         }
         self.record_sends(&primitives);
-        let diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        // The warnings on the forms taken, after the refusals.
+        let warned: Vec<Diagnostic> = phased
+            .warned
+            .into_iter()
+            .filter(|(at, _)| !refused.contains_key(at))
+            .flat_map(|(at, said)| said.into_iter().map(move |said| (at, said)))
+            .map(|(at, said)| {
+                Diagnostic::warned(Some(trees[at].clone()), vec![Segment::Item(at)], said)
+            })
+            .collect();
+        let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        diagnostics.extend(warned);
         (primitives, diagnostics)
     }
 
@@ -281,12 +292,18 @@ impl State {
 /// The first spelling in `tree` the design records and this release
 /// does not build, and what it is ([`Error::Unbuilt`]): a ranked
 /// sentinel, an application of a list of values to a variable,
-/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// `([:draft :published] ?state)` (A2), wherever it does not type the
+/// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form.
 fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut typing = Vec::new();
+    read_listings(tree, &mut typing);
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
+        if typing.iter().any(|listed| std::ptr::eq(*listed, part)) {
+            continue;
+        }
         let Syntax::Application(operator, operand) = part else {
             match part {
                 Syntax::Map(entries) => {
@@ -332,6 +349,43 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
     None
 }
 
+/// Into `found`, each part of `tree` that types the value of a read by a
+/// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
+/// record: in a premise of a definition or of a select, and within
+/// `unless` there. In a head, a write or a macro's clause the
+/// same form types no read.
+fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+    fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let written = crate::phase::option(written).unwrap_or(written);
+        if crate::phase::listing(written).is_some() {
+            found.push(written);
+        } else if let Syntax::Map(entries) = written {
+            entries.iter().for_each(|(_, member)| value(member, found));
+        }
+    }
+    fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let Syntax::Application(_, operand) = written else {
+            return;
+        };
+        if crate::phase::is_fact(written) {
+            if let Some(is) = operand.items.get(1) {
+                value(is, found);
+            }
+        } else if written.applies() == Some("unless") {
+            operand.items.iter().for_each(|item| premise(item, found));
+        }
+    }
+    let Syntax::Application(_, operand) = tree else {
+        return;
+    };
+    let read = match tree.applies() {
+        Some("select" | "effect") => operand.items.as_slice(),
+        Some("deduce" | "concept") => operand.items.get(1..).unwrap_or_default(),
+        _ => return,
+    };
+    read.iter().for_each(|item| premise(item, found));
+}
+
 /// Whether `rule`, a primitive tree, writes where it stands, so that
 /// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
 /// or an `induce` with no premise. An `induce` with premises is a rule,
@@ -370,12 +424,6 @@ pub struct Analyzer {
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
     stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
-    /// The clauses of concepts a document defined that are kept for the
-    /// documents after it ([`crate::phase::Relations::bindings`]), beside
-    /// the entities of the rules the concept was installed as and the
-    /// relation it concludes: a clause every rule of which is retracted
-    /// is forgotten.
-    clauses: Vec<(Vec<dialog_corpus::Entity>, String, Clause)>,
     /// The definitions of concepts held to tell what a read of each binds
     /// ([`crate::phase::Relations::defined`]), beside the entities of the
     /// rules each was installed as: one every rule of which is retracted
@@ -423,7 +471,6 @@ impl Analyzer {
             state: State::default(),
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
-            clauses: Vec::new(),
             definitions: Vec::new(),
             undefined: false,
             left: BTreeSet::new(),
@@ -517,7 +564,7 @@ impl Analyzer {
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
     /// rules `rules`, of the tree `origin` of the document last
-    /// analyzed: the clauses of a concept that tree defined are tied to
+    /// analyzed: the definitions of a concept that tree gave are tied to
     /// those rules ([`unrule`](Self::unrule)).
     pub(crate) fn keep_stored(
         &mut self,
@@ -525,12 +572,6 @@ impl Analyzer {
         tree: &crate::syntax::Syntax,
         rules: Vec<dialog_corpus::Entity>,
     ) {
-        for (at, relation, clause) in self.state.relations.fresh() {
-            if *at == origin {
-                self.clauses
-                    .push((rules.clone(), relation.clone(), clause.clone()));
-            }
-        }
         for (at, concept, definition) in self.state.relations.fresh_definitions() {
             if *at == origin {
                 self.definitions
@@ -573,12 +614,11 @@ impl Analyzer {
     }
 
     /// Forget the rule kept on a branch that was installed as `rule`, now
-    /// retracted: it reads nothing stored any more, a clause of a
-    /// concept no rule kept installs any more no longer refuses a read
-    /// of the concept, and an attribute no kept deduction derives into,
-    /// once the document is settled ([`settle_derived`](Self::settle_derived)),
-    /// is written as a plain claim's again. Any kept deduction into it
-    /// keeps it refused, a plain `deduce` as much as a concept's.
+    /// retracted: it reads nothing stored any more, and an attribute no
+    /// kept deduction derives into, once the document is settled
+    /// ([`settle_derived`](Self::settle_derived)), is written as a plain
+    /// claim's again. Any kept deduction into it keeps it refused, a plain
+    /// `deduce` as much as a concept's.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
         let (gone, stored): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stored)
             .into_iter()
@@ -590,19 +630,6 @@ impl Analyzer {
         for attribute in gone.iter().flat_map(|(_, tree)| deduced(tree)) {
             if !self.unrooted.contains(&attribute) {
                 self.unrooted.push(attribute);
-            }
-        }
-        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
-            .into_iter()
-            .partition(|(rules, _, _)| rules.contains(rule));
-        self.clauses = kept;
-        for (_, relation, clause) in gone {
-            let still = self
-                .clauses
-                .iter()
-                .any(|(_, other, kept)| *other == relation && *kept == clause);
-            if !still {
-                self.state.relations.forget_bindings(&relation, &clause);
             }
         }
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.definitions)
@@ -624,7 +651,7 @@ impl Analyzer {
 
     /// Read a document that lets go definitions of the concepts `leaving`
     /// with each of them reading as its claim says: a write of what one
-    /// binds is refused, wherever in the document it is.
+    /// binds is not warned of by it, wherever in the document it is.
     pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
         self.state.relations.leave(leaving);
         crate::phase::document::settle_reads(&mut self.state.relations);
@@ -713,6 +740,30 @@ impl Analyzer {
         self.shapes.remove(relation);
     }
 
+    /// Have the relations know the rules held by the name each defines, a
+    /// concept's or an effect's.
+    fn name_rules(&mut self) {
+        use crate::phase::primitive::Definition;
+        let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut name = |name: &str, rules: &[dialog_corpus::Entity]| {
+            named
+                .entry(name.trim_end_matches('*').to_string())
+                .or_default()
+                .extend(rules.iter().map(ToString::to_string));
+        };
+        for (rules, (concept, _), _) in &self.definitions {
+            name(concept, rules);
+        }
+        for (rules, tree) in &self.stored {
+            if let Ok(definition) = Definition::read(tree)
+                && let Some(of) = definition.key("name").and_then(Syntax::as_label)
+            {
+                name(of, rules);
+            }
+        }
+        self.state.relations.name_rules(named);
+    }
+
     /// Analyze `trees`: keep the definitions among them, and give every
     /// other analyzed.
     ///
@@ -725,6 +776,7 @@ impl Analyzer {
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let mut trial = self.state.clone();
         // The document's forms are bounded together, each within its own
         // bound and a grant for each (`phase::expand::WALK_GRANT`).
@@ -778,6 +830,7 @@ impl Analyzer {
 
     /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
     fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a

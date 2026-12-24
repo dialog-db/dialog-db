@@ -472,6 +472,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            only: Vec::new(),
             deduced: None,
             layer: None,
             key: None,
@@ -701,19 +702,19 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
                 if *laid {
                     return format!(
                         "a rule concluding {relation} was left out of this read, so it may \
-                         answer fewer rows: it also concludes a relation the notation keeps for \
+                         answer differently: it also concludes a relation the notation keeps for \
                          its own reads, which no rule stored on a branch may conclude, and \
                          `dialog.rule/invalid` reports it"
                     );
                 }
                 format!(
                     "a rule concluding {relation} was left out of this read, so it may answer \
-                     fewer rows: {}",
+                     differently: {}",
                     unindexed(reason)
                 )
             }
             crate::LeftOut::Other(said) => format!(
-                "this read left something out, so it may answer fewer rows: {}",
+                "this read left something out, so it may answer differently: {}",
                 unindexed(said)
             ),
         };
@@ -1693,6 +1694,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
+                only: Vec::new(),
                 deduced: None,
                 layer: None,
                 key: None,
@@ -2031,6 +2033,7 @@ pub(crate) fn rule_of(
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
+                only: Vec::new(),
                 deduced: None,
                 layer: None,
                 key: None,
@@ -2269,8 +2272,9 @@ fn shape(
                 // A record a query reports its row as holds a column only
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of
-                // any type, and left out where the column is absent.
-                if let (Syntax::Variable(variable), false) = (inner, open) {
+                // any type, and left out where the column is absent. One a
+                // read takes apart with no type is a value or absent.
+                if let Syntax::Variable(variable) = inner {
                     let Variable::Variable {
                         name: Some(named), ..
                     } = name(Some(variable))
@@ -2282,6 +2286,17 @@ fn shape(
                         dialog_query::type_system::Type::Primitive(
                             dialog_query::type_system::Primitive::ANY,
                         ),
+                    )));
+                }
+                if let Some((cases, Syntax::Variable(variable))) = crate::phase::listing(inner)
+                    && let Variable::Variable {
+                        name: Some(named), ..
+                    } = name(Some(variable))
+                {
+                    let kind = among(entity_kind().optional(), &cases)?;
+                    return Ok(Pattern::Term(Variable::<Any>::typed_var(
+                        named.to_string(),
+                        kind,
                     )));
                 }
                 let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
@@ -2344,7 +2359,17 @@ fn shape(
                 let Variable::Variable { name: named, .. } = hole else {
                     return Err(Error::Refused(format!("{node} types a constant")));
                 };
-                Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
+                let named = named.map(|named| named.to_string());
+                Pattern::Term(match crate::phase::listing(node) {
+                    Some((cases, _)) => {
+                        let kind = among(entity_kind(), &cases)?;
+                        match named {
+                            Some(name) => Variable::<Any>::typed_var(name, kind),
+                            None => Variable::<Any>::blank().with_kind(kind),
+                        }
+                    }
+                    None => typed_member(word, named)?,
+                })
             }
             // An aggregator folds the whole value a read gives, or a
             // field of a concept's head: anywhere else, it is refused.
@@ -2385,6 +2410,28 @@ fn shape(
         })
     }
     walk(form, name, open)
+}
+
+/// The engine's type of an entity, a keyword's.
+pub(crate) fn entity_kind() -> dialog_query::type_system::Type {
+    dialog_query::types::Type::Entity.into()
+}
+
+/// `kind`, an entity's, narrowed to the `cases` a listing names.
+pub(crate) fn among<S: AsRef<str>>(
+    kind: dialog_query::type_system::Type,
+    cases: &[S],
+) -> Result<dialog_query::type_system::Type, Error> {
+    let entities = cases
+        .iter()
+        .map(|case| {
+            format!("{}:", case.as_ref())
+                .parse::<Entity>()
+                .map_err(|error| refused("the case", error))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    kind.with_among(entities)
+        .ok_or_else(|| Error::Refused("a listing of no case, which holds no value".into()))
 }
 
 /// A variable of a member that may be missing, of the type `word`: what
@@ -3224,7 +3271,14 @@ impl Scope {
         let mut terms = Map::new();
         terms.insert("this".into(), self.term(&read.entity, None)?);
         for field in &read.fields {
-            let mut term = self.term(&field.term, field.kind.as_deref())?;
+            let mut term = match (&field.term, field.kind.as_deref()) {
+                // The field's attribute says its type, not which cases the
+                // read asks for.
+                (Term::Variable(_) | Term::Blank, Some(kind)) if !field.only.is_empty() => {
+                    self.typed(&field.term, kind, &field.only)?
+                }
+                (term, kind) => self.term(term, kind)?,
+            };
             if let Some((key, _)) = &field.key {
                 term = json!({ "the": self.term(key, None)?, "is": term });
             }
@@ -3310,7 +3364,9 @@ impl Scope {
             terms.insert("key".into(), self.term(key, None)?);
         }
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => self.typed(&field.term, kind)?,
+            (Term::Variable(_) | Term::Blank, Some(kind)) => {
+                self.typed(&field.term, kind, &field.only)?
+            }
             // A number read where a sized float stands is the stored
             // numbers that read as it: the engine's pin of the value under
             // the type, which scans the interval of them and keeps those.
@@ -3372,13 +3428,16 @@ impl Scope {
 
     /// `term`, a variable or a blank, as the engine's term of the claim
     /// type `kind`: what a read of a fact's value binds, read through
-    /// the claim's type.
-    fn typed(&mut self, term: &Term, kind: &str) -> Result<Json, Error> {
+    /// the claim's type, and narrowed to the cases `only` lists, if any.
+    fn typed(&mut self, term: &Term, kind: &str, only: &[String]) -> Result<Json, Error> {
         let mut term = self.term(term, Some(kind))?;
         let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(kind)))
             .map_err(|error| refused("the type", error))?;
-        let kind = serde_json::to_value(dialog_query::type_system::Type::from(corpus))
-            .map_err(|error| refused("the type", error))?;
+        let mut kind = dialog_query::type_system::Type::from(corpus);
+        if !only.is_empty() {
+            kind = among(kind, only)?;
+        }
+        let kind = serde_json::to_value(kind).map_err(|error| refused("the type", error))?;
         if let Some(variable) = term.get_mut("?").and_then(Json::as_object_mut) {
             variable.insert("type".into(), kind);
         }
@@ -3426,7 +3485,9 @@ impl Scope {
         // engine reads it as that type or missing. The head takes no `as`:
         // an older build's rule decoding refuses a field it does not know.
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => self.typed(&field.term, kind)?,
+            (Term::Variable(_) | Term::Blank, Some(kind)) => {
+                self.typed(&field.term, kind, &field.only)?
+            }
             (term, kind) => self.term(term, kind)?,
         };
         terms.insert("is".into(), is);
@@ -3434,6 +3495,10 @@ impl Scope {
             None => {}
             Some(Term::Entity(layer)) if !field.on_channel() => {
                 terms.insert("in".into(), json!({ "entity:": layer }));
+            }
+            // Every layer, said: the engine tells it from no layer said.
+            Some(Term::Blank) => {
+                terms.insert("in".into(), json!({ "?": {} }));
             }
             Some(_) => return unsupported("is read on a layer a variable or a command names"),
         }
@@ -4316,6 +4381,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         pick: None,
                         cardinality: None,
                         listed: Vec::new(),
+                        only: Vec::new(),
                         deduced: None,
                         layer: None,
                         key: None,
@@ -4343,6 +4409,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     pick: None,
                     cardinality: None,
                     listed: Vec::new(),
+                    only: Vec::new(),
                     deduced: None,
                     layer: None,
                     key: None,
@@ -4373,6 +4440,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            only: Vec::new(),
             deduced: None,
             layer: None,
             key: None,
@@ -4415,6 +4483,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            only: Vec::new(),
             deduced: None,
             layer: None,
             key: None,
