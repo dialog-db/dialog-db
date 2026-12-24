@@ -45,6 +45,8 @@ pub mod compare;
 pub mod join;
 pub mod report;
 pub mod scenario;
+#[cfg(test)]
+mod stored_pick_tests;
 pub mod sweep;
 pub mod writer;
 
