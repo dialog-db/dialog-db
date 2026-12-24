@@ -1,0 +1,240 @@
+//! What evaluating a whole document costs a replica that holds none of the
+//! database: the round trips it waits for one after another, from the check
+//! to the answers, with the names it does not claim looked up in the
+//! database and with an analyzer told them before (#1484).
+//!
+//! Native only: the trips are counted on the paused clock of the simulated
+//! remote, which the browser has none of. `claimed_names_cost.rs` holds the
+//! fetches on both.
+#![cfg(not(target_arch = "wasm32"))]
+
+use anyhow::{Context as _, Result};
+use dialog_capability::Provider;
+use dialog_common::helpers::entropy;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::{Analyzer, answer, apply, check, check_on, stage};
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::{
+    Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Principal as _;
+
+/// How many claims the database holds, and facts beside them.
+const HELD: usize = 400;
+
+/// Where a document's names come from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Names {
+    /// Looked up in the database.
+    Stored,
+    /// Told the analyzer by an earlier document.
+    Told,
+}
+
+/// The round trips made one after another, and the requests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cost {
+    trips: u64,
+    requests: u64,
+}
+
+fn claim(at: usize) -> String {
+    format!("(claim (:k{at}/v text) :app.k{at}/v)\n")
+}
+
+fn uses(at: usize) -> String {
+    format!("(assert (new:{at} :k{at}/v \"new\")) (select (id:{at} :k{at}/v ?x))\n")
+}
+
+/// The documents measured.
+fn documents() -> Vec<(&'static str, String)> {
+    let names = || (0..16).map(|at| at * 23);
+    vec![
+        (
+            "claims all",
+            names().map(|at| claim(at) + &uses(at)).collect(),
+        ),
+        ("one name", uses(7)),
+        ("16 names", names().map(uses).collect()),
+        (
+            "rule and effect",
+            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+             (claim (:k400/loud text) :app.k400/loud)
+             (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
+             (assert (id:99 :k99/v \"new\")) (select (id:7 :k400/loud ?x))"
+                .to_string(),
+        ),
+    ]
+}
+
+/// What evaluating `text` costs a replica that pulled the head and holds no
+/// block of the tree, over a stack of `layers` layers.
+async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Cost> {
+    simulation::configure(None);
+    let seed = Seed::new(1484);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("trips"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("trips"));
+    let site = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&site)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let origin = contact(&seed.signer("origin").await?.did());
+    let connect = origin.clone().add_address(address).name("origin");
+    connect.clone().perform(&operator).await?;
+    let remote = origin
+        .clone()
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&operator)
+        .await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+    let claims: String = (0..HELD).map(claim).collect();
+    let mut held = claims.clone();
+    for at in 0..HELD {
+        held.push_str(&format!("(assert (id:{at} :k{at}/v \"{at:0>400}\"))\n"));
+    }
+    apply(&upstream, &check(&mut Analyzer::new()?, &held), &operator).await?;
+    for layer in 1..layers {
+        let layer: dialog_corpus::Entity = format!("memory:l{layer}").parse()?;
+        upstream
+            .transaction()
+            .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        upstream.refresh(&operator).await?;
+        let stack = upstream.stack().perform(&operator).await?;
+        let mut transaction = stack.transaction();
+        for at in 0..HELD {
+            use dialog_corpus::Statement as _;
+            let the: dialog_query::attribute::The = format!("app.k{at}/v").parse()?;
+            transaction = transaction.assert(
+                the.of(format!("own:{at}").parse::<dialog_corpus::Entity>()?)
+                    .is(format!("{at:0>400}"))
+                    .at(layer.clone()),
+            );
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        upstream.refresh(&operator).await?;
+    }
+    upstream.push().perform(&operator).await?.context("push")?;
+
+    let (session, peer) = Seed::new(1485).session_with_peer().await;
+    peer.access()
+        .save(
+            repository
+                .access()
+                .claim(&repository)
+                .delegate(peer.did())
+                .perform(&operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    if !ahead {
+        let queue = Provider::<dialog_corpus::Speculation>::execute(&session, ()).await;
+        queue.set_budget(dialog_corpus::FetchBudget::ZERO);
+    }
+    let replica = peer.space("replica").open().perform(&session).await?;
+    connect.perform(&session).await?;
+    let remote = origin
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&session)
+        .await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = remote.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&session)
+        .await?
+        .context("the replica adopts the head")?;
+
+    let mut analyzer = Analyzer::new()?;
+    if names == Names::Told {
+        check(&mut analyzer, &claims);
+    }
+    simulation::lockstep(true);
+    simulation::reset_tally();
+    let (chain, tally) = (simulation::longest_chain(), simulation::tally());
+    let errors = match layers {
+        1 => {
+            let checked = match names {
+                Names::Stored => check_on(&mut analyzer, &branch, text, &session).await?,
+                Names::Told => check(&mut analyzer, text),
+            };
+            assert_eq!(checked.refusals().next(), None);
+            let applied = apply(&branch, &checked, &session).await?;
+            applied
+                .answers
+                .forms
+                .into_iter()
+                .filter(|form| form.answered.is_err())
+                .count()
+        }
+        _ => {
+            let stack = branch.stack().perform(&session).await?;
+            let checked = match names {
+                Names::Stored => check_on(&mut analyzer, &stack, text, &session).await?,
+                Names::Told => check(&mut analyzer, text),
+            };
+            assert_eq!(checked.refusals().next(), None);
+            let (transaction, _) = stage(stack.transaction(), &checked, &session).await?;
+            transaction.commit().publish().perform(&session).await?;
+            let answers = answer(&stack, &checked, &session).await;
+            answers
+                .forms
+                .into_iter()
+                .filter(|form| form.answered.is_err())
+                .count()
+        }
+    };
+    assert_eq!(errors, 0);
+    let cost = Cost {
+        trips: simulation::longest_chain() - chain,
+        requests: simulation::tally().since(&tally).total().0,
+    };
+    simulation::lockstep(false);
+    Ok(cost)
+}
+
+#[tokio::test(start_paused = true)]
+async fn zz_table() -> Result<()> {
+    for layers in [1, 3] {
+        for ahead in [false, true] {
+            for (name, text) in documents() {
+                let mut row = format!("ROW {layers} ahead={ahead} {name:16}");
+                for names in [Names::Told, Names::Stored] {
+                    let cost = cost(&text, names, layers, ahead).await?;
+                    row.push_str(&format!(" {names:?} {}/{}", cost.trips, cost.requests));
+                }
+                eprintln!("{row}");
+            }
+        }
+    }
+    Ok(())
+}

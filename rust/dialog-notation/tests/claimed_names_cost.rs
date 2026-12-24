@@ -174,4 +174,5 @@ async fn it_asks_for_every_name_together() -> Result<()> {
         many.fetched <= 16 * one.fetched,
         "no name is read deeper than one alone: {many:?} against {one:?}"
     );
+    Ok(())
 }

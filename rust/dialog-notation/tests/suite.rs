@@ -80,6 +80,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "evaluation_trips.rs"]
+mod evaluation_trips;
 #[path = "every_place.rs"]
 mod every_place;
 #[path = "float32_boundaries.rs"]

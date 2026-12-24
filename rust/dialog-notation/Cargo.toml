@@ -85,7 +85,7 @@ dialog-capability = { workspace = true }
 tempfile = { workspace = true }
 # The `layered_todo` example's server listens on a port, natively only:
 # tokio's `net` does not build for wasm.
-tokio = { workspace = true, features = ["sync", "macros", "rt", "net"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "test-util"] }
 
 [[test]]
 name = "suite"
