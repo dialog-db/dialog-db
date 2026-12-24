@@ -229,17 +229,6 @@ impl DeductiveRule {
         Ok(rule)
     }
 
-    /// Whether some member of this rule's body names no layer.
-    pub(crate) fn leaves_a_layer_open(&self) -> Result<bool, TypeError> {
-        for premise in &self.analysis.premises {
-            let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
-            if layered(proposition)?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// Whether this rule, which a read binding each layer evaluates as it
     /// is, would be evaluated within any one layer a read names, its body
     /// reading the same in each: its deductions then hold within every

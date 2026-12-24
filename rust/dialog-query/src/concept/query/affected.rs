@@ -48,7 +48,7 @@ use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
 
 use crate::attribute::{Cardinality, Relation};
-use crate::concept::descriptor::ConceptDescriptor;
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{ConceptQuery, read_within};
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
@@ -310,6 +310,15 @@ impl Heads {
         [(Side::Before, &self.before), (Side::After, &self.after)].into_iter()
     }
 
+    /// Every head on both sides: where a read keeps one of an entity's
+    /// values, a derivation gained takes the place of the value read
+    /// before, and one lost uncovers another.
+    fn on_both(mut self) -> Self {
+        self.before.append(&mut self.after);
+        self.after = self.before.clone();
+        self
+    }
+
     fn into_union(self) -> BTreeSet<Entity> {
         let mut heads = self.before;
         heads.extend(self.after);
@@ -374,7 +383,8 @@ where
     let key = root.key();
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
-    let Some(mut affected) = reached(vec![root], &changes, &states).await? else {
+    let Some(mut affected) = reached(vec![root], Some(key.clone()), &changes, &states).await?
+    else {
         return Ok(None);
     };
     Ok(affected.remove(&key).map(Heads::into_union))
@@ -409,7 +419,7 @@ where
         .map(|(query, _)| Target::of(query, None))
         .chain(derived.iter().map(|read| read.target.clone()))
         .collect();
-    let Some(affected) = reached(targets, &changes, &states).await? else {
+    let Some(affected) = reached(targets, None, &changes, &states).await? else {
         return Ok(None);
     };
     if body.is_entity_local() && derived.is_empty() {
@@ -464,6 +474,15 @@ impl Target {
     fn key(&self) -> TargetKey {
         (self.concept.this(), self.within.clone())
     }
+
+    /// Whether a read of the concept keeps one of the values its rules say
+    /// for an entity.
+    fn keeps_one(&self) -> bool {
+        let one =
+            |field: &ConceptFieldDescriptor| field.descriptor().cardinality() == Cardinality::One;
+        self.concept.with().iter().any(|(_, f)| f.pick().is_some())
+            || (self.concept.attribute_field()).is_some_and(|(_, field)| one(field))
+    }
 }
 
 /// The candidate heads of every concept reachable from `roots`, by
@@ -473,9 +492,11 @@ impl Target {
 /// reachable concepts form an acyclic graph (recursion anywhere in it
 /// returns `None`), each is resolved once, and affected sets are
 /// computed bottom-up, so a target's affected heads feed the premises
-/// that apply it.
+/// that apply it. `asked` is the root the query itself asks, if it asks a
+/// concept: no body reads that one.
 async fn reached<'a, Env, Before>(
     roots: Vec<Target>,
+    asked: Option<TargetKey>,
     changes: &[Change<'_>],
     states: &States<'a, Env, Before>,
 ) -> Result<Option<HashMap<TargetKey, Heads>>, EvaluationError>
@@ -487,24 +508,38 @@ where
     // with the reads of derived relations its attribute premises make.
     let mut rules_of: HashMap<TargetKey, Vec<(DeductiveRule, Vec<DerivedRead>)>> = HashMap::new();
     let mut targets_of: HashMap<TargetKey, HashSet<TargetKey>> = HashMap::new();
+    let mut one_valued: HashSet<TargetKey> = HashSet::new();
     let mut queue = roots;
     while let Some(target) = queue.pop() {
         let key = target.key();
         if rules_of.contains_key(&key) {
             continue;
         }
+        let keeps_one = target.keeps_one();
         let bundle = Provider::<SelectRules>::execute(states.after, target.concept).await?;
         if bundle.recursion().is_some() {
             return Ok(None);
+        }
+        if keeps_one {
+            one_valued.insert(key.clone());
         }
         // The bodies the read evaluates, so that the joins below read each
         // member in the layer the derivation reads it in.
         let within = target.within;
         let bodies = match &within {
-            Some(within) => match bundle.bodies_within(within)? {
-                Some(bodies) => bodies,
-                None => return Ok(None),
-            },
+            Some(within) => {
+                let (bodies, unbound) = bundle.bodies_within(within)?;
+                // A body that reads such a rule answers by whether it has
+                // bound the layer yet, which is its plan's to say, and the
+                // plan of a read of one entity differs from the whole
+                // read's: neither the joins below nor the entity's rows
+                // read again say what the query answers. #1423 is to give
+                // the two one answer, and this can go then.
+                if unbound && asked.as_ref() != Some(&key) {
+                    return Ok(None);
+                }
+                bodies
+            }
             None => bundle.rules().cloned().collect(),
         };
         let mut rules = Vec::with_capacity(bodies.len());
@@ -568,6 +603,9 @@ where
                     None => return Ok(None),
                 }
             }
+            if one_valued.contains(target) {
+                heads = heads.on_both();
+            }
             affected.insert(target.clone(), heads);
         }
         pending.retain(|target| !ready.contains(target));
@@ -625,6 +663,8 @@ struct Slots<'p> {
     of: &'p Term<Entity>,
     is: &'p Term<Any>,
     bind: Bind,
+    /// Whether the premise reads one of its cell's values.
+    one: bool,
 }
 
 fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
@@ -634,18 +674,21 @@ fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
             of: query.of(),
             is: query.is(),
             bind: Bind::Exact { negated: false },
+            one: query.cardinality() == Cardinality::One,
         }),
         Premise::Assert(Proposition::OptionalAttribute(query)) => Some(Slots {
             the: query.query().the(),
             of: query.of(),
             is: query.is(),
             bind: Bind::Optional,
+            one: query.query().cardinality() == Cardinality::One,
         }),
         Premise::Unless(Negation(Proposition::Attribute(query))) => Some(Slots {
             the: query.the(),
             of: query.of(),
             is: query.is(),
             bind: Bind::Exact { negated: true },
+            one: query.cardinality() == Cardinality::One,
         }),
         _ => None,
     }
@@ -713,7 +756,15 @@ where
         // matched directly by the changed facts. An exact binding
         // takes the fact's value too; an optional one binds the
         // subject only, so each side reads the value it has there.
-        if let Some(Slots { the, of, is, bind }) = attribute_premise(premise) {
+        if let Some(slots) = attribute_premise(premise) {
+            let Slots {
+                the, of, is, bind, ..
+            } = slots;
+            // A cell of the head's own, read as one value: which value is
+            // read may change with any claim of it, so the head is reached
+            // whatever value the premise asks for, as an entity-local
+            // body's is.
+            let own = slots.one && of.name() == Some(body.head());
             for change in changes {
                 let fact = change.fact;
                 let attribute = Value::from(Relation::from(fact.the.clone()));
@@ -721,6 +772,11 @@ where
                 // nothing into it: a keyed collection's premise reads
                 // its domain's entries alone.
                 if !reads_relation(the, &attribute) {
+                    continue;
+                }
+                if own {
+                    heads.before.insert(fact.of.clone());
+                    heads.after.insert(fact.of.clone());
                     continue;
                 }
                 let mut matched = Match::new();

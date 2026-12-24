@@ -2582,7 +2582,8 @@ in a select, answered the same read two ways.
 
 ### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
 
-[#1415](https://github.com/dialog-db/dialog-db/pull/1415), fixes [#1395](https://github.com/dialog-db/dialog-db/issues/1395).
+[#1415](https://github.com/dialog-db/dialog-db/pull/1415), fixes [#1395](https://github.com/dialog-db/dialog-db/issues/1395) and
+[#1424](https://github.com/dialog-db/dialog-db/issues/1424).
 
 A subscription finds the rows a change reaches, and reads those again. It
 searched with each rule's body as it is stored, which takes one value of a cell
@@ -2597,12 +2598,19 @@ What this changes for you:
   an overlay give the rows a fresh read gives, where they left rows out or kept
   some that no longer hold.
 - The same holds for a rule that reads a relation another rule derives: a value
-  that stopped being read there now reaches the rows above it.
+  that stopped being read there now reaches the rows above it, also where no
+  layer is involved and a rule's new value takes the place of another's.
+- A body that reads, in a layer it finds (`:in ?layer`), a relation whose rule
+  names its own layers or reads every layer is read again whole after a change
+  it may see, where it kept a wrong answer. A fresh read of it still answers by
+  how it is written
+  ([#1423](https://github.com/dialog-db/dialog-db/issues/1423)), and the live
+  one follows it.
 - In the Rust API, `concept::query::affected::affected_entities` takes the
   `ConceptQuery` in place of its `ConceptDescriptor`, and `Application` has a
   method `terms`, which has a default.
 
-Why: a live query and a fresh read agree, always.
+Why: a live query is of use only where it says what asking again would say.
 
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 

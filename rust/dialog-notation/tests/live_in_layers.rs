@@ -291,3 +291,145 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
     ];
     space.agrees(SELECT, &writes.map(String::from)).await
 }
+
+const GRAPH: &str = r#"
+(claim (:g/a natural) :app.graph/a)
+(claim (:g/p entity) :app.graph/p)
+(claim (:d/a natural) :app.derived/a)
+(claim (:d/b* natural) :app.derived/b)
+(claim (:d/r* entity) :app.derived/r)"#;
+
+/// What rules conclude of the graph, a select of it, facts, and writes.
+type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
+
+async fn keeps(cases: &[Case<'_>]) -> Result<()> {
+    for (rules, select, facts, writes) in cases {
+        let mut space = space().await?;
+        for document in [GRAPH, rules, facts] {
+            space.submit(document).await?;
+        }
+        let writes: Vec<String> = writes.iter().map(|write| write.to_string()).collect();
+        space.agrees(select, &writes).await?;
+    }
+    Ok(())
+}
+
+/// One poll in which the session takes the value the primary was read as,
+/// and the primary moves on: the value is asserted in one layer and stops
+/// being read in the other.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<()> {
+    let concept = "(concept (?x :o/row* {:v ?v}) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
+    let derived = "(deduce (?x :d/b* ?v) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
+    let mut cases = Vec::new();
+    let rows = [
+        (concept, "(select (?x :o/row* ?r))"),
+        (derived, "(select (?x :d/b* ?v))"),
+        (derived, "(select (?x :d/b* ?v :in :memory))"),
+    ];
+    for (rules, select) in rows {
+        cases.push((
+            rules,
+            select,
+            "(assert (e:0 :g/a 3)) (assert (e:4 :g/a 4)) (assert (e:0 :g/a 1 :in :session))",
+            &["(assert (e:0 :g/a 3 :in :session)) (assert (e:0 :g/a 5))"][..],
+        ));
+        cases.push((
+            rules,
+            select,
+            "(assert (e:0 :g/a 3)) (assert (e:4 :g/a 4)) (assert (e:0 :g/a 1 :in memory:a))",
+            &["(assert (e:0 :g/a 3 :in memory:a)) (assert (e:0 :g/a 5))"][..],
+        ));
+    }
+    keeps(&cases).await
+}
+
+/// A body reads, in a layer it finds in a fact, a relation whose rule names
+/// its own layers. Such a rule answers in more layers for a reader that has
+/// bound the layer than for one that has not, so a row read for its entity
+/// alone may differ from the same row of the whole read.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()> {
+    let pinned = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))";
+    let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v :in ?l) (?lo <= ?v)";
+    let greatest = format!("{pinned} (concept (?x :o/row* {{:v (max ?v)}}) {body})");
+    let every = format!("{pinned} (concept (?x :o/row* {{:v ?v}}) {body})");
+    let through = "(deduce (?x :d/r* ?y) (?x :g/p ?y :in _))
+        (deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))";
+    let facts = "(assert (e:0 :g/a 2 :in :session)) (assert (e:4 :g/a 3 :in memory:a))";
+    let row = "(select (?x :o/row* ?r :in memory:a))";
+    keeps(&[
+        (&greatest, row, facts, &["(assert (e:0 :g/a 4))"]),
+        (&every, row, facts, &["(assert (e:0 :g/a 4))"]),
+        (
+            through,
+            "(select (?x :d/b* ?v :in ?at))",
+            "(assert (e:4 :g/p e:0 :in :session))",
+            &["(assert (e:0 :g/a 4))", "(assert (e:0 :g/a 5))"],
+        ),
+    ])
+    .await
+}
+
+/// A rule's new value takes the place of the one another rule says of a
+/// relation read as one value: what read the old one no longer holds, though
+/// no fact it stood on went away.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result<()> {
+    let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v))
+        (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :g/a ?v))";
+    let through = format!("{rules} (concept (?y :o/row* {{:v ?v}}) (?y :g/p ?x) (?x :d/a ?v))");
+    let facts = "(assert (e:2 :g/a 4 :g/p e:1)) (assert (e:0 :g/p e:2))";
+    let writes: &[&str] = &[
+        "(assert (e:1 :g/a 0))",
+        "(assert (e:1 :g/a 9))",
+        "(retract (e:1 :g/a 9))",
+        "(assert (e:1 :g/a 4))",
+        "(assert (e:1 :g/a 0 :in :session))",
+        "(assert (e:1 :g/a 0 :in memory:a))",
+        "(assert (e:2 :g/a 4 :in memory:a))",
+    ];
+    let mut cases: Vec<Case<'_>> = Vec::new();
+    for select in [
+        "(select (?y :g/p ?x) (?x :d/a 4))",
+        "(select (?y :g/p ?x) (?x :d/a ?v))",
+        "(select (?y :g/p ?x) (?x :d/a ?v) (?v <= 4))",
+        "(select (?y :g/p ?x) (unless (?x :d/a 4)))",
+        "(select (?y :g/p ?x) (?x :d/a 4 :in memory:a))",
+        "(select (?y :g/p ?x) (?x :d/a ?v :in ?at))",
+    ] {
+        cases.push((rules, select, facts, writes));
+    }
+    keeps(&cases).await?;
+    keeps(&[(&through, "(select (?y :o/row* ?r))", facts, writes)]).await?;
+
+    // The same with and without a claim of the cell in another layer.
+    let rules = "(deduce (?x :d/a ?lo) (e:0 :g/a ?lo) (?x :g/p _))
+        (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :g/a ?v))";
+    let select = "(select (?y :g/a ?lo) (?y :g/p _) (?x :d/a ?v) (?lo <= ?v))";
+    let facts = "(assert (e:0 :g/a 5 :g/p e:3))";
+    let beside = format!("{facts} (assert (e:3 :g/a 3 :in memory:b))");
+    let writes: &[&str] = &["(assert (e:3 :g/a 2))"];
+    keeps(&[
+        (rules, select, facts, writes),
+        (rules, select, &beside, writes),
+    ])
+    .await
+}
+
+/// A cell of the row's own entity asked for one value under `unless`, in a
+/// body that reads a derived relation too: the value it had stays beneath
+/// the one written, and neither the write nor what it asserts names it.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
+    let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))
+        (deduce (?x :d/b* ?v) (?x :d/a ?v) (unless (?x :g/p e:1)))";
+    keeps(&[(
+        rules,
+        "(select (?x :d/b* ?v) (?x :g/a ?w))",
+        "(assert (e:0 :g/a 5 :g/p e:1)) (assert (e:0 :g/a 1 :in memory:a))
+         (assert (e:0 :g/p e:3 :in :session))",
+        &["(assert (e:0 :g/p e:4))", "(assert (e:0 :g/p e:1))"],
+    )])
+    .await
+}

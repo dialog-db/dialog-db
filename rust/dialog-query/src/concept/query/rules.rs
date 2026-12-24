@@ -429,26 +429,21 @@ impl ConceptRules {
     /// joined against to find the heads it reaches. The stored scan is the
     /// implicit rule's, as it is.
     ///
-    /// `None` where a read binding each layer leaves a body as it is that a
-    /// read of one layer would not: a caller that binds the layer first
-    /// reads what no body here does.
+    /// With them, whether some body binds no layer for a read binding each,
+    /// and so answers in more layers for a reader that has bound the layer
+    /// than for one that has not.
     pub(crate) fn bodies_within(
         &self,
         within: &Within,
-    ) -> Result<Option<Vec<DeductiveRule>>, EvaluationError> {
+    ) -> Result<(Vec<DeductiveRule>, bool), EvaluationError> {
         let mut bodies = vec![self.implicit.clone()];
+        let mut any_unbound = false;
         for rule in &self.installed {
             let (rewritten, unbound) = self.rewritten(rule, within)?;
-            if unbound
-                && rule
-                    .leaves_a_layer_open()
-                    .map_err(|error| unlayered(rule, error))?
-            {
-                return Ok(None);
-            }
+            any_unbound |= unbound;
             bodies.push(rewritten.unwrap_or_else(|| rule.clone()));
         }
-        Ok(Some(bodies))
+        Ok((bodies, any_unbound))
     }
 
     /// Install every rule from `other` into this `ConceptRules`.
