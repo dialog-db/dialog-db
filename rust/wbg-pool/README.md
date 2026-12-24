@@ -75,6 +75,10 @@ cargo nextest ──spawns──▶ wbg-pool (shim, one per test)
                        └─ wasm-bindgen codegen, once per binary, cached
 ```
 
+- Codegen takes about fifty times the memory that a test binary has bytes, 2
+  to 5 GB for a large one. Each runs in a process of its own (`wbg-pool
+  codegen`), so that the memory is given back, and they share half of the
+  machine's memory: one that does not fit waits.
 - The shim mirrors the stock runner's CLI. `--list` is answered locally by
   parsing the wasm exports (`__wbgt_*`), no browser involved.
 - The daemon runs `wasm-bindgen` over a test binary the first time it is

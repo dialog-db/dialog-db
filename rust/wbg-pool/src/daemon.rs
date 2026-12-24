@@ -4,7 +4,7 @@
 //! storage without paying a browser launch.
 
 mod browser;
-mod codegen;
+pub mod codegen;
 mod harness;
 mod keepers;
 mod server;
@@ -125,6 +125,7 @@ pub struct Daemon {
     pub browser: browser::BrowserPool,
     pub keepers: keepers::Keepers,
     pub binaries: BinaryCache,
+    pub room: codegen::Room,
     pub runs: Mutex<HashMap<u64, server::RunSlot>>,
     pub run_counter: AtomicU64,
     pub active: AtomicUsize,
@@ -140,6 +141,7 @@ impl Daemon {
             work_dir,
             keepers: keepers::Keepers::default(),
             binaries: tokio::sync::Mutex::new(HashMap::new()),
+            room: codegen::Room::of_this_machine(),
             runs: Mutex::new(HashMap::new()),
             run_counter: AtomicU64::new(1),
             active: AtomicUsize::new(0),

@@ -366,12 +366,9 @@ async fn ensure_binary(daemon: &Arc<Daemon>, request: &RunRequest) -> Result<Arc
     let out_dir = daemon.work_dir.join("bins");
     let binary = cell
         .get_or_try_init(|| async {
-            let path = canonical.clone();
-            let out_dir = out_dir.clone();
-            let generated = tokio::task::spawn_blocking(move || codegen::generate(&path, &out_dir))
+            codegen::generate(&canonical, &out_dir, &daemon.room)
                 .await
-                .context("codegen task panicked")??;
-            Ok::<_, anyhow::Error>(Arc::new(generated))
+                .map(Arc::new)
         })
         .await?
         .clone();
