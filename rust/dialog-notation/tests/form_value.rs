@@ -33,6 +33,8 @@
 //! - `the_core_form_of_a_definition_beside_its_body`: a definition as
 //!   the canonical core form, a plain value, written from the engine's
 //!   body and read back to the same rule, with bytes and times.
+//! - `a_claim_as_a_canonical_form`: a claim as its form's value, for
+//!   `design/macros/claim-stored-form.md`.
 //!
 //! Every test prints lines that start `FORM`; the document cites them.
 //!
@@ -2206,5 +2208,76 @@ fn the_core_form_of_a_definition_beside_its_body() -> Result<()> {
              body; for the value that and {write:?} through text"
         );
     }
+    Ok(())
+}
+
+/// A claim as a canonical form in the proposed value, for
+/// `design/macros/claim-stored-form.md`: the relation in full with its
+/// type, the short name left out as a fact beside it. What two claims
+/// are one, and that a rule's core form writes a typed relation as the
+/// same value.
+#[test]
+fn a_claim_as_a_canonical_form() -> Result<()> {
+    let claim = |text: &str| -> Result<(Value, String)> {
+        let (node, _) = form(text)?;
+        let value = plain(&node, Layout::Proposed)?;
+        let entity = Syntax::entity_of(&value)?.to_string();
+        Ok((value, entity))
+    };
+    let record = "(claim (:xyz.chat/say {:text text :at natural}))";
+    for text in [
+        record,
+        "(claim (:xyz.chat/say {:text natural}))",
+        "(claim (:xyz.badge/tag* keyword))",
+        "(claim (:xyz.badge/tag* entity))",
+        "(claim (:xyz.thing/size integer))",
+    ] {
+        let (value, entity) = claim(text)?;
+        println!(
+            "FORM claim {text}: {} bytes written, {} as its value, {entity}; {}",
+            text.len(),
+            bytes_of(&value),
+            shown(&value)
+        );
+    }
+    let same = |one: &str, other: &str| -> Result<bool> { Ok(claim(one)?.1 == claim(other)?.1) };
+    assert!(
+        same(record, "(claim (:xyz.chat/say {:at natural :text text}))")?,
+        "a record's members in another order are one claim"
+    );
+    assert!(
+        !same(record, "(claim (:xyz.chat/say {:text natural}))")?,
+        "another type under one relation is another claim"
+    );
+    assert!(
+        !same(
+            "(claim (:xyz.badge/tag* keyword))",
+            "(claim (:xyz.badge/tag keyword))"
+        )?,
+        "one and many are two claims"
+    );
+    println!(
+        "FORM claim: members reordered are one claim; another type, or many for one, is another"
+    );
+
+    // As the reader takes it today, with its short name inside.
+    let (written, relations) = form("(claim (:chat/say {:text text :at natural}) :xyz.chat/say)")?;
+    println!(
+        "FORM claim as written today: {} bytes as its value, {} relations beside it; {}",
+        bytes_of(&plain(&written, Layout::Proposed)?),
+        relations.len(),
+        shown(&plain(&written, Layout::Proposed)?)
+    );
+
+    // A typed relation in a rule's core form is the claim's own head.
+    let (head, _) = form("(:xyz.thing/size integer)")?;
+    let (Node::Apply(parts), _) = form("(claim (:xyz.thing/size integer))")? else {
+        bail!("a claim is a form");
+    };
+    assert_eq!(
+        Some(&head),
+        parts.get(1),
+        "a claim holds the head a rule's core form writes for a typed relation"
+    );
     Ok(())
 }
