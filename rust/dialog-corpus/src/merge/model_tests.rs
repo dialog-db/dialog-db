@@ -15,7 +15,7 @@ use dialog_search_tree::helpers::{Blocks, test_subject};
 use dialog_search_tree::{Manifest, Prefetch};
 use futures_util::StreamExt as _;
 
-use super::{covered_keys, data_scope, history_scope, screen_data, screen_history};
+use super::{covered_keys, data_scope, history_scope, screen_data, screen_history, taken};
 use crate::history::{Cause, Claim, Context, Edition, Origin, Record, Version};
 use crate::tree::{Corpus, CorpusExt as _};
 use crate::{ArchiveDelta, Datum, EntityKey, Fact, Key, State, Value};
@@ -408,4 +408,58 @@ async fn a_retraction_leaves_the_other_value_its_commit_wrote() -> anyhow::Resul
 fn tags_seen(tags: &Tags) -> Side {
     let seen = |commit: Commit| commit.map_or(Unseen, |_| Standing);
     [seen(tags[0]), seen(tags[1]), Unseen]
+}
+
+/// What a retraction of `red` takes of the values one commit wrote, where the
+/// receiver holds `held` of them and `tree` answers for the history.
+async fn taken_of(
+    held: &Tags,
+    retraction: &(Key, State<Datum>),
+    tree: &Corpus,
+    store: &Blocks,
+) -> anyhow::Result<Vec<Key>> {
+    let (key, State::Added(record)) = retraction else {
+        anyhow::bail!("a retraction is a record");
+    };
+    let mut named = Vec::new();
+    for value in 0..2 {
+        let versions = standing(held, value);
+        if !versions.is_empty() {
+            let mut datum = Datum::default();
+            datum.absorb_versions(&versions);
+            assert!(record.names(&datum));
+            named.push((tag_key(value)?, datum));
+        }
+    }
+    let covered = taken((key, record), named, tree, store).await?;
+    Ok(covered.into_iter().map(|covered| covered.key).collect())
+}
+
+/// Where the retracted value still stands at the commit a retraction names,
+/// the receiver's cell says the commit wrote it: the history is not read, and
+/// a merge waits for no round trip more. The tree given here holds no
+/// history, so a rule that asked it would take `blue` out. Where the value
+/// stands no more, the history is what keeps `blue`.
+#[dialog_common::test]
+async fn it_reads_no_history_where_the_retracted_value_stands() -> anyhow::Result<()> {
+    let store = Blocks::default();
+    let none = Corpus::empty_in(test_subject());
+    let wrote: Tags = [Some([true, true]), None];
+    let without: Tags = [Some([false, true]), None];
+    let retractions = untagged(&wrote, &without, Author::Ours)?;
+    assert_eq!(retractions.len(), 2, "a record and its coverage record");
+    let (red, blue) = (tag_key(0)?, tag_key(1)?);
+    for retraction in &retractions {
+        let taken = taken_of(&wrote, retraction, &none, &store).await?;
+        assert_eq!(taken, vec![red.clone()], "nothing is asked of the history");
+    }
+    // The receiver retracted `red` itself, and holds `blue` alone.
+    let history = tagged(&wrote, retractions.clone(), &store).await?;
+    for retraction in &retractions {
+        let taken = taken_of(&without, retraction, &history, &store).await?;
+        assert!(taken.is_empty(), "the history says the commit wrote red");
+        let taken = taken_of(&without, retraction, &none, &store).await?;
+        assert_eq!(taken, vec![blue.clone()], "and here it was asked");
+    }
+    Ok(())
 }

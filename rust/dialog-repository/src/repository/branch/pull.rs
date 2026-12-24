@@ -1088,7 +1088,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                             );
                             continue;
                         };
-                        let mut retire = Vec::new();
+                        let mut named = Vec::new();
                         {
                             let candidates = stitched.stream_range(range, &tree_store);
                             futures_util::pin_mut!(candidates);
@@ -1096,22 +1096,17 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                                 futures_util::StreamExt::next(&mut candidates).await
                             {
                                 let candidate = candidate?;
-                                let dialog_corpus::State::Added(datum) = &candidate.value else {
-                                    continue;
-                                };
-                                let taken = merge::taken(
-                                    (&entry.key, record),
-                                    (&candidate.key, datum),
-                                    to,
-                                    &tree_store,
-                                )
-                                .await?;
-                                if !taken.is_empty() {
-                                    retire.push((candidate.key, datum.retire_covered(&taken)));
+                                if let dialog_corpus::State::Added(datum) = candidate.value
+                                    && record.names(&datum)
+                                {
+                                    named.push((candidate.key, datum));
                                 }
                             }
                         }
-                        for (key, surviving) in retire {
+                        let covered =
+                            merge::taken((&entry.key, record), named, to, &tree_store).await?;
+                        for merge::Covered { key, held, taken } in covered {
+                            let surviving = held.retire_covered(&taken);
                             // A claim whose key does not parse is left as
                             // it is: its other orderings cannot be read
                             // off it.
