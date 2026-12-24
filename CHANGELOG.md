@@ -511,6 +511,46 @@ head.
 
 Why: which of two reads ends last is an accident of timing.
 
+### What a durable layer receives fires its effects, whatever commit comes first
+
+For [#1370](https://github.com/dialog-db/dialog-db/issues/1370).
+
+A fact a pull brings in a durable layer fires the effects on it at the first
+commit through the stack. Two commits could take that firing away: one on
+the branch alone, which reads no layer, and one through the stack while the
+layer's tree does not read, as on a replica that is offline. Both moved the
+mark that says how far the rules ran past what they had not run over. Such a
+commit now writes down what is owed, and the first commit that can read it
+fires it, once.
+
+What this changes for you:
+
+- What a layer received fires at the first commit through a stack at which
+  the layer reads, however many commits came before.
+- A tree the rules already ran over may be gone, held by no store. What the
+  layer received since cannot then be told from what they ran over: none of
+  it fires, it is logged, and the layer goes on from where it stands. Where
+  the tree could not be asked for now, it waits.
+- A layer withdrawn while something of it is owed is owed nothing after the
+  next commit through a stack. Declared again, it fires on what arrives from
+  then on.
+- A fact a layer holds already, written again by a peer, fires nothing.
+- A commit that owes nothing writes nothing more. One that does makes one
+  more local write.
+
+Why: what a replica received should not go unanswered for the order in which
+its commits happened to come.
+
+#### Compatibility and migration
+
+- A replica keeps what is owed in a local cell of its own, `owed`, beside the
+  mark. It is not synced, nothing stored is rewritten, and there is nothing
+  to run.
+- An older release does not read the cell. It moves the mark and leaves the
+  cell, and what the cell holds then counts for nothing: what was owed is
+  lost, as that release loses it, and nothing fires twice.
+- What an older release already passed over does not fire after the upgrade.
+
 ### A rule with many alike premise groups compiles in quadratic time
 
 [#1186](https://github.com/dialog-db/dialog-db/issues/1186)
@@ -1242,11 +1282,7 @@ What this changes for you:
 - A fact a pull brings in a durable layer fires the effects on it, at the
   first commit through the stack after the pull, as one in the primary does.
   It fired nothing itself, and was read when another premise came. An
-  `induce` fires on it too. Two cases still lose it
-  ([#1370](https://github.com/dialog-db/dialog-db/issues/1370)): a commit on
-  the branch alone made between the pull and that commit, and a layer whose
-  tree does not read then, as on a replica that is offline. The commit
-  lands, and the layer is logged. Where both replicas wrote the layer, that
+  `induce` fires on it too. Where both replicas wrote the layer, that
   first commit reads both sides; one after it reads one side alone until the
   two are merged, and an effect that needed the other loses its firing, as
   before.

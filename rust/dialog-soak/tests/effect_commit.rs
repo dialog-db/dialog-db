@@ -184,6 +184,9 @@ enum Commit {
     /// durable layer, each of which holds a body of every document: a
     /// title, or a body, which nothing reads. Then a second kind.
     KindsAfterLayerPull(&'static str),
+    /// The same, the first of the two kinds on the branch alone, which
+    /// reads no layer.
+    AloneAfterLayerPull(&'static str),
 }
 
 struct Site {
@@ -257,7 +260,10 @@ async fn site(seed: &Seed, stored: Stored, commit: Commit) -> Result<Site> {
         .publish()
         .perform(&operator)
         .await?;
-    if matches!(commit, Commit::KindsAfterLayerPull(_)) {
+    if matches!(
+        commit,
+        Commit::KindsAfterLayerPull(_) | Commit::AloneAfterLayerPull(_)
+    ) {
         upstream.refresh(&operator).await?;
         let stack = upstream.stack().perform(&operator).await?;
         let bodies = layered(stored.layers, "doc/body", 0..DOCUMENTS, "body")?;
@@ -344,7 +350,7 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
             .context("push")?;
         pull().await?.context("the replica follows")?;
     }
-    if let Commit::KindsAfterLayerPull(the) = commit {
+    if let Commit::KindsAfterLayerPull(the) | Commit::AloneAfterLayerPull(the) = commit {
         let own = [fact("doc/body", "doc:9", "own")?]
             .into_iter()
             .collect::<Changes>();
@@ -364,19 +370,20 @@ async fn cost(at: usize, stored: Stored, commit: Commit, ahead: bool) -> Result<
     let writes = match commit {
         Commit::Title => vec![fact("doc/title", "doc:7", "new")?],
         Commit::Kind | Commit::KindAfterPull => vec![fact("doc/kind", "doc:7", "new")?],
-        Commit::KindsAfterLayerPull(_) => vec![
+        Commit::KindsAfterLayerPull(_) | Commit::AloneAfterLayerPull(_) => vec![
             fact("doc/kind", "doc:7", "new")?,
             fact("doc/kind", "doc:6", "new")?,
         ],
         Commit::Effect => vec![fact("doc/body", "doc:7", "new")?],
     };
     let mut costs = Vec::new();
-    for write in writes {
+    for (at, write) in writes.into_iter().enumerate() {
+        let alone = at == 0 && matches!(commit, Commit::AloneAfterLayerPull(_));
         simulation::lockstep(true);
         let trips = simulation::longest_chain();
         let gets = simulation::get_ledger();
         let write: Changes = [write].into_iter().collect();
-        if stored.layers == 0 {
+        if stored.layers == 0 || alone {
             let mut transaction = branch.transaction().integrate(write);
             if commit == Commit::Effect {
                 transaction = transaction.assert(effect(99, stored.trigger, stored.head)?);
@@ -645,6 +652,18 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 any(derived),
                 pulled("doc/title"),
                 most([[6, 7], [8, 9], [15, 16]]),
+            ),
+            (
+                "a head of any layer, the branch alone first",
+                any(stored),
+                Commit::AloneAfterLayerPull("doc/title"),
+                most([[99, 99], [99, 99], [99, 99]]),
+            ),
+            (
+                "nothing reads it, the branch alone first",
+                any(stored),
+                Commit::AloneAfterLayerPull("doc/body"),
+                most([[99, 99], [99, 99], [99, 99]]),
             ),
         ]);
     }

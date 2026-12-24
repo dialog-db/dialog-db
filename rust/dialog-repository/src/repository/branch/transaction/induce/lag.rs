@@ -500,6 +500,14 @@ async fn facts(
             Instruction::Retract(fact) => removed.push(fact),
         }
     }
+    // Written again, a fact both hold is recorded by other commits, and its
+    // entry differs.
+    let again: BTreeSet<_> = common(added.clone(), &removed)
+        .iter()
+        .map(identity)
+        .collect();
+    added.retain(|fact| !again.contains(&identity(fact)));
+    removed.retain(|fact| !again.contains(&identity(fact)));
     Ok((added, removed))
 }
 

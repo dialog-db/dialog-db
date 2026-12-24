@@ -411,13 +411,12 @@ async fn own_writes<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
     let minted = minted(&repo, &operator, rows).await?;
     let writes = || write(NOTES, "cmd/done", "doc:2", "a");
 
-    // What the write itself reads of the layer is held.
-    let plain = repo.branch("plain").open().perform(&operator).await?;
-    declare(&plain, &operator).await?;
+    // What the write and the effect it fires read of the layer is held.
+    let plain = listening(&repo, &operator, "plain", &["doc:1", "doc:2"]).await?;
     point(&plain, &operator, &minted).await?;
+    stacked!(plain, &operator, note("doc:9")?);
     let failing = Failing::new(operator.clone());
     let plain = repo.branch("plain").open().perform(&failing).await?;
-    stacked!(plain, &failing, writes()?);
     stacked!(plain, &failing, writes()?);
     let held = failing.asked();
 

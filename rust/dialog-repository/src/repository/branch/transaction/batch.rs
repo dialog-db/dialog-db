@@ -589,6 +589,7 @@ impl BatchPublish {
             stack.layout.published(root.as_ref(), &tip, &declared)
         };
         let registry = stack.as_ref().map(|stack| &stack.registry);
+
         if chain.is_empty() {
             // Nothing staged. A same-value publish would bump the cell
             // version and fail concurrent writers spuriously, so re-read
