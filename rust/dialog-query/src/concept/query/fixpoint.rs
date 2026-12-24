@@ -1364,7 +1364,7 @@ impl<'t> Siblings<'t> {
                 .collect();
             let elsewhere = |row: &Answer| {
                 about.iter().any(|(operand, entity)| {
-                    matches!(row.row.get(*operand), Some(Value::Entity(held)) if held != entity)
+                    matches!(row.row.get(operand), Some(Value::Entity(held)) if held != entity)
                 })
             };
             let mut add = |row: &Answer| {
@@ -1863,7 +1863,7 @@ where
     let asked = Settled {
         component: component.clone(),
     };
-    let verdict = Provider::<Settled>::execute(env, asked).await;
+    let verdict = Provider::<Settled>::execute(env, asked).await?;
     let over = verdict.over;
     if let Some(rules) = verdict.rules {
         // Judged over the same rules and facts: evaluated without them.

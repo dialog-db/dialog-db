@@ -430,8 +430,8 @@ impl Provider<SetAside> for RuleRegistry {
 
 #[dialog_capability::provider]
 impl Provider<Settled> for RuleRegistry {
-    async fn execute(&self, _: Settled) -> Verdict {
-        Verdict::default()
+    async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+        Ok(Verdict::default())
     }
 }
 

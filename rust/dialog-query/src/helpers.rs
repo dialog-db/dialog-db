@@ -573,8 +573,8 @@ impl<Env: ConditionalSync> Provider<SetAside> for JoinEnv<'_, Env> {
 
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<Settled> for JoinEnv<'_, Env> {
-    async fn execute(&self, _: Settled) -> Verdict {
-        Verdict::default()
+    async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+        Ok(Verdict::default())
     }
 }
 

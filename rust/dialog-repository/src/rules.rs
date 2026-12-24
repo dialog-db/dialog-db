@@ -646,7 +646,7 @@ struct RuleCacheInner {
     /// not end, and only reported: the next evaluation judges anew, over
     /// the facts it reads. In memory only, as `learned` is, and kept for the
     /// newest few keys.
-    unsettled: Vec<(RuleKey, BTreeMap<Vec<Entity>, Vec<Quarantine>>)>,
+    unsettled: Vec<(RuleKey, Verdicts)>,
     /// The same, by all the rules and facts read, so a query over them again
     /// need not judge again. Any commit, pull or write to an overlay gives
     /// another key. The newest few keys are kept, each under a number that
@@ -665,6 +665,11 @@ struct RuleCacheInner {
     /// [`hide_from_analysis`]: crate::helpers::hide_from_analysis
     #[cfg(any(test, feature = "helpers"))]
     hidden: Vec<Entity>,
+    /// The relations, by their `on:` entities, a recursion through which
+    /// fails here, for a test (see
+    /// [`fail_recursion`](crate::helpers::fail_recursion)).
+    #[cfg(any(test, feature = "helpers"))]
+    failing: Vec<Entity>,
     /// The relations some rule derives over layers holding these rule
     /// facts, kept beside the rule sets assembled over them and keyed
     /// alike, so it stands exactly as long as they do: a write of a rule
@@ -1041,6 +1046,19 @@ impl RuleCache {
     pub(crate) fn carry_rules_root(&self, previous: Root, root: Root) {
         let rules = self.rules_root(previous);
         self.inner.write().rules_root = Some((root, rules));
+    }
+
+    /// Has every recursion through `node` fail here, for a test.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn fail(&self, node: Entity) {
+        self.inner.write().failing.push(node);
+    }
+
+    /// Whether a recursion through `component` fails here, for a test.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn fails(&self, component: &[Entity]) -> bool {
+        let inner = self.inner.read();
+        inner.failing.iter().any(|node| component.contains(node))
     }
 
     /// What was found of the recursion through `component` over `facts`, and

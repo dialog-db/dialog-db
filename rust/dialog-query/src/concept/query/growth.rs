@@ -551,7 +551,7 @@ impl Made {
         match reads {
             0 | 1 => MAX_MADE_OF_ONE,
             _ => (1..MAX_MADE_OF_ONE)
-                .find(|rows| joined(rows + 1) > 500_000)
+                .find(|rows| joined(rows + 1) > Limit::TOGETHER.joined)
                 .unwrap_or(MAX_MADE_OF_ONE),
         }
     }
@@ -1052,6 +1052,7 @@ mod tests {
         assert_eq!((same.joined, same.all), (0, 0));
         assert_eq!(Made::counted_from(1), MAX_MADE_OF_ONE);
         let from = Made::counted_from(2);
-        assert!(from * from <= MAX_JOINED && (from + 1) * (from + 1) > MAX_JOINED);
+        let first = Limit::TOGETHER.joined;
+        assert!(from * from <= first && (from + 1) * (from + 1) > first);
     }
 }

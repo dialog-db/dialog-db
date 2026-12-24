@@ -2981,8 +2981,17 @@ impl Provider<LeaveOut> for QueryEnv<'_> {
 
 #[dialog_capability::provider]
 impl Provider<Settled> for QueryEnv<'_> {
-    async fn execute(&self, input: Settled) -> Verdict {
-        match (self.facts_key(), self.sources.first()) {
+    async fn execute(&self, input: Settled) -> Result<Verdict, EvaluationError> {
+        #[cfg(any(test, feature = "helpers"))]
+        if let (Some(source), Some(concept)) = (self.sources.first(), input.component.first())
+            && source.as_view().rule_cache().fails(&input.component)
+        {
+            return Err(EvaluationError::FixpointDivergence {
+                concept: concept.to_string(),
+                rounds: 0,
+            });
+        }
+        Ok(match (self.facts_key(), self.sources.first()) {
             (Some(facts), Some(source)) => {
                 let cache = source.as_view().rule_cache();
                 let mut found = cache.settled(facts, &input.component);
@@ -2993,7 +3002,7 @@ impl Provider<Settled> for QueryEnv<'_> {
                 found
             }
             _ => Verdict::default(),
-        }
+        })
     }
 }
 

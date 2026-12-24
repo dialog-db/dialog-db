@@ -100,7 +100,7 @@ pub struct Unsettled {
 /// is evaluated without ([`Unsettled`]), over the very rules and facts read
 /// now. Which they are follows from those alone, so an evaluation need not
 /// find out again. An environment that keeps nothing, or that has to know all
-/// that a rule reads, answers the default.
+/// that a rule reads, answers the default. One that fails ends the evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
     /// The concepts of the recursion, sorted.
@@ -118,7 +118,7 @@ pub struct Verdict {
 
 impl Command for Settled {
     type Input = Settled;
-    type Output = Verdict;
+    type Output = Result<Verdict, EvaluationError>;
 }
 
 impl Command for Unsettled {
@@ -341,8 +341,8 @@ pub(crate) mod test {
 
     #[dialog_capability::provider]
     impl Provider<Settled> for TestEnv<'_> {
-        async fn execute(&self, _: Settled) -> Verdict {
-            Verdict::default()
+        async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+            Ok(Verdict::default())
         }
     }
 

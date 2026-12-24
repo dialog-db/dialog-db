@@ -1134,6 +1134,18 @@ pub fn hide_from_analysis(branch: &crate::Branch, relation: &str) {
     branch.rule_cache().hide(node);
 }
 
+/// Fail every evaluation of the recursion deriving `relation`
+/// (`domain/name`) on `branch` with an
+/// [`EvaluationError`](dialog_query::EvaluationError), as a fault met while a
+/// rule is evaluated would: no rule a peer can write is known to raise one.
+/// Only `branch` is affected, for as long as it is held.
+pub fn fail_recursion(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().fail(node);
+}
+
 #[cfg(test)]
 mod prune_tests {
     #[cfg(target_arch = "wasm32")]
