@@ -224,6 +224,17 @@ fn one_entity_holds_bodies_whose_places_and_names_differ() -> Result<()> {
                     "one stored name, two variables, one entity"
                 );
             }
+            // What the rule read from each body calls its variables,
+            // before anything spells it canonically again.
+            let held = DeductiveRule::decode(&canonical).map_err(|error| anyhow!("{error}"))?;
+            let (canonical_names, exchanged_names) = (
+                serde_json::to_string(&held.descriptor())?,
+                serde_json::to_string(&read.descriptor())?,
+            );
+            println!(
+                "REVIEW names the rule read from the exchanged body describes itself with the names of the canonical body: {}",
+                canonical_names == exchanged_names
+            );
         }
         Err(error) => println!("REVIEW names exchanged: refused when decoded: {error}"),
     }
@@ -419,5 +430,43 @@ fn what_a_use_of_a_concept_holds() -> Result<()> {
             show(&tree)
         );
     }
+    Ok(())
+}
+
+/// A rule about syntax whose template has variables of its own, and one
+/// use of it, written with `own` as the names of those variables.
+fn use_of_a_rule_naming_its_own(subject: &str, value: &str) -> String {
+    format!(
+        "(deduce {{:when #{{(?f :syntax/form `(app/in-state ?state))}} \
+                  :assert #{{(?f :syntax/expansion* `(deduce ({subject} :todo/both {value}) ({subject} :todo/text {value}) ({subject} :todo/state ?state)))}} \
+                  :name :in-state}})\n(app/in-state :open)"
+    )
+}
+
+/// What the name a use derives for a template's own variable reaches in
+/// the rule the use gives: the same rule about syntax written with other
+/// names for its own variables, used once.
+#[test]
+fn what_a_uses_own_variables_reach() -> Result<()> {
+    let mut given = Vec::new();
+    for (label, subject, value) in [("?t ?x", "?t", "?x"), ("?a ?b", "?a", "?b")] {
+        let rules = rules(&use_of_a_rule_naming_its_own(subject, value))?;
+        let rule = rules
+            .last()
+            .ok_or_else(|| anyhow!("the use gives no rule"))?;
+        println!(
+            "REVIEW own written {label}: {} rules; the use gives {} in {} bytes: {}",
+            rules.len(),
+            rule.this(),
+            rule.encode().len(),
+            show(&decoded(&rule.encode())?)
+        );
+        given.push((rule.this(), rule.encode()));
+    }
+    println!(
+        "REVIEW own the rule a use gives under other names for the template's own variables: the same entity: {}; the same bytes: {}",
+        given[0].0 == given[1].0,
+        given[0].1 == given[1].1
+    );
     Ok(())
 }

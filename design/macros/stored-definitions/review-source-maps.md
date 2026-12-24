@@ -1,8 +1,16 @@
 # Review of the stored form: source maps, names, versions
 
 - Date: 2026-12-24
-- Reviewed: `design/macros/stored-definitions-design.md` at `d58f3b3`
-  (called "the design" below), read whole.
+- Reviewed: `design/macros/stored-definitions-design.md` at `4f49400f`
+  (called "the design" below). It was read whole at `d58f3b3`; the
+  twelve commits from there to `4f49400f` were then read as a diff, and
+  every finding was checked again against the new text. "What changed
+  between the two readings" at the end says what moved. This branch
+  holds `4f49400f` merged in, so the text beside this file is the text
+  reviewed. One commit came after, `4a39d6d0`: it changes the paragraph
+  on generated rules in part 2.5 and one item of "What was not
+  verified". It was read as a diff, no finding quotes either place, and
+  its test was not run.
 - Lens: the source map, names, printing back, versions and migration.
 - Read beside it: `design/notation-requirements.md` on
   `docs/notation-requirements` (R1, R2, R3, R14, R40, R66, R67, R76 and
@@ -15,7 +23,8 @@
   `rust/dialog-repository/src/rules/source.rs`); the engine on this
   branch; `v0.5.0`.
 - Run for this review: the design's own test
-  (`tests/stored_definitions_design.rs`, 7 passed) and a new one,
+  (`tests/stored_definitions_design.rs`, 12 passed at `4f49400f`) and a
+  new one,
   `rust/dialog-notation/tests/stored_definitions_review_source_maps.rs`,
   whose lines start `REVIEW`. It changes no crate. Its whole output is
   [`review-source-maps-measurements.txt`](review-source-maps-measurements.txt).
@@ -98,6 +107,9 @@ adds `E3`: three rules in force.
   symbol (`rule/statement.rs:361-366`). By the design's own part 7, "a
   changed meaning is a new attribute".
 
+The text at `4f49400f` adds to part 4 only what the engine does with an
+effect's name. Nothing was added on a definition evaluated again.
+
 **What would resolve it.** Say what an evaluation of a definition under a
 name already held does, for each kind. His words give it: where the
 earlier rule has that name and no other, it is retracted in the same
@@ -126,9 +138,12 @@ REVIEW places premises reversed (437 bytes): decodes; its identity is the entity
 REVIEW places when/0 reads {"symbol:": "xyz.todo/text"} in the canonical body and {"symbol:": "xyz.todo/note"} in the other
 REVIEW names ~0 and ~1 exchanged (4 names): decodes; its identity is the entity: true; encodes again to the canonical bytes: true
 REVIEW names ~0 is the value of ["{\"symbol:\": \"xyz.todo/text\"}"] in the canonical body and of ["{\"symbol:\": \"xyz.todo/tag\"}", "{\"symbol:\": \"xyz.todo/note\"}"] in the other
+REVIEW names the rule read from the exchanged body describes itself with the names of the canonical body: false
 ```
 
 So `when/0` is two premises and `~0` is two variables, under one entity.
+And the rule the engine reads from the second body keeps that body's
+names: only its identity and what it encodes to are spelled again.
 
 As built the map already meets this and settles it by guessing. "An
 entity may hold two [bodies] … and a map describes one of them, so it
@@ -290,6 +305,17 @@ and claims are then in force.
   every form to a write of the other attribute. No rename "shows": the
   template holds the name itself, and `refers` cannot say otherwise.
 
+At `4f49400f` part 5 says how the third case is reached: "A claim in
+force is found by the short name a form writes: `dialog.attribute/name`
+read by its value is one range". So for a claim the name fact is not
+only what a person reads. It decides what every stored template that
+writes the short name compiles to. Part 4's rules for a name (many
+holders, moved in one commit, no check against a body) then let any
+writer change what rule (a) writes, by one fact on another attribute.
+The design does not say what a compile does when two attributes hold
+one short name. Specification 001 leaves the nearest question open
+("what holds when two claims of one relation differ").
+
 **The choice that is his.** Either a use inside a body holds the hash
 (R67 as he said it: a concept's relation and an attribute named by hash,
 which reading 5 calls "larger than this design"), or a use follows the
@@ -333,16 +359,33 @@ fails it is reported under `dialog.source/invalid` and not used.
 `spans` hold `line`, `start-column`, `end-column`; "It is synced". "The
 same spelling in two documents is one fact."
 
+At `4f49400f` it adds: "Where several maps are on one entity, #1185
+shows the smallest valid one. Retracting a rule retracts its maps." And:
+"So a map is a function of the definition's own text and of nothing
+around it." Its first reason for storing no line of the document: every
+check of an edited document "would then retract and assert a map fact
+for every definition below the edit, at about 148 thousand instructions
+each".
+
 **What is the case.** With spans in it, a map differs when a line inside
 the form is broken or indented otherwise. Each such save of Ana's
-document adds a map fact to the rule on every replica. Only retracting
-the rule removes a map. Which map a report uses is, as built, the first
-in the order of bytes that names the variable (`pick`,
-`rules/source.rs:104-117`); the design does not say otherwise. So in
-Ana's next session a stored rule that is set aside is reported at the
-line and columns of whichever layout sorts first, which need not be the
-text she has. Criterion 1 asks for "the location in the source where it
-was written".
+document adds a map fact to the rule on every replica, at the cost the
+design counts against the other choice, and takes none back: the design
+says what retracts a map (retracting the rule) and nothing else does.
+New case 28 tests an edit above a definition. No case tests an edit
+inside one. Which map a report uses is now said: the smallest. As built
+that is the first in the order of bytes that names the variable (`pick`,
+`rules/source.rs:104-117`). So in Ana's next session a stored rule that
+is set aside is reported at "line 1, columns 2 to 38 of the rule as
+written" in whichever layout sorts first, beside a form printed back in
+that layout, which need not be the text she has. Criterion 1 asks for
+"the location in the source where it was written".
+
+The new sentence is also not so. `refers` holds "the entity it resolved
+to" and `expands` holds the entity of each rule applied. Both depend on
+what is in force where the text is checked. One text checked on two
+replicas, or twice on one, gives two maps, and "the same spelling in two
+documents is one fact" holds only while every name resolves alike.
 
 Also unsaid:
 
@@ -352,9 +395,10 @@ Also unsaid:
   `rule`". So a claim's spans, and the order of `[:open :done]` as
   written, have nothing to be keyed by. As built a map on an entity
   with no rule body is `Orphaned`.
-- Criterion 7 says "the file, line and form". Part 3 names no document.
-  Choice 8 shows him that for a peer; it should show him that the
-  criterion as written is not met.
+- Criterion 7 says "the file, line and form". At `d58f3b3` the design
+  did not show him that the criterion as written is not met. At
+  `4f49400f` it does (part 3, "This reads the milestone's demo more
+  narrowly than it is written", and reading 8 of part 12). Answered.
 - The map cannot be taken back by its author, and it is synced.
   Specification 001 notes it "can reveal what the author called
   things".
@@ -370,6 +414,9 @@ Give a span an end line.
 **The design says.** Part 3: "The laid-out document built maps of this
 content by hand: 234, 268 and 498 bytes for (a), (b) and (c)". Part 2.7
 counts rule (a) with its map at 1,116 bytes on that.
+
+The same sentence stands at `4f49400f`, and part 9 repeats it: "234 to
+498 for the three rules".
 
 **What is the case.** The maps measured
 (`tests/stored_definitions.rs:396-442`) have a key `"format": 1`, one
@@ -402,13 +449,15 @@ and not a path of text.
 
 - **"The lowest format that can say it" and "a changed spelling is a new
   format" cannot both hold** (parts 2.3 and 7). A rule that format 7 can
-  say is written in format 7, so a format 8 that only spells otherwise
-  is never written until 7 is retired. Retiring it rewrites every body
-  at once, and every older release then reports every rule about syntax
-  as `newer` and refuses every word (part 6). The citation
-  (`body.rs:32-33`) describes formats 4 and 5. Format 6 does not follow
-  it: "Every rule an author compiles is written in it"
-  (`body.rs:11-12`, `encode_writes`).
+  say is written in format 7 (part 7: "A body that does not use it is
+  still written in its lower format"), so a format 8 that only spells
+  otherwise is never written until 7 is retired. Retiring it rewrites
+  every body at once, and every older release then reports every rule
+  about syntax as `newer` and refuses every word (part 6). At `d58f3b3`
+  the design also cited the rule of formats 4 and 5 as today's; at
+  `4f49400f` part 2.3 says that format 6 writes every body and proposes
+  the rule again for 6 and 7. That part is answered. The contradiction
+  is not.
 - **An entity that holds one body a release reads and one it does
   not.** The design refuses the word for a `newer` or `older` body (part
   6) and does not say what holds when the same entity also has a body
@@ -447,11 +496,66 @@ list them. Run on this branch (`what_a_canonical_body_forgets`):
 | a keyword on the definition other than `:name` | nowhere | R40: "A keyword written on a form is a relation asserted on the form itself" |
 | a comment; a number's or a text's spelling; `'x` against `(quote x)` | nowhere | opinion: say so and leave them |
 
+### 11. Choice 14 asks him to decide something that changes no stored rule. *Should change.* New at `4f49400f`.
+
+**The design says.** Part 2.5, "A template's own variables", quoting
+specification 001: "renaming a variable in a rule changes the name that
+each use derives, and so the identity of every rule that the expansion
+gave." Then: "**Proposed**: the name the rule gives is the stored name,
+`~3`, and not the written one … The alternative keeps the written name,
+from the map, and then what a compile gives depends on the map, which
+part 3 forbids." Choice 14: "What changes: whether renaming a variable
+in a rule about syntax changes what each use of the rule gives." Case
+40: "the name a use derives for each is the same from every spelling of
+the rule".
+
+**What is the case.** A rule that a use gives is labelled by the engine
+like any other, and "the names of variables" are not in the identity
+(part 2.4). Run on this branch with the expander as built
+(`what_a_uses_own_variables_reach`): one rule about syntax whose
+template is a `deduce` with two variables of its own, written with
+`?t ?x` and then with `?a ?b`, each used once.
+
+```
+REVIEW own the rule a use gives under other names for the template's own variables: the same entity: true; the same bytes: true
+```
+
+So the specification's "and so the identity" does not hold as built,
+and neither alternative of choice 14 changes the entity or the bytes of
+a rule an expansion gives. What the derived name can still reach, read
+and not run: the map of the definition given, whose `names` then holds
+a name nobody wrote and no reader can read; a report raised between
+expansion and labelling; and any place a variable is kept as data
+without being labelled, such as a form held as a constant. The design
+names none of these.
+
+**Why it matters.** He is asked to depart from the specification on a
+ground ("what each use of the rule gives") that the engine has already
+removed. Case 40 as written passes under both alternatives, so it pins
+nothing. And the one real dependency is left unsaid: a rule read from a
+peer's body keeps that body's stored names (finding 2, the last `REVIEW
+names` line), so "the same in every spelling of the rule" holds only if
+the stored name is taken after the reader labels the rule again.
+
+**What would resolve it.** Say that the derived name is in no stored
+rule's identity, list where it does show, and put the choice to him as
+a choice about what is printed. Make case 40 assert the thing that can
+differ: the map and the printed form of a definition given, from the
+canonical body and from a peer's body of exchanged names.
+
 ## What I checked and found sound
 
 - **The design's measurements reproduce.** `stored_definitions_design`
-  ran here: 7 passed, and every `DESIGN` line but the timings equals
-  `design-measurements.txt`.
+  ran here at `4f49400f`: 12 passed, and every `DESIGN` line it prints
+  but the timings equals `design-measurements.txt` (the `fetch` lines
+  are another test's and were not run). The timings are a machine's:
+  here the first column of part 9's table ran 4.9, 13.3, 23.1 and
+  21.5 ms, two of them outside the ranges given, and "three to four
+  times" came out as 2.7 to 5.6 times.
+- **A template's own variables named by the labelling** (part 2.5, new):
+  `DESIGN own`, `own-renamed`, `own-swapped` and `own-other` ran as the
+  design says: other names for a template's own variables are one body.
+  Finding 11 is about what the design builds on that.
 - **Its account of #1185 is right.** One fact on the rule's entity,
   cardinality many, bytes, dag-cbor `{names: [{stored, written}]}`, keys
   not known passed over (`it_passes_over_a_key_it_does_not_know`), a bad
@@ -509,13 +613,43 @@ list them. Run on this branch (`what_a_canonical_body_forgets`):
   `design/macros/partial-replication.md` were not read whole.
 - The line numbers in the design outside those cited above.
 
+## What changed between the two readings
+
+The design moved from `d58f3b3` to `4f49400f` while this review was
+written. Checked against the new text:
+
+| finding | at `4f49400f` |
+|---|---|
+| 1 | stands; nothing was added on a definition evaluated again |
+| 2 | stands; one experiment added (a rule read from a peer's body keeps that body's names) |
+| 3 | stands |
+| 4 | stands; cases 26 and 27 keep their numbers |
+| 5 | stands; part 5 now says a claim is found by its name fact, which sharpens the third case |
+| 6 | stands |
+| 7 | the bullet on criterion 7 is answered (part 3 and reading 8 now show him); which map is shown is now said; the rest stands, and one new sentence of part 3 is not so |
+| 8 | stands; the sentence and the numbers are unchanged |
+| 9 | the citation in the first bullet is answered; the rest stands |
+| 10 | stands |
+| 11 | new: part 2.5's proposal for a template's own variables, and choice 14 |
+
+New parts read and left alone as outside this lens: the table of keyword
+pairs (part 8), the refusal of a query outside a compile (part 10), a
+range read whole (part 5), the file of stored bodies (part 7), the
+second pattern language (part 13).
+
 ## Outside the lens, one paragraph
 
-The bodies measured write `syntax/expansion` with cardinality `one` and
-no star. Specification 001 names the relation `:syntax/expansion*`:
+The bodies of part 2.7 write `syntax/expansion` with cardinality `one`
+and no star. Specification 001 names the relation `:syntax/expansion*`:
 "Every expansion, error and warning of a form must be seen: an ambiguity
-is found only when both expansions are." The relations a rule writes,
-"and their cardinalities", are in the identity (part 2.4). So the
-entities and bytes of part 2.7 are not those of a rule the specification
-allows, and choice 11 (the names of these relations) should carry the
-star with it.
+is found only when both expansions are." At `4f49400f` the design holds
+both: the rule of part 2.5 is measured writing
+`{"cardinality": "many", "the": "syntax/expansion*"}` (`DESIGN own
+body`), and rules (a), (b) and (c) are still measured writing
+`{"cardinality": "one", "the": "syntax/expansion"}`. The relations a
+rule writes, "and their cardinalities", are in the identity (part 2.4),
+and part 2.2's `derives on:syntax/expansion` is the index a compile
+reads. So the entities and bytes of part 2.7 are not those of a rule the
+specification allows, two rules in one document derive two relations,
+and choice 11 (the names of these relations) should carry the star with
+it.
