@@ -143,6 +143,31 @@ What this changes for you:
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
 
+### A select of an attribute that names one variable twice answers where the two agree
+
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), ported to 0.5,
+which fixes [#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+
+A select of an attribute whose terms name one variable twice, such as
+`AttributeQuery` over `p/b` with the subject and the value both `this`,
+failed on the first fact whose terms differ. One such fact, a peer's
+included, failed the whole select. Now it is no row.
+
+What this changes for you:
+
+- Such a select answers the rows whose terms agree, where it failed with
+  `EvaluationError::Assignment`. This holds for either cardinality.
+- Under cardinality one the value elected is the one compared: a subject
+  whose agreeing value was superseded answers nothing.
+- A concept read that names one variable twice, in a select, a stored rule or
+  an effect, already answered so, and is unchanged.
+
+Why: data must not break a working replica.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and nothing has to be run on upgrade.
+
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
 A branch head (`Revision`) carries format fields, `Revision::format`:
