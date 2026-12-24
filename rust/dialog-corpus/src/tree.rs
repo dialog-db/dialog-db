@@ -2193,9 +2193,15 @@ where
                             cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
-                        replaced
-                            .withdraw(&fact, &key, stamp, &transient, storage)
+                        replaced.withdraw(&key);
+                        // Boxed, as few commits come here: every write would hold it.
+                        if let Stamp::Amend(version) = stamp {
+                            Box::pin(
+                                replaced
+                                    .withdraw_amended(&fact, &key, version, &transient, storage),
+                            )
                             .await?;
+                        }
                     } else if version.is_some() {
                         replaced.replace(&written_key, key.clone(), versions.clone());
                     }
@@ -2303,9 +2309,18 @@ where
                     });
                     buffer_record(&mut history_records, record, version);
                     if standing.versions().any(|standing| standing == version) {
-                        replaced
-                            .withdraw(&fact, &entity_key, stamp, &transient, storage)
+                        replaced.withdraw(&entity_key);
+                        // Boxed, as few commits come here: every write would hold it.
+                        if let Stamp::Amend(version) = stamp {
+                            Box::pin(replaced.withdraw_amended(
+                                &fact,
+                                &entity_key,
+                                version,
+                                &transient,
+                                storage,
+                            ))
                             .await?;
+                        }
                     }
                 }
 
@@ -2359,7 +2374,9 @@ where
             let entry = record.into_datum(version);
             entries.push((key, entry));
         }
-        entries.extend(replaced.into_entries(stamp, &transient, storage).await?);
+        if !replaced.is_settled() {
+            entries.extend(Box::pin(replaced.into_entries(stamp, &transient, storage)).await?);
+        }
         transient = transient.write_all(entries, storage).await?;
     }
 

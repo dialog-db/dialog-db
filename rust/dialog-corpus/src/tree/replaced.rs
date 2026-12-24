@@ -35,17 +35,23 @@ impl Replaced {
         self.by.entry(by.clone()).or_default().push((key, versions));
     }
 
-    /// The batch takes out the claim of `fact`'s cell at `key`, which holds
-    /// a write of its own: what that write replaced is to be retracted.
-    ///
-    /// An amended commit may have made the replacement in a pass before this
-    /// one. Its record is in the tree then, and names versions alone, so
-    /// what they wrote is read from the history.
-    pub(super) async fn withdraw<W, S>(
+    /// The batch takes out the claim at `key`, which holds a write of its
+    /// own: what that write replaced is to be retracted.
+    pub(super) fn withdraw(&mut self, key: &Key) {
+        for (key, versions) in self.by.remove(key).unwrap_or_default() {
+            self.withdrawn.entry(key).or_default().extend(versions);
+        }
+    }
+
+    /// [`withdraw`](Self::withdraw), for the claim of `fact`'s cell at `key`
+    /// that a pass before this one put there, as `version`, which is being
+    /// amended. Its record is in the tree, and names versions alone, so what
+    /// they wrote is read from the history.
+    pub(super) async fn withdraw_amended<W, S>(
         &mut self,
         fact: &Fact,
         key: &Key,
-        stamp: Stamp,
+        version: Version,
         tree: &W,
         storage: &S,
     ) -> Result<(), DialogCorpusError>
@@ -56,12 +62,6 @@ impl Replaced {
             + ConditionalSync
             + Clone,
     {
-        for (key, versions) in self.by.remove(key).unwrap_or_default() {
-            self.withdrawn.entry(key).or_default().extend(versions);
-        }
-        let Stamp::Amend(version) = stamp else {
-            return Ok(());
-        };
         let record = tree.read(&history_key_of(key, &version), storage).await?;
         let Some(State::Added(record)) = record else {
             return Ok(());
@@ -108,6 +108,11 @@ impl Replaced {
         claim_of_record(key)
             .and_then(|claim| self.withdrawn.remove(&claim))
             .unwrap_or_default()
+    }
+
+    /// Whether there is nothing to retract.
+    pub(super) fn is_settled(&self) -> bool {
+        self.withdrawn.is_empty()
     }
 
     /// The entries that retract the rest at `stamp`: a history record and
