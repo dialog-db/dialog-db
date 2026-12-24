@@ -1265,6 +1265,13 @@ fn part(pattern: &Pattern) -> Part<'_> {
                 .map(|(key, pattern)| (key.clone(), part(pattern)))
                 .collect(),
         ),
+        // A set has no place a member stands at to unify by: one
+        // constant where it holds no variable, and otherwise nothing a
+        // tie is read from.
+        Pattern::Set(_) => match pattern.as_value() {
+            Some(value) => Part::Constant(Cow::Owned(value)),
+            None => Part::Blank,
+        },
     }
 }
 

@@ -384,6 +384,27 @@ pub(crate) fn pattern_reference(pattern: &Pattern) -> Option<Reference> {
             }
             Type::MAP.map(shape)
         }
+        // The parts in the pattern's own order, which neither the order
+        // they were written in nor a variable's name has a say in: the
+        // parts written alone, then the runs where there are some.
+        Pattern::Set(set) => {
+            let named = |patterns: Vec<&Pattern>| -> Option<Reference> {
+                Some(
+                    Type::LIST.list(
+                        patterns
+                            .into_iter()
+                            .map(pattern_reference)
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                )
+            };
+            let mut shape = vec![(text("set:"), named(set.ones().collect())?)];
+            let runs: Vec<&Pattern> = set.runs().collect();
+            if !runs.is_empty() {
+                shape.push((text("runs"), named(runs)?));
+            }
+            Type::MAP.map(shape)
+        }
     })
 }
 

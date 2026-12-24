@@ -4,6 +4,7 @@
 //! Pattern = Variable | Constant              the leaves: what a Term is
 //!         | Map   { key: Pattern ... , rest }
 //!         | List  [ Pattern ... , run ]
+//!         | Set   #{ Pattern ... , runs }
 //! ```
 //!
 //! A pattern stands where a value does. Where the value is bound, the
@@ -22,6 +23,9 @@
 //! - A list pattern with no run is the list of exactly its items. With
 //!   a run it matches a list that starts with its items and binds the
 //!   ones after them to the run, as a list.
+//! - A set pattern is the set of what its parts hold: each part
+//!   written alone one member, each run every member that fits it, a
+//!   member in one part only ([`SetPattern`]).
 //!
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
@@ -63,6 +67,8 @@ pub enum Pattern {
     Map(MapPattern),
     /// A list of patterns.
     List(ListPattern),
+    /// A set parted into the members each of its parts holds.
+    Set(SetPattern),
 }
 
 const _: () = assert!(size_of::<Pattern>() == size_of::<Term<Any>>());
@@ -330,7 +336,15 @@ impl Pattern {
         Premise::from(Constraint::Equality(Equality::between(self, other)))
     }
 
-    /// Whether this pattern is a map or a list.
+    /// The pattern of a set parted into `parts`: each written alone one
+    /// member ([`SetPart::one`]), each run every member that fits it
+    /// ([`SetPart::run`]). Refuses two parts that can hold one member
+    /// with neither the more specific.
+    pub fn set(parts: impl IntoIterator<Item = SetPart>) -> Result<Self, SetPatternError> {
+        SetPattern::new(parts).map(Pattern::Set)
+    }
+
+    /// Whether this pattern is a map, a list or a set.
     pub fn is_composite(&self) -> bool {
         !matches!(self, Pattern::Term(_))
     }
@@ -362,6 +376,11 @@ impl Pattern {
                 }
                 for pattern in list.after() {
                     pattern.collect(terms);
+                }
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    part.pattern().collect(terms);
                 }
             }
         }
@@ -404,6 +423,7 @@ impl Pattern {
                         .each()
                         .is_some_and(|each| each.unsized_run() || each.variables().is_empty())
             }
+            Pattern::Set(set) => set.unsized_run(),
         }
     }
 
@@ -463,6 +483,7 @@ impl Pattern {
                     })
                 }),
             }),
+            Pattern::Set(set) => Pattern::Set(set.map_terms(f)),
         }
     }
 
@@ -503,12 +524,36 @@ impl Pattern {
         if !self.built_by(row) {
             return None;
         }
-        match self.draft(row)? {
-            CompositePart::Value(value) => Some(value),
+        let value = match self.draft(row)? {
+            CompositePart::Value(value) => value,
             // Written once, whatever nests in it: a map built of built
             // maps would read each back and write it again at every
             // level above it.
-            CompositePart::Draft(draft) => draft.build().ok().map(Value::Composite),
+            CompositePart::Draft(draft) => draft.build().ok().map(Value::Composite)?,
+        };
+        // A set pattern says which members each of its parts holds. A
+        // set put together from what a row binds may part another way,
+        // a run holding a member that is another part's: it is then no
+        // value of the pattern, which would not bind the row taking it
+        // apart.
+        if self.holds_set() && !matches!(self.take_apart(&value, &mut row.clone()), Ok(true)) {
+            return None;
+        }
+        Some(value)
+    }
+
+    /// Whether this pattern is, or holds, a set pattern that is not one
+    /// value.
+    fn holds_set(&self) -> bool {
+        match self {
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => map.entries.iter().any(|(_, part)| part.holds_set()),
+            Pattern::List(list) => {
+                list.items.iter().any(Pattern::holds_set)
+                    || list.after().iter().any(Pattern::holds_set)
+                    || list.each().is_some_and(Pattern::holds_set)
+            }
+            Pattern::Set(_) => !self.is_constant(),
         }
     }
 
@@ -562,6 +607,7 @@ impl Pattern {
                     }
                     && list.after().iter().all(|pattern| pattern.built_by(row))
             }
+            Pattern::Set(set) => set.built_by(row),
         }
     }
 
@@ -619,6 +665,9 @@ impl Pattern {
                 }
                 CompositeDraft::list(items).ok().map(CompositePart::Draft)
             }
+            Pattern::Set(set) => CompositeDraft::set(set.members(row)?)
+                .ok()
+                .map(CompositePart::Draft),
         }
     }
 
@@ -880,6 +929,7 @@ impl Pattern {
                 }
                 Ok(true)
             }
+            (Pattern::Set(pattern), CompositeKind::Set) => pattern.take(&composite, row),
             _ => Ok(false),
         }
     }
@@ -1026,6 +1076,16 @@ impl fmt::Display for Pattern {
                 }
                 write!(f, "]")
             }
+            Pattern::Set(set) => {
+                write!(f, "#{{")?;
+                for (index, part) in set.parts().iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{part}")?;
+                }
+                write!(f, "}}")
+            }
         }
     }
 }
@@ -1095,6 +1155,15 @@ const AFTER: &str = "after";
 /// under, where the run is one: it stands in place of `...`.
 const EACH: &str = "each";
 
+/// The key the parts of a set pattern written alone, each one member,
+/// are written under, as a set's members are.
+const SET: &str = "set";
+
+/// The key the runs of a set pattern, each every member that fits it,
+/// are written under: a list of patterns. A pattern with none is
+/// written without it.
+const RUNS: &str = "runs";
+
 /// A pattern as it is written under `match`.
 struct Within<'a>(&'a Pattern);
 
@@ -1116,6 +1185,19 @@ impl serde::Serialize for Within<'_> {
             Pattern::Term(term) => return Leaf(term).serialize(serializer),
             Pattern::Map(map) => map.rest(),
             Pattern::List(list) => list.run(),
+            // The parts in the pattern's own order, the ones written
+            // alone and then the runs: one pattern is one spelling.
+            Pattern::Set(set) => {
+                let ones: Vec<Within<'_>> = set.ones().map(Within).collect();
+                let runs: Vec<Within<'_>> = set.runs().map(Within).collect();
+                let mut written =
+                    serializer.serialize_map(Some(1 + usize::from(!runs.is_empty())))?;
+                written.serialize_entry(SET, &ones)?;
+                if !runs.is_empty() {
+                    written.serialize_entry(RUNS, &runs)?;
+                }
+                return written.end();
+            }
         };
         let (each, after) = match self.0 {
             Pattern::List(list) => (list.each(), list.after()),
@@ -1132,7 +1214,7 @@ impl serde::Serialize for Within<'_> {
         match self.0 {
             Pattern::Map(map) => written.serialize_entry(MAP, &Entries(map))?,
             Pattern::List(list) => written.serialize_entry(LIST, &Items(list.items()))?,
-            Pattern::Term(_) => {}
+            Pattern::Term(_) | Pattern::Set(_) => {}
         }
         if let Some(rest) = rest {
             written.serialize_entry(REST, &Leaf(rest))?;
@@ -1215,7 +1297,7 @@ impl Pattern {
                 }
                 match Pattern::within(within)? {
                     Pattern::Term(term) => Err(format!(
-                        "under `{MATCH}` stands a map or a list of patterns, not the term {}",
+                        "under `{MATCH}` stands a map, a list or a set of patterns, not the term {}",
                         Pattern::Term(term)
                     )),
                     composite => Ok(composite),
@@ -1234,13 +1316,47 @@ impl Pattern {
         Pattern::term(raw)
     }
 
-    /// What stands under `match`, at any depth: `{ "map": .. }` or
-    /// `{ "list": .. }`, each with what takes the rest beside it, or a
-    /// term.
+    /// A set pattern as it is written, `{ "set": [..], "runs": [..] }`:
+    /// the parts written alone and the runs. One whose parts no pattern
+    /// can hold together is refused, as it is where a rule is written.
+    fn parted(mut shape: serde_json::Map<String, serde_json::Value>) -> Result<Pattern, String> {
+        let mut parts = Vec::new();
+        for (key, run) in [(SET, false), (RUNS, true)] {
+            let written = match shape.remove(key) {
+                Some(serde_json::Value::Array(written)) => written,
+                None if run => continue,
+                Some(other) => return Err(format!("under `{key}` stands a list, not {other}")),
+                None => return Err(format!("a set pattern says its parts under `{SET}`")),
+            };
+            if run && written.is_empty() {
+                return Err(format!(
+                    "under `{RUNS}` stands a list of at least one pattern"
+                ));
+            }
+            for part in written {
+                let pattern = Pattern::within(part)?;
+                parts.push(match run {
+                    true => SetPart::run(pattern),
+                    false => SetPart::one(pattern),
+                });
+            }
+        }
+        if let Some(other) = shape.keys().next() {
+            return Err(format!("`{other}` stands beside `{SET}`"));
+        }
+        Pattern::set(parts).map_err(|error| error.to_string())
+    }
+
+    /// What stands under `match`, at any depth: `{ "map": .. }`,
+    /// `{ "list": .. }` or `{ "set": .. }`, each with what takes the
+    /// rest beside it, or a term.
     fn within(raw: serde_json::Value) -> Result<Pattern, String> {
         let serde_json::Value::Object(mut shape) = raw else {
             return Pattern::term(raw).map(Pattern::Term);
         };
+        if shape.contains_key(SET) {
+            return Pattern::parted(shape);
+        }
         let kind = match (shape.contains_key(MAP), shape.contains_key(LIST)) {
             (true, false) => MAP,
             (false, true) => LIST,
@@ -1566,7 +1682,12 @@ pub(crate) fn take_apart(
     Some(Ok(matched))
 }
 
+mod set;
+pub use set::{SetPart, SetPattern, SetPatternError, Specificity};
+
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+mod set_tests;
 #[cfg(test)]
 mod tests;

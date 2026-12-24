@@ -573,7 +573,8 @@ impl TypeEnv {
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
-            Pattern::List(_) => ValueType::List,
+            // A set is typed as a list is.
+            Pattern::List(_) | Pattern::Set(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
         };
         let shape = Inferred::Static(Kind::from(shape_kind));
@@ -661,6 +662,24 @@ impl TypeEnv {
                 }
                 for part in list.after() {
                     Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    match part.is_run() {
+                        false => {
+                            Self::infer_leaves(ctx, part.pattern(), records, optional, missing)?
+                        }
+                        // Each variable of a run holds a collection:
+                        // the set of the members a variable takes, or
+                        // the list of what it took of each.
+                        true => {
+                            for term in part.pattern().terms() {
+                                Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                            }
+                        }
+                    }
                 }
                 Ok(())
             }

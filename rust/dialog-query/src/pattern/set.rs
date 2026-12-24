@@ -1,0 +1,869 @@
+//! A set pattern: what parts a set into the members each of its parts
+//! holds.
+//!
+//! ```text
+//! #{ "pinned", ["due", ?when], ...["tag", ?tags], ...?others }
+//! ```
+//!
+//! A part says which members it holds, and nothing says how they are
+//! found. A part written alone holds exactly one member; a run, a part
+//! written after `...`, holds every member that fits it, however many.
+//! A member is in one part only: of the parts it fits, the more
+//! specific ([`Pattern::specificity`]). A member that fits no part
+//! means the set does not match, so a set pattern is the set of what
+//! its parts hold, as a list pattern is the list of its items; a run of
+//! a variable or of a blank, the least specific there is, lets every
+//! other member through.
+//!
+//! Neither the order the parts are written in nor the order a set
+//! keeps its members in is part of what a set pattern means. So two
+//! parts that can hold one member, with neither the more specific, are
+//! refused where the pattern is made ([`SetPatternError`]): which of the
+//! two a member went to would be an order. The parts are kept in an
+//! order of the pattern's own, the same however they were written and
+//! whatever its variables are called, so one pattern is one spelling.
+//!
+//! What a part binds:
+//!
+//! - a part written alone, the variables of its pattern, from its one
+//!   member;
+//! - a run of a variable, the set of the members it holds;
+//! - a run of a map, a list or a set of patterns, each variable of it
+//!   the list of what it took of each member, in the order the set
+//!   keeps them, as the run of a list pattern does.
+//!
+//! Whether a member fits a part is asked of the member and the part's
+//! pattern alone: a variable of the pattern is the pattern's own there
+//! and takes any value, one written twice the same value both times.
+//! What the rest of a rule binds a variable to is compared after the
+//! set is parted, and a set whose parts hold other values than the row
+//! does is not matched. It never moves a member to another part.
+
+use std::fmt;
+
+use thiserror::Error;
+
+use super::{Pattern, unify_leaf};
+use crate::corpus::{Composite, Value};
+use crate::error::EvaluationError;
+use crate::selection::Match;
+use crate::term::Term;
+use crate::types::Any;
+use dialog_corpus::CompositePart;
+
+/// A set pattern: the parts a set is parted into. See the
+/// [module](self).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SetPattern {
+    /// The parts, a more specific part before a less specific one it
+    /// shares a member with, and otherwise by how each is written with
+    /// its variables unnamed: a member goes to the first part it fits.
+    parts: Vec<SetPart>,
+}
+
+/// One part of a set pattern: the pattern of the members it holds, and
+/// whether it holds exactly one or every one that fits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SetPart {
+    pattern: Pattern,
+    run: bool,
+}
+
+impl SetPart {
+    /// A part that holds exactly one member, which matches `pattern`.
+    pub fn one(pattern: impl Into<Pattern>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            run: false,
+        }
+    }
+
+    /// A part that holds every member that fits `pattern`, however
+    /// many: what is written after `...`.
+    pub fn run(pattern: impl Into<Pattern>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            run: true,
+        }
+    }
+
+    /// The pattern of the members this part holds.
+    pub fn pattern(&self) -> &Pattern {
+        &self.pattern
+    }
+
+    /// Whether this part holds every member that fits it, where a part
+    /// written alone holds exactly one.
+    pub fn is_run(&self) -> bool {
+        self.run
+    }
+}
+
+/// How the part of a set pattern is written: a run after `...`.
+impl fmt::Display for SetPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.run {
+            true => write!(f, "...{}", self.pattern),
+            false => write!(f, "{}", self.pattern),
+        }
+    }
+}
+
+/// Why a set pattern cannot be made: two of its parts can hold one
+/// member, and nothing says which of them does.
+///
+/// Each is refused where the pattern is made, which is where its author
+/// can act: a rule that holds it is never accepted and then found to
+/// part a set one way on one replica and another way on another.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SetPatternError {
+    /// Two parts written alone, or two runs, fit the same members and
+    /// neither is the more specific.
+    #[error(
+        "a set pattern says `{first}` and `{second}`, which can hold the same member, and \
+         neither is the more specific: nothing says which of the two a member that fits both \
+         is in. Write them so that one is more specific than the other from its left (a part \
+         written out is more specific than a variable); of two maps that each take other \
+         entries, write the map of the entries of both as a part of its own"
+    )]
+    EqualSpecificity {
+        /// One of the two parts, as it is written.
+        first: String,
+        /// The other.
+        second: String,
+    },
+    /// A part written alone and a run fit the same members and neither
+    /// is the more specific: the part would be one of the members the
+    /// run holds, and no order of a set says which.
+    #[error(
+        "a set pattern says `{part}` for one member and `{run}` for every member, and the two \
+         fit the same members: a set has no first member, so nothing says which one `{part}` \
+         is. Write `{run}` alone, and where the set must hold a member say so by a premise \
+         over what the run takes; where a first member is meant, use a list"
+    )]
+    PartAndRun {
+        /// The part written alone.
+        part: String,
+        /// The run.
+        run: String,
+    },
+    /// Whether the two parts can hold one member, or which is the more
+    /// specific, cannot be told from how they are written.
+    #[error(
+        "a set pattern says `{first}` and `{second}`, and whether one member can fit both, or \
+         which of the two is the more specific, cannot be told from how they are written. \
+         Write them so that they differ in a part written out, from the left"
+    )]
+    CannotTell {
+        /// One of the two parts, as it is written.
+        first: String,
+        /// The other.
+        second: String,
+    },
+}
+
+/// How specific one pattern is beside another: which of the two a value
+/// that fits both belongs to. See [`Pattern::specificity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Specificity {
+    /// The pattern is the more specific of the two.
+    More,
+    /// The other is.
+    Less,
+    /// One value can fit both, and neither is the more specific: they
+    /// are written alike, or each says more than the other somewhere
+    /// that has no left to decide by (the keys of a map).
+    Level,
+    /// No value fits both.
+    Apart,
+    /// How they are written does not tell.
+    Unknown,
+}
+
+impl Specificity {
+    /// This, said of the other pattern.
+    fn turned(self) -> Self {
+        match self {
+            Specificity::More => Specificity::Less,
+            Specificity::Less => Specificity::More,
+            other => other,
+        }
+    }
+}
+
+/// The names a pattern has met so far, reading it from its left: a
+/// variable met again says that two places hold one value, which a
+/// variable met first does not.
+type Met<'a> = Vec<&'a str>;
+
+/// Every variable of `pattern` noted as met.
+fn meet<'a>(pattern: &'a Pattern, met: &mut Met<'a>) {
+    for name in pattern.variables() {
+        if !met.contains(&name) {
+            met.push(name);
+        }
+    }
+}
+
+/// Whether the variable `term` was met before in its pattern, noting
+/// it. A blank is never met.
+fn again<'a>(term: &'a Term<Any>, met: &mut Met<'a>) -> bool {
+    match term.name() {
+        Some(name) if met.contains(&name) => true,
+        Some(name) => {
+            met.push(name);
+            false
+        }
+        None => false,
+    }
+}
+
+/// What a walk of the parts of two patterns has found so far: nothing
+/// that tells them apart, or a part that cannot be told.
+struct Walk {
+    unknown: bool,
+}
+
+impl Walk {
+    fn new() -> Self {
+        Self { unknown: false }
+    }
+
+    /// Take what the next parts, from the left, say. `Some` where that
+    /// decides the whole: the parts are apart, or one is more specific
+    /// and nothing before it was left untold.
+    fn step(&mut self, found: Specificity) -> Option<Specificity> {
+        match found {
+            Specificity::Apart => Some(Specificity::Apart),
+            Specificity::More | Specificity::Less if !self.unknown => Some(found),
+            // After a part that cannot be told, only parts that are
+            // apart say anything of the whole.
+            Specificity::More | Specificity::Less | Specificity::Level => None,
+            Specificity::Unknown => {
+                self.unknown = true;
+                None
+            }
+        }
+    }
+
+    /// What the walk says where no part decided: `level` where every
+    /// part was told.
+    fn end(&self, level: Specificity) -> Specificity {
+        match self.unknown {
+            true => Specificity::Unknown,
+            false => level,
+        }
+    }
+}
+
+impl Pattern {
+    /// How specific this pattern is beside `other`, decided from the
+    /// left: the two are compared part by part in the order written,
+    /// and the first part where one says more than the other decides.
+    ///
+    /// - A part written out, a constant or a map, a list or a set of
+    ///   patterns, is more specific than a variable; a variable the
+    ///   pattern has named before, which says that two places hold one
+    ///   value, is more specific than one it names first, or a blank.
+    ///   So `["assert", ?fact]` is more specific than `[?kind, "b"]`.
+    /// - A list of exactly its items is more specific than one that
+    ///   takes any number after them.
+    /// - A map has no left. One map pattern is more specific than
+    ///   another where it says at least as much under every key and
+    ///   more under one; two that each say more than the other
+    ///   somewhere are [`Specificity::Level`].
+    /// - Two patterns no value fits both of, `["assert", ?a]` and
+    ///   `["retract", ?a]`, are [`Specificity::Apart`]. Once a part
+    ///   from the left has decided, the parts after it are not read, so
+    ///   two patterns may be called one more specific than the other
+    ///   that are in fact apart: nothing depends on the order of two
+    ///   patterns no value fits both of.
+    ///
+    /// A variable is read as the pattern's own, whatever a rule binds
+    /// it to elsewhere, and the type it declares is not read.
+    pub fn specificity(&self, other: &Pattern) -> Specificity {
+        compare(self, other, &mut Vec::new(), &mut Vec::new())
+    }
+}
+
+fn compare<'a>(
+    this: &'a Pattern,
+    other: &'a Pattern,
+    met: &mut Met<'a>,
+    other_met: &mut Met<'a>,
+) -> Specificity {
+    match (this, other) {
+        (Pattern::Term(this), Pattern::Term(other)) => match (this, other) {
+            (Term::Constant(this), Term::Constant(other)) => {
+                match this == other || this.same_number(other) {
+                    true => Specificity::Level,
+                    false => Specificity::Apart,
+                }
+            }
+            (Term::Constant(_), _) => Specificity::More,
+            (_, Term::Constant(_)) => Specificity::Less,
+            (this, other) => match (again(this, met), again(other, other_met)) {
+                (true, false) => Specificity::More,
+                (false, true) => Specificity::Less,
+                _ => Specificity::Level,
+            },
+        },
+        (Pattern::Term(Term::Constant(value)), written) => constant(value, written),
+        (written, Pattern::Term(Term::Constant(value))) => constant(value, written).turned(),
+        (Pattern::Term(_), _) => Specificity::Less,
+        (_, Pattern::Term(_)) => Specificity::More,
+        (Pattern::List(this), Pattern::List(other)) => lists(this, other, met, other_met),
+        (Pattern::Map(this), Pattern::Map(other)) => maps(this, other, met, other_met),
+        (Pattern::Set(_), Pattern::Set(_)) => match (this.as_value(), other.as_value()) {
+            (Some(this), Some(other)) if this == other => Specificity::Level,
+            (Some(_), Some(_)) => Specificity::Apart,
+            _ => Specificity::Unknown,
+        },
+        _ => Specificity::Apart,
+    }
+}
+
+/// How specific the constant `value` is beside `written`, a map, a list
+/// or a set of patterns.
+fn constant(value: &Value, written: &Pattern) -> Specificity {
+    if written.is_constant() {
+        return match written.as_value() {
+            Some(written) if written == *value => Specificity::Level,
+            Some(_) => Specificity::Apart,
+            None => Specificity::Unknown,
+        };
+    }
+    match written.untyped().take_apart(value, &mut Match::new()) {
+        Ok(true) => Specificity::More,
+        Ok(false) => Specificity::Apart,
+        Err(_) => Specificity::Unknown,
+    }
+}
+
+/// The pattern an item of a list's run matches: the pattern written
+/// for each, or anything.
+fn run_item(list: &super::ListPattern) -> Pattern {
+    match list.each() {
+        Some(each) => each.clone(),
+        None => Pattern::Term(Term::blank()),
+    }
+}
+
+fn lists<'a>(
+    this: &'a super::ListPattern,
+    other: &'a super::ListPattern,
+    met: &mut Met<'a>,
+    other_met: &mut Met<'a>,
+) -> Specificity {
+    let (open, other_open) = (this.run().is_some(), other.run().is_some());
+    let least = this.items().len() + this.after().len();
+    let other_least = other.items().len() + other.after().len();
+    // No list is of both lengths.
+    match (open, other_open) {
+        (false, false) if least != other_least => return Specificity::Apart,
+        (false, true) if least < other_least => return Specificity::Apart,
+        (true, false) if least > other_least => return Specificity::Apart,
+        _ => {}
+    }
+    let mut walk = Walk::new();
+    match (open, other_open) {
+        (false, false) => {
+            for (item, other_item) in this.items().iter().zip(other.items()) {
+                if let Some(decided) = walk.step(compare(item, other_item, met, other_met)) {
+                    return decided;
+                }
+            }
+            walk.end(Specificity::Level)
+        }
+        // A list of exactly its items beside one that takes any number:
+        // each item stands where an item, an item of the run or a last
+        // item of the other does.
+        (false, true) | (true, false) => {
+            let (exact, taking, turned) = match open {
+                false => (this, other, false),
+                true => (other, this, true),
+            };
+            let each = run_item(taking);
+            let first = taking.items().len();
+            let last = exact.items().len() - taking.after().len();
+            for (at, item) in exact.items().iter().enumerate() {
+                let found = if at < first {
+                    compare(item, &taking.items()[at], &mut Vec::new(), &mut Vec::new())
+                } else if at >= last {
+                    compare(
+                        item,
+                        &taking.after()[at - last],
+                        &mut Vec::new(),
+                        &mut Vec::new(),
+                    )
+                } else {
+                    compare(item, &each, &mut Vec::new(), &mut Vec::new())
+                };
+                let found = match turned {
+                    true => found.turned(),
+                    false => found,
+                };
+                if let Some(decided) = walk.step(found) {
+                    return decided;
+                }
+            }
+            // Alike in every item: the one that says how many is the
+            // more specific.
+            walk.end(match turned {
+                true => Specificity::Less,
+                false => Specificity::More,
+            })
+        }
+        (true, true) => {
+            let front = this.items().len().max(other.items().len());
+            for at in 0..front {
+                let found = match (this.items().get(at), other.items().get(at)) {
+                    (Some(item), Some(other_item)) => compare(item, other_item, met, other_met),
+                    // An item beside an item of the other's run, which
+                    // may be one of its last items instead where it has
+                    // some.
+                    (Some(item), None) if other.after().is_empty() => {
+                        match compare(item, &run_item(other), &mut Vec::new(), &mut Vec::new()) {
+                            Specificity::Level => Specificity::More,
+                            found => found,
+                        }
+                    }
+                    (None, Some(other_item)) if this.after().is_empty() => {
+                        match compare(
+                            &run_item(this),
+                            other_item,
+                            &mut Vec::new(),
+                            &mut Vec::new(),
+                        ) {
+                            Specificity::Level => Specificity::Less,
+                            found => found,
+                        }
+                    }
+                    _ => Specificity::Unknown,
+                };
+                // An item of a run that is apart from an item written
+                // says only that the run holds no item there.
+                let found = match (found, this.items().len() == other.items().len()) {
+                    (Specificity::Apart, false) => Specificity::Unknown,
+                    (found, _) => found,
+                };
+                if let Some(decided) = walk.step(found) {
+                    return decided;
+                }
+            }
+            let runs = compare(
+                &run_item(this),
+                &run_item(other),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            // Two runs with nothing alike hold no item in common, and
+            // both still hold the list with none.
+            let runs = match runs {
+                Specificity::Apart => Specificity::Unknown,
+                found => found,
+            };
+            if let Some(decided) = walk.step(runs) {
+                return decided;
+            }
+            if this.after().len() != other.after().len() {
+                return Specificity::Unknown;
+            }
+            for (item, other_item) in this.after().iter().zip(other.after()) {
+                let found = compare(item, other_item, &mut Vec::new(), &mut Vec::new());
+                if let Some(decided) = walk.step(found) {
+                    return decided;
+                }
+            }
+            walk.end(Specificity::Level)
+        }
+    }
+}
+
+fn maps<'a>(
+    this: &'a super::MapPattern,
+    other: &'a super::MapPattern,
+    met: &mut Met<'a>,
+    other_met: &mut Met<'a>,
+) -> Specificity {
+    let (closed, other_closed) = (this.rest().is_none(), other.rest().is_none());
+    let (mut more, mut less, mut unknown) = (false, false, false);
+    for (key, part) in this.entries() {
+        match other.entries().iter().find(|(named, _)| named == key) {
+            Some((_, other_part)) => {
+                match compare(part, other_part, met, other_met) {
+                    Specificity::Apart => return Specificity::Apart,
+                    Specificity::More => more = true,
+                    Specificity::Less => less = true,
+                    Specificity::Unknown => unknown = true,
+                    Specificity::Level => {}
+                }
+                // A comparison that stopped early left the rest of the
+                // two parts unread.
+                meet(part, met);
+                meet(other_part, other_met);
+            }
+            // A key the other leaves to its rest, and one it cannot
+            // hold.
+            None if other_closed => return Specificity::Apart,
+            None => {
+                more = true;
+                meet(part, met);
+            }
+        }
+    }
+    for (key, other_part) in other.entries() {
+        if this.entries().iter().any(|(named, _)| named == key) {
+            continue;
+        }
+        if closed {
+            return Specificity::Apart;
+        }
+        less = true;
+        meet(other_part, other_met);
+    }
+    // A map of exactly its entries says more than one that takes
+    // others.
+    match (closed, other_closed) {
+        (true, false) => more = true,
+        (false, true) => less = true,
+        _ => {}
+    }
+    match (unknown, more, less) {
+        (true, _, _) => Specificity::Unknown,
+        (false, true, false) => Specificity::More,
+        (false, false, true) => Specificity::Less,
+        (false, _, _) => Specificity::Level,
+    }
+}
+
+impl SetPattern {
+    /// The pattern of a set parted into `parts`. Refuses two parts that
+    /// can hold one member with neither the more specific
+    /// ([`SetPatternError`]).
+    ///
+    /// The parts are kept in an order of the pattern's own, so the
+    /// pattern is the same in whatever order they are given.
+    pub fn new(parts: impl IntoIterator<Item = SetPart>) -> Result<Self, SetPatternError> {
+        let parts: Vec<SetPart> = parts.into_iter().collect();
+        let count = parts.len();
+        // `above[this][other]`: `this` takes a member before `other`.
+        let mut above = vec![vec![false; count]; count];
+        for this in 0..count {
+            for other in this + 1..count {
+                let (first, second) = (&parts[this], &parts[other]);
+                match first.pattern.specificity(&second.pattern) {
+                    Specificity::More => above[this][other] = true,
+                    Specificity::Less => above[other][this] = true,
+                    Specificity::Apart => {}
+                    // Two maps that each take other entries hold one
+                    // member where it has the entries of both. A part
+                    // written for exactly those members is more
+                    // specific than either and takes them, so no member
+                    // is left that fits the two.
+                    Specificity::Level
+                        if overlap(&first.pattern, &second.pattern).is_some_and(|both| {
+                            parts.iter().any(|part| telling(&part.pattern) == both)
+                        }) => {}
+                    Specificity::Level => {
+                        return Err(match (first.run, second.run) {
+                            (false, true) => SetPatternError::PartAndRun {
+                                part: first.to_string(),
+                                run: second.to_string(),
+                            },
+                            (true, false) => SetPatternError::PartAndRun {
+                                part: second.to_string(),
+                                run: first.to_string(),
+                            },
+                            _ => SetPatternError::EqualSpecificity {
+                                first: first.to_string(),
+                                second: second.to_string(),
+                            },
+                        });
+                    }
+                    Specificity::Unknown => {
+                        return Err(SetPatternError::CannotTell {
+                            first: first.to_string(),
+                            second: second.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        // The next part is, of those no part left is above, the least
+        // by how it is written with its variables unnamed: an order the
+        // names of variables and the order of writing have no say in.
+        let keys: Vec<(String, bool)> = parts
+            .iter()
+            .map(|part| (unnamed(&part.pattern).to_string(), part.run))
+            .collect();
+        let mut left: Vec<usize> = (0..count).collect();
+        let mut ordered = Vec::with_capacity(count);
+        while !left.is_empty() {
+            let next = left
+                .iter()
+                .copied()
+                .filter(|this| !left.iter().any(|other| above[*other][*this]))
+                .min_by(|this, other| keys[*this].cmp(&keys[*other]));
+            let Some(next) = next else {
+                // Each is below another: the parts are more specific
+                // than one another in a circle.
+                return Err(SetPatternError::CannotTell {
+                    first: parts[left[0]].to_string(),
+                    second: parts[left[1 % left.len()]].to_string(),
+                });
+            };
+            left.retain(|part| *part != next);
+            ordered.push(next);
+        }
+        let mut slots: Vec<Option<SetPart>> = parts.into_iter().map(Some).collect();
+        Ok(Self {
+            parts: ordered
+                .into_iter()
+                .filter_map(|at| slots[at].take())
+                .collect(),
+        })
+    }
+
+    /// The parts, in the pattern's own order: a member is in the first
+    /// of them it fits.
+    pub fn parts(&self) -> &[SetPart] {
+        &self.parts
+    }
+
+    /// The parts written alone, each holding one member, in the
+    /// pattern's order.
+    pub fn ones(&self) -> impl Iterator<Item = &Pattern> {
+        self.parts
+            .iter()
+            .filter(|part| !part.run)
+            .map(|part| &part.pattern)
+    }
+
+    /// The runs, each holding every member that fits it, in the
+    /// pattern's order.
+    pub fn runs(&self) -> impl Iterator<Item = &Pattern> {
+        self.parts
+            .iter()
+            .filter(|part| part.run)
+            .map(|part| &part.pattern)
+    }
+
+    /// This pattern with every leaf replaced by what `f` gives for it.
+    pub(super) fn map_terms(&self, f: &impl Fn(&Term<Any>) -> Term<Any>) -> SetPattern {
+        let parts: Vec<SetPart> = self
+            .parts
+            .iter()
+            .map(|part| SetPart {
+                pattern: part.pattern.map_terms(f),
+                run: part.run,
+            })
+            .collect();
+        // Renaming and typing a variable move no part. What replaces a
+        // variable by something else may, so the parts are put in order
+        // again; parts that no longer make a pattern are kept as they
+        // stand.
+        SetPattern::new(parts.clone()).unwrap_or(SetPattern { parts })
+    }
+
+    /// The members each part holds of `members`, by part: each member
+    /// in the first part it fits. `None` where a member fits no part.
+    fn parted(
+        &self,
+        members: impl Iterator<Item = Value>,
+    ) -> Result<Option<Vec<Vec<Value>>>, EvaluationError> {
+        let fits: Vec<Pattern> = self
+            .parts
+            .iter()
+            .map(|part| part.pattern.untyped())
+            .collect();
+        let mut held: Vec<Vec<Value>> = self.parts.iter().map(|_| Vec::new()).collect();
+        for member in members {
+            let mut place = None;
+            for (at, fit) in fits.iter().enumerate() {
+                if fit.take_apart(&member, &mut Match::new())? {
+                    place = Some(at);
+                    break;
+                }
+            }
+            match place {
+                Some(at) => held[at].push(member),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(held))
+    }
+
+    /// Take the set `composite` apart by this pattern, binding its
+    /// variables in `row`. `Ok(false)` where the set does not match.
+    pub(super) fn take(
+        &self,
+        composite: &Composite,
+        row: &mut Match,
+    ) -> Result<bool, EvaluationError> {
+        // Every part written alone holds a member, so a set with fewer
+        // is read no further.
+        if composite.len() < self.ones().count() {
+            return Ok(false);
+        }
+        let Some(held) = self.parted(composite.items())? else {
+            return Ok(false);
+        };
+        for (part, members) in self.parts.iter().zip(held) {
+            if !part.run {
+                let [member] = members.as_slice() else {
+                    return Ok(false);
+                };
+                if !part.pattern.take_apart(member, row)? {
+                    return Ok(false);
+                }
+                continue;
+            }
+            match &part.pattern {
+                Pattern::Term(Term::Variable { name: None, .. } | Term::Constant(_)) => {}
+                Pattern::Term(run) => {
+                    // Members read out of a set make a set.
+                    let Ok(members) = Composite::set(members) else {
+                        return Ok(false);
+                    };
+                    if !unify_leaf(run, &Value::Composite(members), row) {
+                        return Ok(false);
+                    }
+                }
+                each => {
+                    if !each.every(members.into_iter(), row)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The members this pattern is under `row`, not yet written: `None`
+    /// where a variable of it has no value there, or a run holds what
+    /// is no set.
+    pub(super) fn members(&self, row: &Match) -> Option<Vec<CompositePart>> {
+        let mut members = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            if !part.run {
+                members.push(part.pattern.draft(row)?);
+                continue;
+            }
+            match &part.pattern {
+                Pattern::Term(run) => {
+                    let Value::Composite(others) = Pattern::leaf(run, row)? else {
+                        return None;
+                    };
+                    if !others.is_set() {
+                        return None;
+                    }
+                    members.extend(others.items().map(CompositePart::Value));
+                }
+                each => members.extend(each.repeated(row)?),
+            }
+        }
+        Some(members)
+    }
+
+    /// Whether every leaf of this pattern has a value under `row`.
+    pub(super) fn built_by(&self, row: &Match) -> bool {
+        self.parts
+            .iter()
+            .all(|part| match (&part.pattern, part.run) {
+                (pattern, false) => pattern.built_by(row),
+                (Pattern::Term(run), true) => Pattern::Term(run.clone()).built_by(row),
+                (each, true) => {
+                    let names = each.variables();
+                    !names.is_empty() && names.into_iter().all(|name| row.value_of(name).is_some())
+                }
+            })
+    }
+
+    /// Whether a run of this pattern, or of a pattern inside it, names
+    /// no variable: no row says how many members it is.
+    pub(super) fn unsized_run(&self) -> bool {
+        self.parts.iter().any(|part| {
+            part.pattern.unsized_run() || (part.run && part.pattern.variables().is_empty())
+        })
+    }
+}
+
+/// `pattern` with its variables unnamed: each called by the place it is
+/// first written at, so two patterns that differ only in what their
+/// variables are called are written alike.
+fn unnamed(pattern: &Pattern) -> Pattern {
+    let names = pattern.variables();
+    pattern.map_terms(&|term| match term.name() {
+        Some(name) => {
+            let at = names
+                .iter()
+                .position(|known| *known == name)
+                .unwrap_or_default();
+            Term::var(at.to_string())
+        }
+        None if term.is_variable() => Term::blank(),
+        None => term.clone(),
+    })
+}
+
+/// What fits both of two map patterns that each take other entries: the
+/// map of the entries of both, written as [`telling`] writes a pattern.
+/// `None` for other patterns, and where the two name one key and say
+/// something of what it holds.
+fn overlap(this: &Pattern, other: &Pattern) -> Option<Pattern> {
+    let apart = |pattern: &Pattern, side: &str| {
+        telling(pattern).map_terms(&|term| match term.name() {
+            Some(name) => Term::var(format!("{side}{name}")),
+            None => term.clone(),
+        })
+    };
+    let (Pattern::Map(this), Pattern::Map(other)) = (apart(this, "this"), apart(other, "other"))
+    else {
+        return None;
+    };
+    this.rest()?;
+    other.rest()?;
+    let anything = |part: &Pattern| matches!(part, Pattern::Term(term) if term.is_blank());
+    let mut entries: Vec<(Value, Pattern)> = this.entries().to_vec();
+    for (key, part) in other.entries() {
+        match this.entries().iter().find(|(named, _)| named == key) {
+            Some((_, shared)) if anything(shared) && anything(part) => {}
+            Some(_) => return None,
+            None => entries.push((key.clone(), part.clone())),
+        }
+    }
+    let both = super::MapPattern::new(entries)
+        .ok()?
+        .with_rest(Term::blank());
+    Some(telling(&Pattern::Map(both)))
+}
+
+/// The pattern members are told by where a set is parted: `pattern` as it is written whatever its variables
+/// are called. A variable written once says nothing a blank does not,
+/// and is one; a variable written again is called by the place it is
+/// first written at.
+fn telling(pattern: &Pattern) -> Pattern {
+    let mut written: Vec<(&str, usize)> = Vec::new();
+    for term in pattern.terms() {
+        if let Some(name) = term.name() {
+            match written.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, times)) => *times += 1,
+                None => written.push((name, 1)),
+            }
+        }
+    }
+    let again: Vec<&str> = written
+        .iter()
+        .filter(|(_, times)| *times > 1)
+        .map(|(name, _)| *name)
+        .collect();
+    pattern.map_terms(&|term| match term.name() {
+        Some(name) => match again.iter().position(|known| *known == name) {
+            Some(at) => Term::var(at.to_string()),
+            None => Term::blank(),
+        },
+        None if term.is_variable() => Term::blank(),
+        None => term.clone(),
+    })
+}

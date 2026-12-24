@@ -27,13 +27,13 @@ use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
 use ipld_core::ipld::Ipld;
 
-type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
+pub(super) type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     Value::String(text.into())
 }
 
-fn var(name: &str) -> Pattern {
+pub(super) fn var(name: &str) -> Pattern {
     Pattern::Term(Term::var(name))
 }
 
@@ -47,7 +47,7 @@ fn note() -> Value {
     .into()
 }
 
-fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
+pub(super) fn unify(pattern: &Pattern, value: &Value) -> Option<Match> {
     let mut row = Match::new();
     pattern
         .unify(value, &mut row)
@@ -1075,7 +1075,7 @@ fn it_matches_a_map_that_holds_keys_a_pattern_is_written_with() {
     assert_eq!(row.value_of("rest"), Some(&map(&[("text:", text("kept"))])));
 }
 
-fn entity(uri: &str) -> Entity {
+pub(super) fn entity(uri: &str) -> Entity {
     uri.parse().expect("an entity")
 }
 
@@ -1100,7 +1100,7 @@ fn shape(entries: &[(&str, Pattern)]) -> MapPattern {
 }
 
 /// A concept of one field over `the`, declared `as`.
-fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
+pub(super) fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": { field: { "the": the, "as": declared, "cardinality": "many" } }
     }))
@@ -1109,7 +1109,7 @@ fn concept(field: &str, the: &str, declared: &str) -> ConceptDescriptor {
 
 /// A premise reading `the` of `?this` into `pattern`, under a field
 /// declared `as`.
-fn read(the: &str, declared: &str, pattern: impl Into<Pattern>) -> Premise {
+pub(super) fn read(the: &str, declared: &str, pattern: impl Into<Pattern>) -> Premise {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.set("is".into(), pattern);
@@ -1120,7 +1120,7 @@ fn read(the: &str, declared: &str, pattern: impl Into<Pattern>) -> Premise {
 }
 
 /// Assert each `(the, of, is)` in one commit.
-async fn store(
+pub(super) async fn store(
     branch: &Branch,
     operator: &Operator,
     facts: &[(Relation, &Entity, Value)],
