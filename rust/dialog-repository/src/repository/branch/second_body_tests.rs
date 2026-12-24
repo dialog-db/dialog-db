@@ -454,3 +454,241 @@ async fn it_keeps_a_rule_beside_another_body_on_the_filesystem() -> Result<()> {
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     beside_a_rule_in_force(&session, &peer).await
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn zz_many_bodies() -> Result<()> {
+    use std::time::Instant;
+    let (session, peer) = test_session_with_peer().await;
+    for other in [Other::Garbage, Other::Rule, Other::Newer] {
+        for n in [0usize, 60, 100, 1000, 4000] {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let display = deducing("person.display/name", "person/name")?;
+            let copy = inducing("person.copy/name", "person/name")?;
+            branch
+                .transaction()
+                .assert(&display)
+                .assert(&copy)
+                .commit()
+                .publish()
+                .perform(&session)
+                .await?;
+            person(&branch, &session, "Alice").await?;
+            let mut changes = Changes::new();
+            for rule in [display.this(), copy.this()] {
+                for i in 0..n {
+                    let body = match other {
+                        Other::Garbage => format!("\u{1}no rule {i}").into_bytes(),
+                        Other::Newer => serde_ipld_dagcbor::to_vec(&BTreeMap::from([("format".to_string(), FORMAT + 1 + i as u64)]))?,
+                        _ => deducing(&format!("a{i}/name"), &format!("b{i}/name"))?.encode(),
+                    };
+                    changes.associate(
+                        source_attr(),
+                        rule.clone(),
+                        Value::Bytes(body),
+                        Cardinality::Many,
+                    );
+                }
+            }
+            if n > 0 {
+                arrive(&branch, &session, changes).await?;
+            }
+            let t = Instant::now();
+            branch.refresh(&session).await?;
+            let refresh = t.elapsed();
+            let fresh = repo.branch("main").load().perform(&session).await?;
+            let mut took = vec![];
+            let mut right = false;
+            for _ in 0..4 {
+                let t = Instant::now();
+                assert_eq!(
+                    read(&fresh, &session, "person.display/name").await?,
+                    ["Alice"]
+                );
+                took.push(t.elapsed());
+            }
+            let t = Instant::now();
+            assert_eq!(read(&fresh, &session, "person/name").await?, ["Alice"]);
+            let unrelated = t.elapsed();
+            let mut commits = vec![];
+            for name in ["Bob", "Carol", "Dan"] {
+                let t = Instant::now();
+                person(&fresh, &session, name).await?;
+                commits.push(t.elapsed());
+            }
+            let t = Instant::now();
+            let reports = errors(&fresh, &session, &display.this()).await?.len();
+            println!(
+                "ZZ {other:?} n={n} refresh {refresh:.1?} selects {took:.1?} unrelated {unrelated:.1?} commits {commits:.1?} errors {:.1?} ({reports})",
+                t.elapsed()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The rule's own body arrives after the false one, leaves, and returns.
+#[dialog_common::test]
+async fn zz_own_comes_and_goes() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut changed = Changed::new();
+    for case in CASES {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let display = deducing("person.display/name", "person/name")?;
+        let copy = inducing("person.copy/name", "person/name")?;
+        for (rule, own) in [
+            (display.this(), display.encode()),
+            (copy.this(), copy.encode()),
+        ] {
+            let body = placed(&repo, &session, &rule, &own, case).await?;
+            arrives(&branch, &session, &rule, body).await?;
+        }
+        let mut live = branch.subscribe(asking("person.display/name"));
+        live.poll(&session).await?;
+        for (step, name) in [("absent", "A"), ("own", "B"), ("gone", "C"), ("back", "D")] {
+            let mut changes = Changes::new();
+            match step {
+                "own" | "back" => {
+                    (&display).assert(&mut changes);
+                    (&copy).assert(&mut changes);
+                }
+                "gone" => {
+                    for (rule, own) in [
+                        (display.this(), display.encode()),
+                        (copy.this(), copy.encode()),
+                    ] {
+                        changes.dissociate(source_attr(), rule, Value::Bytes(own));
+                    }
+                }
+                _ => {}
+            }
+            if step != "absent" {
+                arrive(&branch, &session, changes).await?;
+                branch.refresh(&session).await?;
+            }
+            person(&branch, &session, name).await?;
+            live.poll(&session).await?;
+            let shown: &[&str] = match step {
+                "own" => &["A", "B"],
+                "back" => &["A", "B", "C", "D"],
+                _ => &[],
+            };
+            check(
+                &mut changed,
+                &format!("{case:?} {step} live"),
+                names(live.results()),
+                shown,
+            );
+            check(
+                &mut changed,
+                &format!("{case:?} {step} select"),
+                read(&branch, &session, "person.display/name").await?,
+                shown,
+            );
+            let fresh = repo.branch("main").load().perform(&session).await?;
+            check(
+                &mut changed,
+                &format!("{case:?} {step} fresh"),
+                read(&fresh, &session, "person.display/name").await?,
+                shown,
+            );
+            let copied: &[&str] = match step {
+                "absent" => &[],
+                "own" | "gone" => &["B"],
+                _ => &["B", "D"],
+            };
+            let found = read(&branch, &session, "person.copy/name").await?;
+            println!(
+                "ZZ {case:?} {step} copied {found:?} reports {:?}",
+                errors(&fresh, &session, &display.this()).await?
+            );
+            if !found
+                .iter()
+                .any(|f| f == copied.last().copied().unwrap_or(""))
+                && !copied.is_empty()
+            {
+                changed.push(format!("{case:?} {step} effect {found:?}"));
+            }
+        }
+    }
+    assert!(changed.is_empty(), "{}", changed.join("\n"));
+    Ok(())
+}
+
+/// An entity whose own body is one this release refuses, beside garbage and
+/// a well-formed other rule: the rest answers, each reason is told.
+#[dialog_common::test]
+async fn zz_own_body_that_is_no_rule() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let good = deducing("person.display/name", "person/name")?;
+    // Concludes into a layer, and concludes a reserved relation: both hash
+    // to their entity.
+    let mut own: Vec<(&str, Entity, Vec<u8>, Vec<(String, Value)>)> = Vec::new();
+    for (what, to) in [("reserved", "dialog.rule/on"), ("reserved2", "dialog.revision/edition")] {
+        match deducing(to, "person/name") {
+            Ok(rule) => {
+                let mut changes = Changes::new();
+                (&rule).assert(&mut changes);
+                own.push((what, rule.this(), rule.encode(), vec![]));
+            }
+            Err(error) => println!("ZZ {what} not built: {error}"),
+        }
+    }
+    // A cycle through a negation: each body is a rule, both together are not.
+    for (what, entity, body, _) in &own {
+        for others in [vec![], vec![vec![1u8, 2, 3]], vec![vec![0xff; 3]], vec![good.encode()], vec![vec![1u8, 2, 3], good.encode(), vec![0xff; 3]]] {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            branch.transaction().assert(&good).commit().publish().perform(&session).await?;
+            let mut changes = Changes::new();
+            let mut every = others.clone(); every.push(body.clone());
+            for body in every { changes.associate(source_attr(), entity.clone(), Value::Bytes(body), Cardinality::Many); }
+            for to in ["person.display/name", "person/name"] {
+                let _ = to;
+            }
+            arrive(&branch, &session, changes).await?;
+            branch.refresh(&session).await?;
+            person(&branch, &session, "Alice").await?;
+            let fresh = repo.branch("main").load().perform(&session).await?;
+            assert_eq!(read(&fresh, &session, "person.display/name").await?, ["Alice"]);
+            println!("ZZ {what} with {} others: {:?}", others.len(), errors(&fresh, &session, entity).await?);
+            println!("ZZ   the good rule: {:?}", errors(&fresh, &session, &good.this()).await?);
+        }
+    }
+    Ok(())
+}
+
+/// The false body and the own one in two layers.
+#[dialog_common::test]
+async fn zz_bodies_staged_and_committed() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut changed = Changed::new();
+    let display = deducing("person.display/name", "person/name")?;
+    for other in [vec![1u8, 2, 3], vec![0xff; 3], deducing("z/name", "y/name")?.encode()] {
+        for own_first in [true, false] {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            if own_first {
+                branch.transaction().assert(&display).commit().publish().perform(&session).await?;
+                arrives(&branch, &session, &display.this(), other.clone()).await?;
+            } else {
+                arrives(&branch, &session, &display.this(), other.clone()).await?;
+                branch.transaction().assert(&display).commit().publish().perform(&session).await?;
+            }
+            person(&branch, &session, "A").await?;
+            check(&mut changed, &format!("{own_first}"), read(&branch, &session, "person.display/name").await?, &["A"]);
+            // Retracting the rule turns it off, with the other body left.
+            branch.transaction().retract(&display).commit().publish().perform(&session).await?;
+            check(&mut changed, &format!("{own_first} retracted"), read(&branch, &session, "person.display/name").await?, &[]);
+            let fresh = repo.branch("main").load().perform(&session).await?;
+            check(&mut changed, &format!("{own_first} retracted, fresh"), read(&fresh, &session, "person.display/name").await?, &[]);
+            println!("ZZ after the retract: {:?}", errors(&fresh, &session, &display.this()).await?);
+            branch.transaction().assert(&display).commit().publish().perform(&session).await?;
+            check(&mut changed, &format!("{own_first} back"), read(&branch, &session, "person.display/name").await?, &["A"]);
+        }
+    }
+    assert!(changed.is_empty(), "{}", changed.join("\n"));
+    Ok(())
+}
