@@ -616,8 +616,10 @@ impl Field {
 
 fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
     let wrapped = wrapped(node)?;
+    let written = label;
+    let label = label.split_once(AGAIN).map_or(label, |(label, _)| label);
     Ok(Field {
-        label: label.to_string(),
+        label: written.to_string(),
         // A parameter name with a `/` names another relation's field, as the
         // notation joins reads of one entity: that relation's domain, a
         // derived attribute's as Dialog-DB knows it.
@@ -643,6 +645,11 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         optional: wrapped.optional,
     })
 }
+
+/// What stands between a field's name and which one it is, `xyz.m/a#2`,
+/// where one read names an attribute more than once
+/// ([`crate::phase::compile::one_read`]). No attribute's name holds it.
+pub(crate) const AGAIN: char = '#';
 
 pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     let (Some(domain), Some(operand), true) = (node.applies(), node.operand(), node.is_read())

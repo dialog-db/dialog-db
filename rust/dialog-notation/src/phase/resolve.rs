@@ -266,14 +266,19 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     };
     let when = forms(&core.when);
     let types = match super::view::compares_a_number(&when)
-        || super::view::compares_a_number(&forms(&core.unless))
+        || core
+            .unless
+            .iter()
+            .any(|fact| super::view::compares_a_number(&forms(fact)))
     {
         true => super::view::bound_types(&when, relations),
         false => std::collections::BTreeMap::new(),
     };
+    let negated: Vec<Member> = core.unless.iter().flatten().cloned().collect();
+    let mut resolved_negated = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
-        ("unless", &core.unless, &mut primitive.unless),
+        ("unless", &negated, &mut resolved_negated),
     ] {
         for (at, member) in members.iter().enumerate() {
             let near = super::view::compared_nearest(&member.form, &types).map(|form| Member {
@@ -304,6 +309,12 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             into.push(premise);
         }
     }
+    let mut resolved_negated = resolved_negated.into_iter();
+    primitive.unless = core
+        .unless
+        .iter()
+        .map(|fact| resolved_negated.by_ref().take(fact.len()).collect())
+        .collect();
     if let Some(on) = trigger(core, &primitive.when)? {
         for (key, value) in &mut primitive.keys {
             if key == "on" {
@@ -324,13 +335,14 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     let unless: Vec<Syntax> = core
         .unless
         .iter()
+        .flatten()
         .map(|member| member.form.clone())
         .collect();
     if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, &unless, relations) {
         let at = core
             .when
             .iter()
-            .chain(&core.unless)
+            .chain(core.unless.iter().flatten())
             .find(|member| member.form == formula)
             .map(|member| member.written(&[]))
             .unwrap_or_default();
@@ -341,7 +353,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     let asked: Vec<Syntax> = premises
         .iter()
         .cloned()
-        .chain(core.unless.iter().map(|member| {
+        .chain(core.unless.iter().flatten().map(|member| {
             Syntax::Application(
                 Box::new(Syntax::Reference("unless".into())),
                 crate::syntax::Parameters {
@@ -402,7 +414,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         let at = core
             .when
             .iter()
-            .chain(&core.unless)
+            .chain(core.unless.iter().flatten())
             .chain(&core.assert)
             .chain(&core.retract)
             .find(|member| member.form == formula)

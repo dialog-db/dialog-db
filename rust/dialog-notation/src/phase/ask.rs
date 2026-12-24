@@ -546,7 +546,17 @@ impl Asking<'_> {
                         Error::Refused(format!("{item}: `unless` takes a premise")),
                     ));
                 }
-                let inner = self.premises(&operand.items, 0, &at)?;
+                // Each premise is one more that must not hold, a fact of
+                // several relations one: its relations do not hold
+                // together.
+                let mut inner = Vec::new();
+                for index in 0..operand.items.len() {
+                    let premise = self.premises(&operand.items[..=index], index, &at)?;
+                    inner
+                        .push(super::compile::one_read(premise).map_err(|error| {
+                            (super::joined(&at, [Segment::Item(index)]), error)
+                        })?);
+                }
                 read.push(apply("unless", inner));
             } else {
                 return Err((at, Error::Unknown(item.to_string())));
