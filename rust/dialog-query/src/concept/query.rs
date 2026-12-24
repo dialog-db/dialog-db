@@ -760,6 +760,68 @@ impl ConceptQuery {
         schema
     }
 
+    /// The reads of each field of this concept alone, one of the relation of
+    /// each ([`ConceptDescriptor::of_attribute`]), where the concept holds of
+    /// a row exactly where every one of them does: its fields are all
+    /// required, `bound` says the row binds its entity, and no two fields
+    /// share a variable the row leaves free, which each read would bind for
+    /// itself. `None` for any other, and for a concept of one field.
+    pub(crate) fn apart(&self, bound: impl Fn(&str) -> bool) -> Option<Vec<Self>> {
+        let fields = self.predicate.with();
+        if fields.iter().nth(1).is_none() {
+            return None;
+        }
+        let this = self.terms.get("this")?;
+        match this {
+            Term::Constant(_) => {}
+            Term::Variable { .. } => {
+                this.name().filter(|name| bound(name))?;
+            }
+        }
+        let mut free: BTreeSet<String> = BTreeSet::new();
+        let mut taken = 1;
+        let mut reads = Vec::new();
+        for (name, field) in fields.iter() {
+            if field.is_optional() || field.conforms().is_some() || field.pick().is_some() {
+                return None;
+            }
+            let mut terms = Parameters::new();
+            if let Some(value) = self.terms.get(name) {
+                terms.insert(ConceptDescriptor::VALUE.to_string(), value.clone());
+                taken += 1;
+            }
+            if let The::Collection { .. } = field.the()
+                && let Some(key) = self.terms.get(&The::key_operand(name))
+            {
+                terms.insert(The::key_operand(ConceptDescriptor::VALUE), key.clone());
+                taken += 1;
+            }
+            let layer = field.descriptor().layer().and_then(Term::name);
+            if let Some(layer) = layer
+                && let Some(term) = self.terms.get(layer)
+            {
+                terms.insert(layer.to_string(), term.clone());
+                taken += 1;
+            }
+            let own: BTreeSet<String> = terms
+                .leaves()
+                .filter_map(|term| term.name().map(String::from))
+                .filter(|name| !bound(name))
+                .collect();
+            if own.iter().any(|name| free.contains(name)) {
+                return None;
+            }
+            free.extend(own);
+            terms.insert("this".to_string(), this.clone());
+            reads.push(ConceptQuery {
+                predicate: ConceptDescriptor::of_attribute(field),
+                terms,
+            });
+        }
+        // A term no field takes, or two fields do, is read as it stands.
+        (taken == self.terms.iter().count()).then_some(reads)
+    }
+
     /// Whether a term of this read is typed by a listing of entities.
     pub(crate) fn lists(&self) -> bool {
         self.listed().next().is_some()

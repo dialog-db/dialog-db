@@ -161,9 +161,7 @@ async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook
-        .submit(
-            r#"(concept (?x :out/found {:go ?g}) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))"#,
-        )
+        .submit(r#"(concept (?x :out/found {:go ?g}) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))"#)
         .await?;
     notebook.submit(FACTS).await?;
     notebook.submit(GO).await?;
@@ -240,7 +238,7 @@ async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
     ] {
         let rule =
             format!(r#"{CLAIMS} (deduce (?x :out/rule* true) (?x :m/go "k") (unless {unless}))"#);
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &rule);
+        let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, &rule);
         assert!(checked.refusals().next().is_none(), "{unless}");
         let rules: Vec<String> = checked
             .steps()

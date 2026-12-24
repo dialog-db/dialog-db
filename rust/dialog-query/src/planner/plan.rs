@@ -27,6 +27,7 @@ use crate::{Environment, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
 use futures_util::TryStreamExt;
+use futures_util::future::try_join_all;
 use futures_util::stream;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
@@ -495,6 +496,39 @@ where
         if candidates.is_empty() {
             return;
         }
+        // A concept of several relations holds of a candidate where each of
+        // them does, and none waits for another: each is negated by itself,
+        // all of them at once, and a candidate passes that passes any.
+        // Reading the concept instead reads its rules first and then one
+        // relation after another, a round trip more for each.
+        if let Some(relations) = relations(&inner, &candidates) {
+            let candidates: Vec<Arc<Match>> = candidates
+                .into_iter()
+                .map(|mut candidate| {
+                    candidate.share();
+                    Arc::new(candidate)
+                })
+                .collect();
+            let asked = relations.into_iter().map(|relation| {
+                let seeds: Vec<Result<Match, EvaluationError>> = candidates
+                    .iter()
+                    .map(|candidate| Ok((**candidate).clone().within(candidate.clone())))
+                    .collect();
+                // Boxed, as the rows of the inner plan are below.
+                let passing: Pin<Box<dyn Selection + 'a>> = Box::pin(
+                    relation.evaluate_within(stream::iter(seeds), env, descent.clone()),
+                );
+                callers(passing)
+            });
+            let passed: HashSet<usize> =
+                try_join_all(asked).await?.into_iter().flatten().collect();
+            for candidate in candidates {
+                if passed.contains(&(Arc::as_ptr(&candidate) as usize)) {
+                    yield Arc::try_unwrap(candidate).unwrap_or_else(|shared| (*shared).clone());
+                }
+            }
+            return;
+        }
         let bulk = if candidates.len() >= BULK_NEGATION {
             negate_in_bulk(&inner, &candidates, env, &descent).await?
         } else {
@@ -546,6 +580,43 @@ where
             yield Arc::try_unwrap(caller).unwrap_or_else(|shared| (*shared).clone());
         }
     }
+}
+
+/// The steps that negate each relation of `inner` alone, where it reads
+/// several and holds of a candidate exactly where each of them does
+/// ([`ConceptQuery::apart`]).
+fn relations(inner: &Plan, candidates: &[Match]) -> Option<Vec<Plan>> {
+    let Plan::Concept(header, query) = inner else {
+        return None;
+    };
+    let relations = query.apart(|name| {
+        candidates
+            .iter()
+            .all(|candidate| candidate.value_of(name).is_some())
+    })?;
+    let step = |relation: ConceptQuery| {
+        let header = Header {
+            // Of the relation's own field, where the concept has one.
+            narrowing: header.narrowing.as_ref().and_then(|_| relation.narrowing()),
+            ranges: None,
+            ..header.clone()
+        };
+        Plan::Negate(header.clone(), Box::new(Plan::Concept(header, relation)))
+    };
+    Some(relations.into_iter().map(step).collect())
+}
+
+/// The caller of each row `rows` yields, by its address.
+async fn callers<'a>(
+    mut rows: Pin<Box<dyn Selection + 'a>>,
+) -> Result<Vec<usize>, EvaluationError> {
+    let mut callers = Vec::new();
+    while let Some(mut row) = rows.try_next().await? {
+        if let Some(caller) = row.take_caller() {
+            callers.push(Arc::as_ptr(&caller) as usize);
+        }
+    }
+    Ok(callers)
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
