@@ -35,7 +35,7 @@ the new centre (part 14, second read):
   are part of it, and a fault in what exists is named, a concluded set
   is not in the order its form has (part 2.3, step 0).
 - *A rule about syntax is one definition, with an entity of its own*,
-  `syntax:<hash of its rules' entities>`. Its name is on that entity.
+  `syntax:<its word>/<hash of its rules' entities>`. Its name is on that entity.
   A displacement moves a name and retracts no stored rule, because
   stored rules are shared between definitions and a reviewer showed a
   word broken by three ordinary evaluations on one replica (parts 2.2,
@@ -431,6 +431,20 @@ of the list of those `rule:` entities in the order of their bytes. So a
 definition is told by the rules it compiled to and by nothing else: not
 its name, not its spelling. A definition whose `rule` facts do not hash
 to its entity is not whole, and every replica sees that alike (part 6).
+
+**Proposed: the entity of a definition that takes a word begins with
+the word**, `syntax:<word>/<d>`, as `syntax:app/do/<d>`. The word is
+what the bodies say, so the entity is still a function of the rules and
+of nothing else, and an entity whose word its bodies do not bear out is
+`misfiled`. It is there for one reason: definitions under plain hashes
+lie apart, and a cold compile then pays close to a request for each;
+beginning with the word, the definitions of one word lie together
+(measured, part 5: 20 requests against 28 to 29). His words of
+2026-12-23 ask for that: "we do want those definitions to fall in the
+same tree region so we'll often end up bringing more definitions once
+fetching some and avoid roundtrip for each". A definition that takes no
+word, found through `derives`, is `syntax:<d>`. `syntax:<d>` below
+stands for either.
 
 A body is content: it is never retracted by a displacement. A
 definition is in force while it has a name or the `unnamed` fact, and a
@@ -1733,9 +1747,9 @@ bytes written. The facts are under `design.` names and plain selects;
 the second replica does not compile a form with the rule, since the
 driver has no entry that takes a compiled rule (part 10). The run has
 the index facts on the rule's own entity, as the revision before had
-them. With them on the definition there is one read more, the
-definition's own facts, between the index and the bodies: 3 requests
-where 2 were measured, if nothing else changes. Not measured.
+them. With them on the definition there is one step more, the
+definition's own facts, between the index and the bodies. At size that
+step is not one request; it is measured below.
 
 **Measured at size, with smaller bodies** (`stored_definitions_fetch.rs`,
 bodies of 301 to 703 bytes, sixteen rules of the word asked for):
@@ -1750,6 +1764,31 @@ size: its bodies are 827 to 1,856 bytes, two to three times larger, so
 fewer lie in a leaf and the counts in the third column rise toward one
 request a body. Not measured again. What does hold from it: the index
 is 2 to 3 requests, and the bodies of other words are not fetched.
+
+**With an entity for each definition** (the same test, a third layout:
+the index fact, a name and the list of rules on a `syntax:` entity,
+one rule each, the body alone on the rule's entity):
+
+| rules on the branch | the definition's entity | find by the index | then the 16 definitions' own facts | then the 16 bodies |
+|---|---|---|---|---|
+| 400 | `syntax:<hash>` | 2 requests | 3 more: 5 | 3 more: 8 |
+| 400 | `syntax:<word>/<hash>` | 2 | 1 more: 3 | 3 more: 6 |
+| 4,000 | `syntax:<hash>` | 2 to 3 | 12 more: 14 to 15 | 14 more: 28 to 29 |
+| 4,000 | `syntax:<word>/<hash>` | 3 | 3 more: 6 | 14 more: 20 |
+
+So at 4,000 rules a cold compile of a word of 16 rules, with a
+definition under a plain hash, is 28 to 29 requests where the index on
+the rule's own entity gave 18 (three runs; the lines `stored by
+definition` in `design-measurements.txt` are of the last). Such
+definitions lie apart from one another as bodies do, and each costs
+close to a request of its own. A draft of this revision said "one read
+more"; that was wrong at size. With the entity beginning with the word
+the 16 definitions lie together and are 3 requests: 20 in all against
+18, which is why part 2.2 proposes that entity. That row was run once.
+At 400 rules the counts are below the 10 of the first table, which is
+not a gain of the layout: the first layout holds four facts more on
+each rule's entity. Each definition here lists one rule; one that
+lists four adds bodies and no definition.
 
 **Bodies under their word.** A copy of each body under its word,
 `(word:<w> dialog.syntax/body <body>)`, made the 16 bodies one range: 2
@@ -1813,7 +1852,7 @@ aside; any other refuses the forms of the word.*
 | an index fact on an entity that lists no rule, or a listed rule with no body under its entity | `misfiled` | yes: the same facts at the same root | goes on without the definition |
 | `rule` facts that do not hash to the definition's entity: one missing, or one too many | `partial` (**proposed**) | yes: the same facts at the same root | goes on without the definition, whole. No half of a definition is ever applied |
 | a definition with no name and no `unnamed` fact | not a verdict: it is out of force (part 4) | yes | goes on without it |
-| index facts that are not exactly what the bodies bear out: a word or a concluded relation with no fact, or a fact no body bears out | `misfiled`, whole | yes, among releases that keep the format | goes on without the definition |
+| index facts that are not exactly what the bodies bear out: a word or a concluded relation with no fact, a fact no body bears out, or an entity that begins with a word its bodies do not take | `misfiled`, whole | yes, among releases that keep the format | goes on without the definition |
 | a body that concludes a relation reserved to the driver (`syntax.form/*`, or its name under choice 5) | `reserved` | yes: a rule on the name, the same in every release | goes on without the definition |
 | a body that is not the envelope `{"format": N, "rule": …}` | `undecodable` | yes, once the envelope is stated in bytes (below) | goes on without it |
 | a body in a format the release keeps, whose reference in that format is not the entity | `forged` | yes, among releases that keep the format; one that does not keep it refuses the word, below | goes on without it |
@@ -2400,7 +2439,10 @@ driver's queries over loaded rules is not built and not in the time.
 
 **To fetch.** Part 5: 2 requests for one rule of one word among 7
 rules; at 400 and 4,000 rules the index is 2 and 3 requests, and the
-bodies were measured only at a third of this design's size.
+bodies were measured only at a third of this design's size. With an
+entity for each definition that begins with its word, 16 rules of one
+word among 4,000 are 20 requests against 18 without it; under a plain
+hash, 28 to 29.
 
 **Perf and replication gates.** By design none moves: no scenario
 installs a rule about syntax or compiles on a cold replica
@@ -2475,7 +2517,7 @@ on another.** Waits for choices 1 to 8.
 
 | piece | where | what it is |
 |---|---|---|
-| 1a | `dialog-corpus`, `tree.rs` | the names `dialog.syntax/source`, `/rule`, `/takes`, `/derives`, `/unnamed`, `dialog.meta/name`; the scheme `syntax:`; a storage list beside `RULE_STORAGE`. Already reserved by `is_reserved` |
+| 1a | `dialog-corpus`, `tree.rs` | the names `dialog.syntax/source`, `/rule`, `/takes`, `/derives`, `/unnamed`, `dialog.meta/name`; the scheme `syntax:`, with the word in front of the hash; a storage list beside `RULE_STORAGE`. Already reserved by `is_reserved` |
 | 1b | `dialog-repository`, `Transaction` | install of a definition of a rule about syntax: its bodies, its entity from their entities, its `rule` and index facts, its name or `unnamed`. The commit refuses, each with its own error variant: a body that does not decode; one not under its entity; one that reads a fact that is not of a form; one that reads an interim relation; one that concludes a relation reserved to the driver; one that names a formula not taken (`collection/apart`); index facts that are not exactly what the bodies bear out; taking out of force the last definition that derives a relation one in force reads |
 | 1c | `dialog-repository`, a read on a branch | the definitions in force for a set of words, with their rules: the fixpoint of part 5 with whole-range reads, the six points and the verdicts of part 6 |
 | 1d | `dialog-notation`, `syntax_rules/engine.rs` | `Rules` built from compiled rules. Today it is built from forms and keeps the authored patterns and templates beside the compiled rules (`Lowered`, `lower.rs:573-595`). Read here: on the engine-alone path a conclusion with no `:by` key is turned into a form directly and the kept templates are not read (`engine.rs:1415-1426`); the kept patterns are read only by the faster match (`:640-680`). So a constructor from compiled rules and their words looks possible. Not tried |
@@ -2786,6 +2828,13 @@ by their specific variant, never by "is an error".
 61. **B, step 2** A local commit that takes out of force the last
     definition deriving a relation that a definition in force reads is
     refused, naming both, and writes nothing.
+62. **M** Sixteen definitions of one word among 4,000, each with its
+    index fact, its name and its list of rules: a replica holding no
+    block reads them and their bodies in 20 requests when the
+    definition's entity begins with its word, and in 28 to 29 when it
+    is a plain hash (`stored_definitions_fetch.rs`). **B, step 1**: a
+    definition whose entity begins with a word its bodies do not take
+    is `misfiled` whole.
 
 ## 12. For the maintainer
 
@@ -3082,14 +3131,16 @@ retraction act on? Or do those act on each stored rule?*
   as four rules. It is edited and evaluated under `@name :n`; the edit
   keeps the two fold rules. It is edited again under `:n`, changing a
   fold.
-- An entity for the definition (**proposed**): `syntax:<hash of its
-  rules' entities>`. The name is a fact on it. It is in force while it
+- An entity for the definition (**proposed**): `syntax:<its
+  word>/<hash of its rules' entities>`. The name is a fact on it. It is in force while it
   has a name, or was stored without one. Evaluating under `:n` takes
   `:n` from the definition that held it and retracts no rule; a stored
   rule is in force while a definition in force lists it. In the case,
   the unnamed definition keeps all four of its rules and the word
-  compiles. It costs one more kind of entity; one more read for a cold
-  compile; being in force then follows name facts, which any writer
+  compiles. It costs one more kind of entity; a cold compile of a word
+  of 16 rules among 4,000 is 20 requests where it was 18, with the
+  entity beginning with its word, and 28 to 29 if it is a plain hash
+  (measured, part 5); being in force then follows name facts, which any writer
   can add; and a displaced definition stays stored and is still found
   by its word, one read for each past edit, until something collects
   it.
@@ -3231,9 +3282,9 @@ the rules of a word in one range?*
 - The case: 16 rules of one word among 4,000 rules, on a replica
   holding nothing.
 - Yes: 2 to 3 requests. Every body is stored twice.
-- No (**proposed** for the first steps): 18 requests, measured with
-  bodies a third of this design's size and with no entity for a
-  definition, so more with real ones, and
+- No (**proposed** for the first steps): 18 requests, or 20 with an
+  entity for each definition (choice 8), measured with bodies a
+  third of this design's size, so more with real ones, and
   for the one word only: the relations its rules read and the words an
   expansion gives add reads of their own. It can be added later with
   no change to a body or an identity.
@@ -3368,7 +3419,10 @@ the rules of a word in one range?*
    added to hold them together.** `syntax:<d>` lists the rules, and a
    list that does not hash to `<d>` sets the whole definition aside,
    so no half of a rule is applied. What that costs: one more kind of
-   entity and one more read in a cold compile; a definition is in
+   entity, whose name has to begin with its word or a cold compile
+   pays for each definition apart: 28 to 29 requests where 18 were
+   measured for a word of 16 rules among 4,000, and 20 with the word
+   in front (part 5); a definition is in
    force by its name facts, which any writer can add or take away; and
    a peer who removes one `rule` fact puts the whole definition out,
    reported, where before it would have left half. A displaced
@@ -3649,10 +3703,13 @@ definition (choice 8).
 - **Which rule an answer came from** (step 0): neither way was tried
   or measured. The 11 proposed bodies are written by nothing and were
   evaluated by nothing.
-- **The definition's entity** (`syntax:<d>`): nothing computes it, no
-  fact of it was written, and the fetch with it was not measured; 3
-  requests where 2 were measured is reasoned. The sizes of its facts
-  are reckoned from like facts. Being in force by name, and a
+- **The definition's entity** (`syntax:<d>`): nothing computes it. The
+  fetch with it was measured with entities of noise, one rule to a
+  definition and bodies a third of this design's size: three runs
+  under a plain hash, one with the word in front. Whether an entity
+  may hold a word with any character a word can have was not looked
+  at; the test's words are `app/do` and `other/w17`.
+  The sizes of its facts are reckoned from like facts. Being in force by name, and a
   displacement that moves a name, are not built. How a pull merges a
   retraction on one side with an assertion on the other was read in
   the merge module's own account
