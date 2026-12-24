@@ -716,6 +716,41 @@ impl Match {
             .collect()
     }
 
+    /// Unbind every variable whose name begins with `prefix`, so that two rows
+    /// apart in those alone are alike. A frame that holds one is copied
+    /// without it, as other rows go on extending it.
+    pub(crate) fn forget(&mut self, prefix: &str) {
+        fn without(frame: &Arc<Frame>, prefix: &str) -> Arc<Frame> {
+            let parent = frame.parent.as_ref().map(|parent| without(parent, prefix));
+            let kept = match (&parent, &frame.parent) {
+                (Some(new), Some(old)) => Arc::ptr_eq(new, old),
+                _ => true,
+            };
+            if kept
+                && !frame
+                    .bindings
+                    .iter()
+                    .any(|(name, _)| name.starts_with(prefix))
+            {
+                return Arc::clone(frame);
+            }
+            Arc::new(Frame {
+                bindings: frame
+                    .bindings
+                    .iter()
+                    .filter(|(name, _)| !name.starts_with(prefix))
+                    .cloned()
+                    .collect(),
+                claims: frame.claims.clone(),
+                standings: frame.standings.clone(),
+                parent,
+                eager: frame.eager,
+            })
+        }
+        self.bindings.retain(|(name, _)| !name.starts_with(prefix));
+        self.frame = self.frame.as_ref().map(|frame| without(frame, prefix));
+    }
+
     /// The scanned row and component the variable `name` is bound to in
     /// place, if it is.
     pub(crate) fn scanned(&self, name: &str) -> Option<(&Arc<Scanned>, Part)> {

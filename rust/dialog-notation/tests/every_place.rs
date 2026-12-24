@@ -103,7 +103,11 @@ impl<E: Writer> Replica<E> {
 
     /// `select`, kept current.
     fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&mut self.analyzer.clone(), select)
+        let checked = check(&mut self.analyzer.clone(), select);
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{select}: {}", refused.message);
+        }
+        let query = checked
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -1100,6 +1104,123 @@ async fn it_answers_a_definition_in_a_free_layer_its_subject_named_or_not() -> R
         let select = format!("(select ({subject} :d/link* ?y :in memory:none))");
         assert_eq!(replica.rows(&select).await?.len(), 1, "{select}");
     }
+    Ok(())
+}
+
+/// Every order of a body that shares a layer answers alike where it also asks
+/// about the layer under `unless` or as an optional field, where two of its
+/// variables are made equal, and where a fact of a layer beats a definition
+/// that holds in every one (#1423).
+#[dialog_common::test]
+async fn it_answers_alike_what_only_asks_about_a_shared_layer() -> Result<()> {
+    let facts = format!(
+        "{PINNED_FACTS}\n(assert (e:4 :g/no 1 :in memory:a))\n(assert (e:4 :g/yes 1 :in :session))\n(assert (e:4 :g/base 3 :in memory:a))\n(assert (e:4 :g/one 8 :in memory:a))"
+    );
+    let schema = format!(
+        "{PINNED}\n(claim (:g/no natural) :app.g/no)\n(claim (:g/yes natural) :app.g/yes)\n(claim (:g/base natural) :app.g/base)\n(claim (:g/one natural) :app.g/one)\n(claim (:o/seen* natural) :demo.o/seen)\n(deduce (?x :g/one ?v) (?x :g/base ?v :in _))"
+    );
+    let mut wrong = Vec::new();
+    for (parts, counted) in [
+        // `memory:a` holds the fact and `:g/no`.
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :g/f* ?v :in ?l)",
+                "(unless (?x :g/no _ :in ?l))",
+            ][..],
+            0,
+        ),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :g/f* ?v :in ?l)",
+                "(unless (?x :g/yes _ :in ?l))",
+            ],
+            1,
+        ),
+        // Placed by the session, where `:g/yes` is.
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/s* ?v :in ?l)",
+                "(unless (?x :g/yes _ :in ?l))",
+            ],
+            0,
+        ),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/s* ?v :in ?l)",
+                "(unless (?x :g/no _ :in ?l))",
+            ],
+            1,
+        ),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :g/f* ?v :in ?m)",
+                "(?l = ?m)",
+            ],
+            1,
+        ),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/s* ?v :in ?m)",
+                "(?l = ?m)",
+            ],
+            1,
+        ),
+        (&["(?x :d/f* ?v :in ?l)", "(?l = :session)"], 1),
+        (&["(?x :g/one ?v :in memory:a)", "(?v = 3)"], 0),
+        (&["(?x :g/one ?v :in :session)", "(?v = 3)"], 1),
+        // The fact 8 of `memory:a` beats the definition's 3 there, and
+        // nowhere else.
+        (
+            &["(?x :g/f* ?w :in ?l)", "(?x :g/one ?v :in ?l)", "(?v = 3)"],
+            0,
+        ),
+        (&["(?x :g/f* ?w :in ?l)", "(?x :g/one ?v :in ?l)"], 1),
+        (
+            &["(?x :g/s* ?w :in ?l)", "(?x :g/one ?v :in ?l)", "(?v = 3)"],
+            1,
+        ),
+    ] {
+        for order in orders(parts) {
+            let body = order.join(" ");
+            let mut replica =
+                Replica::open(&format!("{schema}\n(deduce (?x :o/seen* ?v) {body})")).await?;
+            let mut kept = Vec::new();
+            let mut selects = vec![
+                "(select (?x :o/seen* ?v))".to_string(),
+                format!("(select (?x :o/seen* ?v) {body})"),
+            ];
+            // A select is of what its first form says.
+            if order[0].starts_with("(?x") {
+                selects.push(format!("(select {body})"));
+            }
+            for select in &selects {
+                let mut standing = replica.keep(select)?;
+                standing.poll(&replica.operator).await?;
+                kept.push((standing, 0));
+            }
+            for fact in facts.lines() {
+                replica.write(fact).await?;
+                for (standing, held) in &mut kept {
+                    if let Some(rows) = standing.poll(&replica.operator).await? {
+                        *held = rows.len();
+                    }
+                }
+            }
+            for (select, (_, live)) in selects.iter().zip(&kept) {
+                let anew = replica.rows(select).await?.len();
+                if (anew, *live) != (counted, counted) {
+                    wrong.push(format!("{anew} anew, {live} live, not {counted}: {select}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
 

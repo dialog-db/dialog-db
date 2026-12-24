@@ -150,9 +150,7 @@ impl Sharing {
     /// about is settled before it.
     pub(crate) fn step(&mut self, premise: &Premise, at: usize) {
         for shared in &mut self.layers {
-            if !shared.settled
-                && !binds(premise, &shared.layer)
-                && mentions(premise, &shared.layer)
+            if !shared.settled && !binds(premise, &shared.layer) && mentions(premise, &shared.layer)
             {
                 shared.settled = true;
                 self.settles.push(Settle {
@@ -196,8 +194,10 @@ fn read_in(premise: &Premise) -> Option<String> {
 
 /// Whether `premise` says which layer `layer` is.
 fn names_layer(premise: &Premise, layer: &str) -> bool {
-    matches!(premise, Premise::Assert(Proposition::Constraint(Constraint::Equality(_))))
-        && mentions(premise, layer)
+    matches!(
+        premise,
+        Premise::Assert(Proposition::Constraint(Constraint::Equality(_)))
+    ) && mentions(premise, layer)
         && premise
             .parameters()
             .iter()
@@ -261,7 +261,7 @@ where
     let prefix = format!("{}:", shared(&layer));
     Box::pin(crate::try_stream! {
         for await row in rows {
-            let row = row?;
+            let mut row = row?;
             let opens = row.bytes_under(&prefix);
             if opens.is_empty() {
                 yield row;
@@ -272,6 +272,7 @@ where
                 .map(|held| serde_json::from_slice(held))
                 .collect::<Result<_, _>>()
                 .map_err(|error| EvaluationError::Store(error.to_string()))?;
+            row.forget(&prefix);
             let excluded = |layer: &Entity| opens.iter().any(|open| open.excluded.contains(layer));
             if let Some(Value::Entity(bound)) = row.value_of(&layer) {
                 if !excluded(bound) {
