@@ -1,32 +1,50 @@
 //! A long evaluation lets others run.
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-use dialog_common::time::{Duration, sleep};
+use dialog_common::time::sleep;
+use dialog_common::time::{Duration, Instant};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::{future::poll_fn, task::Poll};
 
-/// How many matches a recursion works out before it lets others run: some
-/// 40 milliseconds in a browser.
-const TURN: usize = 8_192;
+/// How long a recursion works before it lets others run: half of what a
+/// screen shows a frame for, so that a read beside it has the other half.
+const TURN: Duration = Duration::from_millis(8);
 
-/// The matches a recursion worked out since it last let others run.
+/// How many matches it works out, or rows it walks, before it looks at the
+/// clock.
+const LOOK: usize = 256;
+
+/// How long a recursion worked since it last let others run.
 ///
 /// The rows of a recursion are held in memory, so working out more of them
-/// may wait on nothing for seconds. One that worked out [`TURN`] pauses, so
+/// may wait on nothing for seconds. One that worked for a [`TURN`] pauses, so
 /// what runs beside it on the same thread answers meanwhile, and whoever no
 /// longer wants the answer can drop it.
-#[derive(Default)]
 pub(super) struct Turn {
-    matches: usize,
+    done: usize,
+    begun: Instant,
+}
+
+impl Default for Turn {
+    fn default() -> Self {
+        Turn {
+            done: 0,
+            begun: Instant::now(),
+        }
+    }
 }
 
 impl Turn {
-    /// Counts `matches` worked out, and pauses once there are enough.
-    pub(super) async fn took(&mut self, matches: usize) {
-        self.matches += matches;
-        if self.matches >= TURN {
-            self.matches = 0;
-            pause().await;
+    /// Counts `done` matches worked out or rows walked, and pauses once that
+    /// took long enough.
+    pub(super) async fn took(&mut self, done: usize) {
+        self.done += done;
+        if self.done >= LOOK {
+            self.done = 0;
+            if self.begun.elapsed() >= TURN {
+                pause().await;
+                self.begun = Instant::now();
+            }
         }
     }
 }

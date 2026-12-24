@@ -465,13 +465,29 @@ impl InMemoryAnswerTable {
     }
 
     /// Works out which rows count ([`Made::recount`]).
-    fn recount(&mut self, open: &[(Entity, BTreeSet<String>)]) {
-        if let Some(made) = &mut self.made {
-            let rows = self.total.iter().flat_map(|(concept, rows)| {
-                rows.values()
-                    .map(move |places| (concept, &places.first.row, places.given))
-            });
-            made.recount(rows, open);
+    async fn recount(&mut self, open: &[(Entity, BTreeSet<String>)], turn: &mut Turn) {
+        let Some(made) = &mut self.made else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for (concept, held) in &self.total {
+            for places in held.values() {
+                rows.push((concept, &places.first.row, places.given));
+            }
+        }
+        made.recount(&rows, open, turn).await;
+    }
+
+    /// Drops the table. One that went over a limit holds so many rows that
+    /// freeing them takes many turns.
+    async fn let_go(self, turn: &mut Turn) {
+        for tables in [self.staged, self.delta, self.total] {
+            for mut rows in tables.into_values() {
+                while let Some(row) = rows.pop_first() {
+                    drop(row);
+                    turn.took(1).await;
+                }
+            }
         }
     }
 }
@@ -1554,7 +1570,7 @@ where
                     }
                     steps.into_iter().for_each(|step| made.step(step));
                     let open = open_reads(members, made);
-                    table.recount(&open);
+                    table.recount(&open, &mut turn).await;
                 }
                 if table.made.as_ref().is_some_and(|made| made.too_many(limit)) {
                     break;
@@ -1565,7 +1581,7 @@ where
             && made.outgrown(table.held(), !more)
         {
             let open = open_reads(members, made);
-            table.recount(&open);
+            table.recount(&open, &mut turn).await;
         }
         if table.made.as_ref().is_some_and(|made| made.too_many(limit)) {
             return Err(EvaluationError::FixpointDivergence {
@@ -1659,21 +1675,28 @@ where
     let Some(made) = &table.made else {
         return Ok(steps);
     };
-    let rows = |read: &ConceptQuery| -> Vec<&Answer> {
-        let concept = ProgramAnalysis::node(&read.predicate);
-        let mut rows = table.total_rows(&concept);
-        if !all {
-            let mut places = HashSet::new();
-            rows.retain(|answer| places.insert(made.place(&concept, &answer.row)));
-        }
-        rows
-    };
     for member in members.values() {
         for split in &member.rules {
             if split.occurrences.is_empty() {
                 continue;
             }
-            let totals: Vec<Vec<&Answer>> = split.occurrences.iter().map(rows).collect();
+            let mut totals: Vec<Vec<&Answer>> = Vec::with_capacity(split.occurrences.len());
+            for read in &split.occurrences {
+                let concept = ProgramAnalysis::node(&read.predicate);
+                let mut rows = table.total_rows(&concept);
+                if !all {
+                    let mut places = HashSet::new();
+                    let mut firsts = Vec::new();
+                    for answer in rows {
+                        turn.took(1).await;
+                        if places.insert(made.place(&concept, &answer.row)) {
+                            firsts.push(answer);
+                        }
+                    }
+                    rows = firsts;
+                }
+                totals.push(rows);
+            }
             let makes = making.contains(&split.rule.compiled_identity());
             let linked = Some((made, makes));
             fire_occurrence(
@@ -1948,7 +1971,8 @@ where
             }
         }
     }
-    *table = staged.clone();
+    let tried = mem::replace(table, staged.clone());
+    tried.let_go(&mut Turn::default()).await;
     delta_rounds(root, &members, table, Limit::LARGE, env, descent).await?;
 
     // Each rule in turn beside those kept.
@@ -2034,6 +2058,7 @@ where
                 rule.push((node, split.expect("a rule put in last")));
             }
             rule.reverse();
+            with.let_go(&mut turn).await;
             Ok(None)
         }
         Err(error) => Err(error),

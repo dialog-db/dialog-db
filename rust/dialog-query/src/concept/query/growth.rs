@@ -34,6 +34,7 @@
 //! with the rows.
 
 use super::fixpoint::{Row, key_of};
+use super::turn::Turn;
 use crate::constraint::Constraint;
 use crate::parameters::Parameters;
 use crate::pattern::Pattern;
@@ -647,17 +648,19 @@ impl Made {
 
     /// Works out from the links which rows of `rows` count, and counts them.
     /// `open` are the reads that leave operands open, with those they bind.
-    pub(super) fn recount<'r>(
+    pub(super) async fn recount(
         &mut self,
-        rows: impl Iterator<Item = (&'r Entity, &'r Row, bool)> + Clone,
+        rows: &[(&Entity, &Row, bool)],
         open: &[(Entity, BTreeSet<String>)],
+        turn: &mut Turn,
     ) {
         let Some(mut links) = self.links.take() else {
             return;
         };
         let mut held = 0;
-        for (concept, row, _) in rows.clone() {
+        for &(concept, row, _) in rows {
             held += 1;
+            turn.took(1).await;
             for (read, bound) in open.iter().filter(|(read, _)| read == concept) {
                 let from = links.id((concept.clone(), self.place(concept, row)));
                 let to = links.id((read.clone(), opened(bound, row)));
@@ -667,7 +670,8 @@ impl Made {
         links.work_out();
         links.worked_out = (links.seen.len(), held);
         let mut made = Made::new(self.counting.clone());
-        for (concept, row, given) in rows {
+        for &(concept, row, given) in rows {
+            turn.took(1).await;
             if links.feeds(&(concept.clone(), self.place(concept, row))) {
                 made.holds(concept, row, given);
             }

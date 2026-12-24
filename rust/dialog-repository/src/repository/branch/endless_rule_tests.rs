@@ -16,7 +16,7 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::repository::branch::Branch;
 use anyhow::Result;
-use dialog_common::time::{Duration, sleep};
+use dialog_common::time::{Duration, Instant, sleep};
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -1352,5 +1352,124 @@ async fn it_leaves_out_the_same_of_two_rules_on_replicas_that_pull_in_another_or
         found.push((left_out, counted(&branch, session).await?));
     }
     assert_eq!(found[0], found[1]);
+    Ok(())
+}
+
+/// Judging holds the thread for a moment at a time, to the last step: no more
+/// than a tenth of it at once, where one that walks or frees all it made
+/// without a pause holds a quarter. Reads beside it answer meanwhile.
+#[dialog_common::test]
+async fn it_never_holds_the_thread_for_long_while_it_judges() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = installing(&starting()?);
+    for thing in 0..400 {
+        number(&mut held, "n/start", &format!("a:{thing}"), 0)?;
+    }
+    number(&mut held, "n/other", "a:1", 0)?;
+    arrive(&main, session, held).await?;
+    arrive(&main, session, installing(&endless()?)).await?;
+    let other = || answered(&main, session, asking("n/other", None).expect("a query"));
+    other().await?;
+
+    // The best of a few, as the machine may hold up any of them.
+    let mut least = f64::INFINITY;
+    for run in 1..=3u128 {
+        let mut more = Changes::new();
+        number(&mut more, "n/start", "a:1", run)?;
+        let commit = main.transaction().assert(more);
+        commit.commit().publish().perform(session).await?;
+
+        let (mut worked, mut longest) = (Duration::ZERO, Duration::ZERO);
+        let mut waits = Vec::new();
+        let mut judging = pin!(counted(&main, session));
+        loop {
+            let judged = poll_fn(|context| {
+                let begun = Instant::now();
+                let judged = judging.as_mut().poll(context);
+                let took = begun.elapsed();
+                worked += took;
+                longest = longest.max(took);
+                Poll::Ready(judged)
+            })
+            .await;
+            if let Poll::Ready(rows) = judged {
+                assert_eq!(rows?.len(), 400 + run as usize);
+                break;
+            }
+            let begun = Instant::now();
+            other().await?;
+            waits.push(begun.elapsed());
+            sleep(Duration::from_millis(1)).await;
+        }
+        waits.sort();
+        println!(
+            "HELD {longest:?} of {worked:?}, {} reads beside it, the longest {:?}",
+            waits.len(),
+            waits.last()
+        );
+        assert!(waits.len() >= 5);
+        least = least.min(longest.as_secs_f64() / worked.as_secs_f64());
+    }
+    assert!(least < 0.1, "held for {least} of the whole");
+    assert_eq!(main.rule_cache().times_judged(), 3);
+    Ok(())
+}
+
+/// Edits made one after another are judged once, at the last, and a poll
+/// dropped for a later edit is not judged to its end.
+#[dialog_common::test]
+async fn it_judges_only_the_last_of_several_edits() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = installing(&starting()?);
+    number(&mut held, "n/start", "a:1", 0)?;
+    number(&mut held, "n/start", "a:2", 0)?;
+    arrive(&main, session, held).await?;
+    arrive(&main, session, installing(&endless()?)).await?;
+    let mut live = main.subscribe(asking("n/count", None)?);
+    live.poll(session).await?.expect("an answer");
+    let times = || main.rule_cache().times_judged();
+    assert_eq!(times(), 1);
+
+    let edit = async |to: u128| -> Result<()> {
+        let (mut old, mut new) = (Changes::new(), Changes::new());
+        number(&mut old, "n/start", "a:1", to - 1)?;
+        number(&mut new, "n/start", "a:1", to)?;
+        let commit = main.transaction().retract(old).assert(new);
+        commit.commit().publish().perform(session).await?;
+        Ok(())
+    };
+    for to in 1..=4 {
+        edit(to).await?;
+    }
+    let next = live.poll(session).await?.expect("the last edit");
+    assert_eq!(rows(&next.asserted), expected(&[("a:1", 4)]));
+    assert_eq!(rows(&next.retracted), expected(&[("a:1", 0)]));
+    assert_eq!(times(), 2);
+
+    for to in 5..=7 {
+        edit(to).await?;
+        let mut poll = pin!(live.poll(session));
+        for _ in 0..3 {
+            let ended = poll_fn(|context| Poll::Ready(poll.as_mut().poll(context))).await;
+            assert!(ended.is_pending(), "judging takes longer");
+            sleep(Duration::from_millis(1)).await;
+        }
+    }
+    assert_eq!(times(), 2);
+    let next = live.poll(session).await?.expect("the last edit");
+    assert_eq!(rows(&next.asserted), expected(&[("a:1", 7)]));
+    assert_eq!(rows(&next.retracted), expected(&[("a:1", 4)]));
+    assert_eq!(times(), 3);
+    assert_eq!(
+        counted(&main, session).await?,
+        expected(&[("a:1", 7), ("a:2", 0)])
+    );
+    assert_eq!(times(), 3);
     Ok(())
 }

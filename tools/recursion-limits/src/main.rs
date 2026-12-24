@@ -332,6 +332,16 @@ async fn main() -> Result<()> {
                 Cardinality::Many,
             );
         }
+    } else if args[1] == "typed" || args[1] == "gaps" {
+        rule(vec![read("n/count", "a", "m"), more()], &mut c)?;
+        for i in 1..n {
+            c.associate(
+                "n/start".parse()?,
+                at(i),
+                Value::UnsignedInt(0),
+                Cardinality::Many,
+            );
+        }
     } else if args[1] == "wide" {
         // `rules` endless rules, each its own, over n starting things.
         let rules: usize = args[3].parse()?;
@@ -471,6 +481,84 @@ async fn main() -> Result<()> {
     arrive(&branch, session, c).await?;
     branch.refresh(session).await?;
     let base = peak();
+    if args[1] == "gaps" {
+        // How long a read holds the thread at a time.
+        let mut read = Box::pin(async {
+            let query = branch.query();
+            let rows = query.select(asking()?).perform(session).try_vec().await?;
+            Ok::<_, anyhow::Error>(rows.len())
+        });
+        let mut held = vec![];
+        let begun = Instant::now();
+        std::future::poll_fn(|context| {
+            let start = Instant::now();
+            let ended = read.as_mut().poll(context);
+            held.push(start.elapsed());
+            ended
+        })
+        .await?;
+        let took = begun.elapsed();
+        let start = Instant::now();
+        drop(read);
+        held.push(start.elapsed());
+        let last = held.len() - 2;
+        let mut by: Vec<_> = held.iter().copied().enumerate().collect();
+        by.sort_by_key(|(_, held)| std::cmp::Reverse(*held));
+        println!("gaps {:?}: {took:?}, {last} turns, longest {:?}", &args[2..], &by[..12]);
+        return Ok(());
+    }
+    if args[1] == "typed" {
+        // An endless rule over n things: a read after each of nine commits of
+        // args[3]: a fact it does not read, one more that it does, or one that
+        // it does in place of another; by a subscription or by a query.
+        let live = args[4] == "live";
+        let mut s = branch.subscribe(asking()?);
+        let t = Instant::now();
+        if live {
+            s.poll(session).await?.unwrap();
+        } else {
+            let query = branch.query();
+            query.select(asking()?).perform(session).try_vec().await?;
+        }
+        let first = t.elapsed();
+        let (mut took, mut wrote) = (vec![], vec![]);
+        for i in 0..9u128 {
+            let fact = |the: &str, i: u128| -> Result<Changes> {
+                let mut c = Changes::new();
+                let value = Value::UnsignedInt(i);
+                c.associate(the.parse()?, at(1), value, Cardinality::Many);
+                Ok(c)
+            };
+            let t = branch.transaction();
+            let t = match args[3].as_str() {
+                "other" => t.assert(fact("o/other", i)?),
+                "add" => t.assert(fact("n/start", i + 1)?),
+                _ => t.retract(fact("n/start", i)?).assert(fact("n/start", i + 1)?),
+            };
+            let start = Instant::now();
+            t.commit().publish().perform(session).await?;
+            wrote.push(start.elapsed());
+            let start = Instant::now();
+            if live {
+                s.poll(session).await?;
+            } else {
+                let query = branch.query();
+                let rows = query.select(asking()?).perform(session).try_vec().await?;
+                assert!(rows.len() >= n - 1);
+            }
+            took.push(start.elapsed());
+        }
+        took.sort();
+        wrote.sort();
+        println!(
+            "typed {:?}: first {first:?}, then median {:?} (most {:?}), commit {:?}",
+            &args[2..],
+            took[4],
+            took[8],
+            wrote[4]
+        );
+        return Ok(());
+    }
     if args[1] == "live" {
         // An endless rule over n things: a live read at a change that touches
         // it and at one that does not.

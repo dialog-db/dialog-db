@@ -10032,14 +10032,17 @@ What this changes for you:
   `EvaluationError::FixpointDivergence`. That error is left for a recursion
   where a rule that makes values is none the store names.
 - `dialog.rule/quarantined` and `dialog.rule/error` answer the rules left out.
-  Rules are judged in the order they were installed, so one that answered is
+  Rules are judged in the order they were installed (by the revision, then
+  the rule's hash, never the order of arrival), so one that answered is
   not switched off by one installed after it, and one that ends beside those
   kept before it answers however many have no end.
 - Finding them takes longer the more rules have no end, up to about a second
   for each. It pauses as it works, so other reads on the thread go on, and
-  dropping the read or the poll stops it. What a read found is kept until the
-  rules or facts of the branch change, so the same read again is not slower for
-  it. A subscription finds out for itself at its first poll.
+  dropping the read or the poll stops it. What a read found is kept in
+  memory for the other queries and subscriptions over the branch, until a rule
+  changes or a fact of a relation the recursion reads. So it is paid once as a
+  branch is opened, and not again for a commit or a pull of something else. A
+  read that the recursion does not concern pays nothing.
 - A rule answers again once a read finds that the recursion ends with it, after
   a link of a cycle is retracted say.
 - A count up from 0 about one thing answers for a bound up to 25,000, and up to
