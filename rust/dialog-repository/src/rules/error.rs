@@ -130,16 +130,12 @@ pub enum RuleError {
     /// left it out, and answered what the other rules derive: with it the
     /// recursion made or joined more rows than a read may (`MAX_MADE` in all,
     /// `MAX_MADE_OF_ONE` about one thing, `MAX_JOINED`), as one without end
-    /// does, or it
-    /// was not judged, as the rules installed before it cost too much to
-    /// judge. It lifts once a read finds that the recursion ends with it.
+    /// does. It lifts once a read finds that the recursion ends with it.
     Unsettled {
         /// The concept the rule concludes.
         concept: Entity,
         /// The concepts of the recursion, sorted.
         cycle: Vec<Entity>,
-        /// Whether the rule was found to be at fault.
-        judged: bool,
     },
     /// The rule compiles, and types a relation another rule the branch
     /// holds derives otherwise than that rule, which stands before it:
@@ -263,10 +259,9 @@ impl From<&Quarantine> for RuleError {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
             },
-            QuarantineReason::Unsettled { cycle, judged } => RuleError::Unsettled {
+            QuarantineReason::Unsettled { cycle } => RuleError::Unsettled {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
-                judged: *judged,
             },
             QuarantineReason::Unlike {
                 relation,
@@ -336,31 +331,18 @@ impl Display for RuleError {
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
                 )
             }
-            RuleError::Unsettled {
-                concept,
-                cycle,
-                judged,
-            } => {
+            RuleError::Unsettled { concept, cycle } => {
                 write!(f, "a recursion through")?;
                 for concept in cycle {
                     write!(f, " {concept}")?;
                 }
                 write!(
                     f,
-                    " goes over what a read may do: {MAX_MADE} values made in all, \
-                     {MAX_MADE_OF_ONE} about one thing, or {MAX_JOINED} pairs of rows joined, "
-                )?;
-                match judged {
-                    true => write!(
-                        f,
-                        "with the rule concluding {concept}, so the rule is left out"
-                    ),
-                    false => write!(
-                        f,
-                        "with rules installed before the rule concluding {concept}; finding them \
-                         took all a read may spend, so the rule was not judged and is left out"
-                    ),
-                }
+                    " goes over what a read may do with the rule concluding {concept}: \
+                     {MAX_MADE} values made in all, {MAX_MADE_OF_ONE} about one thing, or \
+                     {MAX_JOINED} pairs of rows joined. So the rule is left out; give it a \
+                     condition that ends it sooner"
+                )
             }
             RuleError::Unlike {
                 concept,

@@ -51,11 +51,10 @@
 //! afterwards.
 
 use super::ConceptQuery;
-use super::growth::{
-    Body, Counting, Growing, Limit, MAX_STOPPED, Made, Read, Site, Step, growing, opened,
-};
+use super::growth::{Body, Counting, Growing, Limit, Made, Read, Site, Step, growing, opened};
 use super::nesting::Descent;
 use super::rules::Installed;
+use super::turn::Turn;
 use crate::attribute::{Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -264,20 +263,11 @@ pub struct InMemoryAnswerTable {
 #[derive(Clone, Debug, Default)]
 struct LeftOut {
     rules: BTreeSet<Entity>,
-    /// Whether one of them was not judged. Which are not follows from what
-    /// judging the others cost, so any change may alter it.
-    unjudged: bool,
 }
 
 impl LeftOut {
     fn of(rules: &[Quarantine]) -> Self {
         LeftOut {
-            unjudged: rules.iter().any(|left| {
-                matches!(
-                    left.reason,
-                    QuarantineReason::Unsettled { judged: false, .. }
-                )
-            }),
             rules: rules.iter().map(|left| left.rule.clone()).collect(),
         }
     }
@@ -1540,6 +1530,7 @@ where
         .map(|split| split.occurrences.len());
     let from = Made::counted_from(reads.max().unwrap_or(0));
     let mut rounds = 0;
+    let mut turn = Turn::default();
     loop {
         let more = table.advance();
         rounds += 1;
@@ -1554,7 +1545,8 @@ where
             // nearly always tells, and each step found is one there is, so
             // where those are too many no more are looked at.
             for all in [false, true] {
-                let steps = find_links(members, &making, table, all, env, descent).await?;
+                let steps =
+                    find_links(members, &making, table, all, &mut turn, env, descent).await?;
                 if let Some(made) = &mut table.made {
                     if !all {
                         made.unlink();
@@ -1628,6 +1620,7 @@ where
                             &totals,
                             linked,
                             &mut steps,
+                            &mut turn,
                             env,
                             descent,
                         )
@@ -1654,6 +1647,7 @@ async fn find_links<'a, Env>(
     making: &BTreeSet<Option<Entity>>,
     table: &InMemoryAnswerTable,
     all: bool,
+    turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<HashSet<Step>, EvaluationError>
@@ -1682,7 +1676,7 @@ where
             let makes = making.contains(&split.rule.compiled_identity());
             let linked = Some((made, makes));
             fire_occurrence(
-                member, split, 0, &totals[0], &totals, linked, &mut steps, env, descent,
+                member, split, 0, &totals[0], &totals, linked, &mut steps, turn, env, descent,
             )
             .await?;
         }
@@ -1702,6 +1696,7 @@ async fn fire_occurrence<'a, Env>(
     totals: &[Vec<&Answer>],
     linked: Option<(&Made, bool)>,
     steps: &mut HashSet<Step>,
+    turn: &mut Turn,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Answer>, EvaluationError>
@@ -1743,6 +1738,7 @@ where
             descent,
         )
         .await?;
+        turn.took(complete.len() + 1).await;
         for complete in &complete {
             let Some(answer) = answer_complete(member, split, complete) else {
                 continue;
@@ -1838,10 +1834,11 @@ where
 /// left out follow from the rules and the facts alone, and a rule that
 /// answered is not switched off by one installed later.
 ///
-/// More rules only ever make more rows, so the first of them that is one too
-/// many is found by halving. The evaluations stopped on the way may make
-/// [`MAX_SPENT`] rows between them. The rules not judged by then are left out
-/// too, and said not to have been judged.
+/// All are run together first. Only where they go over [`Limit::TOGETHER`] is
+/// each worked into the rows of those kept before it, within
+/// [`Limit::LARGE`]. So a rule that may be kept is, however many before it
+/// have no end, and the time this takes grows with the number of those. The
+/// environment may keep what was found ([`Settled`]).
 ///
 /// Facts added make more rows alone. So a rule found to make too many stays
 /// left out as they are worked in, unless one of its premises can lose what it
@@ -1909,7 +1906,7 @@ where
     let alone = suspects.len() == 1 || unnamed;
     let limit = match alone {
         true => Limit::LARGE,
-        false => Limit::small(None),
+        false => Limit::TOGETHER,
     };
     match delta_rounds(root, &members, table, limit, env, descent).await {
         Err(EvaluationError::FixpointDivergence { .. }) if !unnamed => {}
@@ -1951,41 +1948,22 @@ where
     *table = staged.clone();
     delta_rounds(root, &members, table, Limit::LARGE, env, descent).await?;
 
-    // Each rule in turn beside those kept: with few more rows, kept. Else it
-    // may have no end.
-    let mut suspected = Vec::new();
-    for (at, rule) in waiting.iter_mut().enumerate() {
-        let limit = Limit::small(table.made.as_ref());
-        match alone {
-            true => suspected.push(at),
-            false => match attempt(root, &mut members, rule, table, limit, env, descent).await? {
-                Some(with) => *table = with,
-                None => suspected.push(at),
-            },
-        }
-    }
+    // Each rule in turn beside those kept.
     let mut rules = Vec::new();
-    let mut stopped = 0;
-    for at in &suspected {
-        let judged = alone || stopped < MAX_STOPPED;
-        if !alone && judged {
-            let rule = &mut waiting[*at];
-            let limit = Limit::LARGE;
-            match attempt(root, &mut members, rule, table, limit, env, descent).await? {
-                Some(with) => {
-                    *table = with;
-                    continue;
-                }
-                None => stopped += 1,
-            }
+    for (rule, (_, suspect, concept)) in waiting.iter_mut().zip(suspects) {
+        // One alone went over the limit already.
+        if !alone
+            && let Some(with) =
+                attempt(root, &mut members, rule, table, Limit::LARGE, env, descent).await?
+        {
+            *table = with;
+            continue;
         }
-        let (_, rule, concept) = &suspects[*at];
         rules.push(Quarantine {
-            rule: rule.clone(),
-            concept: concept.clone(),
+            rule: suspect,
+            concept,
             reason: QuarantineReason::Unsettled {
                 cycle: component.clone(),
-                judged,
             },
         });
     }
@@ -2019,6 +1997,7 @@ where
 {
     let mut with = table.clone();
     let mut nodes = Vec::with_capacity(rule.len());
+    let mut turn = Turn::default();
     for (node, split) in mem::take(rule) {
         let member = member_of(members, &node);
         let totals: Vec<Vec<&Answer>> = split
@@ -2028,7 +2007,7 @@ where
             .collect();
         let none = &mut HashSet::new();
         let derived = fire_occurrence(
-            member, &split, 0, &totals[0], &totals, None, none, env, descent,
+            member, &split, 0, &totals[0], &totals, None, none, &mut turn, env, descent,
         )
         .await?;
         for answer in derived {
@@ -2876,10 +2855,7 @@ impl Continuation {
             .lock()
             .expect("fixpoint table lock")
             .take()
-            .filter(|table| {
-                table.left_out.rules.is_empty()
-                    || (self.deletions.is_empty() && !table.left_out.unjudged)
-            });
+            .filter(|table| table.left_out.rules.is_empty() || self.deletions.is_empty());
         let has_changes = !self.additions.is_empty() || !self.deletions.is_empty();
         let maintained = match prior {
             Some(mut table) if has_changes => {

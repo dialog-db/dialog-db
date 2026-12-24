@@ -9909,27 +9909,36 @@ left out, the relation answers its stored facts and what the other rules
 derive, and the rule is reported. A recursion that makes values is stopped once
 it goes over one of three limits:
 
-- 100,000 values made in all. Of the rows it derives that are alike in
-  everything but the values it makes, the first is not counted. So how far
-  along a chain each thing is counts none, however long the chain.
+- 250,000 values made in all. Of the rows it derives that are alike in
+  everything but the values it makes, the first is not counted, and none is
+  that no cycle of the facts leads to. So how far along a chain each thing is
+  counts none, however long the chain, and neither does the length of every
+  path through a graph that has no cycle.
 - 25,000 values made about one thing.
-- 500,000 pairs of rows to join, for a rule that reads its own recursion more
+- 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
   than once.
 
 What this changes for you:
 
+- A long count that used to answer may now be left out: about
+  1,000 things to more than 251 each, or about one thing to more than 999 by a
+  rule that joins every two of its counts. `dialog.rule/error` names the limits.
 - A read of a recursion that does not end answers, where it failed with
   `EvaluationError::FixpointDivergence`. That error is left for a recursion
   where a rule that makes values is none the store names.
 - `dialog.rule/quarantined` and `dialog.rule/error` answer the rules left out.
   Rules are judged in the order they were installed, so one that answered is
-  not switched off by one installed after it. A read spends a limited amount on
-  finding the rules at fault. Those not judged by then are left out too, and
-  the error says that they were not judged.
+  not switched off by one installed after it, and one that ends beside those
+  kept before it answers however many have no end.
+- Finding them takes longer the more rules have no end, up to about a second
+  for each. It pauses as it works, so other reads on the thread go on, and
+  dropping the read or the poll stops it. What a read found is kept until the
+  rules or facts of the branch change, so the same read again is not slower for
+  it. A subscription finds out for itself at its first poll.
 - A rule answers again once a read finds that the recursion ends with it, after
   a link of a cycle is retracted say.
 - A count up from 0 about one thing answers for a bound up to 25,000, and up to
-  706 where the rule joins every two counts. Over it the rule is left out. A
+  999 where the rule joins every two counts. Over it the rule is left out. A
   subscription and a query asked anew agree, whatever order the facts came in.
   The limits are the same on every replica of a release, and a later release
   may move them.
@@ -9937,11 +9946,10 @@ What this changes for you:
   rows are grouped by the thing before they are joined.
 - While a rule is left out, a retraction that touches its relation makes a
   subscription evaluate it in full. Facts added do so only where one may stop
-  the rule at fault, where a rule was not judged, or where another rule goes
-  over a limit.
-- New: `RuleError::Unsettled`, `QuarantineReason::Unsettled` and the command
-  `source::Unsettled`, which an environment that evaluates queries must
-  provide. The limits are `MAX_MADE`, `MAX_MADE_OF_ONE` and `MAX_JOINED` of
+  the rule at fault, or where another rule goes over a limit.
+- New: `RuleError::Unsettled`, `QuarantineReason::Unsettled` and the commands
+  `source::Unsettled` and `source::Settled`, which an environment that
+  evaluates queries must provide. The limits are `MAX_MADE`, `MAX_MADE_OF_ONE` and `MAX_JOINED` of
   `concept::query::growth`.
 
 Why: a peer writes the rules it likes, and none of them may stop a replica from

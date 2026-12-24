@@ -235,9 +235,6 @@ pub enum QuarantineReason {
     Unsettled {
         /// The concepts of the recursion, sorted.
         cycle: Vec<Entity>,
-        /// Whether the rule was found to make too many. `false` where the
-        /// rules installed before it used up what finding that may cost.
-        judged: bool,
     },
 }
 

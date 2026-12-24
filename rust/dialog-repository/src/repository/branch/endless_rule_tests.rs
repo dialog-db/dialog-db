@@ -16,6 +16,7 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::repository::branch::Branch;
 use anyhow::Result;
+use dialog_common::time::{Duration, sleep};
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -25,6 +26,9 @@ use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Parameters, Term};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::Poll;
 
 type Rows = BTreeSet<(String, u128)>;
 
@@ -624,25 +628,10 @@ async fn arrival_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
-/// Finding which of many endless rules are at fault stops at what a read may
-/// spend. A sound rule installed before them answers. Those not judged by
-/// then are left out too, a sound one among them, and said not to have been
-/// judged.
-async fn unjudged_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// However many rules have no end, and wherever among them it was installed,
+/// a rule that has one answers. Live and asked anew alike.
+async fn several_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(session, peer).await;
-    let main = repo.branch("main").open().perform(session).await?;
-    let mut facts = installing(&starting()?);
-    for thing in 0..200 {
-        number(&mut facts, "n/start", &format!("b:{thing}"), 0)?;
-    }
-    number(&mut facts, "n/bound", "b:0", 3)?;
-    facts.associate(
-        "n/next".parse()?,
-        "b:0".parse()?,
-        Value::Entity("c:1".parse()?),
-        Cardinality::Many,
-    );
-    arrive(&main, session, facts).await?;
     let endless = |by: u32| {
         let step = json!({
             "assert": "math/sum",
@@ -650,56 +639,45 @@ async fn unjudged_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         });
         counts(vec![read("n/count", "a", "m"), step])
     };
-    let mut rules = vec![bounded()?];
-    for by in 1..=2 {
-        rules.push(endless(by)?);
-    }
-    rules.push(stepping()?);
-    for rule in &rules {
-        arrive(&main, session, installing(rule)).await?;
-    }
-    main.refresh(session).await?;
-    let mut subscription = main.subscribe(asking("n/count", None)?);
-    let first = subscription.poll(session).await?.expect("an answer");
-
-    let mut answer: Rows = (0..200)
-        .map(|thing| (format!("b:{thing}"), 0))
-        .chain((1..=3).map(|count| ("b:0".to_string(), count)))
-        .collect();
-    assert_eq!(rows(&first.asserted), answer);
-    let mut left_out: Vec<Entity> = rules[1..].iter().map(DeductiveRule::this).collect();
+    let others = [endless(1)?, endless(2)?, endless(3)?, endless(4)?];
+    let mut left_out: Vec<Entity> = others.iter().map(DeductiveRule::this).collect();
     left_out.sort();
-    assert_left_out(&main, session, &left_out).await?;
-    let said = main
-        .query()
-        .select(asking("dialog.rule/error", Some("text:"))?)
-        .perform(session)
-        .try_vec()
-        .await?;
-    for row in said {
-        let Some(Value::String(said)) = row.source().value_of("x") else {
-            panic!("no text: {row:?}");
-        };
-        let judged = *row.entity() == rules[1].this();
-        assert_eq!(!said.contains("was not judged"), judged, "{said}");
-    }
+    for at in [0, 2, 4] {
+        let main = repo.branch(format!("main{at}")).open();
+        let main = main.perform(session).await?;
+        let mut facts = installing(&starting()?);
+        for thing in 0..4 {
+            number(&mut facts, "n/start", &format!("b:{thing}"), 0)?;
+        }
+        number(&mut facts, "n/bound", "b:0", 3)?;
+        arrive(&main, session, facts).await?;
+        let mut rules = others.to_vec();
+        rules.insert(at, bounded()?);
+        for rule in &rules {
+            arrive(&main, session, installing(rule)).await?;
+        }
+        main.refresh(session).await?;
+        let mut subscription = main.subscribe(asking("n/count", None)?);
+        let first = subscription.poll(session).await?.expect("an answer");
+        let mut answer: Rows = (0..4)
+            .map(|thing| (format!("b:{thing}"), 0))
+            .chain((1..=3).map(|count| ("b:0".to_string(), count)))
+            .collect();
+        assert_eq!(rows(&first.asserted), answer, "installed at {at}");
+        assert_left_out(&main, session, &left_out).await?;
 
-    // A fact added while some rule was not judged: live as asked anew.
-    let mut facts = Changes::new();
-    number(&mut facts, "n/start", "c:2", 5)?;
-    main.transaction()
-        .assert(facts)
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    let next = subscription.poll(session).await?.expect("an answer");
-    assert!(next.retracted.is_empty());
-    assert_eq!(rows(&next.asserted), expected(&[("c:2", 5)]));
-    answer.insert(("c:2".to_string(), 5));
-    assert_left_out(&main, session, &left_out).await?;
-    assert_eq!(counted(&main, session).await?, answer);
-    assert_left_out(&main, session, &left_out).await
+        let mut facts = Changes::new();
+        number(&mut facts, "n/start", "c:2", 5)?;
+        let commit = main.transaction().assert(facts);
+        commit.commit().publish().perform(session).await?;
+        let next = subscription.poll(session).await?.expect("an answer");
+        assert!(next.retracted.is_empty());
+        assert_eq!(rows(&next.asserted), expected(&[("c:2", 5)]));
+        answer.insert(("c:2".to_string(), 5));
+        assert_eq!(counted(&main, session).await?, answer);
+        assert_left_out(&main, session, &left_out).await?;
+    }
+    Ok(())
 }
 
 /// One endless rule does not cost a sound one installed after it its
@@ -1046,9 +1024,9 @@ async fn it_judges_alike_whichever_order_all_arrived_in() -> Result<()> {
 }
 
 #[dialog_common::test]
-async fn it_says_which_rules_it_did_not_judge() -> Result<()> {
+async fn it_answers_a_rule_that_ends_among_several_that_do_not() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    unjudged_scenario(&session, &peer).await
+    several_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
@@ -1138,4 +1116,64 @@ async fn it_judges_once_until_what_is_read_changes() -> Result<()> {
     arrive(&main, session, installing(&bounded()?)).await?;
     let answer = expected(&[("a:1", 0), ("a:1", 1), ("a:1", 2), ("a:3", 7)]);
     again(answer, &left_out, true).await
+}
+
+/// Finding which rules have no end takes long, and holds up nothing: what
+/// runs beside it on the same thread goes on, and dropping the read, or the
+/// poll of a subscription, stops it with nothing kept.
+#[dialog_common::test]
+async fn it_lets_others_run_while_it_judges_and_stops_when_dropped() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = installing(&starting()?);
+    number(&mut held, "n/start", "a:1", 1)?;
+    number(&mut held, "n/start", "a:2", 1)?;
+    arrive(&main, session, held).await?;
+    arrive(&main, session, installing(&endless()?)).await?;
+    let answer = expected(&[("a:1", 1), ("a:2", 1)]);
+    let plain = || answered(&main, session, asking("n/start", None).expect("a query"));
+    plain().await?;
+
+    // Reads answered beside `slow`, until it ends or `most` are.
+    async fn beside(
+        slow: impl Future<Output = Result<()>>,
+        most: usize,
+        plain: impl AsyncFn() -> Result<Rows>,
+    ) -> Result<usize> {
+        let mut slow = pin!(slow);
+        let mut answered = 0;
+        while answered < most {
+            let ended = poll_fn(|context| Poll::Ready(slow.as_mut().poll(context))).await;
+            if let Poll::Ready(ended) = ended {
+                ended?;
+                break;
+            }
+            plain().await?;
+            answered += 1;
+            // A pause in a browser is a timer: give it the time to end.
+            sleep(Duration::from_millis(1)).await;
+        }
+        Ok(answered)
+    }
+
+    let mut subscription = main.subscribe(asking("n/count", None)?);
+    for _ in 0..2 {
+        let read = async { counted(&main, session).await.map(drop) };
+        assert_eq!(beside(read, 3, plain).await?, 3);
+        let poll = async { Ok(subscription.poll(session).await.map(drop)?) };
+        assert_eq!(beside(poll, 3, plain).await?, 3);
+        assert_eq!(main.rule_cache().times_judged(), 0);
+    }
+    let read = async {
+        assert_eq!(counted(&main, session).await?, answer);
+        Ok(())
+    };
+    // Two things counted to 25,000 are some 50,000 matches.
+    assert!(beside(read, usize::MAX, plain).await? >= 5);
+    assert_eq!(main.rule_cache().times_judged(), 1);
+    let first = subscription.poll(session).await?.expect("an answer");
+    assert_eq!(rows(&first.asserted), answer);
+    assert_left_out(&main, session, &[endless()?.this()]).await
 }

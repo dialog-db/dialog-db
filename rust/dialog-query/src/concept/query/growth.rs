@@ -56,7 +56,7 @@ use std::sync::Arc;
 /// microseconds and between one and four kilobytes. A count of a thousand
 /// things over the weeks of a year makes half as many. No host can set it,
 /// so every replica of a release answers alike.
-pub const MAX_MADE: usize = 1_000_000;
+pub const MAX_MADE: usize = 250_000;
 
 /// How many rows a recursion may make at one place before it is stopped.
 ///
@@ -69,14 +69,8 @@ pub const MAX_MADE_OF_ONE: usize = 25_000;
 /// have to join, beyond one for each pair of places, before it is stopped.
 ///
 /// Joining two rows costs some two microseconds. A thing may be counted up to
-/// 700 by a rule that joins every two of its counts, and a hundred things each
-/// over the weeks of a year.
-pub const MAX_JOINED: usize = 4_000_000;
-
-/// How many of the evaluations that find which rules do not end may be
-/// stopped at the limits above. A rule over the smaller [`Limit::small`] that
-/// is not judged by then is left out unjudged.
-pub(super) const MAX_STOPPED: usize = 2;
+/// 999 by a rule that joins every two of its counts.
+pub const MAX_JOINED: usize = 1_000_000;
 
 /// How many rows a recursion may make and join.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,14 +86,13 @@ impl Limit {
         joined: MAX_JOINED,
     };
 
-    /// What one rule may add to those kept before it without being suspected
-    /// of having no end.
-    pub(super) fn small(kept: Option<&Made>) -> Limit {
-        Limit {
-            made: (kept.map_or(0, |made| made.all) + 100_000).min(MAX_MADE),
-            joined: (kept.map_or(0, |made| made.joined) + 500_000).min(MAX_JOINED),
-        }
-    }
+    /// What the rules that make values may do together before each is tried
+    /// by itself. Where several have no end, each derives every row of the
+    /// others again.
+    pub(super) const TOGETHER: Limit = Limit {
+        made: 100_000,
+        joined: 500_000,
+    };
 }
 
 /// A rule of a cycle: what [`growing`] reads of it.

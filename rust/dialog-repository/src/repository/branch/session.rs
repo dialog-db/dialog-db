@@ -2985,7 +2985,12 @@ impl Provider<Settled> for QueryEnv<'_> {
         match (self.facts_key(), self.sources.first()) {
             (Some(facts), Some(source)) => {
                 let cache = source.as_view().rule_cache();
-                cache.settled(facts, &input.component)
+                let mut found = cache.settled(facts, &input.component);
+                // A query whose reads are recorded has to make every one a
+                // rule left out makes too: a change of what it reads may let
+                // it end.
+                found.rules = found.rules.filter(|_| self.demand.is_none());
+                found
             }
             _ => Verdict::default(),
         }
@@ -3508,11 +3513,9 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// All that this query reads, rules and facts, where that can be named in
-    /// full. Not for a query whose reads are recorded, which has to make every
-    /// one a rule left out makes too: a change of what it reads may let it
-    /// end. Nor for one through a stack's layers, or beside staged writes.
+    /// full. Not for a query through a stack's layers, or beside staged writes.
     fn facts_key(&self) -> Option<FactsKey> {
-        let plain = self.demand.is_none() && self.layered.is_none() && self.layers.is_empty();
+        let plain = self.layered.is_none() && self.layers.is_empty();
         plain.then(|| FactsKey {
             rules: self.rule_key(),
             lines: self
