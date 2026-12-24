@@ -641,12 +641,10 @@ neither holds the other, the pattern is rejected where the rule is defined
 (his words: "we reject spelling where two patterns have equal specificity";
 read as: where the two can fit one member). A part written without `...`
 holds exactly one member, the one it is the most specific part for, decided
-the same day. A part and a run of equal specificity are the head and the rest
-of one group, the head being the member the set keeps first, so
-`#{?first ... ?rest}` fits a set that is not empty and
-`#{(assert ?f) ... (assert ?more)}` one with at least one `assert`; which
-member is the head follows content. Two runs of equal specificity, or two
-parts without dots of equal specificity, are rejected.
+the same day. Two runs, two parts without dots, or a part and a run, of equal
+specificity are rejected: `#{?first ... ?rest}` is not allowed, his words
+being "if you do need it not use sets". That a set is not empty is said by a
+premise. No order of a set is part of what a set pattern means.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
