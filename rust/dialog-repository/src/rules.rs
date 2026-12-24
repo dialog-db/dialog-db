@@ -512,19 +512,19 @@ pub struct RuleCache {
 /// Which index of the rule facts a dispatch looks a relation's `on:`
 /// entity up in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Trigger {
+pub(crate) enum Watch {
     /// `dialog.rule/on`: the inductive rules watching it.
     On,
     /// `dialog.rule/reads`: the deductive rules whose bodies read it.
     Reads,
 }
 
-impl Trigger {
+impl Watch {
     /// The attribute that holds the index.
     pub(crate) fn attribute(self) -> Relation {
         match self {
-            Trigger::On => on_attr(),
-            Trigger::Reads => reads_attr(),
+            Watch::On => on_attr(),
+            Watch::Reads => reads_attr(),
         }
     }
 }
@@ -542,10 +542,10 @@ struct Dispatched {
 }
 
 impl Dispatched {
-    fn index(&mut self, trigger: Trigger) -> &mut HashMap<Entity, Arc<[Entity]>> {
+    fn index(&mut self, trigger: Watch) -> &mut HashMap<Entity, Arc<[Entity]>> {
         match trigger {
-            Trigger::On => &mut self.on,
-            Trigger::Reads => &mut self.reads,
+            Watch::On => &mut self.on,
+            Watch::Reads => &mut self.reads,
         }
     }
 }
@@ -557,6 +557,11 @@ const DISPATCHED: usize = 4096;
 
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
+
+/// Rules read as if they were not stored, each with the layer it is
+/// stored in; `None` for none, as in every read but one of the state
+/// before a pull.
+pub(crate) type Without = Option<Arc<Vec<(Entity, Entity)>>>;
 
 /// The rule facts of the layers a rule set was assembled over: what the
 /// set is a function of, so a later read whose layers hold the same rule
@@ -577,6 +582,9 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
+    /// The rules of the lines read as if they were not stored, each with
+    /// the layer it is stored in.
+    pub(crate) without: Without,
 }
 
 /// How many heads, or how many sets of rule facts, a rule cache holds what
@@ -1515,14 +1523,14 @@ impl RuleCache {
     /// up over the rule facts `rules` names: none, when there are none.
     pub(crate) fn triggered(
         &self,
-        trigger: Trigger,
+        trigger: Watch,
         on: &Entity,
         rules: &[u8; 32],
     ) -> Option<Arc<[Entity]>> {
         self.dispatched(rules, |held| {
             match trigger {
-                Trigger::On => &held.on,
-                Trigger::Reads => &held.reads,
+                Watch::On => &held.on,
+                Watch::Reads => &held.reads,
             }
             .get(on)
             .cloned()
@@ -1533,7 +1541,7 @@ impl RuleCache {
     /// over the rule facts `rules` names.
     pub(crate) fn record_triggered(
         &self,
-        trigger: Trigger,
+        trigger: Watch,
         on: Entity,
         rules: &[u8; 32],
         entities: Arc<[Entity]>,
@@ -1664,6 +1672,7 @@ mod tests {
             lines: vec![Some([seed; 32])],
             overlays: Vec::new(),
             staged: Vec::new(),
+            without: None,
         }
     }
 

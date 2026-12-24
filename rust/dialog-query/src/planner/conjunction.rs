@@ -7,7 +7,7 @@ use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{left_merge_join, multi_merge_join_placed};
 use crate::optional::OptionalAttributeQuery;
-use crate::selection::{Match, Selection, one_a_place};
+use crate::selection::{Match, Run, Selection, one_a_place};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, EvaluationError, SortOrder, Term};
@@ -61,9 +61,10 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
-    /// Whether two steps or more answer what they keep once for each
-    /// place, and so multiply each other's rows. Said by the plan, which is
-    /// evaluated far more often than it is made.
+    /// Whether two steps or more can answer one binding with several rows,
+    /// once for each place or for each value a blank meets, and so multiply
+    /// each other's rows. Said by the plan, which is evaluated far more
+    /// often than it is made.
     pub placed: bool,
 }
 
@@ -282,9 +283,10 @@ impl Conjunction {
             })
     }
 
-    /// [`fold_within`](Self::fold_within) where several steps answer once
-    /// for each place: each multiplies the rows of the ones before it, so
-    /// what comes out of it is kept to one row for each place.
+    /// [`fold_within`](Self::fold_within) where several steps can answer
+    /// one binding with several rows: each multiplies the rows of the ones
+    /// before it, so what comes out of it is kept to one row for each
+    /// binding and place.
     fn fold_placed<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
@@ -294,7 +296,7 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        let first = self.steps.iter().position(Plan::by_place);
+        let first = self.steps.iter().position(Plan::repeats);
         let checks = self.checks;
         self.steps
             .into_iter()
@@ -304,11 +306,13 @@ impl Conjunction {
                     Some(checks) => fitting(selection, checks.step(index)),
                     None => selection,
                 };
-                let settles = first.is_some_and(|first| index > first) && plan.by_place();
+                let settles = first.is_some_and(|first| index > first) && plan.repeats();
+                let placed = plan.by_place();
                 let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-                match settles {
-                    true => settled(rows),
-                    false => rows,
+                match (settles, placed) {
+                    (true, true) => settled(rows),
+                    (true, false) => settled_runs(rows),
+                    (false, _) => rows,
                 }
             })
     }
@@ -609,7 +613,21 @@ impl Conjunction {
             while let Some(first) = selection.next().await {
                 let first = first?;
                 let shape = fingerprint(&first);
+                // A merge runs each scan by what this row binds alone. One
+                // that needs what another step binds, as a scan of `?this`
+                // under a variable relation does, has nothing to look up by
+                // on its own: the fold runs it after that step.
+                let dependent = scans
+                    .iter()
+                    .zip(&shape)
+                    .any(|(scan, selector)| {
+                        matches!(scan, MergeInput::Scan(_)) && selector.is_none()
+                    })
+                    || optional
+                        .iter()
+                        .any(|optional| optional.query().resolved_selector(&first).is_err());
                 let balanced = match decided {
+                    _ if dependent => false,
                     Some(balanced) => balanced,
                     None => {
                         let balanced = self.scans_balanced_for(&first, env).await;
@@ -782,6 +800,26 @@ fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a
     Box::pin(crate::try_stream! {
         let rows: Vec<Match> = rows.try_collect().await?;
         for row in one_a_place(rows) {
+            yield row;
+        }
+    })
+}
+
+/// `rows`, each run of them that binds the same made one for each place
+/// ([`Run`]), as it ends.
+///
+/// A step that binds nothing new answers the rows of one binding one after
+/// another, so this is all of them, and no read waits for the rows past the
+/// ones it asks for, as it would for [`settled`].
+fn settled_runs<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
+    Box::pin(crate::try_stream! {
+        let mut run = Run::default();
+        for await row in rows {
+            for row in run.add(row?) {
+                yield row;
+            }
+        }
+        for row in run.end() {
             yield row;
         }
     })

@@ -20,7 +20,7 @@
 //! versions; nothing staged is ever rewritten.
 
 use super::ahead::Ahead;
-use super::induce::{Halted, induce};
+use super::induce::{Halted, Reads, induce};
 use super::succession;
 use super::withdraw;
 use super::{Line, Machinery, Transaction, TransactionCommit, carry_revocations, machinery};
@@ -1202,8 +1202,8 @@ impl TransactionCommit<TransactionBatch> {
             let left = Box::pin(link.leave_out_halted(halted, root, &staged, env)).await;
             match (left, batch.stack.as_mut()) {
                 (Err(error), _) => break Err(error),
-                (Ok(Some((layer, why))), Some(held)) => {
-                    Box::pin(held.leave_out(&layer, &why, root, &staged, env)).await?;
+                (Ok(Some(omitted)), Some(held)) => {
+                    Box::pin(held.leave_out(&omitted, root, &staged, env)).await?;
                 }
                 _ => {}
             }
@@ -1945,7 +1945,10 @@ where
     }
     let (induced, rounds, ran, mut aside, asserted) = induce(
         &view,
-        &composite,
+        Reads {
+            composite: &composite,
+            durables: stack.map_or(&[], |stack| &stack.durables),
+        },
         &mut changes,
         transients,
         Some(Held {

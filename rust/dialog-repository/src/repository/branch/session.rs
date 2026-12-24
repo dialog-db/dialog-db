@@ -27,7 +27,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
-use dialog_query::rule::statement::{Reach, attribute_on, on_entity, reads_attr};
+use dialog_query::rule::statement::{Reach, on_entity};
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
@@ -46,6 +46,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
+
+mod foretell;
+#[cfg(test)]
+pub(crate) use foretell::FORETOLD;
 
 use crate::CommitError;
 use crate::REGISTRY;
@@ -66,9 +70,10 @@ use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
     Derivations, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    assemble, builtin, builtin_derived, builtin_derives, builtin_deriving, derived_relation,
-    derives_attr, derives_keys, derives_selector, dormant_attr, error_attr, head_onto,
-    invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
+    Without, assemble, builtin, builtin_derived, builtin_derives, builtin_deriving,
+    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
+    head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes,
+    source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -188,6 +193,10 @@ pub(crate) struct Composite {
     /// its commit settles it, so a settlement reads these in place of the
     /// layers `memories` holds, and the first line's session overlay live.
     pub(crate) unshared: Vec<(Entity, Ephemeral)>,
+    /// The deductive rules of `sources` read as if they were not stored,
+    /// each with the layer it is stored in: the ones that arrived, in a
+    /// read of the state before they did.
+    pub(crate) without: Without,
 }
 
 impl Composite {
@@ -419,6 +428,7 @@ impl<'a> QueryLayer<'a> {
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
+            without: None,
         }
     }
 
@@ -878,6 +888,8 @@ struct SessionLayers {
     session: Option<Ephemeral>,
     /// See [`Composite::unshared`].
     unshared: Vec<(Entity, Ephemeral)>,
+    /// See [`Composite::without`].
+    without: Without,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -1015,10 +1027,12 @@ impl<'a> QueryEnv<'a> {
             channels,
             session,
             unshared,
+            without,
         } = composite;
         let layered = (!(memories.is_empty()
             && names.is_empty()
             && channels.is_empty()
+            && without.is_none()
             && session.is_none()))
         .then(|| {
             Arc::new(SessionLayers {
@@ -1027,6 +1041,7 @@ impl<'a> QueryEnv<'a> {
                 channels,
                 session,
                 unshared,
+                without,
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
@@ -1047,6 +1062,12 @@ impl<'a> QueryEnv<'a> {
         self.layered
             .as_deref()
             .map_or(&[], |layered| &layered.names)
+    }
+
+    /// The stored rules read as if they were not (see
+    /// [`Composite::without`]).
+    fn without(&self) -> Without {
+        self.layered.as_deref()?.without.clone()
     }
 
     /// The channels of the stack read through (see [`Composite::channels`]).
@@ -1153,6 +1174,37 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
+    /// This env reading `layers` in place of the ones it holds: over the
+    /// same lines and metadata, with nothing kept of what this one read
+    /// (which its own layers decided).
+    pub(crate) fn restaged(&self, layers: Vec<Staged>) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            layered: self.layered.clone(),
+            overlay: self.overlay.clone(),
+            layers,
+            format: Arc::new(OnceCell::new()),
+            demand: None,
+            reporting: false,
+            shared: Report::default(),
+            fixpoint: None,
+            fetches: self.fetches.clone(),
+            memo: Memo::default(),
+            env: self.env,
+        }
+    }
+
+    /// This env over `composite` in place of its own lines and memory
+    /// layers, reading `layers` (see [`restaged`](Self::restaged)).
+    pub(crate) fn recomposed(&self, composite: Composite, layers: Vec<Staged>) -> Self {
+        Self::over(composite, self.overlay.clone(), self.env).with_layers(layers)
+    }
+
+    /// The staged layers this env reads above its lines.
+    pub(crate) fn staged(&self) -> &[Staged] {
+        &self.layers
+    }
+
     /// The staged layers holding writes bound for the primary: the
     /// transaction's own writes, its earlier rounds of induction among
     /// them, as opposed to a layer's share or the loopback.
@@ -1237,6 +1289,7 @@ impl<'a> QueryEnv<'a> {
                 channels: self.channels().to_vec(),
                 session: None,
                 unshared: Vec::new(),
+                without: self.without(),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await
@@ -2754,13 +2807,33 @@ impl<'a> QueryEnv<'a> {
         Ok(entities)
     }
 
+    /// `entities`, rules the line at `line` stores, without the ones read
+    /// as if they were not stored (see [`Composite::without`]).
+    fn standing_rules(
+        &self,
+        line: usize,
+        mut entities: Vec<(Entity, Installed)>,
+    ) -> Vec<(Entity, Installed)> {
+        if let Some(without) = self.without() {
+            let layer = self.line_layer(line);
+            entities.retain(|(rule, _)| {
+                !without
+                    .iter()
+                    .any(|(holds, out)| *holds == layer && out == rule)
+            });
+        }
+        entities
+    }
+
     async fn durable_rules(
         &self,
+        line: usize,
         source: &Source,
         index: Index,
         key: &Entity,
     ) -> Result<Vec<Resolved>, EvaluationError> {
         let rule_entities = self.durable_rule_entities(source, index, key).await?;
+        let rule_entities = self.standing_rules(line, rule_entities);
 
         // Each rule's `dialog.rule/source` is read from this line, which
         // is what says the rule is there; only decoding those bytes is
@@ -2790,22 +2863,24 @@ impl<'a> QueryEnv<'a> {
     }
 }
 
-/// The most relations a read follows its rules through ahead of reading
-/// them ([`QueryEnv::foretell_rules`]). Past any program written by hand,
-/// and a bound on what a rule filed as reading everything makes a read
-/// fetch.
-pub(crate) const FORETOLD: usize = 256;
-
 /// What `read` answers of each of `sources`, in their order, read
 /// together: a stack of cold lines waits for the slowest and not for each
 /// in turn. A line alone is read in place.
-async fn of_each<'a, T, F>(sources: &'a [Source], read: impl Fn(&'a Source) -> F) -> Vec<T>
+async fn of_each<'a, T, F>(sources: &'a [Source], read: impl Fn(usize, &'a Source) -> F) -> Vec<T>
 where
     F: Future<Output = T>,
 {
     match sources {
-        [only] => vec![read(only).await],
-        lines => join_all(lines.iter().map(read)).await,
+        [only] => vec![read(0, only).await],
+        lines => {
+            join_all(
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(line, source)| read(line, source)),
+            )
+            .await
+        }
     }
 }
 
@@ -3310,88 +3385,6 @@ impl QueryEnv<'_> {
         self.assemble(input, plan_cache, key, at).await
     }
 
-    /// Follow the rules a read of `concept` reaches by the relations each
-    /// is filed as reading, and ask for the body of each as it is found.
-    ///
-    /// The assembly beside this one follows them by their bodies, each a
-    /// block of its own in a large tree and only there to be fetched once
-    /// the one before it is read. What a rule reads is filed in a few
-    /// blocks that many rules share, so this one is soon ahead of it.
-    /// Nothing is answered from here. What a peer files a rule as reading,
-    /// or an older release did not file, costs fetches or saves none, at
-    /// most of what [`FORETOLD`] relations lead to.
-    async fn foretell_rules(&self, concept: &ConceptDescriptor) {
-        let mut followed: HashSet<Entity> = HashSet::new();
-        let mut frontier: Vec<Entity> = Vec::new();
-        for (_, field) in concept.with().iter() {
-            if let Some(the) = field.the().attribute()
-                && let Some(on) = on_entity(&the)
-                && followed.insert(on.clone())
-            {
-                frontier.push(on);
-            }
-        }
-        while !frontier.is_empty() {
-            let mut following = Vec::new();
-            for on in frontier.drain(..) {
-                for source in &self.sources {
-                    following.push(self.foretell_deriving(source, on.clone()));
-                }
-            }
-            for on in join_all(following).await.into_iter().flatten() {
-                if followed.len() < FORETOLD && followed.insert(on.clone()) {
-                    if let Some(the) = attribute_on(&on) {
-                        self.foretell(Selector::new().the(the), Extent::Edges).await;
-                    }
-                    frontier.push(on);
-                }
-            }
-        }
-    }
-
-    /// Ask for the bodies of the rules `source` files as deriving `on`, and
-    /// say what it files those rules as reading.
-    async fn foretell_deriving(&self, source: &Source, on: Entity) -> Vec<Entity> {
-        let mut reading = Vec::new();
-        for rule in self.foreseen(source, derives_selector(&on)).await {
-            self.foretell(source_selector(&rule.of), Extent::Whole)
-                .await;
-            let reads = Selector::new()
-                .the(reads_attr())
-                .of_starting_with(rule.of.as_str());
-            reading.push(self.foreseen(source, reads));
-        }
-        let read = join_all(reading).await.into_iter().flatten();
-        read.filter_map(|fact| match fact.is {
-            Value::Entity(on) => Some(on),
-            _ => None,
-        })
-        .collect()
-    }
-
-    /// Ask for `extent` of `selector` to be fetched, and say whether that
-    /// was taken up: not where nothing is fetched ahead.
-    async fn foretell(&self, selector: Selector<Constrained>, extent: Extent) -> bool {
-        let hint = PreloadRequest {
-            selector,
-            extent,
-            likelihood: Likelihood::Likely,
-        };
-        Provider::<Preload>::execute(self, hint).await
-    }
-
-    /// The facts of `selector` in `source`, for a guess: none where they do
-    /// not read, which whoever reads them for an answer meets.
-    async fn foreseen(&self, source: &Source, selector: Selector<Constrained>) -> Vec<Fact> {
-        let Ok(rows) = select_from_source(source, self.env, selector).await else {
-            return Vec::new();
-        };
-        let rows: Vec<_> = rows.collect().await;
-        rows.into_iter()
-            .filter_map(|row| row.ok()?.to_owned().ok())
-            .collect()
-    }
-
     /// [`assemble_bundle`](Self::assemble_bundle), of what its reads answer.
     async fn assemble(
         &self,
@@ -3528,6 +3521,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
+            without: self.without(),
         }
     }
 
@@ -4299,8 +4293,8 @@ impl<'a> QueryEnv<'a> {
         // the slowest of them and not for each in turn. What is gathered,
         // and which line's error is the answer, follow the lines' order,
         // whichever answers first.
-        let durable = of_each(&self.sources, |source| {
-            self.durable_rules(source, index, key)
+        let durable = of_each(&self.sources, |line, source| {
+            self.durable_rules(line, source, index, key)
         })
         .await;
         for (line, found) in durable.into_iter().enumerate() {
@@ -4398,7 +4392,7 @@ impl<'a> QueryEnv<'a> {
             lines.push(self.durable_rule_entities(source, Index::Deriving, &on));
         }
         for (index, rules) in join_all(lines).await.into_iter().enumerate() {
-            if !rules?.is_empty() {
+            if !self.standing_rules(index, rules?).is_empty() {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);

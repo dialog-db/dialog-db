@@ -28,7 +28,7 @@ use super::induce::{Dispatch, LOOKUPS, RuleEnv, committed, derives};
 use crate::repository::archive::erased;
 use crate::repository::archive::routes::once_asked;
 use crate::repository::source::View;
-use crate::rules::Trigger;
+use crate::rules::Watch;
 use crate::{Index, Routes, Staged};
 
 /// An environment that holds anything under this key has its commits read
@@ -78,8 +78,8 @@ impl Ahead<'_> {
         let dispatch = Dispatch::resolve(self.view.clone());
         let rules = async {
             join!(
-                dispatch.look_up(Trigger::Reads, &keys, env),
-                dispatch.look_up(Trigger::On, &keys, env),
+                dispatch.look_up(Watch::Reads, &keys, env),
+                dispatch.look_up(Watch::On, &keys, env),
                 derives(&self.view, &elected, env),
             )
         };
