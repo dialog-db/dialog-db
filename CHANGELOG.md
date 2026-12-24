@@ -294,13 +294,22 @@ What this changes for you:
   that both stand and a cardinality one write then replaces one of them, a
   merge can still take out both. The record of a replacement does not say
   which value it replaced.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
 
 Why: nobody retracted the other value.
 
 #### Compatibility and migration
 
-- Nothing is rewritten, and what a replica stores and syncs keeps its form. The
-  retractions already stored are read the new way too.
+- Nothing is rewritten, and what a replica stores and syncs keeps its form: the
+  retraction a commit now adds is one like any other, which older releases
+  read. The retractions already stored are read the new way too.
+- A commit of an older release that replaced a value and took the new one out
+  again has no such retraction. When one earlier commit had written both values,
+  the replaced one can come back: retract it again.
 - A value already lost does not come back: assert it again.
 - A replica on an older release still loses the other value, and passes the
   loss on. A group is safe once every replica in it is upgraded.
@@ -3442,8 +3451,9 @@ What this changes for you:
 - One way to lose a fact is left,
   [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
   commit writes two values of one attribute of an entity and a cardinality
-  one write replaces one of them, a merge can take the other away too.
-  Written in two commits, both are safe.
+  one write replaces one of them, or a commit retracts one and writes it
+  again, a merge can take the other away too. Written in two commits, both
+  are safe.
 - Nothing is repaired. A fact already lost is not brought back by the
   upgrade: assert it again. A retracted fact that stayed is there until it is
   retracted again.
