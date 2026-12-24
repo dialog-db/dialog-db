@@ -16,7 +16,7 @@ use dialog_corpus::history::{
     Context, Edition, Origin, RevisionRecord, TreeHistory, Version, extend_skips,
 };
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::{Stamp, WriteScope};
+use dialog_corpus::tree::{Replaced, Stamp, WriteScope};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Instruction, Key, NUMBER_BAND, State};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -27,6 +27,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
 use futures_util::{Stream, StreamExt as _, stream};
+use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -439,6 +440,7 @@ where
             revision,
             record,
             context,
+            replaced: _,
         } = match minted {
             // A no-op verdict is only true of the head it was judged
             // against, and this early return never reaches the publish CAS
@@ -579,6 +581,7 @@ where
             revision,
             record,
             context,
+            replaced: _,
         } = match minted {
             Outcome::Unchanged(base) => return Ok(base),
             Outcome::Minted(minted) => *minted,
@@ -614,6 +617,8 @@ pub(crate) struct Minted {
     /// at no read. `None` leaves the memo to the first reader that needs
     /// the whole map.
     pub(crate) context: Option<Arc<Context>>,
+    /// What the commit replaced, for one that amends it.
+    pub(crate) replaced: Replaced,
 }
 
 /// How a [`Mint`] came out.
@@ -671,6 +676,8 @@ pub(crate) struct Amended {
     /// The revision's causal context, when the commit that minted it
     /// had it.
     pub(crate) context: Option<Arc<Context>>,
+    /// What the commits that minted it replaced.
+    pub(crate) replaced: Replaced,
 }
 
 impl<Changes> Mint<'_, Changes>
@@ -683,7 +690,7 @@ where
     /// entity, a snapshot's own lineage.
     #[tracing::instrument(skip_all, name = "commit")]
     pub(crate) async fn perform<Env>(
-        self,
+        mut self,
         env: &Env,
         line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     ) -> Result<Outcome, CommitError>
@@ -819,13 +826,18 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
-        let batch = match self.amend {
+        let replaced = match &mut self.amend {
+            Some(amended) => take(&mut amended.replaced),
+            None => Replaced::default(),
+        };
+        let batch = match &self.amend {
             Some(_) => {
-                dialog_corpus::BufferedBatch::amend_reusing(
+                dialog_corpus::BufferedBatch::amend_carrying(
                     source.spine(),
                     &tree,
                     &store,
                     version,
+                    replaced,
                     changes,
                     self.scope,
                 )
@@ -843,7 +855,7 @@ where
                 .await?
             }
         };
-        let batch = if self.machinery.is_empty() {
+        let mut batch = if self.machinery.is_empty() {
             batch
         } else {
             // Boxed: the second pass over the write path is a large future.
@@ -887,12 +899,17 @@ where
             return Ok(Outcome::Unchanged(base));
         }
 
+        let replaced = batch.take_replaced();
+
         // An amend replaces its base in place: the revision keeps its
         // version, record, and causal context, since none of them depend
         // on the tree, and only the tree it names moves to include the
         // batch. The record is already in the tree; the batch folded its
         // history into what the base recorded.
-        if let Some(Amended { record, context }) = self.amend {
+        if let Some(Amended {
+            record, context, ..
+        }) = self.amend
+        {
             let Some(mut revision) = base_revision else {
                 return Err(CommitError::Amend(
                     "there is no revision to amend".to_string(),
@@ -912,6 +929,7 @@ where
                 revision,
                 record,
                 context,
+                replaced,
             })));
         }
 
@@ -1039,6 +1057,7 @@ where
             revision,
             record,
             context,
+            replaced,
         })))
     }
 }

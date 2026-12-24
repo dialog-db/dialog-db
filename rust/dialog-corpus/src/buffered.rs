@@ -46,6 +46,7 @@ use dialog_search_tree::{
 };
 use futures_util::Stream;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -299,9 +300,8 @@ pub struct BufferedBatch {
     /// The root the batch opened over: the key its spine goes back into
     /// the slot under when the batch is [released](Self::release).
     base: NodeHash,
-    /// What the batch replaced, for a batch that amends it. Boxed, as every
-    /// future of a commit holds the batch.
-    replaced: Box<Replaced>,
+    /// What the batch replaced, for a batch that amends it.
+    replaced: Replaced,
     /// The values this batch spilled, staged until [`seal`](Self::seal)
     /// hands them to the caller's delta with the batch's nodes.
     staged: ArchiveDelta,
@@ -332,7 +332,7 @@ pub struct BufferedBatch {
 #[derive(Clone, Default)]
 pub struct SpineSlot {
     #[allow(clippy::type_complexity)]
-    slot: Arc<Mutex<Option<(NodeHash, BufferedCorpus, Box<Replaced>)>>>,
+    slot: Arc<Mutex<Option<(NodeHash, BufferedCorpus)>>>,
 }
 
 /// A [`SpineSlot`] held without keeping it alive: upgrades to the slot
@@ -341,7 +341,7 @@ pub struct SpineSlot {
 #[derive(Clone, Default)]
 pub struct WeakSpineSlot {
     #[allow(clippy::type_complexity)]
-    slot: Weak<Mutex<Option<(NodeHash, BufferedCorpus, Box<Replaced>)>>>,
+    slot: Weak<Mutex<Option<(NodeHash, BufferedCorpus)>>>,
 }
 
 impl Debug for WeakSpineSlot {
@@ -398,18 +398,17 @@ impl SpineSlot {
 
     /// Takes the held spine if it was persisted as `root`; a mismatch drops
     /// the stale spine.
-    fn take(&self, root: &NodeHash) -> Option<(BufferedCorpus, Box<Replaced>)> {
+    fn take(&self, root: &NodeHash) -> Option<BufferedCorpus> {
         let mut slot = self.slot.lock().expect("spine slot lock");
         match slot.take() {
-            Some((held_root, tree, replaced)) if &held_root == root => Some((tree, replaced)),
+            Some((held_root, tree)) if &held_root == root => Some(tree),
             _ => None,
         }
     }
 
-    /// Stores `tree` as the live spine for `root`, with what the batch that
-    /// left it replaced.
-    fn put(&self, root: NodeHash, tree: BufferedCorpus, replaced: Box<Replaced>) {
-        *self.slot.lock().expect("spine slot lock") = Some((root, tree, replaced));
+    /// Stores `tree` as the live spine for `root`.
+    fn put(&self, root: NodeHash, tree: BufferedCorpus) {
+        *self.slot.lock().expect("spine slot lock") = Some((root, tree));
     }
 
     /// The root the held spine was persisted as, if the slot holds one.
@@ -417,7 +416,7 @@ impl SpineSlot {
         self.slot
             .lock()
             .ok()
-            .and_then(|slot| slot.as_ref().map(|(root, ..)| root.clone()))
+            .and_then(|slot| slot.as_ref().map(|(root, _)| root.clone()))
     }
 }
 
@@ -451,7 +450,17 @@ impl BufferedBatch {
             + Clone,
         I: Stream<Item = Instruction> + ConditionalSend,
     {
-        Self::open_batch(tree, store, version.into(), instructions, scope, None).await
+        let replaced = Replaced::default();
+        Self::open_batch(
+            tree,
+            store,
+            version.into(),
+            replaced,
+            instructions,
+            scope,
+            None,
+        )
+        .await
     }
 
     /// [`apply`](Self::apply) with a live spine carried across commits.
@@ -485,6 +494,7 @@ impl BufferedBatch {
             tree,
             store,
             version.into(),
+            Replaced::default(),
             instructions,
             scope,
             Some(slot.clone()),
@@ -501,6 +511,10 @@ impl BufferedBatch {
     /// records under `version` at the same history key, exactly as two
     /// writes within one batch fold. So applying a stream in two amending
     /// passes records what applying it in one pass records.
+    ///
+    /// Except when the writes take out a value that an earlier pass put in the
+    /// place of another: what it replaced can then come back in a merge. Use
+    /// [`amend_carrying`](Self::amend_carrying) for that.
     #[tracing::instrument(skip_all, name = "amend_batch_reusing")]
     pub async fn amend_reusing<S, I>(
         slot: &SpineSlot,
@@ -518,10 +532,44 @@ impl BufferedBatch {
             + Clone,
         I: Stream<Item = Instruction> + ConditionalSend,
     {
+        Self::amend_carrying(
+            slot,
+            tree,
+            store,
+            version,
+            Replaced::default(),
+            instructions,
+            scope,
+        )
+        .await
+    }
+
+    /// [`amend_reusing`](Self::amend_reusing), over `replaced`, what the
+    /// batches that wrote `version` so far
+    /// [replaced](Self::take_replaced).
+    #[tracing::instrument(skip_all, name = "amend_batch_reusing")]
+    pub async fn amend_carrying<S, I>(
+        slot: &SpineSlot,
+        tree: &Corpus,
+        store: &S,
+        version: Version,
+        replaced: Replaced,
+        instructions: I,
+        scope: WriteScope,
+    ) -> Result<Self, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSync
+            + Clone,
+        I: Stream<Item = Instruction> + ConditionalSend,
+    {
         Self::open_batch(
             tree,
             store,
             Stamp::Amend(version),
+            replaced,
             instructions,
             scope,
             Some(slot.clone()),
@@ -533,6 +581,7 @@ impl BufferedBatch {
         tree: &Corpus,
         store: &S,
         stamp: Stamp,
+        mut replaced: Replaced,
         instructions: I,
         scope: WriteScope,
         slot: Option<SpineSlot>,
@@ -554,10 +603,10 @@ impl BufferedBatch {
         // manifest captured here also governs the record entries appended
         // later and the root `seal` produces.
         let manifest = tree.manifest(&storage).await?;
-        let (spine, mut replaced) = slot
+        let spine = slot
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
-            .unwrap_or_else(|| (HitchhikerTree::open(tree), Box::default()));
+            .unwrap_or_else(|| HitchhikerTree::open(tree));
         let (buffered, changed) = write_instructions_over(
             spine,
             &storage,
@@ -636,8 +685,14 @@ impl BufferedBatch {
         if !self.changed
             && let Some(slot) = self.slot
         {
-            slot.put(self.base, self.tree, self.replaced);
+            slot.put(self.base, self.tree);
         }
+    }
+
+    /// Takes what the batch replaced, with what the ones it amends did: for
+    /// [`amend_carrying`](Self::amend_carrying), if its version is amended.
+    pub fn take_replaced(&mut self) -> Replaced {
+        take(&mut self.replaced)
     }
 
     /// Whether the applied instructions changed the indexes at all.
@@ -745,7 +800,7 @@ impl BufferedBatch {
             let mut tree = self.tree.settle(&storage).await?;
             let root = tree.persist_mut(delta)?;
             let catalog = tree.catalog().clone();
-            slot.put(root.clone(), tree, self.replaced);
+            slot.put(root.clone(), tree);
             Corpus::at(catalog, root)
         } else {
             // Settle the batch's deferred writes, then serialize the spine
@@ -838,11 +893,11 @@ mod tests {
 
     use futures_util::stream;
 
-    use super::{BufferedBatch, WriteScope, apply_buffered};
+    use super::{BufferedBatch, HitchhikerTree, WriteScope, apply_buffered};
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
-    use crate::tree::Stamp;
     use crate::tree::{Corpus, CorpusExt as _};
+    use crate::tree::{Replaced, Stamp};
     use crate::{
         Asset, AttributeKey, BlobChange, BlobIndexExt as _, Datum, DialogCorpusError, EntityKey,
         Fact, Instruction, State, Value, blob_changes,
@@ -886,82 +941,91 @@ mod tests {
         })
     }
 
-    /// A commit replaces a value and a later pass of it takes the new value
-    /// out: the pass writes the same tree whether it still holds what the
-    /// first replaced or reads it from the history, and reads nothing more
-    /// in the first case.
+    /// The passes of one commit, drawn at random, make the tree that one pass
+    /// with all of their writes makes, whether they share a spine or each
+    /// opens its own.
     #[dialog_common::test]
-    async fn it_amends_a_replacement_alike_with_and_without_its_spine() -> Result<()> {
+    async fn it_amends_to_the_tree_one_pass_makes() -> Result<()> {
         use super::SpineSlot;
-        use crate::helpers::CountingBlocks;
-        use crate::history::{HistorySelector, Record, TreeHistory};
 
-        let store = CountingBlocks::new();
         let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
-        let entities: Vec<String> = (0..60).map(|at| format!("user:{at}")).collect();
-        let mut tree = Corpus::empty_in(test_catalog());
-        for (edition, value) in [(1, "red"), (2, "blue")] {
-            let mut delta = ArchiveDelta::zero();
-            apply_buffered(
-                &mut tree,
-                &store,
-                &mut delta,
-                Some(version(edition)),
-                stream::iter(entities.iter().map(|of| assert_of(of, value))),
-                true,
-            )
-            .await?;
-            store.flush(&mut delta);
-        }
-
-        let mut roots = Vec::new();
-        let mut reads = Vec::new();
-        for held in [true, false] {
-            let slot = SpineSlot::new();
-            let mut delta = ArchiveDelta::zero();
-            let first = BufferedBatch::apply_reusing(
-                &slot,
-                &tree,
-                &store,
-                Some(version(3)),
-                stream::iter(entities.iter().map(|of| replace_of(of, "green"))),
-                WriteScope::Application,
-            )
-            .await?;
-            let first = first.seal(&store, &mut delta, false).await?;
-            store.flush(&mut delta);
-            assert!(slot.is_held());
-
-            let slot = if held { slot } else { SpineSlot::new() };
-            store.reset();
-            let second = BufferedBatch::amend_reusing(
-                &slot,
-                &first,
-                &store,
-                version(3),
-                stream::iter(entities.iter().map(|of| retract_of(of, "green"))),
-                WriteScope::Application,
-            )
-            .await?;
-            let mut delta = ArchiveDelta::zero();
-            let second = second.seal(&store, &mut delta, false).await?;
-            reads.push(store.reads());
-            store.flush(&mut delta);
-            roots.push(second.root().clone());
-
-            // The value the commit replaced in each cell has a retraction, and
-            // so has the one it wrote.
-            let records: Vec<_> = TreeHistory::new(second, store.clone())
-                .select(HistorySelector::All)
-                .try_collect()
+        for seed in 0..300 {
+            let store = store();
+            let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
+            let mut draw = |below: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % below as u64) as usize
+            };
+            let mut writes = |most: usize| -> Vec<Instruction> {
+                (0..1 + draw(most))
+                    .map(|_| {
+                        let of = ["user:1", "user:2"][draw(2)];
+                        let value = ["red", "blue", "green", "gold"][draw(4)];
+                        match draw(4) {
+                            0 | 1 => replace_of(of, value),
+                            2 => assert_of(of, value),
+                            _ => retract_of(of, value),
+                        }
+                    })
+                    .collect()
+            };
+            let mut base = Corpus::empty_in(test_catalog());
+            for edition in 1..4 {
+                let mut delta = ArchiveDelta::zero();
+                let writes = stream::iter(writes(5));
+                apply_buffered(
+                    &mut base,
+                    &store,
+                    &mut delta,
+                    Some(version(edition)),
+                    writes,
+                    true,
+                )
                 .await?;
-            let retracted = records
-                .iter()
-                .filter(|(at, record)| *at == version(3) && matches!(record, Record::Retract(_)));
-            assert_eq!(retracted.count(), entities.len() * 2);
+                store.flush(delta.nodes());
+            }
+            let passes = [writes(4), writes(4), writes(4)];
+            let mut roots = Vec::new();
+            for (passes, held) in [
+                (vec![passes.concat()], true),
+                (passes.to_vec(), true),
+                (passes.to_vec(), false),
+            ] {
+                let mut slot = SpineSlot::new();
+                let mut replaced = Replaced::default();
+                let mut tree = base.clone();
+                for (at, pass) in passes.into_iter().enumerate() {
+                    if !held {
+                        slot = SpineSlot::new();
+                    }
+                    let mut batch = BufferedBatch::open_batch(
+                        &tree,
+                        &store,
+                        match at {
+                            0 => Stamp::Fresh(version(4)),
+                            _ => Stamp::Amend(version(4)),
+                        },
+                        replaced,
+                        stream::iter(pass),
+                        WriteScope::Application,
+                        Some(slot.clone()),
+                    )
+                    .await?;
+                    replaced = batch.take_replaced();
+                    let mut delta = ArchiveDelta::zero();
+                    tree = batch.seal(&store, &mut delta, false).await?;
+                    store.flush(delta.nodes());
+                }
+                let canonical = HitchhikerTree::open(&tree)
+                    .canonicalize(&store, &mut dialog_search_tree::Delta::zero())
+                    .await?;
+                roots.push(canonical.root().clone());
+            }
+            assert_eq!(roots[0], roots[1], "seed {seed}, over one spine");
+            assert_eq!(roots[0], roots[2], "seed {seed}, over a spine each");
         }
-        assert_eq!(roots[0], roots[1]);
-        assert!(reads[0] < reads[1], "{reads:?}");
         Ok(())
     }
 

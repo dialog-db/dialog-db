@@ -109,6 +109,10 @@ What this changes for you:
 - A commit that replaces a value and then takes the new one out again, by
   retracting it or by replacing it too, now records a retraction of the
   replaced value as well. Without it that value would come back in a merge.
+- `BufferedBatch::amend_carrying` is `amend_reusing` told what the batches that
+  wrote the version replaced, from the new `BufferedBatch::take_replaced`. Use
+  it to amend a commit whose replacements may not last. A transaction does this
+  for its `amend()`.
 - A value already lost does not come back: assert it again.
 
 Why: nobody retracted the other value.

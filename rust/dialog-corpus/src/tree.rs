@@ -65,7 +65,7 @@ pub mod distribution;
 pub mod rekey;
 mod replaced;
 
-pub(crate) use replaced::Replaced;
+pub use replaced::Replaced;
 
 /// The corpus: the body of claims a branch holds, in the search tree, keyed
 /// for the entity-, attribute- and value-ordered scans.
@@ -1538,8 +1538,8 @@ where
     .await
 }
 
-/// [`write_instructions`], over what the pass before replaced, which is left
-/// for the next with what this one replaces.
+/// [`write_instructions`], over what the passes before replaced, which gets
+/// what this one does.
 #[tracing::instrument(skip_all, name = "write_instructions")]
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) async fn write_instructions_over<W, S, I>(
@@ -1574,7 +1574,6 @@ where
     // re-assert citing what it overrode.
     let version = stamp.version();
     let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
-    replaced.start(stamp);
     let mut changed = false;
     let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
         let key = record.key(version, manifest);
@@ -1802,11 +1801,6 @@ where
                         });
                         buffer_record(&mut history_records, record, version);
                         replaced.withdraw(&key);
-                        if let Stamp::Amend(version) = stamp
-                            && !replaced.knows(version)
-                        {
-                            replaced.withdraw_unread(&fact, &key);
-                        }
                     }
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
@@ -1899,11 +1893,6 @@ where
                     buffer_record(&mut history_records, record, version);
                     if standing.versions().any(|standing| standing == version) {
                         replaced.withdraw(&entity_key);
-                        if let Stamp::Amend(version) = stamp
-                            && !replaced.knows(version)
-                        {
-                            replaced.withdraw_unread(&fact, &entity_key);
-                        }
                     }
                 }
 
@@ -1931,10 +1920,6 @@ where
     // collides exactly when the record key does, and both then carry
     // the same folded lineage.
     if let Some(version) = &version {
-        // Boxed, as few commits come here: every write would hold it.
-        if replaced.has_unread() {
-            Box::pin(replaced.read(*version, &transient, storage)).await?;
-        }
         let mut entries = Vec::with_capacity(history_records.len() * 2);
         for (key, record) in history_records {
             // An amended version already has history recorded under it:
