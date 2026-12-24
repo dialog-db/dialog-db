@@ -1067,7 +1067,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         // claims: full coverage deletes it at all three
                         // orderings, partial coverage rewrites it standing
                         // on its surviving claims.
-                        let mut retire = Vec::new();
+                        let mut named = Vec::new();
                         {
                             let candidates = stitched
                                 .stream_range(merge::coverage_range(&entry.key)?, &tree_store);
@@ -1076,19 +1076,17 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                                 futures_util::StreamExt::next(&mut candidates).await
                             {
                                 let candidate = candidate?;
-                                if let dialog_corpus::State::Added(datum) = &candidate.value
-                                    && datum
-                                        .versions()
-                                        .any(|version| record.supersedes.contains(version))
+                                if let dialog_corpus::State::Added(datum) = candidate.value
+                                    && record.names(&datum)
                                 {
-                                    retire.push((
-                                        candidate.key,
-                                        datum.retire_covered(&record.supersedes),
-                                    ));
+                                    named.push((candidate.key, datum));
                                 }
                             }
                         }
-                        for (key, surviving) in retire {
+                        let covered =
+                            merge::taken((&entry.key, record), named, to, &tree_store).await?;
+                        for merge::Covered { key, held, taken } in covered {
+                            let surviving = held.retire_covered(&taken);
                             let entity_key = dialog_corpus::EntityKey(key);
                             let attribute_key = dialog_corpus::AttributeKey::from_key(&entity_key);
                             let value_key = dialog_corpus::ValueKey::from_key(&entity_key);

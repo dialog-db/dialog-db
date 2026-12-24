@@ -124,9 +124,9 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
-mod first_fact_tests;
-#[cfg(test)]
 mod elected_number_tests;
+#[cfg(test)]
+mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
 #[cfg(test)]
@@ -137,9 +137,9 @@ mod isolation_tests;
 ))]
 mod read_amplification;
 #[cfg(test)]
-mod rewritten_fact_tests;
-#[cfg(test)]
 mod repeated_term_tests;
+#[cfg(test)]
+mod rewritten_fact_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

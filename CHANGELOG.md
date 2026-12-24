@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### Retracting one value leaves the other values its commit wrote
+
+[#1455](https://github.com/dialog-db/dialog-db/pull/1455), for
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still loses the
+  other value, and passes the loss on to replicas that are upgraded.
+- Replacing a value is not covered. When one commit wrote two values of an
+  attribute that both stand and a cardinality one write then replaces one of
+  them, a merge can still take out both. The record of a replacement does not
+  say which value it replaced. Written in two commits, both are safe.
+- A value already lost does not come back: assert it again.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  The retractions already stored are read the new way too.
+
 ### Writing the number an attribute already answers with changes nothing, whatever other number stands beside it
 
 [#1444](https://github.com/dialog-db/dialog-db/pull/1444), for

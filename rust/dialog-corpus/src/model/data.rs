@@ -120,6 +120,13 @@ impl Datum {
         self.collapsed = all.collect();
     }
 
+    /// Whether this record names a version `held` stands at among those it
+    /// supersedes.
+    pub fn names(&self, held: &Datum) -> bool {
+        held.versions()
+            .any(|version| self.supersedes.contains(version))
+    }
+
     /// Retire the claims `covered` names from this entry: `None` when every
     /// claim is covered (the fact dies), or the entry standing on its
     /// surviving claims in the same canonical form
