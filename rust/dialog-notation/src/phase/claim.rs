@@ -69,7 +69,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
-use super::{Refusal, is_type_word, member, option, typed, written_type};
+use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
 
 /// The type of a relation's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,6 +324,11 @@ impl Type {
         if let Some(inner) = option(value) {
             return self.named(inner);
         }
+        if let Some((cases, _)) = listing(value) {
+            return Some(matches!(self, Type::Enum(own)
+                if own.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                    == cases.into_iter().collect()));
+        }
         if let Some((written, _)) = written_type(value) {
             return Some(match self {
                 Type::Any => written == "any",
@@ -359,6 +364,18 @@ impl Type {
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
+        }
+        if let Some((cases, _)) = listing(value) {
+            let unheld = |case: &&str| match self {
+                Type::Any | Type::Keyword => false,
+                Type::Word(word) => word != "entity",
+                Type::Enum(own) => !own.iter().any(|known| known == case),
+                Type::Record(_) | Type::Keyed { .. } => true,
+            };
+            return cases
+                .into_iter()
+                .find(unheld)
+                .map(|case| format!("{value} lists `:{case}`, and the value is {}", self.form()));
         }
         if let Some(("any", _)) = written_type(value) {
             return (*self != Type::Any)

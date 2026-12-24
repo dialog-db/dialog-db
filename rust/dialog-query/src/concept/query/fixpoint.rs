@@ -680,7 +680,13 @@ pub fn join(
                 }
             }
             (None, Term::Constant(_)) => return Ok(None),
-            (_, Term::Variable { name: None, .. }) => {}
+            // A blank binds nothing, and is of its type all the same.
+            (Some(value), Term::Variable { name: None, .. }) => {
+                if term.kind().is_some_and(|kind| !kind.reads(value)) {
+                    return Ok(None);
+                }
+            }
+            (None, Term::Variable { name: None, .. }) => {}
         }
     }
     Ok(Some(merged))
