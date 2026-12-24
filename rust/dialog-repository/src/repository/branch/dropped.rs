@@ -169,7 +169,8 @@ impl Branch {
 
     /// Take what the bases cell, as last resolved, holds of dropped merges.
     pub(crate) fn load_dropped(&self) {
-        self.bases.read(|bases| self.dropped.load(bases.dropped()));
+        self.bases
+            .inspect(|bases| self.dropped.load(bases.dropped()));
     }
 
     /// Write the merges dropped since the bases cell was last written into

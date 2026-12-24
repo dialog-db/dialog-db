@@ -818,11 +818,24 @@ impl Claim {
             return Err(refused(Path::new(), shape()));
         }
         // A `:description` read from the comment above is about the
-        // claim, and no part of what it declares.
+        // claim, and no part of what it declares. It is held to what any
+        // form's is: text, said once.
         let mut items: Vec<(usize, &Syntax)> = Vec::new();
+        let mut described = false;
         let mut at = 0;
         while at < operand.items.len() {
             if at > 0 && operand.items[at].as_label() == Some("description") {
+                if std::mem::replace(&mut described, true) {
+                    let message = format!("{tree} says `:description` twice");
+                    return Err(refused(vec![Segment::Item(at)], message));
+                }
+                if !matches!(
+                    operand.items.get(at + 1),
+                    Some(Syntax::Constant(dialog_corpus::Value::String(_)))
+                ) {
+                    let unread = Error::Unread(vec!["`:description`".into()]);
+                    return Err((vec![Segment::Item(at)], unread));
+                }
                 at += 2;
                 continue;
             }

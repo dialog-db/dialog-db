@@ -8,7 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{Fact, Relation, Selector, Value};
-use dialog_notation::Error;
+use dialog_notation::{Analyzer, Error, check};
 use futures_util::TryStreamExt as _;
 
 #[path = "support/session.rs"]
@@ -426,6 +426,51 @@ async fn it_never_writes_the_nearest_float() -> Result<()> {
                 assert_eq!(rows, Some(vec![row]), "{definition} {select}");
             }
         }
+    }
+    Ok(())
+}
+
+/// A write of a value read through a concept is taken, with a warning where
+/// the definitions known here bind it as a float or an integer and its claim
+/// takes naturals, whether the two are tied by `=` or are one variable, and
+/// in any order of the premises.
+#[dialog_common::test]
+fn it_warns_of_another_number_read_through_a_concept_into_a_natural() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims =
+        "(claim (:u/f float) :mt.u/f) (claim (:u/i integer) :mt.u/i) (claim (:u/n natural) :mt.u/n)
+        (claim (:u/out* natural) :mt.u/out) (claim (:u/real* float) :mt.u/real)
+        (concept (?p :u/c ?x) (?p :u/f ?x)) (concept (?p :u/d ?x) (?p :u/i ?x))
+        (concept (?p :u/e ?x) (?p :u/n ?x))";
+    let claimed = check(&analyzer, claims);
+    assert_eq!(claimed.refusals().count(), 0);
+    analyzer.applied(&claimed);
+    for (form, bound) in [
+        ("(deduce (?p :u/out* ?x) (?p :u/c ?x))", "float"),
+        ("(deduce (?p :u/out* ?n) (?p :u/c ?x) (?n = ?x))", "float"),
+        ("(deduce (?p :u/out* ?n) (?x = ?n) (?p :u/c ?x))", "float"),
+        ("(deduce (?p :u/out* ?n) (?p :u/e ?x) (?n = ?x))", ""),
+        ("(deduce (?p :u/real* ?n) (?p :u/c ?x) (?n = ?x))", ""),
+        ("(deduce (?p :u/out* ?n) (?p :u/d ?x) (?n = ?x))", "integer"),
+    ] {
+        let checked = check(&analyzer, form);
+        assert_eq!(checked.refusals().count(), 0, "{form}");
+        let said: Vec<&str> = checked
+            .diagnostics()
+            .iter()
+            .map(|said| said.message.as_str())
+            .collect();
+        assert_eq!(
+            said.len(),
+            usize::from(!bound.is_empty()),
+            "{form}: {said:?}"
+        );
+        assert!(
+            said.iter()
+                .all(|said| said.contains(&format!("known here bind as {bound}"))
+                    && said.contains("which may be another number")),
+            "{form}: {said:?}"
+        );
     }
     Ok(())
 }
