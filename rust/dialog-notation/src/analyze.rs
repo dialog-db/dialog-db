@@ -1089,6 +1089,13 @@ impl Analyzer {
         reading
     }
 
+    /// Have none of the claims `hidden` in force
+    /// ([`Relations::hide`](crate::phase::claim::Relations::hide)).
+    #[cfg(feature = "repository")]
+    pub(crate) fn hide(&mut self, hidden: &BTreeSet<(String, String)>) {
+        self.state.relations.hide(hidden);
+    }
+
     /// Whether a macro beside the prelude's is in force.
     #[cfg(feature = "repository")]
     pub(crate) fn expands(&self) -> bool {

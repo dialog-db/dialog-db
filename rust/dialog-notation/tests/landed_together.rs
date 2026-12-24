@@ -20,7 +20,7 @@ const CLAIMS: &str = "(claim (:task/name text) :app.task/name)
 (claim (:task/flag boolean) :app.task/flag)";
 
 /// Two documents that claim one name for attributes of their own, each
-/// using it, and one that only uses it.
+/// using it, and two that only use it.
 const FIRST: &str = "(claim (:task/both text) :app.first/both)
 (concept (?t :task/one ?n) (?t :task/both ?n))";
 const SECOND: &str = "(claim (:task/both text) :app.second/both)
@@ -28,6 +28,8 @@ const SECOND: &str = "(claim (:task/both text) :app.second/both)
 const USER_OF_NAME: &str = "(concept (?t :task/four ?n) (?t :task/name ?n))";
 const USER: &str = "(concept (?t :task/three ?n) (?t :task/both ?n))
 (concept (?t :task/four ?n) (?t :task/name ?n))";
+const BOTH: &str = "(concept (?t :task/five ?n) (?t :task/both ?n))
+(concept (?t :task/six ?n) (?t :task/name ?n))";
 
 fn refusals(checked: &Checked) -> Vec<Error> {
     checked
@@ -97,8 +99,11 @@ fn orders<'a>(texts: &[&'a str]) -> Vec<Vec<&'a str>> {
 }
 
 /// Two documents that claim one name are both in force, each reading the
-/// name as its own claim says; the form that only uses the name is set
-/// aside naming both attributes, and the rest of its document is in force.
+/// name as its own claim says. A form that only uses the name is read by
+/// the claim its author knew, which the rule the branch holds tells. Where
+/// two authors wrote the form, each knowing another claim, the branch holds
+/// both rules: it is set aside naming both attributes, and the rest of its
+/// document is in force.
 /// The order told in changes none of it, and what a new document that uses
 /// the name is told is what an open host tells.
 #[dialog_common::test]
@@ -109,23 +114,24 @@ async fn it_ends_the_same_in_every_order() -> Result<()> {
     land(
         &branch,
         &[
-            &[CLAIMS, FIRST],
+            &[CLAIMS, FIRST, BOTH],
             &[
                 CLAIMS,
                 SECOND,
                 USER,
+                BOTH,
                 r#"(assert (t:1 :task/name "a" :task/both "b"))"#,
             ],
         ],
         &env,
     )
     .await?;
-    for order in orders(&[CLAIMS, FIRST, SECOND, USER]) {
+    for order in orders(&[CLAIMS, FIRST, SECOND, USER, BOTH]) {
         let mut analyzer = Analyzer::new()?;
         let documents = landed(&mut analyzer, &branch, &order, &env).await?;
         for (text, document) in order.iter().zip(&documents) {
             let said = refusals(document);
-            if *text != USER {
+            if *text != BOTH {
                 assert!(said.is_empty(), "{order:?}: {said:?}");
                 continue;
             }
@@ -140,9 +146,14 @@ async fn it_ends_the_same_in_every_order() -> Result<()> {
             ("(select (?t :task/one ?n))", vec![]),
             ("(select (?t :task/two ?n))", vec![r#"(t:1 :task/two "b")"#]),
             (
+                "(select (?t :task/three ?n))",
+                vec![r#"(t:1 :task/three "b")"#],
+            ),
+            (
                 "(select (?t :task/four ?n))",
                 vec![r#"(t:1 :task/four "a")"#],
             ),
+            ("(select (?t :task/six ?n))", vec![r#"(t:1 :task/six "a")"#]),
         ] {
             assert_eq!(
                 rows(&analyzer, &branch, select, &env).await?,
@@ -155,7 +166,7 @@ async fn it_ends_the_same_in_every_order() -> Result<()> {
             matches!(both.as_slice(), [Error::Several(_, claims, _)] if claims.len() == 2),
             "{order:?}: {both:?}"
         );
-        let aside = refusals(&check(&analyzer, "(select (?t :task/three ?n))"));
+        let aside = refusals(&check(&analyzer, "(select (?t :task/five ?n))"));
         assert!(
             matches!(aside.as_slice(), [Error::Undeclared(_)]),
             "{order:?}: {aside:?}"
@@ -235,9 +246,13 @@ async fn it_keeps_definitions_that_clash() -> Result<()> {
     );
     assert_eq!(*left, [r#"(t:1 :app/pair* {:left "x"})"#]);
     assert_eq!(*right, [r#"(t:1 :app/pair* {:right "x"})"#]);
-    assert!(
-        both[0].contains("fits more than one definition"),
-        "{both:?}"
+    assert_eq!(
+        *both,
+        [
+            r#"(t:1 :app/pair* {:left "x"})"#,
+            r#"(t:1 :app/pair* {:right "x"})"#
+        ],
+        "and the concept whole by every definition"
     );
     Ok(())
 }
@@ -326,9 +341,9 @@ async fn it_takes_from_the_branch_which_rules_stand() -> Result<()> {
     Ok(())
 }
 
-/// Documents a later pull brings are told to the analyzer in use. A clash
-/// ends as telling all at once does, but for a form in force before the
-/// clash, which stays; a new analyzer told every document sets it aside.
+/// Documents a later pull brings are told to the analyzer in use, and a
+/// clash ends as telling a new analyzer every document at once does: a form
+/// in force before the clash is so in both.
 #[dialog_common::test]
 async fn it_adds_what_a_later_pull_brings() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
@@ -350,11 +365,7 @@ async fn it_adds_what_a_later_pull_brings() -> Result<()> {
 
     let mut fresh = Analyzer::new()?;
     landed(&mut fresh, &branch, &[USER, SECOND, CLAIMS, FIRST], &env).await?;
-    let refused = refusals(&check(&fresh, "(select (?t :task/three ?n))"));
-    assert!(
-        matches!(refused.as_slice(), [Error::Undeclared(_)]),
-        "{refused:?}"
-    );
+    taken(check(&fresh, "(select (?t :task/three ?n))"))?;
     Ok(())
 }
 
@@ -530,5 +541,238 @@ async fn it_puts_a_check_out_of_date_by_what_it_tells() -> Result<()> {
     assert!(analyzer.is_current(&waiting), "facts define nothing");
     landed(&mut analyzer, &branch, &[FIRST], &env).await?;
     assert!(!analyzer.is_current(&waiting), "the branch defines more");
+    Ok(())
+}
+
+/// A small generator of numbers, the same every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % below as u64) as usize
+    }
+}
+
+/// `error` with the claims it lists in one order: they are listed as they
+/// were told, and not every order told is the one they landed in.
+fn listed(mut error: Error) -> Error {
+    if let Error::Several(_, claims, _) | Error::Unfitting(_, claims) = &mut error {
+        claims.sort();
+    }
+    error
+}
+
+/// What a host is told of each of `asked`: how it is analyzed, or refused.
+fn verdicts(analyzer: &Analyzer, asked: &[String]) -> Vec<String> {
+    asked
+        .iter()
+        .map(|text| {
+            let checked = check(analyzer, text);
+            let analyzed: Vec<_> = checked.analyzed().iter().map(ToString::to_string).collect();
+            let refused = refusals(&checked).into_iter();
+            let refused: Vec<_> = refused
+                .map(|error| format!("{:?}", listed(error)))
+                .collect();
+            format!("{text}: {analyzed:?} {refused:?}")
+        })
+        .collect()
+}
+
+/// One author's documents, told in either order: what was set aside, and
+/// where what a host is told then differs from what the one that stayed open is.
+async fn reopened<E: dialog_notation::apply::Writer>(
+    branch: &Branch,
+    open: &Analyzer,
+    texts: &[String],
+    asked: &[String],
+    env: &E,
+) -> Result<Vec<String>> {
+    let mut amiss = Vec::new();
+    let expected = verdicts(open, asked);
+    let forward: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let backward: Vec<&str> = forward.iter().rev().copied().collect();
+    for order in [forward, backward] {
+        let mut analyzer = Analyzer::new()?;
+        for document in landed(&mut analyzer, branch, &order, env).await? {
+            amiss.extend(
+                document
+                    .refusals()
+                    .map(|said| format!("aside: {}", said.message)),
+            );
+        }
+        let told = verdicts(&analyzer, asked);
+        let differ = expected
+            .iter()
+            .zip(&told)
+            .filter(|(one, other)| one != other);
+        amiss.extend(differ.map(|(one, other)| format!("open {one}\n  told {other}")));
+    }
+    Ok(amiss)
+}
+
+/// One author's documents, each accepted where it was written, are all in
+/// force when the branch is opened again, though a later one claims or
+/// defines a name an earlier one read, and a new document is told what the
+/// host that stayed open tells it.
+#[dialog_common::test]
+async fn it_reads_an_authors_documents_as_they_were_written() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (at, texts) in [
+        &[
+            "(claim (:k/n integer) :app.k/n)",
+            "(concept (?t :k/u ?n) (?t :k/n ?n))",
+            "(claim (:k/n text) :app.k/n)",
+            "(assert (t:1 :k/n 1))",
+        ][..],
+        &[
+            "(claim (:k/s text) :app.k/s)",
+            "(concept (?t :k/n {:left ?n}) (?t :k/s ?n))",
+            "(concept (?t :k/u ?n) (?t :k/n {:left ?n}))",
+            "(claim (:k/n text) :app.k/n)",
+        ],
+        // The rule the concept would come to read by the second claim is held
+        // too, of the `deduce`.
+        &[
+            "(claim (:k/n text) :app.k/n)",
+            "(concept (?t :k/u ?n) (?t :k/n ?n))",
+            "(claim (:k/n any) :app.k/n)",
+            "(deduce (?t :k/u ?n) (?t :k/n (any ?n)))",
+        ],
+        &[
+            "(claim (:k/s text) :app.k/s)",
+            "(concept (?t :k/n {:left ?n}) (?t :k/s ?n))",
+            "(concept (?t :k/n ?n) (?t :k/s ?n))",
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = repo
+            .branch(format!("b{at}").as_str())
+            .open()
+            .perform(&env)
+            .await?;
+        let mut open = Analyzer::new()?;
+        for text in texts {
+            // One the author was refused never landed.
+            if let Ok(checked) = taken(check(&open, text)) {
+                apply(&mut open, &branch, &checked, &env).await?;
+            } else {
+                bail!("{text} is refused where it is written");
+            }
+        }
+        let texts: Vec<String> = texts.iter().map(ToString::to_string).collect();
+        let asked: Vec<String> = [
+            "(select (?t :k/u ?n))",
+            "(select (?t :k/n ?n))",
+            "(select (?t :k/n (text ?n)))",
+            "(select (?t :k/n {:left ?n}))",
+            "(claim (:k/n text) :app.other/n)",
+        ]
+        .map(String::from)
+        .to_vec();
+        let amiss = reopened(&branch, &open, &texts, &asked, &env).await?;
+        assert!(amiss.is_empty(), "{texts:#?}\n{}", amiss.join("\n"));
+    }
+    Ok(())
+}
+
+/// The same of random documents over a few names.
+#[dialog_common::test]
+async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<()> {
+    const NAMES: [&str; 4] = ["a/x", "a/y", "b/x*", "b/z"];
+    const TYPES: [&str; 3] = ["text", "integer", "any"];
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let asked: Vec<String> = NAMES
+        .iter()
+        .flat_map(|name| {
+            [
+                format!("(select (?t :{name} ?n))"),
+                format!("(select (?t :{name} (text ?n)))"),
+                format!("(select (?t :{name} {{:left ?n}}))"),
+                format!("(concept (?t :q/new ?n) (?t :{name} ?n))"),
+            ]
+        })
+        .collect();
+    let mut amiss = Vec::new();
+    let branches = 60;
+    for round in 0..branches {
+        let branch = repo
+            .branch(format!("r{round}").as_str())
+            .open()
+            .perform(&env)
+            .await?;
+        let mut open = Analyzer::new()?;
+        let mut texts: Vec<String> = Vec::new();
+        while texts.len() < 7 {
+            let (name, other) = (NAMES[dice.roll(4)], NAMES[dice.roll(4)]);
+            let kind = TYPES[dice.roll(3)];
+            let text = match dice.roll(8) {
+                0..=2 => format!(
+                    "(claim (:{name} {kind}) :app.k/{})",
+                    name.replace(['/', '*'], "")
+                ),
+                3 | 4 => format!("(concept (?t :{name} ?n) (?t :{other} ?n))"),
+                5 => format!("(concept (?t :{name} {{:left ?n}}) (?t :{other} ?n))"),
+                6 => format!("(deduce (?t :{name} ?n) (?t :{other} ({kind} ?n)))"),
+                _ => format!("(select (?t :{name} ?n))"),
+            };
+            if let Ok(checked) = taken(check(&open, &text)) {
+                apply(&mut open, &branch, &checked, &env).await?;
+                texts.push(text);
+            }
+        }
+        let found = reopened(&branch, &open, &texts, &asked, &env).await?;
+        if !found.is_empty() {
+            amiss.push(format!("{}\n{}", texts.join("\n"), found.join("\n")));
+        }
+    }
+    assert!(
+        amiss.is_empty(),
+        "{} of {branches}\n\n{}",
+        amiss.len(),
+        amiss.join("\n\n")
+    );
+    Ok(())
+}
+
+/// Each link of a chain reads a name its author claimed again later, so
+/// each is read by both claims, one after the other. All are in force, and
+/// a replica with nothing cached is asked for no more blocks than hold what
+/// says the rules stand: fewer than there are links.
+#[dialog_common::test]
+async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
+    const LENGTH: usize = 20;
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut texts = vec!["(claim (:x/c0 text) :app.x/c0)".to_string()];
+    for at in 1..LENGTH {
+        texts.push(format!("(claim (:y/n{at} integer) :app.y/n{at})"));
+        texts.push(format!(
+            "(concept (?t :x/c{at} ?n) (?t :x/c{} ?n) (?t :y/n{at} ?m))",
+            at - 1
+        ));
+    }
+    for at in 1..LENGTH {
+        texts.push(format!("(claim (:y/n{at} text) :app.y/n{at})"));
+    }
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    land(&branch, &[&texts], &env).await?;
+    HeldCaches::of(&env).release(&repo.did());
+    let branch = repo.branch("main").load().perform(&env).await?;
+    let counting = Counting::new(env.clone());
+    let mut analyzer = Analyzer::new()?;
+    for document in landed(&mut analyzer, &branch, &texts, &counting).await? {
+        taken(document)?;
+    }
+    let reads = counting.block_reads();
+    assert!(reads < LENGTH as u64, "{reads} blocks");
     Ok(())
 }

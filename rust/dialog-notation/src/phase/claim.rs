@@ -1208,6 +1208,15 @@ impl Claim {
         }
     }
 
+    /// What tells this claim from another of its name.
+    #[cfg(feature = "repository")]
+    fn told_by(&self) -> String {
+        match self.concept {
+            true => self.the.clone(),
+            false => self.form.to_string(),
+        }
+    }
+
     /// This claim, a concept's, with `value` as its value: of the same
     /// attribute, which is its own where the concept is named in full.
     fn shaped(&self, value: Type) -> Claim {
@@ -1631,6 +1640,32 @@ impl Relations {
     #[cfg(feature = "repository")]
     pub(crate) fn landed(&mut self) {
         self.own = Uncompared(Some(Own::default()));
+    }
+
+    /// The claims in force of each name, each by what tells it from another
+    /// of the name ([`hide`](Self::hide)): a concept's by its attribute, as
+    /// its shape is that of whichever definitions are held.
+    #[cfg(feature = "repository")]
+    pub(crate) fn told_apart(&self) -> impl Iterator<Item = (&String, Vec<String>)> {
+        self.claims.iter().map(|(name, claims)| {
+            let claims = claims.iter().map(Claim::told_by);
+            (name, claims.collect())
+        })
+    }
+
+    /// Declare none of `hidden`, claims by their name and what tells each
+    /// apart.
+    #[cfg(feature = "repository")]
+    pub(crate) fn hide(&mut self, hidden: &BTreeSet<(String, String)>) {
+        for (name, told) in hidden {
+            if let Some(claims) = self.claims.get_mut(name) {
+                claims.retain(|claim| claim.told_by() != *told);
+                if claims.is_empty() {
+                    self.claims.remove(name);
+                }
+                self.rechannel_name(name);
+            }
+        }
     }
 
     /// Whether a claim of the document being read answers to `known`: to

@@ -2520,10 +2520,13 @@ What this changes for you:
 - No document is refused for what another defines, and the order of the
   texts tells nothing, but for a word of the notation or a view's shape that
   two documents define: the later in `texts` stands.
-- A form that uses a name two documents claim, and is in neither, does not
-  say which it means. It is set aside and is among the refusals of its
-  document, and the rest of the document is in force. Its rules answer as
-  before.
+- A form that uses a name several claims or concepts define is read by each,
+  and is in force as the one whose rule the branch holds. So a document reads
+  as it did where it was written, though its author claimed or defined the
+  name again later. Where the branch holds the rule of none of them, or of
+  several, the form is set aside and is among the refusals of its document,
+  and the rest of the document is in force. Its rules answer as before.
+- A document that only writes facts or asks is never set aside.
 - A form that reads what a form set aside defines is set aside with it, and
   names the form it began with and why, `Error::Unfounded`, which is new,
   however many are between them.
