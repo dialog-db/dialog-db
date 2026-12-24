@@ -2353,6 +2353,13 @@ What this changes for you:
   (?n = ?b)`, holds a natural. A page that sends `?n` into a `float` is
   refused, and one that sends it into a `natural` is taken. A count tied to
   a number of another type is otherwise accepted or refused as before.
+- A page that sends such a count into a `float` or a `text` rendered before,
+  and is now refused at the check, `Error::Mistyped`. Send it through what
+  converts it: `(?n text/from ?t)` gives a `text`, and
+  `({:of ?n :by 1} math/quotient ?f)` a `float`. A count tied to a `float`
+  has no way into a `float32` yet
+  ([#1064](https://github.com/dialog-db/dialog-db/issues/1064)): claim the
+  field `float`.
 - `=` between values of types no value is both of is refused,
   `Error::Refused`, also where a formula, arithmetic, a count or a value
   written out gives one of them. The refusal names both premises. Of two
