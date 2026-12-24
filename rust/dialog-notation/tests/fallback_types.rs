@@ -297,7 +297,10 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
         ("(?f = {:a 2})", "?f", false),
         ("(?t :c/n ?n) (?f = {:a ?n})", "?f", false),
         ("(?t :rec/a* ?f)", "?f", true),
-        ("(?t :rec/any* ?f)", "?f", true),
+        ("(?t :rec/any* ?f)", "?f", false),
+        ("(?t :c/any ?f)", "?f", false),
+        ("(?t :c/any ?x) (?f = {:a ?x})", "?f", false),
+        ("(?t :rec/any* {:a (text ?x)}) (?f = {:a ?x})", "?f", true),
         ("(?f = {:a \"none\"})", "?f", true),
         ("(?t :c/text ?x) (?f = {:a ?x})", "?f", true),
     ] {
@@ -373,6 +376,16 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
         let shown = error.map(|error| error.to_string()).unwrap_or_default();
         assert!(shown.contains(said), "{text}: {shown}");
     }
+    // A record read whole is not narrowed, as a member read by name is.
+    let error = refused(&format!(
+        "{RECORDS} (deduce (?t :out/a* ?v) (?t :c/z _) (?t :rec/a* (option ?u)) \
+         (?t :rec/any* ?f) ({{:source ?u :fallback ?f}} coalesce ?v))"
+    ))?;
+    let shown = error.map(|error| error.to_string()).unwrap_or_default();
+    assert!(
+        shown.contains("read ?f by its members and the type of each, `{:a (text ?a)}`"),
+        "{shown}"
+    );
     // What it tells the author to write is taken.
     for text in [
         "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/any (option ([:done :todo] ?u))) \
@@ -405,6 +418,33 @@ fn it_holds_a_fallback_tied_to_a_float_in_any_order() -> Result<()> {
             let text = format!("(deduce (?t :out/f* ?v) {})", premises.join(" "));
             assert_eq!(refused(&format!("{claims} {text}"))?, None, "{text}");
         }
+    }
+    Ok(())
+}
+
+/// A value of `any` that a `coalesce` gives is taken where the engine
+/// narrows it to the claim's type, a value or a member written by its name:
+/// what is of another type is not written.
+#[dialog_common::test]
+async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
+    for head in ["(?t :out/n* ?v)", "(?t :out/member* {:n ?v})"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(claim (:c/z natural) :xyz.c/z) (claim (:out/member* {:n natural}) :xyz.out/member)")
+            .await?;
+        notebook
+            .submit(&format!(
+                "(deduce {head} (?t :c/z _) (?t :c/any (option ?u))
+                   ({{:source ?u :fallback 7}} coalesce ?v))
+                 (assert (t:1 :c/z 1)) (assert (t:1 :c/any 4))
+                 (assert (t:2 :c/z 1)) (assert (t:2 :c/any \"text\"))
+                 (assert (t:3 :c/z 1))"
+            ))
+            .await?;
+        let held = notebook.submit(&format!("(select {head})")).await?.0;
+        assert_eq!(held.len(), 3, "{held:?}");
+        assert!(held.iter().all(|row| !row.contains("text")), "{held:?}");
     }
     Ok(())
 }

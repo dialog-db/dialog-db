@@ -1215,6 +1215,7 @@ pub(crate) fn unheld(
         given,
         unclaimed: through,
         coalesced: _,
+        fit: _,
     } = misfit;
     let kind = declared.form().to_string();
     let variable = format!("?{variable}");
@@ -1257,6 +1258,9 @@ fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
 /// What a value written into a claim may be that the claim does not hold.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Misfit {
+    /// [`Fit::Open`] of what is read as `any` and may turn out to fit, and
+    /// [`Fit::Not`] of the rest.
+    pub(crate) fit: Fit,
     /// The type that does not hold it: the claim's, or its member's.
     pub(crate) declared: Type,
     /// What is given, as a refusal says it: its type, or the case written.
@@ -1318,7 +1322,7 @@ struct Part<'a> {
 /// way a value reaches a claim asks, written in the head, by an equality,
 /// through a `coalesce`, a record whole or by its members.
 /// [`misfits`](Self::misfits) says all a value may be that the claim does not
-/// hold, and [`holds_every`] says the same of a type alone.
+/// hold, and [`fit`] says the same of a type alone.
 pub(crate) struct Giving<'a> {
     /// What each is but for what a `coalesce` gives it.
     read: std::collections::BTreeMap<String, super::view::Bound>,
@@ -1327,6 +1331,9 @@ pub(crate) struct Giving<'a> {
     premises: &'a [Syntax],
     /// The variables being asked of: one given by itself adds nothing.
     open: Vec<&'a str>,
+    /// Whether what is asked of is held by a record a variable is tied to,
+    /// not by one written out in the head.
+    whole: bool,
 }
 
 impl<'a> Giving<'a> {
@@ -1346,6 +1353,7 @@ impl<'a> Giving<'a> {
             types,
             premises,
             open: Vec::new(),
+            whole: false,
         }
     }
 
@@ -1360,6 +1368,14 @@ impl<'a> Giving<'a> {
     /// `coalesce`, or `None` where none gives it.
     fn found(&mut self, value: &'a Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfits {
         let value = option(value).unwrap_or(value);
+        let whole = self.whole;
+        self.whole |= matches!(value, Syntax::Map(_)) && !self.open.is_empty();
+        let found = self.within(value, declared, part);
+        self.whole = whole;
+        found
+    }
+
+    fn within(&mut self, value: &'a Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfits {
         match (value, declared) {
             (Syntax::Variable(name), _) => self.of_variable(name, declared, part),
             (Syntax::Map(entries), Type::Record(members)) => {
@@ -1401,7 +1417,7 @@ impl<'a> Giving<'a> {
             || self
                 .read
                 .get(name)
-                .is_some_and(|bound| holds_every(declared, bound))
+                .is_some_and(|bound| fit(declared, bound) == Fit::Held)
         {
             return Misfits::new();
         }
@@ -1456,15 +1472,17 @@ impl<'a> Giving<'a> {
         if given {
             return found;
         }
-        let bound = self.types.get(name);
-        let said = match (declared, bound) {
-            (Type::Enum(_), bound) => {
-                Some(bound.map_or_else(|| Type::Any.form().to_string(), super::view::Bound::said))
-            }
-            (Type::Record(_), Some(bound)) if !of_any(bound) => Some(bound.said()),
-            // A read of `any` is narrowed to the type asked ([`narrowed`]).
-            (declared, Some(bound)) => super::view::unfit(declared, bound),
-            (_, None) => None,
+        // One no premise says the type of may be anything.
+        let anything = super::view::Bound::Typed(Type::Any);
+        let bound = self.types.get(name).unwrap_or(&anything);
+        let fit = fit(declared, bound);
+        let said = match (declared, fit) {
+            (_, Fit::Held) => None,
+            (Type::Enum(_) | Type::Record(_), _) => Some(bound.said()),
+            // The engine narrows what is written by its name to the type
+            // asked, and not what a record written whole holds.
+            (_, Fit::Open) => self.whole.then(|| bound.said()),
+            (declared, Fit::Not) => super::view::unfit(declared, bound),
         };
         if let Some(bound) = said {
             let what = format!("?{name}, read as {bound}");
@@ -1472,9 +1490,18 @@ impl<'a> Giving<'a> {
                 Type::Enum(_) => {
                     crate::read_listed(&format!("?{name}"), &declared.form().to_string())
                 }
+                Type::Record(members) if fit == Fit::Open => format!(
+                    "read ?{name} by its members and the type of each, `{}`, and tie a record of \
+                     them to it by `=`",
+                    by_member(members)
+                ),
+                Type::Word(word) if fit == Fit::Open => {
+                    format!("read ?{name} as that type where it is read, `({word} ?{name})`")
+                }
                 _ => format!("read ?{name} through a claim of {}", declared.form()),
             };
             found.insert(Misfit {
+                fit,
                 declared: declared.clone(),
                 bound,
                 variable: part.map_or(name, |part| part.result).to_string(),
@@ -1504,6 +1531,7 @@ impl<'a> Giving<'a> {
             _ => format!("write a value of {} in its place", declared.form()),
         };
         Misfit {
+            fit: Fit::Not,
             declared: declared.clone(),
             bound,
             variable: part.map_or("", |part| part.result).to_string(),
@@ -1538,6 +1566,25 @@ impl<'a> Giving<'a> {
     }
 }
 
+/// A read of a record by its members, each as its type:
+/// `{:a (text ?a) :b (option (natural ?b))}`.
+fn by_member(members: &[(String, super::claim::Field)]) -> String {
+    let members: Vec<String> = members
+        .iter()
+        .map(|(name, field)| {
+            let read = match &field.kind {
+                Type::Any | Type::Record(_) | Type::Keyed { .. } => format!("?{name}"),
+                kind => format!("({} ?{name})", kind.form()),
+            };
+            match field.optional {
+                true => format!(":{name} (option {read})"),
+                false => format!(":{name} {read}"),
+            }
+        })
+        .collect();
+    format!("{{{}}}", members.join(" "))
+}
+
 impl Part<'_> {
     /// Why the write is not taken for this part, `what` it is, and `how` to
     /// have it taken.
@@ -1559,46 +1606,70 @@ impl Part<'_> {
     }
 }
 
-/// Whether `bound` is a value of `any`.
-fn of_any(bound: &super::view::Bound) -> bool {
-    matches!(bound, super::view::Bound::Typed(Type::Any))
+/// Whether a claim holds what is written into it ([`fit`]), the better first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Fit {
+    /// It holds every value there may be.
+    Held,
+    /// It holds a value that turns out to fit, as one read as `any` may.
+    /// Only a read the engine narrows to the type keeps the others out.
+    Open,
+    /// It does not hold it, or not every one.
+    Not,
 }
 
 /// Whether `declared` holds every value of `bound`, as far as the check can
-/// tell; one of `any` is asked of, not taken.
-pub(crate) fn holds_every(declared: &Type, bound: &super::view::Bound) -> bool {
+/// tell.
+pub(crate) fn fit(declared: &Type, bound: &super::view::Bound) -> Fit {
     use super::view::Bound;
     match (declared, bound) {
-        (Type::Any, _) => true,
-        (_, Bound::Typed(Type::Any)) => false,
+        (Type::Any, _) => Fit::Held,
+        (_, Bound::Typed(Type::Any)) => Fit::Open,
+        // Read as each of these, it is a value of all.
         (_, Bound::All(kinds)) => kinds
             .iter()
-            .any(|kind| holds_every(declared, &Bound::Typed(kind.clone()))),
-        (_, Bound::Tied(each)) => each.iter().any(|bound| holds_every(declared, bound)),
-        (Type::Enum(listing), Bound::Typed(Type::Enum(cases))) => {
-            cases.iter().all(|case| listing.contains(case))
+            .map(|kind| fit(declared, &Bound::Typed(kind.clone())))
+            .min()
+            .unwrap_or(Fit::Not),
+        (_, Bound::Tied(each)) => each
+            .iter()
+            .map(|bound| fit(declared, bound))
+            .min()
+            .unwrap_or(Fit::Not),
+        (Type::Enum(listing), Bound::Typed(Type::Enum(cases)))
+            if cases.iter().all(|case| listing.contains(case)) =>
+        {
+            Fit::Held
         }
-        (Type::Enum(_), Bound::Typed(_)) => false,
+        (Type::Enum(_), Bound::Typed(_)) => Fit::Not,
         // A record holds one that has each member it requires, no other, and
-        // each of a type it holds: one of `any` goes into every type but a
-        // listing, as a member written by its name does.
+        // each of a type it holds.
         (Type::Record(members), Bound::Typed(Type::Record(read))) => {
-            members.iter().all(
-                |(name, field)| match read.iter().find(|(known, _)| known == name) {
-                    Some((_, read)) => {
-                        (field.optional || !read.optional)
-                            && ((read.kind == Type::Any && !matches!(field.kind, Type::Enum(_)))
-                                || holds_every(&field.kind, &Bound::Typed(read.kind.clone())))
-                    }
-                    None => field.optional,
-                },
-            ) && read
+            if read
                 .iter()
-                .all(|(name, _)| members.iter().any(|(known, _)| known == name))
+                .any(|(name, _)| !members.iter().any(|(known, _)| known == name))
+            {
+                return Fit::Not;
+            }
+            members
+                .iter()
+                .map(
+                    |(name, field)| match read.iter().find(|(known, _)| known == name) {
+                        Some((_, read)) if read.optional && !field.optional => Fit::Not,
+                        Some((_, read)) => fit(&field.kind, &Bound::Typed(read.kind.clone())),
+                        None if field.optional => Fit::Held,
+                        None => Fit::Not,
+                    },
+                )
+                .max()
+                .unwrap_or(Fit::Held)
         }
         // One written out is asked of member by member ([`Giving`]).
-        (Type::Record(_), _) => false,
-        (declared, bound) => super::view::unfit(declared, bound).is_none(),
+        (Type::Record(_), _) => Fit::Not,
+        (declared, bound) => match super::view::unfit(declared, bound) {
+            None => Fit::Held,
+            Some(_) => Fit::Not,
+        },
     }
 }
 

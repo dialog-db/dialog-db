@@ -3605,6 +3605,9 @@ What this changes for you:
   sends.
 - A record given whole is held to the members its claim declares: `"none"` or
   `{:b 2}` as the fallback of a `{:a text}` is refused with `Error::Mistyped`.
+  So is a record with a member read as `any`, and a value read as `any`: the
+  engine narrows a member written by its name to the claim's type, and not one
+  within a record given whole. Read the members by name, with their types.
 - A source read as `any` or `keyword` is refused there too, as it is when it is
   written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
   ?u))`.
