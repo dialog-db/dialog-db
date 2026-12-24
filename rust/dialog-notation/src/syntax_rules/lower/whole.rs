@@ -83,8 +83,7 @@ fn all_rest(node: &Syntax) -> Option<Option<&Syntax>> {
         _ => return None,
     };
     match parts.as_slice() {
-        [first] if dots(first) => Some(None),
-        [first, rest] if dots(first) => Some(Some(rest)),
+        [only] => rest_of(only).map(|rest| Some(rest).filter(|rest| **rest != Syntax::Blank)),
         _ => None,
     }
 }
@@ -283,16 +282,11 @@ fn names(node: &Syntax, name: &str) -> bool {
 /// left with no member is the empty set.
 fn emptied(node: &Syntax, name: &str) -> Syntax {
     let taken = |parts: Vec<Syntax>| -> Vec<Syntax> {
-        let mut kept = Vec::with_capacity(parts.len());
-        let mut parts = parts.into_iter().peekable();
-        while let Some(part) = parts.next() {
-            if dots(&part) && matches!(parts.peek(), Some(Syntax::Variable(next)) if next == name) {
-                parts.next();
-                continue;
-            }
-            kept.push(emptied(&part, name));
-        }
-        kept
+        parts
+            .into_iter()
+            .filter(|part| !matches!(rest_of(part), Some(Syntax::Variable(rest)) if rest == name))
+            .map(|part| emptied(&part, name))
+            .collect()
     };
     match node {
         Syntax::Application(operator, operand) => Syntax::Application(
@@ -782,14 +776,17 @@ impl Lowering {
         // written after them, which the form keeps as parts in order, a
         // keyword and then its value: nothing reads a list two items at
         // a time, while the first is a keyword, into named parts.
-        if let Some(at) = (0..operand.items.len().saturating_sub(1))
-            .find(|at| dots(&operand.items[*at]) && pair(&operand.items[at + 1]))
+        if let Some(pairs) = operand
+            .items
+            .iter()
+            .filter_map(rest_of)
+            .find(|rest| pair(rest))
         {
             return Err(unsupported(format!(
                 "`... {}` among the parts of a call, the keyword pairs written after them (a \
                  form keeps them as parts in order, a keyword and then its value, and no \
                  pattern reads a list two items at a time into named parts)",
-                operand.items[at + 1]
+                pairs
             )));
         }
         let items = self.parts(

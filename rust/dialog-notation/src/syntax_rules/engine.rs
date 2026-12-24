@@ -1,6 +1,7 @@
 //! The rules about syntax of a text, compiled, and the rounds that
 //! expand forms by them. See the [module](super).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -131,17 +132,17 @@ struct Read {
 
 /// The forms of a round as the facts they are kept as.
 #[derive(Debug)]
-pub struct Held {
+pub struct Held<'f> {
     /// The facts of each form, a form given twice once.
     facts: Vec<ConceptStatement>,
     /// What is held of the forms beside their facts.
-    forms: Forms,
+    forms: Forms<'f>,
 }
 
 /// The forms of a round as the driver holds them while the engine is
 /// asked about their facts.
 #[derive(Debug, Default)]
-pub struct Forms {
+pub struct Forms<'f> {
     /// The entity of each form, in the order given.
     entities: Vec<Entity>,
     /// For each form, the first form given that is the same tree.
@@ -150,13 +151,14 @@ pub struct Forms {
     /// pattern of its word gave up matching it.
     refused: HashMap<usize, Error>,
     /// Each way a form fits a pattern a template is filled from, by the
-    /// form and the pattern.
-    ways: HashMap<(usize, usize), Vec<Bindings>>,
+    /// form and the pattern. A way borrows what it took from the form
+    /// given, `'f`.
+    ways: HashMap<(usize, usize), Vec<Bindings<'f>>>,
     /// The words the forms apply that some pattern applies.
     words: BTreeSet<String>,
 }
 
-impl Forms {
+impl Forms<'_> {
     /// How many forms are held.
     pub fn len(&self) -> usize {
         self.entities.len()
@@ -563,7 +565,7 @@ impl Rules {
     /// [`MOST`] ways. A form a pattern gives up on is refused, that
     /// form alone ([`Outcome::Refused`]): nothing is kept of it, and the
     /// other forms stand.
-    pub fn held(&self, forms: &[&Syntax]) -> Result<Held, Error> {
+    pub fn held<'f>(&self, forms: &[&'f Syntax]) -> Result<Held<'f>, Error> {
         let mut held = Held {
             facts: Vec::with_capacity(forms.len()),
             forms: Forms::default(),
@@ -696,7 +698,7 @@ impl Rules {
 
     /// The facts of `held` in a store in memory: nothing is committed,
     /// and no branch holds it.
-    pub fn stored(&self, held: Held) -> Result<(Ephemeral, Forms), Error> {
+    pub fn stored<'f>(&self, held: Held<'f>) -> Result<(Ephemeral, Forms<'f>), Error> {
         let memory = Ephemeral::new();
         for fact in held.facts {
             memory
@@ -756,7 +758,7 @@ impl Rules {
     pub async fn asked<E: Reader>(
         &self,
         memory: &Ephemeral,
-        forms: &Forms,
+        forms: &Forms<'_>,
         env: &E,
     ) -> Result<Answers, Error> {
         let mut rows = Vec::new();
@@ -812,7 +814,7 @@ impl Rules {
     pub fn concluded(
         &self,
         forms: &[&Syntax],
-        held: &Forms,
+        held: &Forms<'_>,
         answers: Answers,
     ) -> Vec<(Outcome, Vec<String>)> {
         let mut by_form: HashMap<Entity, Vec<(Conclusion, Value)>> = HashMap::new();
@@ -1225,7 +1227,7 @@ impl Rules {
     fn outcome(
         &self,
         form: &Syntax,
-        held: (usize, &Forms),
+        held: (usize, &Forms<'_>),
         said: &[(Conclusion, Value)],
     ) -> (Outcome, Vec<String>) {
         // Each value concluded, by the relation and then by the rule.
@@ -1395,7 +1397,7 @@ impl Rules {
     fn made(
         &self,
         form: &Syntax,
-        (first, held): (usize, &Forms),
+        (first, held): (usize, &Forms<'_>),
         record: &data::Entries,
     ) -> Result<Syntax, Error> {
         let unread = |what: &str| Error::Read(format!("what a rule concluded has no {what}"));
@@ -1413,7 +1415,7 @@ impl Rules {
             return Err(unread("value for each variable of its template"));
         }
         let mut bindings = Bindings::new();
-        let mut taken: Vec<(&str, &Bindings)> = Vec::new();
+        let mut taken: Vec<(&str, &Bindings<'_>)> = Vec::new();
         for (name, pattern) in &head.carried {
             let way = match taken.iter().find(|(held, _)| held == pattern) {
                 Some((_, way)) => *way,
@@ -1452,14 +1454,15 @@ impl Rules {
         // is written as a set where the variable stands as one form.
         let mut sets: Vec<&str> = Vec::new();
         for ((name, reads), value) in head.concluded.iter().zip(&head.reads).zip(&values) {
-            let trees = |value: &Value, what: &str| -> Result<Vec<Syntax>, Error> {
+            let tree = |value: &Value| tree(value).map(Cow::Owned);
+            let trees = |value: &Value, what: &str| -> Result<Vec<Cow<'_, Syntax>>, Error> {
                 data::items(value)?
                     .ok_or_else(|| unread(what))?
                     .iter()
                     .map(tree)
                     .collect()
             };
-            let row = |value: &Value| -> Result<BTreeMap<String, Syntax>, Error> {
+            let row = |value: &Value| -> Result<BTreeMap<String, Cow<'_, Syntax>>, Error> {
                 data::entries(value)?
                     .ok_or_else(|| unread("named parts"))?
                     .iter()
@@ -1486,13 +1489,13 @@ impl Rules {
                 }
                 Reads::Gathered => {
                     let mut members = trees(value, "set of members")?;
-                    members.retain(|member| *member != Syntax::Blank);
+                    members.retain(|member| **member != Syntax::Blank);
                     bindings.insert(name.clone(), Binding::Many(members));
                 }
                 Reads::Other => match value {
                     Value::Composite(composite) if composite.is_set() => {
                         let mut members = trees(value, "set of members")?;
-                        members.retain(|member| *member != Syntax::Blank);
+                        members.retain(|member| **member != Syntax::Blank);
                         bindings.insert(name.clone(), Binding::Many(members));
                         sets.push(name);
                     }
@@ -1541,16 +1544,16 @@ const TERMS: &str = "terms";
 /// `takes`: a form the value of its tree ([`Syntax::value`]), several a
 /// list of theirs, and named parts a record of theirs. `None` where the
 /// way bound nothing for it.
-fn kept(way: &Bindings, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
-    let list = |trees: &[Syntax]| -> Result<Value, Error> {
+fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
+    let list = |trees: &[Cow<'_, Syntax>]| -> Result<Value, Error> {
         data::list(
             trees
                 .iter()
-                .map(Syntax::value)
+                .map(|tree| tree.value())
                 .collect::<Result<Vec<_>, _>>()?,
         )
     };
-    let record = |row: &BTreeMap<String, Syntax>| -> Result<Value, Error> {
+    let record = |row: &BTreeMap<String, Cow<'_, Syntax>>| -> Result<Value, Error> {
         data::map(
             row.iter()
                 .map(|(label, term)| Ok((label.clone(), term.value()?)))

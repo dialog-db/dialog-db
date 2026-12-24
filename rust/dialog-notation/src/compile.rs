@@ -40,7 +40,7 @@ use dialog_query::{
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::{REST, rest_of};
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
 };
@@ -2167,17 +2167,12 @@ fn shape(
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: bool,
     ) -> Result<Pattern, Error> {
-        let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
         let mut last = Vec::new();
         let mut each = None;
-        let run = match items.iter().position(|item| dots(item)) {
-            Some(at) if at + 1 == items.len() => {
-                items.truncate(at);
-                Some(name(None))
-            }
+        let run = match items.iter().position(|item| rest_of(item).is_some()) {
             Some(at) => {
-                let taken = match items[at + 1] {
-                    Syntax::Variable(_) | Syntax::Blank => Some(rest(items[at + 1], name)?),
+                let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
+                    taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
                     pattern => {
                         // A call of one struct of field names is read
                         // as its named parts, so `(each {:sku ?skus})`
@@ -2214,8 +2209,8 @@ fn shape(
                         None
                     }
                 };
-                last = items.split_off(at + 2);
-                if let Some(again) = last.iter().find(|item| dots(item)) {
+                last = items.split_off(at + 1);
+                if let Some(again) = last.iter().find(|item| rest_of(item).is_some()) {
                     return Err(Error::Refused(format!(
                         "{node}: `{again}` stands twice in a list: one run takes the items \
                          between its first and its last"
