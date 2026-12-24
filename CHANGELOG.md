@@ -3950,6 +3950,11 @@ What this changes for you:
   place, `{"zzz" ?t}`, it was refused already.
 - With `{text entity}`, a key that is no name, `"a b"`, is refused in place and
   tied by `=`, naming the key.
+- A fallback that is no key, `({:source ?u :fallback "zzz"} coalesce ?k)`, is
+  refused as well, also beside a constant that is one: every match without a
+  source was set aside.
+- Each refusal says the write as it is written, in its place, and names the
+  same key whatever order the premises are in.
 - A key only the data gives is as it was: the match is set aside whole, the
   commit lands, and `dialog.rule/set-aside` in `:session` names the key.
 - Rules already stored are not checked again and keep their identity.

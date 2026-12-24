@@ -463,6 +463,61 @@ async fn it_refuses_an_induce_keyed_by_a_constant_its_listing_cannot_hold() -> R
     Ok(())
 }
 
+/// Of several constants the text gives a key, one the listing cannot hold
+/// refuses the rule, and the first by its text is named, whatever order the
+/// premises are in; a fallback is one of them. The refusal says the write as
+/// its author wrote it, where it is written.
+#[dialog_common::test]
+async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
+    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
+    let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
+    for (listing, key, ties) in [
+        (":l/at*", "zz", vec![r#"(?k = "N1")"#, r#"(?k = "zz")"#]),
+        (":l/at*", "yy", vec![r#"(?k = "zz")"#, r#"(?k = "yy")"#]),
+        (
+            ":l/named*",
+            "a b",
+            vec![r#"(?k = "c d")"#, r#"(?j = "a b")"#, "(?k = ?j)"],
+        ),
+        (":l/at*", "zz", vec!["(?t :r/key (option ?u))", coalesced]),
+        // A good constant beside it does not make the fallback a key.
+        (
+            ":l/at*",
+            "zz",
+            vec![r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced],
+        ),
+        (
+            ":l/at*",
+            "zz",
+            vec!["(?t :r/key (option ?u))", through, r#"(?f = "zz")"#],
+        ),
+    ] {
+        for turned in [false, true] {
+            let mut ties = ties.clone();
+            if turned {
+                ties.reverse();
+            }
+            for write in ["assert", "retract"] {
+                let text = format!(
+                    "(claim (:r/other text) :xyz.r/other)\n(induce {{:when #{{(_ :e/add! {{:item ?t}}) {}}} :{write} #{{(l:1 {listing} {{?k ?t}})}}}})",
+                    ties.join(" ")
+                );
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(LISTS).await?;
+                let error = notebook.submit(&text).await.expect_err(&text);
+                let said = format!("{error:#}");
+                assert!(said.contains("line 2"), "{text}: {said}");
+                let error = error.downcast::<Error>()?;
+                assert!(unusable(&error, key), "{text}: {error:?}");
+                if let Error::Unpositioned(write, _) = &error {
+                    assert_eq!(write, &format!("(l:1 {listing} {{?k ?t}})"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A constant key the listing holds is taken and written, however it is
 /// tied: the refusal is of the keys no write can use.
 #[dialog_common::test]
@@ -472,6 +527,10 @@ async fn it_writes_an_induce_keyed_by_a_constant_its_listing_holds() -> Result<(
             (format!("{key:?}"), String::new()),
             ("?k".to_string(), format!("(?k = {key:?})")),
             ("?k".to_string(), format!("(?k = ?j) (?j = {key:?})")),
+            (
+                "?k".to_string(),
+                format!("(?t :r/key (option ?u)) ({{:source ?u :fallback {key:?}}} coalesce ?k)"),
+            ),
         ] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(LISTS).await?;

@@ -118,7 +118,6 @@ pub(crate) fn compile_with(
     }
     singular(definition, functional)?;
     dialog_owned(definition)?;
-    unusable_key(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     Ok(Compiled {
@@ -161,59 +160,6 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
                 .is_some_and(|rest| rest.starts_with('.'));
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
-        }
-    }
-    Ok(())
-}
-
-/// Refuse an `induce` whose own text gives an entry it writes, asserted
-/// or retracted, a key the collection cannot hold, written in place or
-/// tied to the key's variable by `=`: every match of it would be set
-/// aside as it fires. The refusal is the one a write of that entry with
-/// no premise meets. A key the data alone gives is judged as the rule
-/// fires, and a match with a wrong one is set aside and reported
-/// (`dialog.rule/set-aside`). A deduction stores no entry, so its head is
-/// not asked this.
-fn unusable_key(definition: &Definition) -> Result<(), Error> {
-    if definition.kind == Kind::Deduce {
-        return Ok(());
-    }
-    let mut ties = None;
-    for fact in definition.assert.iter().chain(&definition.retract) {
-        let The::Entry { domain, key, by } = &fact.the else {
-            continue;
-        };
-        let key = match key {
-            Syntax::Variable(name) => {
-                let ties = ties.get_or_insert_with(|| {
-                    definition
-                        .when
-                        .iter()
-                        .map(Premise::form)
-                        .collect::<Vec<_>>()
-                });
-                match super::resolve::constant_tied_to(name, ties) {
-                    Some(constant) => constant,
-                    None => continue,
-                }
-            }
-            // No key at all, which the write itself is refused for.
-            Syntax::Blank => continue,
-            key => key,
-        };
-        match by {
-            Keyed::Position if position(key).is_none() => {
-                return Err(Error::Unpositioned(
-                    fact.form().to_string(),
-                    key.to_string(),
-                ));
-            }
-            Keyed::Position => {}
-            Keyed::Name => {
-                if let Some(name) = key_name(key)? {
-                    crate::compile::entry(domain, dialog_query::Keyed::Dictionary, &name)?;
-                }
-            }
         }
     }
     Ok(())
@@ -682,7 +628,7 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
 /// name. A keyword holding `/` or `.` is no name half of an attribute,
 /// which is a symbol with neither (`dialog-corpus/src/model/symbol.rs`),
 /// and is refused, not rewritten into one.
-fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
+pub(crate) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
     let name = match key {
         Syntax::Constant(Value::String(text)) => return Ok(Some(text.clone())),
         // A keyword written as a map's key reads as a name.
@@ -705,7 +651,7 @@ fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 /// is a fractional position (`dialog_corpus::position`), as the
 /// `dialog/position` formula makes one. Anything else is refused where it
 /// is written, so no write stores a member at a key no read orders.
-fn position(key: &Syntax) -> Option<String> {
+pub(crate) fn position(key: &Syntax) -> Option<String> {
     match key {
         Syntax::Constant(Value::String(text))
             if dialog_corpus::position::Position::try_from(text.as_str()).is_ok() =>
