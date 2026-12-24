@@ -1764,9 +1764,12 @@ async fn rivals(
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
 /// holds that `ours`'s tree does not is integrated onto that tree, screened
-/// by what `ours` has seen ([`integrate`]), and a merge revision is minted on `line` naming both
-/// as parents ([`record_merge`]). A merge that leaves either tree as it
-/// was takes that side instead, so mutual merges quiesce.
+/// by what `ours` has seen ([`integrate`]), and a merge revision is minted
+/// on `line` naming both as parents ([`record_merge`]). A merge that leaves
+/// either tree as it was takes that side instead, so mutual merges quiesce.
+/// Of `ours` nothing is fetched to compare the two: a block of it this
+/// replica does not hold is passed over, and what `theirs` holds there is
+/// read whole.
 async fn merge_two<Env: MintEnv + TreeEnv>(
     durables: &Durables,
     lineage: &Entity,
