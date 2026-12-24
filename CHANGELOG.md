@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A cold read of a stack asks its layers together
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#1587](https://github.com/dialog-db/dialog-db/issues/1587).
+[#1601](https://github.com/dialog-db/dialog-db/pull/1601), for [#1587](https://github.com/dialog-db/dialog-db/issues/1587).
 
 A read through a stack asked each layer in turn for its rows, for whether a
 rule derives the relation, for the rules, and for how broad a range is. It now
