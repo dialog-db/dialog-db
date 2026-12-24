@@ -55,6 +55,8 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt;
 use futures_util::future::try_join;
+#[cfg(test)]
+use std::cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::mem::take;
@@ -692,7 +694,7 @@ async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, C
 #[cfg(test)]
 thread_local! {
     /// How many reads of what rules conclude raised an error.
-    pub(crate) static RAISED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RAISED: cell::Cell<usize> = const { cell::Cell::new(0) };
 }
 
 /// What the rules deriving a cell conclude for it.
