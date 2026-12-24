@@ -76,7 +76,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::mem::take;
+use std::mem::{replace, take};
 use std::ops::RangeInclusive;
 use std::pin::Pin;
 #[cfg(test)]
@@ -121,7 +121,9 @@ use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
 mod kept;
 use kept::Kept;
 mod pace;
+mod passed;
 use pace::{Costs, Meter, Way};
+use passed::Passed;
 
 /// How many touched entities a maintained poll re-derives at once.
 /// Measured on the catch-up soak's hundred-entity poll (#646): a
@@ -560,6 +562,8 @@ pub struct Subscription<Q: Application> {
     generation: u64,
     /// The demand cover recorded during the last evaluation.
     demand: Demand,
+    /// What was read before that, and is fetched still.
+    passed: Passed,
     /// The last evaluation's full result, retained to compute the
     /// next delta, indexed by the entity each row is about.
     results: Kept<Q::Conclusion>,
@@ -647,6 +651,7 @@ impl<Q: Application> Subscription<Q> {
             memory_sequences: Vec::new(),
             generation: 0,
             demand: Demand::metered(&meter),
+            passed: Passed::default(),
             results: Kept::default(),
             fixpoint: Arc::new(Mutex::new(None)),
             initialized: false,
@@ -1258,7 +1263,15 @@ where
         self.costs
             .answered(Way::Whole, rows, self.results.entities());
         let delta = self.results.replace(results);
-        self.demand = demand;
+        let last = replace(&mut self.demand, demand);
+        // An evaluation with no limit is the first, or follows a change that
+        // can point the read at other data altogether.
+        if most.is_some() && last.manifest() == self.demand.manifest() {
+            self.passed
+                .moved(&last.snapshot().0, &self.demand.snapshot().0);
+        } else {
+            self.passed = Passed::default();
+        }
         Ok(Some(delta))
     }
 
@@ -1596,7 +1609,10 @@ where
         if all.is_empty() {
             return Ok(Touched::Nothing);
         }
-        let cover = [&*all];
+        // What was read before is fetched with it, for a window that comes
+        // back there. A change there is not one of this read.
+        let passed = self.passed.watched();
+        let cover = [&*all, &*passed];
 
         // Read exactly as a select does: a pull replicates tree nodes
         // along changed paths but never spilled value blocks, so the first
@@ -1638,6 +1654,9 @@ where
             };
             if decided.contains(entry.key.as_ref()) {
                 return Ok(Touched::Decided);
+            }
+            if !all.contains(entry.key.as_ref()) {
+                continue;
             }
             // An entry arriving with a datum became readable; an
             // entry leaving with a datum stopped being readable.
