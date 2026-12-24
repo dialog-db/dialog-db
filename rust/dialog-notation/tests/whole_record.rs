@@ -283,6 +283,25 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         );
         assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
     }
+    // A keyword is no type word, and is written with its type as they are.
+    let into = format!("{facts} (claim (:out/k* {{:a keyword}}) :xyz.out/k)");
+    for read in ["(?x :in/w* ?v)", "(?x :k/w* ?v)"] {
+        let program = format!("{into} (deduce (?x :out/k* ?v) {read})");
+        let whole = misfit(&program).await?.whole.expect("a record is written");
+        let quoted = quoted(&whole);
+        let [of, as_written] = quoted[quoted.len() - 2..] else {
+            panic!("{whole}");
+        };
+        let followed = format!(
+            "{into} (deduce (?x :out/k* {as_written}) {})",
+            read.replace("?v", of)
+        );
+        assert_eq!(
+            concluded(&followed, "out/k*").await?,
+            ["(c:3 :out/k* {:a :zz})"],
+            "{whole}"
+        );
+    }
     // A member a concept never gives has no read by name to say.
     let program = "(concept (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
          (deduce (?x :out/both* ?v) (?x :k/w* ?v))";

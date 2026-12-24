@@ -765,7 +765,7 @@ impl<'a> Read<'a> {
                 (Type::Enum(_), _) => format!("({} ?{name})", field.kind.form()),
                 // One not read as a type is read as the claim's: a pattern
                 // over a value of `any` is not narrowed to it.
-                (Type::Word(_), None | Some(Type::Any)) => {
+                (Type::Word(_) | Type::Keyword, None | Some(Type::Any)) => {
                     format!("({} ?{name})", field.kind.form())
                 }
                 _ => format!("?{name}"),
