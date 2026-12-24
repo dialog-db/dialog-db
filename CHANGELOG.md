@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a body stored beside a rule's own no longer takes the rule's place
 
-For [#1525](https://github.com/dialog-db/dialog-db/issues/1525).
+[#1547](https://github.com/dialog-db/dialog-db/pull/1547), for [#1525](https://github.com/dialog-db/dialog-db/issues/1525).
 
 A rule is stored under the hash of its body. Where a peer stored other
 bytes under the same entity, the smallest of the two was read as the rule's
