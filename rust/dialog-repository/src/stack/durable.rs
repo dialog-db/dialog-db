@@ -1395,9 +1395,9 @@ impl Durables {
     fn line(&self, index: usize) -> Snapshot {
         let entries = self.caches.limits.entry_capacity();
         let caches = Caches {
-            causality: CausalityCache::with_capacity(entries),
-            contexts: ContextCache::with_capacity(entries),
-            records: dialog_search_tree::Cache::with_capacity(entries),
+            causality: CausalityCache::deferred(entries),
+            contexts: ContextCache::deferred(entries),
+            records: dialog_search_tree::Cache::deferred(entries),
             ..self.caches.clone()
         };
         Snapshot::detached(self.subject.clone(), caches, self.lineages[index].clone())

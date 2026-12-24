@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Reads, induce};
+use super::induce::{Reads, induce, read_triggers};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -34,16 +34,19 @@ use crate::placement::{
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
     take_dispatched, writes_pointer,
 };
+use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::resolve_readable;
-use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
+use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
+use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
+use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
 use crate::stack::durable::{
     Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
     point, read_failure,
@@ -75,7 +78,7 @@ use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::{Current, Publish, Resolve, Version as MemoryVersion};
 use dialog_query::query::Application;
 use dialog_query::query::Output as _;
-use dialog_query::{AttributeQuery, Cardinality, Relation, Term};
+use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
 use futures_util::StreamExt as _;
@@ -83,8 +86,8 @@ use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
 use std::slice::from_ref;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 
 /// A staged chain of commits on a branch: minted, persisted, invisible.
 ///
@@ -1017,9 +1020,9 @@ impl TransactionCommit<&Branch> {
         // budget the branch's caches were built with.
         let entries = branch.caches().limits.entry_capacity();
         let caches = Caches {
-            causality: CausalityCache::with_capacity(entries),
-            contexts: ContextCache::with_capacity(entries),
-            records: Cache::with_capacity(entries),
+            causality: CausalityCache::deferred(entries),
+            contexts: ContextCache::deferred(entries),
+            records: Cache::deferred(entries),
             ..branch.caches()
         };
 
@@ -1683,6 +1686,35 @@ where
         Some(stack) => stack.composite.clone(),
         None => Composite::of(view.to_source()),
     };
+    // The rules the link writes, by the names they lead from and to.
+    let mut own_rules: Option<RuleGraph> = None;
+    // Every rule body the link writes is checked before its shares are
+    // routed: one written into a layer as well as one into the primary.
+    // A deductive rule is refused, too, where with the rules beneath it
+    // it puts a relation on a cycle of rules typing it twice: a peer's
+    // such rule is set aside, the commit's own refused where its author
+    // can act. Only a commit writing a deductive rule pays for the look,
+    // and its rules are held by the boxed check alone.
+    {
+        let typed = {
+            let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
+            (!rules.is_empty() && !changes.restates()).then(|| {
+                Box::pin(refuse_typed_recursion(
+                    &composite,
+                    shared_metadata(from_ref(&view), &operator),
+                    &changes,
+                    rules,
+                    env,
+                ))
+            })
+        };
+        if let Some(typed) = typed {
+            // Where the look waits for a remote, what the commit reads
+            // next is fetched in the same round trips.
+            let triggers = || Box::pin(read_triggers(view.clone(), env));
+            own_rules = Some(alongside(typed, triggers).await?);
+        }
+    }
     // The layers a write named for them (`in:`) can land in: the
     // stack's, its own `session:` among them, and any session layer it
     // creates by the write, and on a line alone, the line's session
@@ -1703,9 +1735,6 @@ where
         .chain(durable.iter().cloned())
         .chain(once(session_layer()))
         .collect();
-    // Every rule body the link writes is checked before its shares are
-    // routed: one written into a layer as well as one into the primary.
-    refuse_invalid_rules(&changes, &view.rule_cache())?;
     // A fact under a relation only the notation lays is written into no
     // layer.
     refuse_laid_facts(&changes)?;
@@ -2029,6 +2058,11 @@ where
         WriteScope::Application
     };
     let rule_cache = view.rule_cache();
+    let rule_edits = if touches_rule_facts {
+        RuleEdit::of(&changes, &rule_cache, own_rules.get_or_insert_default())
+    } else {
+        None
+    };
     let mut told = Vec::new();
     let outcome = Mint {
         view,
@@ -2072,6 +2106,13 @@ where
                 previous.as_ref().map(|revision| *revision.tree.hash()),
                 Some(*minted.revision.tree.hash()),
             );
+        } else if let Some(edits) = rule_edits {
+            rule_cache.carry_graph(
+                previous.as_ref().map(|revision| *revision.tree.hash()),
+                Some(*minted.revision.tree.hash()),
+                edits,
+                own_rules.get_or_insert_default(),
+            );
         }
     }
     Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
@@ -2085,6 +2126,99 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
             .iter()
             .any(|(_, _, change)| matches!(change, Change::Retract(_)))
     })
+}
+
+/// Refuse a commit writing a deductive rule that causes a relation on a
+/// cycle of rules to be concluded or read there under two types
+/// (`RuleError::TypedRecursion`, [`TypedCycle::caused`]): it, among the
+/// rules in force once the commit's retractions are applied, gives the
+/// cycle a type it did not have without the commit. Nothing of the commit
+/// is written. A relation typed twice already, by a peer's rules or an
+/// older release's, refuses nothing for being there: a rule of it is set
+/// aside ([`QuarantineReason::TypedRecursion`]), and counts for nothing. A
+/// rule the commit brings that reads would set aside so, for any relation
+/// it concludes, is refused, since its author can act on it here.
+/// Only a commit writing a rule that may be on a cycle of rules typing a
+/// relation twice, or may put a rule in force that is, is analysed
+/// ([`may_type_twice`]).
+///
+/// The rules are read where they are. A replica holding part of them
+/// fetches the rest, and where it cannot fetch one now the commit is not
+/// refused for it: the commit is judged without the rules waiting for a
+/// relation when one of those is out of reach, and not at all when a rule
+/// the written ones may recur through is. A recursion let through so is
+/// set aside by every read, as a peer's is, and the commit's report, where
+/// it has one, says the check was not whole ([`Entry::RecursionUnchecked`]).
+///
+/// Returns the graph of `rules`, for the one the line holds after the
+/// commit.
+///
+/// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
+async fn refuse_typed_recursion(
+    composite: &Composite,
+    metadata: Ephemeral,
+    changes: &Staged,
+    rules: Vec<DeductiveRule>,
+    env: &Erased,
+) -> Result<RuleGraph, CommitError> {
+    let layers = || {
+        let shares = changes
+            .shares()
+            .iter()
+            .filter(|(layer, _)| !is_channel(layer))
+            .map(|(layer, share)| Staged::from(share.clone()).in_layer(layer.clone()));
+        once(changes.clone()).chain(shares).collect::<Vec<_>>()
+    };
+    let beneath = QueryEnv::over(composite.clone(), metadata, env);
+    // The graph of the rules held clears most commits, by name alone. It
+    // never refuses one: any it does not clear, and any beside a rule this
+    // replica cannot read, is judged by the program itself.
+    // Only what the rules written can reach is read, for both.
+    let (view, unheld) = beneath.noting_unheld();
+    let own = RuleGraph::written(&rules);
+    let unchecked = || {
+        if let Some(report) = changes.report() {
+            let mut rules: Vec<Entity> = rules.iter().map(DeductiveRule::this).collect();
+            rules.sort();
+            rules.dedup();
+            report.record(Entry::RecursionUnchecked { rules });
+        }
+    };
+    let withdrawing = OnceLock::new();
+    let leaving = |rule: &Entity| leaves(withdrawing.get_or_init(layers), rule);
+    let Some(held) = unheld.pass(view.rules_around(&own, leaving).await)? else {
+        unchecked();
+        return Ok(own);
+    };
+    if !may_type_twice(&held, &own) {
+        #[cfg(test)]
+        beneath
+            .assert_judged(layers(), rules.clone(), &None, true)
+            .await;
+        return Ok(own);
+    }
+    let (view, unheld) = beneath.noting_unheld();
+    let waiting = unheld.pass(view.awaiting(&held, &own).await)?;
+    if waiting.is_none() {
+        unchecked();
+    }
+    let waiting = waiting.unwrap_or_default();
+    let (view, unheld) = beneath.deriving(&held, &own);
+    #[cfg(test)]
+    let written = rules.clone();
+    let judged = view.commits_recursion(layers(), rules.clone(), &waiting);
+    let Some(caused) = unheld.pass(judged.await)? else {
+        unchecked();
+        return Ok(own);
+    };
+    #[cfg(test)]
+    beneath
+        .assert_judged(layers(), written, &caused, false)
+        .await;
+    match caused {
+        Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
+        None => Ok(own),
+    }
 }
 
 /// `shares` without each retraction of a fact no layer holds written and
