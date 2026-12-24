@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A join with `{:v (max ?v)}` or `(count ?v)` reads the subjects it joins
+
+For [#1551](https://github.com/dialog-db/dialog-db/issues/1551).
+
+A concept that elects in its head, `(concept (?x :k/most {:v (max ?v)}) (?x :k/m* ?v))`,
+and a fold in a premise, `(?x :k/m* (count ?v))`, read of a relation what the
+rows they are joined with ask for. They read the whole relation, once for each
+of those rows.
+
+What this changes for you:
+
+- Answers are the same. A value asked of the elected member, `{:v 3}`, still
+  asks whether `3` is the one elected.
+- Of 4,000 subjects, a join with 104 of them took 3.1 s and takes 22 ms with
+  `max`, and 1.7 s and 11 ms with `count`, unoptimized.
+- On a partial replica, a first join of 104 subjects over three layers takes 3
+  round trips where it took 7, as the same join takes that neither elects nor
+  folds.
+- With fetching ahead turned off, one such join with `(count ?v)` over `:in _`
+  took 45 round trips where it took 44, for fewer blocks: it reads by subject
+  where it read the relation whole.
+- What is stored is the same, and a rule keeps its identity.
+
+Why: the entity a concept keeps its winner under is a hash of the subject and
+the value, which says nothing of where to read, so its row was looked for among
+every subject's. It is one of the rows just read for the subject.
+
 ### A commit looks up the rules it reaches, and no others, and asks at once for what it is known to need
 
 [#1315](https://github.com/dialog-db/dialog-db/pull/1315), for [#1305](https://github.com/dialog-db/dialog-db/issues/1305) and

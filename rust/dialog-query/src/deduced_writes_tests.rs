@@ -6,12 +6,18 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::AttributeStatement;
+use crate::constraint::{Constraint, Equality};
+use crate::formula::Formula as _;
+use crate::formula::entity::FromRecord;
+use crate::formula::query::FormulaQuery;
+use crate::pattern::Pattern;
 use crate::query::Output as _;
 use crate::recall::evaluations;
 use crate::rule::body::{WRITES_FORMAT, format_of};
 use crate::rule::{DeduceDescriptor, DeductiveRule, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
+use crate::types::Any;
 use crate::{
     ConceptDescriptor, ConceptQuery, Entity, Environment, Match, Parameters, Planner, Premise,
     Proposition, Term, Value, the,
@@ -270,5 +276,94 @@ async fn it_evaluates_a_rule_of_two_entities_once_per_query() -> anyhow::Result<
     .await?;
     assert_eq!(rows.len(), 2, "each report is among their manager's");
     assert_eq!(evaluations, 1, "the body is evaluated once for both writes");
+    Ok(())
+}
+
+/// `org/reports-to(employee) = manager` and `org.report/of(report) =
+/// employee`, where `report` is the entity the record of the employee
+/// names: two writes, the second about an entity named after the first's.
+fn filing() -> anyhow::Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [
+            {
+                "assert": { "with": { "manager": { "the": "org/manager", "as": "entity:" } } },
+                "where": { "this": variable("employee"), "manager": variable("manager") }
+            },
+            {
+                "assert": "==",
+                "where": {
+                    "this": { "match": { "map": [
+                        [{ "text:": "employee" }, variable("employee")]
+                    ] } },
+                    "is": variable("filed")
+                }
+            },
+            {
+                "assert": "entity/from",
+                "where": { "of": variable("filed"), "is": variable("report") }
+            }
+        ],
+        "deduce": [
+            {
+                "attribute": { "the": "org/reports-to", "as": "entity:" },
+                "of": variable("employee"),
+                "is": variable("manager")
+            },
+            {
+                "attribute": { "the": "org.report/of", "as": "entity:" },
+                "of": variable("report"),
+                "is": variable("employee")
+            }
+        ]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// A read of a fact about an entity a rule names after another one finds
+/// the rows computed for that other one: the body is evaluated once for
+/// each employee, and not once more, over every employee, for each report.
+#[dialog_common::test]
+async fn it_finds_an_entity_named_after_another_in_the_others_rows() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let [ada, grace, linus] = people(&branch, &operator).await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(filing()?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+    let premises = |who: &Entity| -> anyhow::Result<Vec<Premise>> {
+        let bound = Constraint::Equality(Equality::new(
+            Term::<Any>::var("who"),
+            Term::<Any>::Constant(Value::Entity(who.clone())),
+        ));
+        let who = Pattern::from(Term::<Any>::var("who"));
+        let filed = Pattern::map([("employee".to_string(), who)])?.is(Term::<Any>::var("filed"));
+        let mut named = Parameters::new();
+        named.insert("of".into(), Term::var("filed"));
+        named.insert("is".into(), Term::var("report"));
+        let named = FormulaQuery::EntityFrom(FromRecord::apply(named)?);
+        Ok(vec![
+            Premise::Assert(Proposition::Constraint(bound)),
+            read("org/reports-to", "entity:", "who", "boss")?,
+            filed,
+            Premise::Assert(Proposition::Formula(named)),
+            read("org.report/of", "entity:", "report", "found")?,
+        ])
+    };
+    for (who, boss) in [(&ada, &grace), (&linus, &ada)] {
+        let (rows, evaluations) = evaluated(&source, premises(who)?).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].lookup(&Term::<Any>::var("boss"))?.content()?,
+            Value::Entity(boss.clone())
+        );
+        assert_eq!(
+            rows[0].lookup(&Term::<Any>::var("found"))?.content()?,
+            Value::Entity(who.clone())
+        );
+        assert_eq!(evaluations, 1, "the report is in the employee's rows");
+    }
+    let (rows, _) = evaluated(&source, premises(&grace)?).await?;
+    assert!(rows.is_empty(), "Grace reports to nobody");
     Ok(())
 }

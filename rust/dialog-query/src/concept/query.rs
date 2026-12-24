@@ -1205,10 +1205,19 @@ impl ConceptQuery {
             // caller's bindings join against the output (the fixpoint-table
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
-            // it seeds the body. The plain rules plan as usual.
+            // it seeds the body, and so does the entity the caller's one
+            // row binds ([`asked_about`]). The plain rules plan as usual.
             let mut reduced: Vec<Folded> = Vec::new();
-            for rule in rules.reducing() {
-                reduced.extend(reduce_rows(rule, &app.terms, env, &descent).await?);
+            if rules.reducing().next().is_some() {
+                let second = selection.next().await.transpose()?;
+                let about = match second {
+                    Some(_) => None,
+                    None => asked_about(&app.terms, &first),
+                };
+                for rule in rules.reducing() {
+                    reduced.extend(reduce_rows(rule, &app.terms, about.as_ref(), env, &descent).await?);
+                }
+                selection = Box::pin(stream::iter(second.map(Ok)).chain(selection));
             }
             // All matches in the selection share the first one's binding
             // pattern (same variables bound), only the values differ.
@@ -2132,9 +2141,22 @@ impl ConceptQuery {
             identity,
             Box::pin(try_stream! {
                 let mut reduced: Vec<Folded> = Vec::new();
-                for rule in rules.reducing() {
-                    reduced.extend(reduce_rows(rule, &self.terms, env, &reading).await?);
+                let mut selection = selection;
+                let mut held: Vec<Match> = Vec::new();
+                if rules.reducing().next().is_some() {
+                    while held.len() < 2 && let Some(row) = selection.next().await {
+                        held.push(row?);
+                    }
+                    let about = match held.as_slice() {
+                        [] => return,
+                        [only] => asked_about(&self.terms, only),
+                        _ => None,
+                    };
+                    for rule in rules.reducing() {
+                        reduced.extend(reduce_rows(rule, &self.terms, about.as_ref(), env, &reading).await?);
+                    }
                 }
+                let selection = stream::iter(held.into_iter().map(Ok)).chain(selection);
                 for await row in self.relation(rules, reduced, ranking, selection, env, exact, reading) {
                     yield row?;
                 }
@@ -3861,6 +3883,21 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
     }
 }
 
+/// The entity `row` binds for a query of `terms`, when it binds one: the
+/// one entity a query of that row alone asks about.
+fn asked_about(terms: &Parameters, row: &Match) -> Option<Value> {
+    let Some(Term::Variable {
+        name: Some(name), ..
+    }) = terms.get("this")
+    else {
+        return None;
+    };
+    match row.value_of(name) {
+        Some(entity @ Value::Entity(_)) => Some(entity.clone()),
+        _ => None,
+    }
+}
+
 /// Evaluate one reducing rule to its folded conclusion rows: the
 /// body plans and evaluates at *empty* scope (the fold must see the
 /// full relation, never a caller-restricted slice), the [`Reduce`]
@@ -3873,6 +3910,7 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 async fn reduce_rows<'a, Env>(
     rule: &DeductiveRule,
     terms: &Parameters,
+    about: Option<&Value>,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Folded>, EvaluationError>
@@ -3891,6 +3929,13 @@ where
     for group in &reducer.groups {
         if let Some(Term::Constant(value)) = terms.get(group) {
             seed.bind(&Term::var(group.as_str()), value.clone())?;
+        }
+        // The one entity asked about is part of every wanted group's key
+        // as a constant for it is.
+        if group == "this"
+            && let Some(entity) = about
+        {
+            seed.bind(&Term::var("this"), entity.clone())?;
         }
     }
     let body = rule

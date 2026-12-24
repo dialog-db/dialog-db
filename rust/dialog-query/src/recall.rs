@@ -24,10 +24,13 @@ use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
 use crate::concept::query::nesting::Descent;
+use crate::constraint::Constraint;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
+use crate::formula::query::FormulaQuery;
 use crate::parameters::Parameters;
-use crate::planner::Conjunction;
+use crate::pattern::Pattern;
+use crate::planner::{Conjunction, Plan};
 use crate::selection::{Match, Selection};
 use crate::term::Term;
 use crate::try_stream;
@@ -180,6 +183,32 @@ impl Memo {
         }
     }
 
+    /// Remember `rows`, every row `rule` yields for one entity, by the
+    /// entities the variables `naming` hold in them too: each names the
+    /// entity the run was for ([`naming`]), so no other run holds a row of
+    /// it, and these are all there are.
+    fn remember_named(&self, rule: &[u8], naming: &[Arc<str>], rows: &Arc<Vec<Match>>) {
+        if naming.is_empty() {
+            return;
+        }
+        let mut rules = self.rules.lock().expect("memo lock");
+        let Some(remembered) = rules.get_mut(rule) else {
+            return;
+        };
+        for name in naming {
+            let mut groups: HashMap<Vec<u8>, Vec<Match>> = HashMap::new();
+            for row in rows.iter() {
+                if let Some(Binding::Present(value)) = row.get(name) {
+                    groups.entry(encode(value)).or_default().push(row.clone());
+                }
+            }
+            let indexed = remembered.by.entry(name);
+            for (key, rows) in groups {
+                indexed.rows.entry(key).or_insert_with(|| Arc::new(rows));
+            }
+        }
+    }
+
     /// Whether `attribute` was found to have nothing stored under it
     /// earlier in this query, if it was looked at.
     pub fn stored_absent(&self, attribute: &[u8]) -> Option<bool> {
@@ -305,6 +334,9 @@ impl Recall {
         let rows = Arc::new(rows);
         if let Some(memo) = env.memo() {
             memo.remember(self.rule.clone(), &self.entity, key, rows.clone());
+            if matches!(this, Some(Value::Entity(_))) {
+                memo.remember_named(&self.rule, &naming(&self.body, &self.entity), &rows);
+            }
         }
         Ok(rows)
     }
@@ -450,6 +482,66 @@ pub(crate) mod evaluations {
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
     }
+}
+
+/// The variables `body` binds to an entity `entity/from` derives from a
+/// record holding the variable `entity`. The entity derived is a hash of
+/// the record, so two that are the same were derived from the same
+/// `entity`; and a body run for the derived one can narrow nothing by it,
+/// since a hash does not say what it is of.
+///
+/// A concept electing in its head reads its winner's record this way: the
+/// record is about an entity named by the rank and the subject, and the
+/// winner's rank was read for the subject just before.
+fn naming(body: &Conjunction, entity: &Term<Any>) -> Vec<Arc<str>> {
+    let Some(entity) = entity.name() else {
+        return Vec::new();
+    };
+    // What says which `entity` it was made of: a map or a list built with
+    // it, as the equality a formula's record is lowered to builds one.
+    let mut holding: Vec<&str> = vec![entity];
+    let mut known = 0;
+    while known < holding.len() {
+        known = holding.len();
+        for step in &body.steps {
+            let Plan::Constraint(_, Constraint::Equality(equality)) = step else {
+                continue;
+            };
+            for (built, of) in [
+                (&equality.this, &equality.is),
+                (&equality.is, &equality.this),
+            ] {
+                let Pattern::Term(built) = built else {
+                    continue;
+                };
+                if let Some(built) = built.name()
+                    && !holding.contains(&built)
+                    && of.variables().iter().any(|name| holding.contains(name))
+                {
+                    holding.push(built);
+                }
+            }
+        }
+    }
+    body.steps
+        .iter()
+        .filter_map(|step| match step {
+            Plan::Formula(_, FormulaQuery::EntityFrom(formula)) => {
+                Some(Parameters::from(formula.clone()))
+            }
+            _ => None,
+        })
+        .filter_map(|terms| {
+            let of = terms.get("of")?.name()?;
+            let Some(Term::Variable {
+                name: Some(named), ..
+            }) = terms.get("is")
+            else {
+                return None;
+            };
+            (holding.contains(&of) && &**named != entity).then(|| named.clone())
+        })
+        .collect()
 }
 
 /// The bytes a bound entity is remembered by: its identity

@@ -102,6 +102,8 @@ mod head_constants;
 mod head_fold_names;
 #[path = "inferred.rs"]
 mod inferred;
+#[path = "joined_folds.rs"]
+mod joined_folds;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "keyed.rs"]
