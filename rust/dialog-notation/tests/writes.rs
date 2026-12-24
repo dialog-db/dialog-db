@@ -82,6 +82,83 @@ fn rules(text: &str) -> Result<Vec<String>> {
     Ok(rules)
 }
 
+/// Every form that makes a rule refuses an attribute beside its facts that
+/// nothing reads, `Error::Unread` naming each, whatever order they are
+/// written in: `:in` would read as the layer the rule writes into, and it
+/// writes into the primary. `:name`, `:on` and a `:description` that is
+/// text are read.
+#[dialog_common::test]
+async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
+    let form = |at: usize, attributes: &str| match at {
+        0 => format!(
+            "(induce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
+        ),
+        1 => format!(
+            "(effect (?t :a/title ?x) :name :a/copy {attributes} (assert (?t :out/text* ?x)))"
+        ),
+        2 => format!("(deduce (?t :out/text* ?x) {attributes} (?t :a/title ?x))"),
+        3 => format!(
+            "(deduce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
+        ),
+        4 => format!("(concept (?t :k/copy ?x) {attributes} (?t :a/title ?x))"),
+        _ => format!("(concept (?t :k/copy {{:x ?x}}) {attributes} (?t :a/title ?x))"),
+    };
+    for at in 0..6 {
+        for (attributes, named) in [
+            (":in :session", &["`:in`"][..]),
+            (":foo 1", &["`:foo`"]),
+            (":description 5", &["`:description`"]),
+            (":in :session :foo 1", &["`:foo`", "`:in`"]),
+            (":foo 1 :in :session", &["`:foo`", "`:in`"]),
+            (r#":description "said" :in :session"#, &["`:in`"]),
+            (r#":in :session :description "said""#, &["`:in`"]),
+        ] {
+            let form = form(at, attributes);
+            let error = refused(&form)?;
+            assert!(
+                matches!(&error, Some(Error::Unread(unread)) if unread == named),
+                "{form}: {error:?}"
+            );
+        }
+        for attributes in ["", r#":description "said""#] {
+            let form = form(at, attributes);
+            let error = refused(&form)?;
+            assert!(error.is_none(), "{form}: {error:?}");
+        }
+    }
+    for (at, attributes) in [
+        (0, ":name :a/copy"),
+        (0, ":on :a/title"),
+        (0, ":name :a/copy :on :a/title"),
+        (2, ":name :a/copy"),
+        (3, ":name :a/copy"),
+    ] {
+        let form = form(at, attributes);
+        let error = refused(&form)?;
+        assert!(error.is_none(), "{form}: {error:?}");
+    }
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let before = notebook.branch.revision();
+    for at in 0..6 {
+        let document = format!(
+            r#"(assert (z:2 :a/title "two")) {}"#,
+            form(at, ":in :session")
+        );
+        let error = notebook
+            .submit(&document)
+            .await
+            .expect_err("nothing reads it");
+        assert!(
+            matches!(error.downcast_ref::<Error>(), Some(Error::Unread(_))),
+            "{document}: {error:?}"
+        );
+    }
+    assert_eq!(notebook.branch.revision(), before, "nothing is written");
+    Ok(())
+}
+
 /// Every form that writes once refuses an attribute beside its facts,
 /// `Error::Unread` naming each, whatever order they are written in, and
 /// the document it is in writes nothing.

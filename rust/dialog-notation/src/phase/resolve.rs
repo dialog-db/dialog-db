@@ -524,22 +524,24 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     }
 }
 
-/// The attributes of `definition` nothing reads, where it writes once
-/// ([`Definition::writes_once`]), [`Error::Unread`]: a rule is called by
-/// its `:name` and fires on its `:on`, and a write is neither. All of
+/// The attributes of `definition` nothing reads, [`Error::Unread`]. A rule
+/// is called by its `:name`, and one that writes fires on its `:on`; a form
+/// that writes once ([`Definition::writes_once`]) is neither. A layer is
+/// part of a fact, so `:in` beside the facts says nothing of either. All of
 /// them are named, sorted, so the order they are written in changes
 /// nothing. A `:description` that is text is let through: it is what a
 /// comment on the form says, which is for whoever reads the document.
 fn unread(definition: &Definition) -> Option<Error> {
-    if !definition.writes_once() {
-        return None;
-    }
+    let rule = !definition.writes_once();
+    let read = |key: &str, value: &Syntax| match key {
+        "description" => matches!(value, Syntax::Constant(Value::String(_))),
+        "name" | "on" => rule,
+        _ => false,
+    };
     let mut unread: Vec<String> = definition
         .keys
         .iter()
-        .filter(|(key, value)| {
-            key != "description" || !matches!(value, Syntax::Constant(Value::String(_)))
-        })
+        .filter(|(key, value)| !read(key, value))
         .map(|(key, _)| format!("`:{key}`"))
         .collect();
     unread.sort();

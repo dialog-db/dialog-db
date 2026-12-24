@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: an attribute on a rule that nothing reads is refused
+
+[#1240](https://github.com/dialog-db/dialog-db/issues/1240).
+
+An attribute written on an `induce`, `effect`, `deduce`, `concept` or
+`view/html` that nothing reads there was ignored. `(induce {:when …
+:assert … :in :session})` reads as a rule that writes into the session,
+and it wrote into the primary. It is now refused at the check, as it is
+since #1239 on a form that writes once.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` refuses these forms too, with any attribute
+  but `:name`, `:on` and a `:description` that is text. It names each,
+  sorted.
+- A layer is written inside the fact: `(assert (?t :a/u ?x :in
+  :session))`.
+- `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
+
+Why: what the notation accepts means what it says.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -97,6 +118,10 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
+- A rule installed from a form with an attribute nothing reads (#1240)
+  stays installed and runs as before: the attribute was never stored.
+  Nothing is rewritten, and there is nothing to run. Checking the
+  document again refuses it.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and

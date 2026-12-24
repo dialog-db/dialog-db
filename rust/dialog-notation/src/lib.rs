@@ -1194,15 +1194,17 @@ pub enum Error {
          relation's name, `:app.todo/flip`"
     )]
     Unnamed(String, String),
-    /// Attributes written on a form that writes once, beside its facts,
-    /// that nothing reads there, `(assert (todo:1 :todo/title "milk") :in
-    /// :session)`: their names, `:in`, in order. A rule is called by its
-    /// `:name` and fires on its `:on`; a write is neither, and a fact's
-    /// layer is part of the fact.
+    /// Attributes written on a form, beside its facts, that nothing reads
+    /// there, `(assert (todo:1 :todo/title "milk") :in :session)` or
+    /// `(induce {:when … :assert … :in :session})`: their names, `:in`, in
+    /// order. A rule is called by its `:name`, and one that writes fires on
+    /// its `:on`; a write is neither, and a fact's layer is part of the
+    /// fact.
     #[error(
-        "{attributes} is written beside the facts of a form that writes once, where nothing \
-         reads it: a layer is written inside the fact, `(assert (todo:1 :todo/title \"milk\" \
-         :in :session))`, and anything else said of it is another fact",
+        "{attributes} is written on a form, beside its facts, where nothing reads it: a layer \
+         is written inside the fact, `(assert (todo:1 :todo/title \"milk\" :in :session))`, \
+         and what a form itself takes is a `:description` that is text and, where it is a \
+         rule, a `:name`, with an `:on` where the rule writes",
         attributes = .0.join(" and ")
     )]
     Unread(Vec<String>),
