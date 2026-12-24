@@ -265,6 +265,11 @@ fn checked_leaving(
             && let rules = installed(steps)
             && !rules.is_empty()
         {
+            if let Ok(path) = std::env::var("IDLOG") {
+                use std::io::Write;
+                let line = format!("{}\t{rules:?}\n", shown.replace(['\n', '\t'], " "));
+                let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+            }
             stored.push((*origin, tree.clone(), rules));
         }
         analyzed.push(tree.clone());

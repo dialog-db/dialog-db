@@ -1,0 +1,51 @@
+diff --git a/rust/dialog-notation/src/check.rs b/rust/dialog-notation/src/check.rs
+index 2b9cb8bb7..8adb42b5f 100644
+--- a/rust/dialog-notation/src/check.rs
++++ b/rust/dialog-notation/src/check.rs
+@@ -265,6 +265,11 @@ fn checked_leaving(
+             && let rules = installed(steps)
+             && !rules.is_empty()
+         {
++            if let Ok(path) = std::env::var("IDLOG") {
++                use std::io::Write;
++                let line = format!("{}\t{rules:?}\n", shown.replace(['\n', '\t'], " "));
++                let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
++            }
+             stored.push((*origin, tree.clone(), rules));
+         }
+         analyzed.push(tree.clone());
+diff --git a/rust/dialog-notation/src/phase/document.rs b/rust/dialog-notation/src/phase/document.rs
+index 0f576c8f7..14badb4da 100644
+--- a/rust/dialog-notation/src/phase/document.rs
++++ b/rust/dialog-notation/src/phase/document.rs
+@@ -774,9 +774,16 @@ fn declare_concept(
+             .map_err(|(_, error)| error),
+         // No claim declares its name: it infers its own.
+         None if relations.declared(name).iter().all(|claim| claim.concept) => {
++            let whole = Type::Record(members);
++            let whole = match super::fact_parts(&head.form) {
++                Some((_, _, value)) if matches!(value, Syntax::Map(_)) => {
++                    resolve::concluded_type(&value, &whole, &|_| Type::Any)
++                }
++                _ => whole,
++            };
+             let mut claim = Claim::inferred(
+                 name,
+-                Type::Record(members),
++                whole,
+                 match name.ends_with('*') {
+                     true => Cardinality::Many,
+                     false => Cardinality::One,
+diff --git a/rust/dialog-notation/src/phase/resolve.rs b/rust/dialog-notation/src/phase/resolve.rs
+index a98e3f6ae..fcbe4492c 100644
+--- a/rust/dialog-notation/src/phase/resolve.rs
++++ b/rust/dialog-notation/src/phase/resolve.rs
+@@ -2068,7 +2068,7 @@ pub(crate) fn defined_type(definition: &super::claim::Defined, relations: &Relat
+ 
+ /// The type of `concluded`, a head's value or a member of it, where the
+ /// claim says `value`, each variable typed by `bound`.
+-fn concluded_type(concluded: &Syntax, value: &Type, bound: &dyn Fn(&str) -> Type) -> Type {
++pub(crate) fn concluded_type(concluded: &Syntax, value: &Type, bound: &dyn Fn(&str) -> Type) -> Type {
+     match (option(concluded).unwrap_or(concluded), value) {
+         (Syntax::Variable(name), _) => bound(name),
+         (Syntax::Map(entries), Type::Record(members)) => Type::Record(

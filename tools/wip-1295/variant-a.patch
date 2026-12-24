@@ -1,0 +1,26 @@
+diff --git a/rust/dialog-notation/src/phase/resolve.rs b/rust/dialog-notation/src/phase/resolve.rs
+index a98e3f6ae..ab99a588d 100644
+--- a/rust/dialog-notation/src/phase/resolve.rs
++++ b/rust/dialog-notation/src/phase/resolve.rs
+@@ -2019,6 +2019,21 @@ pub(crate) fn concept_members(
+     let elected: Vec<Member> = written.iter().filter_map(unelected).collect();
+     let mut known = claimed(written, relations, Claim::value);
+     known.extend(claimed(&elected, relations, Claim::value));
++    // PROTOTYPE A: `any` read of an inferred concept is nothing known.
++    let mut told: Vec<(String, Type, bool)> = Vec::new();
++    for one in written.iter().chain(&elected) {
++        let concept = fact_parts(&one.form)
++            .and_then(|(_, relation, _)| relation.as_label())
++            .is_some_and(|name| relations.claims(name).iter().any(|claim| claim.concept));
++        for (name, kind, optional) in claimed(std::slice::from_ref(one), relations, Claim::value) {
++            if !(concept && kind == Type::Any) {
++                told.push((name, kind, optional));
++            }
++        }
++    }
++    known.retain(|(name, kind, _)| {
++        *kind != Type::Any || !told.iter().any(|(told, _, _)| told == name)
++    });
+     let mut members = typed_members(head, when, known);
+     members.sort_by(|(a, _), (b, _)| a.cmp(b));
+     members
