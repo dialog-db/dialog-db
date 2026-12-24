@@ -2973,19 +2973,40 @@ pub(crate) fn read_as_disjoint_types(
     // its type word, what that type reads and the premise reading it.
     type Read = (String, String, u8, usize, bool);
     let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
+    // `optional`: the fact's whole value may be missing, however the
+    // option is written, `(option ?y)`, `(option (float ?y))` or
+    // `(option (option ?y))`; a record's member that may be missing
+    // is read as its type and joins as any read does.
+    let mut asked: Vec<(usize, Vec<(String, String, bool)>, bool)> = Vec::new();
+    for (at, name, word) in made {
+        asked.push((at, vec![(name, word, false)], true));
+    }
     for (at, premise) in premises.iter().enumerate() {
-        let members = members_of(premise);
+        // Reads that all may be missing are compared as they are written:
+        // which of them is left out follows that order.
+        let (must, may): (Vec<_>, Vec<_>) = typed_reads(&members_of(premise), relations)
+            .into_iter()
+            .partition(|(name, _, _)| required.contains(&find(&root, name)));
+        asked.push((at, must, true));
+        asked.push((at, may, false));
+    }
+    // The others are asked in one order however the premises are written,
+    // so the refusal says the same: what a formula makes or a constant is
+    // first, and each premise by its text. The later of two is named
+    // first, so a read of a type is named before the constant beside it.
+    let formula: Vec<bool> = premises
+        .iter()
+        .map(|premise| formula_parts(premise).is_some())
+        .collect();
+    asked.sort_by_cached_key(|(at, _, must)| match must {
+        true => (false, !formula[*at], premises[*at].to_string()),
+        false => (true, false, String::new()),
+    });
+    for (at, reads, _) in asked {
+        let premise = &premises[at];
         // The premise at a place, where it is not this one.
         let other = |there: usize| premises.get(there).filter(|_| there != at);
-        // `optional`: the fact's whole value may be missing, however the
-        // option is written, `(option ?y)`, `(option (float ?y))` or
-        // `(option (option ?y))`; a record's member that may be missing
-        // is read as its type and joins as any read does.
-        let made = made
-            .iter()
-            .filter(|(of, _, _)| *of == at)
-            .map(|(_, name, word)| (name.clone(), word.clone(), false));
-        for (name, word, optional) in typed_reads(&members, relations).into_iter().chain(made) {
+        for (name, word, optional) in reads {
             // A value only facts that may be missing read is compared only
             // for number types: reads of no common type match where all
             // are missing (#1077), but two number types would meet through

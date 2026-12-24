@@ -870,3 +870,51 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     assert_eq!(after, before);
     Ok(())
 }
+
+/// A value read as two types is refused in the same words whatever the
+/// order of the premises, by a type its reads name, a formula or a value
+/// written out, in a rule and in a select.
+#[dialog_common::test]
+fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
+    let claims = "(claim (:w/any any) :mt.w/any) (claim (:w/text text) :mt.w/text)
+         (claim (:w/one keyword) :mt.w/one) (claim (:w/n natural) :mt.w/n)
+         (claim (:w/out* any) :mt.w/out)";
+    for body in [
+        ["(?t :w/any (text ?v))", "(?v = :done)", "(?t :w/one ?k)"],
+        ["(?t :w/text ?v)", "(?v = ?w)", "(?t :w/one ?w)"],
+        ["(?t :w/text ?v)", "(?t :w/one ?v)", "(?t :w/n ?v)"],
+        [
+            "(?t :w/n ?n)",
+            "({:of ?n :by 1} math/sum ?v)",
+            "(?t :w/text ?v)",
+        ],
+    ] {
+        for form in [
+            "(deduce (?t :w/out* ?v) BODY)",
+            "(select (?t :w/any ?z) BODY)",
+        ] {
+            let mut said = std::collections::BTreeSet::new();
+            for [a, b, c] in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let premises = [body[a], body[b], body[c]].join(" ");
+                let text = form.replace("BODY", &premises);
+                let mut analyzer = dialog_notation::Analyzer::new()?;
+                dialog_notation::check(&mut analyzer, claims);
+                let checked = dialog_notation::check(&mut analyzer, &text);
+                let refused = checked.refusals().next().map(|said| said.refusal.clone());
+                match refused {
+                    Some(Some(Error::Refused(why))) => said.insert(why),
+                    other => panic!("{text}: {other:?}"),
+                };
+            }
+            assert_eq!(said.len(), 1, "{form} {body:?}: {said:#?}");
+        }
+    }
+    Ok(())
+}
