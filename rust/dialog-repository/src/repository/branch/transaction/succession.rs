@@ -46,6 +46,7 @@ use dialog_corpus::{
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Keyed, Relation, The};
+use dialog_query::concept::query::ConceptRules;
 use dialog_query::query::Output as _;
 use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
@@ -54,7 +55,7 @@ use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
     Match, Parameters, Standing, Term,
 };
-use futures_util::future::{Either, select, try_join};
+use futures_util::future::{Either, select, try_join, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt, stream};
 #[cfg(test)]
 use std::cell;
@@ -178,8 +179,15 @@ pub(crate) struct Deferred<'a> {
 const AHEAD: usize = 16;
 
 /// Read what a commit of `staged` that leaves its writes to the tree is going
-/// to need: the cell of each write under one, whether a rule concludes its
-/// relation, and what one does where the write says what is stored already.
+/// to need: the cell of each write under one, the rules that conclude its
+/// relation, and what they conclude where the write says what is stored
+/// already.
+///
+/// The rules are read beside the cell, before it is known whether the write
+/// needs them: what they read may be derived in turn, which only their
+/// bodies say, so asked for after the cell they would keep a commit waiting
+/// for one block more. They are held then until a rule changes. What they
+/// conclude is evaluated only where it is needed.
 ///
 /// The commit asks for these one after another, each only once it is known to
 /// matter. This runs beside it, so that over a remote they arrive while it
@@ -199,13 +207,20 @@ pub(crate) async fn look_ahead(
     stream::iter(staged.log().iter().filter(|(_, _, change)| change.elects()))
         .for_each_concurrent(AHEAD, |(the, of, change)| async move {
             let _ = async {
-                let (claims, concluded) = try_join(
-                    claims_in(line, the, of, Some(layer)),
-                    rules_derive(line, the),
-                )
-                .await?;
-                if concluded && Cell::over(claims).asks(change, edition) {
+                let rules = async {
+                    if !rules_derive(line, the).await? {
+                        return Ok(None);
+                    }
                     let derived = Derives::default().at(line, the).await?;
+                    let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
+                    try_join_all(reads.iter().map(|read| rules_of(line, read))).await?;
+                    Ok(Some(derived))
+                };
+                let (claims, derived) =
+                    try_join(claims_in(line, the, of, Some(layer)), rules).await?;
+                if let Some(derived) = derived
+                    && Cell::over(claims).asks(change, edition)
+                {
                     derived_candidates(line, the, of, derived, &mut HashMap::new()).await?;
                 }
                 Ok::<_, CommitError>(())
@@ -926,18 +941,14 @@ impl Raised {
     }
 }
 
-/// Every candidate a read of the relation sees for the entity through
-/// `view`, from the rules `derived` says derive it; nothing where none does,
-/// as the claims are then all there is. A derived one is what the read
-/// offers beyond the claims.
-async fn derived_candidates(
-    view: &QueryEnv<'_>,
+/// The reads that answer what the rules `derived` says derive the relation
+/// conclude for the entity: of the relation itself, and of the entry in its
+/// keyed collection.
+fn derived_reads(
     the: &CorpusRelation,
     of: &Entity,
     derived: Derived,
-    diverged: &mut HashMap<Entity, Vec<Raised>>,
-) -> Result<Concluded, CommitError> {
-    let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
+) -> impl Iterator<Item = ConceptQuery> {
     let own = derived
         .own
         .then(|| relation_read(The::Relation(Relation::from(the.clone())), None, of));
@@ -949,11 +960,31 @@ async fn derived_candidates(
         }
         _ => None,
     };
+    own.into_iter().chain(entries)
+}
+
+/// The rules `read` is answered from, with whether what they read is derived
+/// in turn.
+async fn rules_of(view: &QueryEnv<'_>, read: &ConceptQuery) -> Result<ConceptRules, CommitError> {
+    Provider::<SelectRules>::execute(view, read.predicate.clone())
+        .await
+        .map_err(|error| CommitError::Succession(error.to_string()))
+}
+
+/// Every candidate a read of the relation sees for the entity through
+/// `view`, from the rules `derived` says derive it; nothing where none does,
+/// as the claims are then all there is. A derived one is what the read
+/// offers beyond the claims.
+async fn derived_candidates(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    derived: Derived,
+    diverged: &mut HashMap<Entity, Vec<Raised>>,
+) -> Result<Concluded, CommitError> {
     let mut concluded = Concluded::default();
-    for read in own.into_iter().chain(entries) {
-        let rules = Provider::<SelectRules>::execute(view, read.predicate.clone())
-            .await
-            .map_err(|error| failed(&error))?;
+    for read in derived_reads(the, of, derived) {
+        let rules = rules_of(view, &read).await?;
         if rules.installed().is_empty() {
             continue;
         }
