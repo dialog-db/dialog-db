@@ -101,8 +101,8 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
 }
 
 /// A gathered premise's own variable used elsewhere in the value is
-/// refused at the check, `ShapeError::Unbound`: what the gathered
-/// premise first binds is its own.
+/// refused at the check, `ShapeError::Undetermined`: it can take a value
+/// for each that is gathered, and the row is one.
 #[dialog_common::test]
 async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -115,7 +115,7 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     )
     .await;
     assert!(
-        matches!(&error, Error::Shape(ShapeError::Unbound(name)) if name == "k"),
+        matches!(&error, Error::Shape(ShapeError::Undetermined(name)) if name == "k"),
         "{error:?}"
     );
     Ok(())

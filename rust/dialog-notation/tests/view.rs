@@ -2112,7 +2112,8 @@ async fn it_spreads_every_row_of_a_set_of_an_entity_it_shows() -> Result<()> {
                 "(?m :message/by ?a)",
                 "(?a :room/name ?x)",
             ],
-            r#"<ul of="room:1"><li>Ann</li><li>Bob</li><li>Bob</li></ul>"#,
+            // Bob wrote two, and stands once.
+            r#"<ul of="room:1"><li>Ann</li><li>Bob</li></ul>"#,
         ),
     ] {
         let mut body = vec!["(?p :page/shows ?c)"];
@@ -2300,6 +2301,241 @@ async fn it_keeps_two_repeats_of_one_entity_apart() -> Result<()> {
     .await
 }
 
+/// Facts for the views of the reviews of #1450: a page that holds two
+/// members by one author, one of them with a tag and one without.
+const FOUND: &str = r#"
+    (assert (page:1 :s/title "Home"))
+    (assert (page:1 :s/one e:0))
+    (assert (page:1 :s/has* e:1))
+    (assert (page:1 :s/has* e:2))
+    (assert (page:1 :s/log {"a" l:1}))
+    (assert (page:1 :s/log {"b" l:2}))
+    (assert (e:0 :s/name "n0"))
+    (assert (e:0 :s/has* e:1))
+    (assert (e:0 :s/has* e:2))
+    (assert (e:0 :s/log {"a" e:1}))
+    (assert (e:0 :s/log {"b" e:2}))
+    (assert (e:1 :s/name "n1"))
+    (assert (e:2 :s/name "n2"))
+    (assert (e:1 :s/tag* "r"))
+    (assert (e:1 :s/by e:3))
+    (assert (e:2 :s/by e:3))
+    (assert (e:1 :s/to* e:3))
+    (assert (e:2 :s/to* e:3))
+    (assert (e:1 :s/has* e:4))
+    (assert (e:3 :s/name "n3"))
+    (assert (e:3 :s/tag* "b"))
+    (assert (e:4 :s/name "n4"))
+    (assert (e:4 :s/inside e:1))
+    (assert (l:1 :s/log {"x" e:1}))
+    (assert (l:2 :s/log {"y" e:2}))"#;
+
+/// What the view with the premises `body` draws over [`FOUND`], in every
+/// order of them where there are five or fewer, and else in 60.
+async fn finds(body: &[&str], expected: &str) -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, FOUND).await?;
+    let body: Vec<String> = body.iter().map(ToString::to_string).collect();
+    let mut orders: Vec<Vec<String>> = vec![Vec::new()];
+    if body.len() <= 5 {
+        for premise in &body {
+            orders = orders
+                .iter()
+                .flat_map(|order| {
+                    (0..=order.len()).map(|at| {
+                        let mut order = order.clone();
+                        order.insert(at, premise.clone());
+                        order
+                    })
+                })
+                .collect();
+        }
+    } else {
+        let mut rng = model::Rng::new(1);
+        orders = (0..60).map(|_| rng.shuffled(&body)).collect();
+    }
+    for body in orders {
+        let mut page = model::page(&notebook, &body)
+            .map_err(|why| anyhow::anyhow!("{why}: {}", body.join(" ")))?;
+        page.step(&notebook).await?;
+        assert_eq!(
+            model::canon(&page.html()),
+            model::canon(expected),
+            "{}",
+            body.join(" ")
+        );
+    }
+    Ok(())
+}
+
+/// Which rows a set has does not depend on the order of the premises, and
+/// an item stands once whether a relation of one value or of many leads to
+/// it, shown or not, with what the page shows or without.
+#[dialog_common::test]
+async fn it_draws_an_item_once_through_one_value_and_through_many() -> Result<()> {
+    for (title, heading) in [("?h", "Home"), ("_", "")] {
+        let shown = if title == "_" { "" } else { title };
+        finds(
+            &[
+                &format!("(?p :s/title {title})"),
+                "(?p :s/has* ?m)",
+                "(?m :s/by ?a)",
+                "(?a :s/name ?n)",
+                "(?a :s/tag* ?t)",
+                &format!("(?view = [:main {shown} ... #{{[:p ?n ... #{{[:b ?t]}}]}}])"),
+            ],
+            &format!("<main>{heading}<p>n3<b>b</b></p></main>"),
+        )
+        .await?;
+    }
+    for relation in [":s/by", ":s/to*"] {
+        for (row, drawn) in [
+            ("[:p {:of ?a}]", r#"<p of="e:3"></p>"#),
+            ("[:p ?n]", "<p>n3</p>"),
+        ] {
+            let mut body = vec!["(?p :s/title _)".to_string(), "(?p :s/has* ?m)".into()];
+            body.push(format!("(?m {relation} ?a)"));
+            if row.contains("?n") {
+                body.push("(?a :s/name ?n)".into());
+            }
+            body.push(format!("(?view = [:main ... #{{{row}}}])"));
+            let body: Vec<&str> = body.iter().map(String::as_str).collect();
+            finds(&body, &format!("<main>{drawn}</main>")).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Two lists beside each other go the same way without knowing of each
+/// other: what only one of them needs filters that one alone.
+#[dialog_common::test]
+async fn it_reads_for_each_list_only_what_it_needs() -> Result<()> {
+    let members = [
+        "(?p :s/title _)",
+        "(?p :s/one ?c)",
+        "(?c :s/has* ?m)",
+        "(?m :s/tag* ?t)",
+        "(?m :s/name ?n)",
+    ];
+    let with = |view: &'static str| [members.as_slice(), &[view]].concat();
+    finds(
+        &with("(?view = [:main {:of ?c} [:div ... #{[:p ?t]}] [:div ... #{[:p ?n]}]])"),
+        r#"<main of="e:0"><div><p>r</p></div><div><p>n1</p><p>n2</p></div></main>"#,
+    )
+    .await?;
+    finds(
+        &[
+            "(?p :s/title _)",
+            "(?p :s/has* ?s)",
+            "(?s :s/tag* ?t)",
+            "(?view = [:main [:div ... #{[:p {:of ?s}]}]               [:div ... #{[:p {:of ?s} [:div ... #{[:p ?t]}]]}]])",
+        ],
+        r#"<main><div><p of="e:1"></p><p of="e:2"></p></div><div><p of="e:1"><div><p>r</p></div></p><p of="e:2"><div></div></p></div></main>"#,
+    )
+    .await?;
+    finds(
+        &[
+            "(?p :s/title _)",
+            "(?p :s/has* ?s)",
+            "(?s :s/by ?a)",
+            "(?i :s/inside ?s)",
+            "(?view = [:main [:div ... #{[:p {:of ?a}]}] [:div ... #{[:p {:of ?i}]}]])",
+        ],
+        r#"<main><div><p of="e:3"></p></div><div><p of="e:4"></p></div></main>"#,
+    )
+    .await
+}
+
+/// A set that shows the key of an entry and not what it holds spreads what
+/// that holds, whether or not the page shows whose entry it is.
+#[dialog_common::test]
+async fn it_spreads_what_an_entry_holds_under_its_key() -> Result<()> {
+    for (of, drawn) in [("", ""), ("{:of ?c}", r#" of="e:0""#)] {
+        finds(
+            &[
+                "(?p :s/title _)",
+                "(?p :s/one ?c)",
+                "(?c :s/log {?k ?m})",
+                "(?m :s/has* ?i)",
+                "(?i :s/name ?n)",
+                &format!("(?view = [:main {of} ... #{{[:p [:s ?k] [:div ... #{{[:p ?n]}}]]}}])"),
+            ],
+            &format!(
+                "<main{drawn}><p><s>a</s><div><p>n4</p></div></p>\
+                 <p><s>b</s><div></div></p></main>"
+            ),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// A condition on what no row shows is of the list that leads to it, and
+/// joins no two lists, whatever else it names.
+#[dialog_common::test]
+async fn it_keeps_a_condition_on_what_no_row_shows_with_the_way_to_it() -> Result<()> {
+    for of in ["?p", "?c"] {
+        finds(
+            &[
+                "(?p :s/one ?c)",
+                "(?c :s/has* ?a)",
+                "(?a :s/has* ?x)",
+                &format!("(unless ({of} :s/block* ?x))"),
+                "(?c :s/log {?k ?b})",
+                "(?view = [:main [:div ... #{[:p {:of ?a}]}] [:ol ... {?k [:li {:of ?b}]}]])",
+            ],
+            r#"<main><div><p of="e:1"></p></div><ol><li of="e:1"></li><li of="e:2"></li></ol></main>"#,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Things under their tags, which nothing above leads to; a row of an entry
+/// whose collection a list inside it reads too; and a set that two keyed
+/// collections lead to, which promises no order and needs none.
+#[dialog_common::test]
+async fn it_draws_rows_found_in_ways_no_row_shows() -> Result<()> {
+    finds(
+        &[
+            "(?a :s/tag* ?t)",
+            "(?a :s/name ?n)",
+            "(?p :s/title _)",
+            "(?view = [:main ... #{[:p ?t ... #{[:b ?n]}]}])",
+        ],
+        "<main><p>b<b>n3</b></p><p>r<b>n1</b></p></main>",
+    )
+    .await?;
+    finds(
+        &[
+            "(?p :s/title _)",
+            "(?r :s/has* ?q)",
+            "(?r :s/log {?k ?m})",
+            "(?m :s/name ?x)",
+            "(?r :s/name ?n)",
+            "(?view = [:main ... {?k [:li {:of ?q} ?x ... #{[:p ?n]}]}])",
+        ],
+        r#"<main><li of="e:1">n1<p>n0</p></li><li of="e:2">n1<p>n0</p></li><li of="e:1">n2<p>n0</p></li><li of="e:2">n2<p>n0</p></li></main>"#,
+    )
+    .await?;
+    for (title, heading) in [("?h", "Home"), ("_", "")] {
+        let shown = if title == "_" { "" } else { title };
+        finds(
+            &[
+                &format!("(?p :s/title {title})"),
+                "(?p :s/log {?j ?m})",
+                "(?m :s/log {?k ?q})",
+                "(?q :s/name ?x)",
+                &format!("(?view = [:main {shown} ... #{{[:p ?x]}}])"),
+            ],
+            &format!("<main>{heading}<p>n1</p><p>n2</p></main>"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// What two collections hold under one key is one row, in its order.
 #[dialog_common::test]
 async fn it_spreads_two_collections_under_one_key() -> Result<()> {
@@ -2363,26 +2599,46 @@ async fn it_spreads_inside_a_row_ordered_by_a_value() -> Result<()> {
     .await
 }
 
-/// A repeat whose rows only a premise of the repeat inside it names is
-/// refused, and what the author is told is true of what they wrote.
+/// A row of an entry whose value is the key that a list inside it is of is
+/// one of the entry's key, and the list inside it holds what is under that.
 #[dialog_common::test]
-fn it_refuses_a_repeat_only_the_one_inside_it_reads() {
-    let refused = refusal(
-        &[model::DOC],
-        "(view/html (?p :s/view ?view)
-           (?p :s/label {?r ?k}) (?p :s/one ?c) (?c :s/log {?k ?m}) (?m :s/name ?x)
-           (?view = [:table {:of ?c} ... {?r [:tr ... {?k [:td ?x]}]}]))",
+async fn it_draws_a_table_whose_rows_name_the_key_of_their_cells() -> Result<()> {
+    draws(
+        &[
+            "(?p :s/one ?d)",
+            "(?d :s/label {?r ?x})",
+            "(?d :s/log {?r ?m})",
+            "(?m :s/tag* ?t)",
+            "(?view = [:div {:of ?d} ... {?r [:p ?x ... #{[:b ?t]}]}])",
+        ],
+        "<div of=\"c:1\"><p>first<b>red</b></p><p>second<b>blue</b><b>red</b></p></div>",
+    )
+    .await?;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, HELD).await?;
+    write(
+        &mut notebook,
+        r#"(assert (page:1 :s/label {"r1" "a"}))
+           (assert (page:1 :s/label {"r2" "b"}))
+           (assert (page:1 :s/label {"r3" "none"}))"#,
+    )
+    .await?;
+    let body = [
+        "(?p :s/label {?r ?k})",
+        "(?p :s/one ?c)",
+        "(?c :s/log {?k ?m})",
+        "(?m :s/name ?x)",
+        "(?view = [:table {:of ?c} ... {?r [:tr ... {?k [:td ?x]}]}])",
+    ];
+    let mut page = model::page(&notebook, &body.map(str::to_string))
+        .map_err(|why| anyhow::anyhow!("{why}"))?;
+    page.step(&notebook).await?;
+    assert_eq!(
+        page.html(),
+        "<table of=\"c:1\"><tr><td>two</td></tr><tr><td>one</td></tr><tr></tr></table>"
     );
-    assert!(
-        matches!(&refused, Error::Shape(ShapeError::Unread(_))),
-        "{refused:?}"
-    );
-    assert!(
-        refused
-            .to_string()
-            .contains("also names what a repeat inside it holds"),
-        "{refused}"
-    );
+    Ok(())
 }
 
 /// Showing its entity in a row of a set changes no row, nor does how far
@@ -2414,13 +2670,39 @@ async fn it_draws_a_row_of_a_set_once_with_the_set_inside_it() -> Result<()> {
     Ok(())
 }
 
+/// Views that a review of #1450 found refused or drawn otherwise, each with
+/// what it was found under: every one is drawn, and the same in whatever
+/// order its premises stand.
+#[dialog_common::test]
+async fn it_draws_the_reviewed_views_in_any_order() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    write(&mut notebook, HELD).await?;
+    let mut rng = model::Rng::new(1);
+    for line in include_str!("support/reviewed.txt").lines() {
+        let mut body: Vec<String> = line.split('\t').map(str::to_string).collect();
+        let name = body.remove(0);
+        let mut drawn: Option<String> = None;
+        for _ in 0..4 {
+            let mut page = model::page(&notebook, &body)
+                .map_err(|why| anyhow::anyhow!("{name}: {why}: {}", body.join(" ")))?;
+            page.step(&notebook).await?;
+            let html = model::canon(&page.html());
+            let first = drawn.get_or_insert_with(|| html.clone());
+            assert_eq!(*first, html, "{name}: {}", body.join(" "));
+            body = rng.shuffled(&body);
+        }
+    }
+    Ok(())
+}
+
 /// Random views draw the rows the facts give, whatever their rows show and
 /// in whatever order their premises stand, and stay so while the facts
 /// change.
 #[dialog_common::test]
 async fn it_draws_the_rows_the_facts_give() -> Result<()> {
     for seed in [16, 46, 50] {
-        let outcome = model::compare(seed, 6, 2, 4).await?;
+        let outcome = model::compare(seed, 6, 3, 4).await?;
         assert!(outcome.wrong.is_empty(), "{}", outcome.wrong.join("\n"));
         assert!(outcome.refused.is_empty(), "{}", outcome.refused.join("\n"));
     }
@@ -2435,7 +2717,7 @@ async fn it_draws_the_rows_the_facts_give() -> Result<()> {
 async fn it_draws_the_rows_the_facts_give_of_many_views() -> Result<()> {
     let (mut right, mut wrong, mut refused) = (0, Vec::new(), Vec::new());
     for seed in 0..60 {
-        let outcome = model::compare(seed, 12, 2, 4).await?;
+        let outcome = model::compare(seed, 12, 4, 4).await?;
         right += outcome.right;
         wrong.extend(outcome.wrong);
         refused.extend(outcome.refused);

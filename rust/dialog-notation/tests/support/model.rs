@@ -3,15 +3,24 @@
 //!
 //! A view is a root that shows a title, an entity or its name, each or
 //! none, and one or two spreads nested up to three deep. A spread is a set
-//! over a relation, over its inverse or over the entries of a keyed
-//! collection, or a keyed spread of that collection, and may stand one
-//! entity further from its parent than what it shows. A set promises no
-//! order, so its rows are compared in the order of their text; sets are
-//! drawn as `p`, keyed rows as `li`.
+//! over a relation, over its inverse, over the entries of a keyed
+//! collection, over what has the same author or over what nothing above it
+//! leads to, or a keyed spread of that collection, and what it shows may
+//! stand one entity further from its parent than what it finds. Two spreads
+//! beside each other may name what they find by one variable. A set
+//! promises no order, so its rows are compared in the order of their text;
+//! sets are drawn as `p`, keyed rows as `li`.
+//!
+//! A set holds an item once, however many ways lead to it: the entity its
+//! row shows, or whose name it shows, decides, not the text. What is on the
+//! way to it tells no rows apart, unless the row shows that too or a spread
+//! inside it goes through it. Two spreads beside each other hold what each
+//! holds alone.
 //!
 //! What the model does not say: what a row is where one value a subject is
 //! missing on the way to a repeat, so `:s/one` and `:s/by` are never
-//! retracted.
+//! retracted. Nor what a set holds that nothing above leads to, where a
+//! spread inside it goes through what stands between.
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +34,8 @@ pub const DOC: &str = r#"
     (claim (:s/name text) {:the :xyz.s/name :cardinality :one})
     (claim (:s/at text) {:the :xyz.s/at :cardinality :one})
     (claim (:s/has* entity) :xyz.s/has)
+    (claim (:s/to* entity) :xyz.s/to)
+    (claim (:s/block* entity) :xyz.s/block)
     (claim (:s/tag* text) :xyz.s/tag)
     (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
     (claim (:s/label {text text}) {:the :xyz.s.label :cardinality :one})
@@ -80,6 +91,10 @@ enum Link {
     Inside,
     Log,
     Keyed,
+    /// What has the author that the row above has.
+    Beside,
+    /// What anything has.
+    Loose,
 }
 
 /// What a row writes about itself.
@@ -99,6 +114,10 @@ struct Spread {
     hop: bool,
     shows: Shows,
     inside: Vec<Spread>,
+    /// Whether what is inside starts at what stands between.
+    through: bool,
+    /// The spread before it whose variables it finds its rows by.
+    shares: Option<usize>,
     /// Whether it is found from the page, and not from the page's entity.
     of_page: bool,
 }
@@ -123,13 +142,16 @@ impl Spread {
             Link::Keyed,
             Link::Keyed,
             Link::Has,
-        ][rng.below(6)];
+            Link::Beside,
+            Link::Loose,
+        ][rng.below(8)];
         let hop = rng.below(3) == 0;
         let mut inside = Vec::new();
         if depth < 3 {
             for _ in 0..[0, 1, 1, 2][rng.below(4)] {
                 inside.push(Spread::random(rng, id, depth + 1));
             }
+            share(rng, &mut inside);
         }
         let mut show = rng.below(4);
         let between = rng.below(4) == 0 && hop;
@@ -147,8 +169,10 @@ impl Spread {
                 between,
                 key,
             },
+            through: hop && !inside.is_empty() && rng.below(4) == 0 && link != Link::Loose,
             inside,
-            of_page: rng.below(4) == 0,
+            shares: None,
+            of_page: link != Link::Beside && rng.below(4) == 0,
         }
     }
 
@@ -169,16 +193,27 @@ impl Spread {
     /// Its spelling, its premises added to `body`.
     fn write(&self, from: &str, body: &mut Vec<String>) -> String {
         let id = self.id;
-        let shown = format!("?v{id}");
-        let found = match self.hop {
-            true => format!("?w{id}"),
-            false => shown.clone(),
+        let by = self.shares.unwrap_or(id);
+        let found = format!("?w{by}");
+        let shown = match self.hop {
+            true => format!("?v{id}"),
+            false => found.clone(),
         };
-        body.push(match self.link {
+        let mut premises = vec![match self.link {
             Link::Has => format!("({from} :s/has* {found})"),
             Link::Inside => format!("({found} :s/inside {from})"),
-            Link::Log | Link::Keyed => format!("({from} :s/log {{?k{id} {found}}})"),
-        });
+            Link::Log | Link::Keyed => format!("({from} :s/log {{?k{by} {found}}})"),
+            Link::Beside => format!("({from} :s/by ?x{by})"),
+            Link::Loose => format!("(?x{by} :s/has* {found})"),
+        }];
+        if self.link == Link::Beside {
+            premises.push(format!("({found} :s/by ?x{by})"));
+        }
+        for premise in premises {
+            if !body.contains(&premise) {
+                body.push(premise);
+            }
+        }
         if self.hop {
             body.push(format!("({found} :s/by {shown})"));
         }
@@ -193,7 +228,7 @@ impl Spread {
             attributes.push(format!(":via {found}"));
         }
         if self.shows.key {
-            attributes.push(format!(":at ?k{id}"));
+            attributes.push(format!(":at ?k{by}"));
         }
         let mut row = format!("[:{}", self.tag());
         if !attributes.is_empty() {
@@ -202,12 +237,13 @@ impl Spread {
         if self.shows.name {
             row += &format!(" [:b ?n{id}]");
         }
+        let from = if self.through { &found } else { &shown };
         for inner in &self.inside {
-            row += &format!(" [:div {}]", inner.write(&shown, body));
+            row += &format!(" [:div {}]", inner.write(from, body));
         }
         row += "]";
         match self.link {
-            Link::Keyed => format!("... {{?k{id} {row}}}"),
+            Link::Keyed => format!("... {{?k{by} {row}}}"),
             _ => format!("... #{{{row}}}"),
         }
     }
@@ -233,12 +269,24 @@ impl Spread {
                 .filter(|((of, _), _)| of == from)
                 .map(|((_, key), is)| (key.clone(), is.clone()))
                 .collect(),
+            Link::Beside => facts
+                .by
+                .iter()
+                .filter(|(_, by)| facts.by.get(from) == Some(by))
+                .map(|(of, _)| (String::new(), of.clone()))
+                .collect(),
+            Link::Loose => facts
+                .has
+                .iter()
+                .map(|(_, is)| (String::new(), is.clone()))
+                .collect(),
         };
         // A member under two keys is one row, at its least key.
         found.sort();
         let mut seen = BTreeSet::new();
         found.retain(|(_, found)| seen.insert(found.clone()));
         let tag = self.tag();
+        let mut once = BTreeSet::new();
         let mut rows = Vec::new();
         for (key, found) in found {
             let shown = match self.hop {
@@ -248,6 +296,12 @@ impl Spread {
                 },
                 false => found.clone(),
             };
+            // What is only on the way to an item does not make it two. An
+            // entry's row is the entry's, whatever it shows of it.
+            let kept = self.link == Link::Keyed || self.shows.between || self.through;
+            if !kept && !once.insert(shown.clone()) {
+                continue;
+            }
             let mut row = format!("<{tag}");
             if self.shows.entity {
                 row += &format!(" of=\"{shown}\"");
@@ -265,8 +319,9 @@ impl Spread {
                     None => continue,
                 }
             }
+            let from = if self.through { &found } else { &shown };
             for inner in &self.inside {
-                row += &format!("<div>{}</div>", inner.draw(facts, &shown));
+                row += &format!("<div>{}</div>", inner.draw(facts, from));
             }
             rows.push(format!("{row}</{tag}>"));
         }
@@ -277,18 +332,39 @@ impl Spread {
     }
 }
 
+/// Let two spreads beside each other name what they find by one variable,
+/// where they find it the same way. Not one that nothing above leads to:
+/// where one shows it and the other what it leads to, neither is found
+/// from the other, and the view is refused.
+fn share(rng: &mut Rng, spreads: &mut [Spread]) {
+    if let [first, second] = spreads
+        && rng.below(2) == 0
+        && first.link != Link::Loose
+    {
+        second.link = first.link;
+        second.of_page = first.of_page;
+        second.shows.key &= second.link == Link::Keyed;
+        if !second.shows.key && !second.shows.between {
+            second.shows.entity |= !second.shows.name;
+        }
+        second.shares = Some(first.id);
+    }
+}
+
 impl View {
     fn random(rng: &mut Rng) -> View {
         let mut id = 0;
         let spreads = 1 + rng.below(2);
         let shows = rng.below(8);
+        let mut spreads: Vec<Spread> = (0..spreads)
+            .map(|_| Spread::random(rng, &mut id, 1))
+            .collect();
+        share(rng, &mut spreads);
         View {
             title: shows & 1 > 0,
             entity: shows & 2 > 0,
             name: shows & 4 > 0,
-            spreads: (0..spreads)
-                .map(|_| Spread::random(rng, &mut id, 1))
-                .collect(),
+            spreads,
         }
     }
 
@@ -519,6 +595,7 @@ pub async fn compare(seed: u64, views: usize, orders: usize, steps: usize) -> Re
         for order in 0..orders {
             let body = match order {
                 0 => body.clone(),
+                1 => body.iter().rev().cloned().collect(),
                 _ => rng.shuffled(&body),
             };
             match page(&notebook, &body) {
