@@ -197,6 +197,8 @@ fn unusable_key(definition: &Definition) -> Result<(), Error> {
                     None => continue,
                 }
             }
+            // No key at all, which the write itself is refused for.
+            Syntax::Blank => continue,
             key => key,
         };
         match by {
