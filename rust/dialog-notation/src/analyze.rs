@@ -351,9 +351,9 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
-/// record, of any relation the fact says: in a premise of a definition or of a select, and within
-/// `unless` there. In a head, a write or a macro's clause the
-/// same form types no read.
+/// record, of any relation the fact says: in a premise of a definition or
+/// of a select, and within `unless` there. In a head, a write or a macro's
+/// clause the same form types no read.
 fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
     fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         let written = crate::phase::option(written).unwrap_or(written);

@@ -5,7 +5,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 
 #[path = "support/session.rs"]
 mod session;
@@ -164,6 +164,75 @@ async fn it_reads_a_blank_that_may_be_missing_as_a_variable_there() -> Result<()
                 }
                 (blank, variable) => panic!("{}: {blank:?} beside {variable:?}", ask(word)),
             }
+        }
+    }
+    Ok(())
+}
+
+/// What `text` is refused with.
+async fn refusal(notebook: &mut Notebook, text: &str) -> Result<String> {
+    match notebook.submit(text).await {
+        Ok((rows, _)) => Err(anyhow!("{text} answers {rows:?}")),
+        Err(error) => Ok(format!("{error:#}")),
+    }
+}
+
+/// A type the claim does not hold is refused in the words of its author,
+/// whichever premise and whichever relation it is written in.
+#[dialog_common::test]
+async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit("(claim (:m/t text) :xyz.m/t) (claim (:m/u {:u text :w any}) :xyz.m/u) (claim (:m/k* {text text}) :xyz.m.k)")
+        .await?;
+    let first = refusal(&mut notebook, "(select (?x :m/t (integer _)))").await?;
+    assert!(
+        first.contains("(integer _) is typed integer, and the value is text"),
+        "{first}"
+    );
+    for (relation, value, written) in [
+        (":m/t", "(integer _)", "(integer _)"),
+        (":m/t", "([:a] _)", "([:a] _)"),
+        (":m/t", "(option (integer _))", "(integer _)"),
+        (":m/u", "{:u (integer _)}", "(integer _)"),
+        (":m/k*", "{\"p\" (integer _)}", "(integer _)"),
+    ] {
+        for text in [
+            format!("(select (?x {relation} {value}))"),
+            format!("(select (?x {relation} {value}) (?x :m/b* ?v))"),
+            format!("(select (?x :m/b* ?v) (?x {relation} {value}))"),
+            format!("(select (?x {relation} {value} :m/b* ?v))"),
+            format!("(select (?x :m/b* ?v {relation} {value}))"),
+        ] {
+            let said = refusal(&mut notebook, &text).await?;
+            assert!(said.contains(written), "{text}: {said}");
+            assert!(
+                !said.contains("?_") && !said.contains("?matched"),
+                "{text}: {said}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A member that may be missing and is not named is refused wherever it is
+/// written.
+#[dialog_common::test]
+async fn it_refuses_a_blank_member_that_may_be_missing_in_every_place() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit("(claim (:m/u {:u any :w any}) :xyz.m/u)")
+        .await?;
+    for value in ["{:u (option _)}", "{:u (option (text _))}"] {
+        for text in [
+            format!("(select (?x :m/u {value}))"),
+            format!("(select (?x :m/u {value}) (?x :m/b* ?v))"),
+            format!("(select (?x :m/b* ?v) (?x :m/u {value}))"),
+            format!("(select (?x :m/u {value} :m/b* _))"),
+            format!("(select (?x :m/b* _ :m/u {value}))"),
+        ] {
+            let said = refusal(&mut notebook, &text).await?;
+            assert!(said.contains("not supported yet"), "{text}: {said}");
         }
     }
     Ok(())

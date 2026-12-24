@@ -131,6 +131,17 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     } else {
         None
     };
+    // A type written on a `_` in the first part is held to its claim as
+    // written, before the `_` is named, so that no refusal of it says a
+    // name the author did not write.
+    if projected.is_none()
+        && let Some(first) = operand.items.first().filter(|first| is_fact(first))
+        && types_a_blank(first)
+    {
+        for member in super::read::split(first, &vec![Segment::Item(0)])? {
+            super::resolve::body(&member, relations, super::resolve::Unmarked::Memory)?;
+        }
+    }
     // A select reports its first part, and a report holds a value in each
     // field: a `_` in the value of a fact reported, `(select (?p :a/f32
     // _))`, is a variable of its own, which the report keeps and the
@@ -311,6 +322,9 @@ fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
             entries
                 .iter()
                 .map(|(key, value)| match super::member(key) {
+                    // A member that may be missing is left as written: with
+                    // no name it is refused wherever it is read.
+                    Some(_) if super::option(value).is_some() => (key.clone(), value.clone()),
                     Some(_) => (key.clone(), unblanked(value, blanks)),
                     None => (
                         key.clone(),
@@ -324,6 +338,19 @@ fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+/// Whether `tree`, a fact or a part of one, holds a `_` within a type,
+/// `(text _)`, `([:a] _)` or `(option _)`.
+fn types_a_blank(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Application(_, operand) => {
+            named_blank(tree, &mut || Syntax::Blank).is_some()
+                || operand.items.iter().any(types_a_blank)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| types_a_blank(value)),
+        _ => false,
     }
 }
 
