@@ -456,6 +456,14 @@ want to be able to show with a queries and formulas parsing, analyzing
 and compiling as query producing compiled form kind of like eval in
 lisps". It is step 9 of part 10 and nothing before it waits on it.
 
+What "data, not strings" buys is not time. Measured (`DESIGN decode`):
+taking the proposed body apart as dag-cbor takes 8 to 21 µs for the four
+rules, and reading the same rules' text into nodes takes 15 to 46 µs.
+Both are small beside the milliseconds a rule costs to check and plan
+(part 9). What it buys is that a stored rule does not depend on which
+release's reader reads it, and that its identity is taken over what it
+says and not over how it was written.
+
 The alternative is the body as a composite value, readable as stored
 (vocabulary 3's encoding). What it costs is in part 2.1. What would make
 this choice wrong: if definitions are read by queries often enough that
@@ -848,7 +856,10 @@ R67 says of every name. Then two effects of one body under two names are
 one rule with two names, and it goes when its last name does. The
 alternative is to leave an effect as it is. What would make the proposal
 wrong: if anything runs an effect once for each name it has, the name is
-meaning and belongs in the identity. This was a call accepted by a
+meaning and belongs in the identity. As read here, the engine does not:
+the name and the trigger are "what a writer finds it by to revoke it"
+(`canonical.rs:128-131`), which a fact serves. What a host does with an
+effect's name was not read. This was a call accepted by a
 coordinator and not by him, so it is his (part 12, choice 6).
 
 **What holds a definition.** R67: "a definition goes when its last name
@@ -1301,9 +1312,11 @@ loads a stored rule about syntax and evaluates it on the engine alone
 pays that at load under this design. Under stored lowered rules it would
 pay the third column, 0.7 to 7.7 ms. So on that path this design costs
 three to four times as much to load. On the path that matches before the
-engine there is nothing to lower, and this design pays a decode of one
-body of 301 to 703 bytes, which was not timed and is less than the third
-column by the size of the bodies. A replica may keep what it lowered,
+engine there is nothing to lower. This design then pays for taking one
+body apart, 8 to 21 µs for the four bodies (`DESIGN decode`), and for
+checking it against its entity, which is a labelling: 0.1 to 0.4 ms for
+rules of this size (`DESIGN alike … 2 members`). Building the matcher
+from the nodes is not built and not timed. A replica may keep what it lowered,
 under the rule's entity, as it keeps a plan: derived, never synced.
 These are times and not instruction counts. The gate's instrument was
 not run.

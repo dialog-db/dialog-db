@@ -1115,6 +1115,41 @@ fn what_lowering_at_load_costs() -> Result<()> {
     Ok(())
 }
 
+/// The part of a load this design adds on the path that matches before
+/// the engine: taking the proposed body apart as dag-cbor, beside
+/// reading the same rule's text. It is a floor: building the engine's
+/// rule from the data is not built, so it is not in the time.
+#[test]
+fn what_decoding_a_proposed_body_costs() -> Result<()> {
+    const ROUNDS: u32 = 2000;
+    for (label, text) in [
+        ("a", SMALLEST),
+        ("b", EACH),
+        ("b-induce", INDUCE),
+        ("c", PAIRS),
+    ] {
+        let body = labelled(text)?
+            .body
+            .ok_or_else(|| anyhow!("{label}: the labelling refused the rule"))?;
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            let _: Ipld = serde_ipld_dagcbor::from_slice(&body)?;
+        }
+        let decoded = started.elapsed() / ROUNDS;
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            rule(text)?;
+        }
+        let read = started.elapsed() / ROUNDS;
+        println!(
+            "DESIGN decode {label}: the proposed body, {} bytes of dag-cbor, into data {decoded:?}; \
+             reading the rule's text into its nodes {read:?}",
+            body.len()
+        );
+    }
+    Ok(())
+}
+
 /// What a reader makes of a body that is not spelled as this release
 /// spells it: the ordinary rule's body with its variable named `x0`
 /// where the canonical spelling has `~0`, as a peer could store it under
