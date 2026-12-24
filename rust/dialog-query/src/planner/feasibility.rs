@@ -157,6 +157,7 @@ impl Needs {
     }
 
     /// The premise's [`feasible`](Premise::feasible).
+    #[inline]
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
         let (binds, requires) = categorize(
             &self.schema,

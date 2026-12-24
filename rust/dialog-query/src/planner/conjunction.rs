@@ -232,31 +232,45 @@ impl Conjunction {
         // nested loop), so that choice is made per query inside
         // `evaluate_maybe_merge`. Any structurally ineligible conjunction
         // keeps the fold unchanged.
-        let conclusion = self
-            .checks
-            .as_deref()
-            .and_then(|checks| checks.conclusion());
-        let rows = match self.checks.as_deref().and_then(PlanChecks::shared) {
+        let Some(checks) = self.checks.as_deref() else {
+            return self.evaluate_steps(selection, env, descent);
+        };
+        let conclusion = checks.conclusion();
+        let rows = match checks.shared().cloned() {
             None => self.evaluate_steps(selection, env, descent),
-            Some(shared) => {
-                let shared = shared.clone();
-                let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
-                Box::pin(crate::try_stream! {
-                    let opens = shared.checks.as_deref().map_or(&[][..], PlanChecks::opens).to_vec();
-                    let rows = match leaves(&shared.steps, &opens, env).await? {
-                        true => shared.evaluate_open(selection, env, &opens, descent),
-                        false => self.evaluate_steps(selection, env, descent),
-                    };
-                    for await row in rows {
-                        yield row?;
-                    }
-                })
-            }
+            Some(shared) => self.evaluate_either(shared, Box::pin(selection), env, descent),
         };
         fitting(rows, conclusion)
     }
 
-    /// The rows of the steps, merged or folded.
+    /// The rows of `shared`, this plan's own for rows that leave a layer
+    /// open, where a read leaves one open, and else those of the steps.
+    #[cold]
+    fn evaluate_either<'a, Env>(
+        self,
+        shared: Conjunction,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        Box::pin(crate::try_stream! {
+            let opens = shared.checks.as_deref().map_or(&[][..], PlanChecks::opens).to_vec();
+            let rows = match leaves(&shared.steps, &opens, env).await? {
+                true => shared.evaluate_open(selection, env, &opens, descent),
+                false => self.evaluate_steps(selection, env, descent),
+            };
+            for await row in rows {
+                yield row?;
+            }
+        })
+    }
+
+    /// The rows of the steps, merged or folded. Part of each evaluation, so
+    /// that a plan is not moved once more to be run.
+    #[inline(always)]
     fn evaluate_steps<'a, Env, M: Selection + 'a>(
         self,
         selection: M,

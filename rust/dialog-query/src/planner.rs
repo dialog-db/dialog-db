@@ -288,11 +288,7 @@ impl Planner {
 
             // One that waits is taken only where nothing else can run.
             if best.is_none() && sharing.is_some() {
-                best = remaining.iter().enumerate().find_map(|(index, premise)| {
-                    let binds = asked[index].0.feasible(&bound).ok()?;
-                    let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
-                    Some((cost, index, binds))
-                });
+                best = Self::waited(&remaining, &bound);
             }
 
             let Some((step_cost, index, binds)) = best else {
@@ -344,8 +340,7 @@ impl Planner {
             steps.len() > 1 && steps.iter().filter(|step| step.by_place()).nth(1).is_some();
         let mut checks = fit.finish(concludes);
         if sharing.is_some() || opened.is_some() {
-            let opens = sharing.map_or_else(Vec::new, |sharing| sharing.finish(steps.len()));
-            checks = Some(PlanChecks::opening(checks, opens, opened));
+            checks = Some(PlanChecks::opening(checks, sharing, steps.len(), opened));
         }
         Ok(Conjunction {
             steps,
@@ -364,12 +359,23 @@ impl Planner {
         scope: &Environment,
         given: Given<'_>,
         concludes: bool,
-    ) -> Result<Conjunction, TypeError> {
+    ) -> Result<Box<Conjunction>, TypeError> {
         let planner = Planner {
             opens: true,
             ..self.clone()
         };
-        planner.plan_about(scope, given, concludes)
+        planner.plan_about(scope, given, concludes).map(Box::new)
+    }
+
+    /// The first of `remaining` that can run with `bound`, with its cost and
+    /// what it binds, though it waits for another to bind a shared layer.
+    #[cold]
+    fn waited(remaining: &[Premise], bound: &Environment) -> Option<(usize, usize, Environment)> {
+        remaining.iter().enumerate().find_map(|(index, premise)| {
+            let binds = Needs::of(premise).feasible(bound).ok()?;
+            let cost = premise.estimate(bound).unwrap_or(usize::MAX);
+            Some((cost, index, binds))
+        })
     }
 
     /// The cost of a scan whose value a caller narrows by a range, where

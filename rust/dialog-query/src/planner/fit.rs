@@ -11,7 +11,7 @@
 //! fails a check matches nothing.
 
 use super::Conjunction;
-use super::open::Settle;
+use super::open::{Settle, Sharing};
 use crate::attribute::query::all::CAUSE;
 use crate::concept::query::ConceptQuery;
 use crate::corpus::Type as ValueType;
@@ -95,16 +95,19 @@ pub struct PlanChecks {
     /// Of a plan whose rows leave nothing open, where a layer is shared by
     /// two premises: the plan to run where a read leaves it open. The two
     /// differ in where a premise that only asks about the layer runs.
-    shared: Option<Conjunction>,
+    shared: Option<Box<Conjunction>>,
 }
 
 impl PlanChecks {
-    /// `checks` of a plan whose rows leave a layer open until `opens`, or
-    /// that gives way to `shared` where a read leaves one open.
+    /// `checks` of a plan of `last` steps whose rows leave the layers of
+    /// `sharing` open, or that gives way to `shared` where a read leaves one
+    /// open.
+    #[cold]
     pub(crate) fn opening(
         checks: Option<Arc<Self>>,
-        opens: Vec<Settle>,
-        shared: Option<Conjunction>,
+        sharing: Option<Box<Sharing>>,
+        last: usize,
+        shared: Option<Box<Conjunction>>,
     ) -> Arc<Self> {
         let mut checks = checks.map_or_else(
             || PlanChecks {
@@ -116,14 +119,14 @@ impl PlanChecks {
             },
             Arc::unwrap_or_clone,
         );
-        checks.opens = opens;
+        checks.opens = sharing.map_or_else(Vec::new, |sharing| sharing.finish(last));
         checks.shared = shared;
         Arc::new(checks)
     }
 
     /// The plan to run where a read leaves a shared layer open.
     pub(crate) fn shared(&self) -> Option<&Conjunction> {
-        self.shared.as_ref()
+        self.shared.as_deref()
     }
 
     /// `checks` with `change` made to the plan of the open rows, as it is
@@ -133,9 +136,9 @@ impl PlanChecks {
         change: impl FnOnce(&Conjunction) -> Conjunction,
     ) {
         if let Some(checks) = checks
-            && let Some(changed) = checks.shared.as_ref().map(change)
+            && let Some(changed) = checks.shared.as_deref().map(change)
         {
-            Arc::make_mut(checks).shared = Some(changed);
+            Arc::make_mut(checks).shared = Some(Box::new(changed));
         }
     }
 
