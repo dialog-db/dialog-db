@@ -8,12 +8,10 @@ value a form is) to a claim, for #1484 and R54. **Measured** names a test in
 His words: "I don't think we should try and shape claims into attributes or
 rules into something else, what we should do is define a good canonical form
 that makes most sense for us and migrate everything to it" (2026-12-23). R54:
-"The type is part of the attribute: two types under one identifier are two
-attributes, not a conflict", "Document may not have own declaration so
-resolution from db and surfacing choice if there are multiple is required", and
-"compiled version inlines unambiguously so other forms added have no impact".
-Of a name (#1481): "Outside identity"; "mostly there to find them in order to
-print or retract or replace".
+"two types under one identifier are two attributes, not a conflict"; "Document
+may not have own declaration so resolution from db and surfacing choice if
+there are multiple is required"; "compiled version inlines unambiguously so
+other forms added have no impact". Of a name (#1481): "Outside identity".
 
 ## What exists
 
@@ -36,10 +34,9 @@ the relation in full, starred where it holds many, and its type.
   {() [claim {() [:xyz.chat/say {"at" natural "text" text}]}]}     89 bytes
 ```
 
-It is the claim form's own value: the relation is the entity a keyword is, a
-type's word a symbol, a record a map. It has no variables, so nothing is
-renamed, and a map keeps its own order, so nothing is sorted by hand. Measured,
-`a_claim_as_a_canonical_form`:
+It is the claim form's own value: the relation an entity, a type's word a
+symbol, a record a map. It has no variables, so nothing is renamed, and a map
+keeps its own order. Measured, `a_claim_as_a_canonical_form`:
 
 | claim | written | value | the other design's content |
 |---|---|---|---|
@@ -64,9 +61,7 @@ record's type it was not read.
 
 Proposal: `claim:` with the reference of the canonical value, the hash every
 value has. Two replicas that write one claim write one entity; no encoding of
-its own and no format number stand between the form and the entity. A value
-that is not a claim's form (a peer's, an older release's) is set aside and
-reported, as a rule that does not decode is.
+its own and no format number stand between the form and the entity.
 
 ## Where the short name lives
 
@@ -81,16 +76,14 @@ Proposal, as the stored form's design has it: a fact beside the claim,
   no name fact changes what a stored rule means.
 - One claim under a name: the form is checked against it. Several: R54 refuses
   the form and lists them. None: `Undeclared`, as today.
-- A writer who can assert a name fact can as well assert a claim. With the
+- A writer who can assert a name fact can as well assert a claim: with the
   short name inside the content he adds a second claim of that name and gets
-  the same refusal, so keeping it inside buys nothing against him. It would buy
-  an index fact that can be checked against the content, and it would cost a
-  rename: "if I say renamed concept / claim projected source should be
-  reflecting new name" (R66) asks for a name that moves.
+  the same refusal. Keeping it inside would buy an index fact checked against
+  the content and cost a rename, which R66 asks for: "if I say renamed concept
+  / claim projected source should be reflecting new name".
 - What stays true: a retracted name fact leaves new text `Undeclared`, and a
-  peer's name fact on another claim makes new text ambiguous until an author
-  chooses. Both show at the check, where the author can act. This is wrong if
-  a space has writers who may assert names and not claims.
+  peer's name fact makes new text ambiguous until an author chooses. Both show
+  at the check. Wrong if a space has writers who may assert names, not claims.
 
 ## The smallest part 0.6 can build
 
@@ -100,35 +93,28 @@ Proposal, as the stored form's design has it: a fact beside the claim,
 2. **Resolve from the database.** A short name a document does not claim is
    looked up by its name fact: one claim is used, several are refused with the
    list, none is `Undeclared`. A document's own claim comes first (proposal).
-3. **Set aside what cannot be used**: a `dialog.claim/form` value that is not a
-   claim's form, or a name fact on an entity that holds none, is reported and
-   the rest resolves as before.
-4. **Count the round trips** of a check on a cold replica; the names of one
-   source text are asked together (#1484).
+3. **Set aside what cannot be used**: a value that is not a claim's form, or a
+   name fact on an entity that holds none, is reported; the rest resolves.
+4. **Count the round trips** of a cold check; one text's names are asked together.
 
-What 0.6 fixes for good is the canonical value, since it is a claim's bytes and
-so its entity: which of `( )` and `[ ]` is the plain list (choice 1 of the main
-document), and that a field's name is text. A claim's entity is new in 0.6, so
-nothing stored moves.
+What 0.6 fixes for good is the canonical value, a claim's bytes and so its
+entity: which of `( )` and `[ ]` is the plain list (the main document's choice
+1) and that a field's name is text. A claim's entity is new, so nothing moves.
 
 ## To confirm
 
-- A claim is identified without its short name. His "I expected name +
+- A claim is identified without its short name: his "I expected name +
   signature to be unique not just name" (2026-12-06) is read with "name" as the
   relation in full, as R54 has it.
-- The canonical form keeps the word `claim` around the head. Without it a claim
-  is `(:xyz.chat/say T)` alone, and the relation a rule inlines is then the
-  claim's whole value and could be named by its entity instead.
-- A type is spelled with the notation's words (`integer`); the engine's body
-  says `int`.
+- The word `claim` stays around the head. Without it a claim is
+  `(:xyz.chat/say T)` alone, the very value a rule inlines.
+- A type is spelled with the notation's words; the engine's body says `int`.
 
 ## Not verified
 
-- Nothing is stored, synced or resolved here: the test values claim forms and
+- Nothing is stored, synced or resolved: the test values claim forms and
   compares entities in one process. No peer's claim was written.
-- How a record's type stands in a rule's body, and whether every type a claim
-  can write has a value (`(list text)` is refused by the check today, per the
-  stored form's design).
-- The lookup by name fact and its round trips on a cold replica.
+- How a record's type stands in a rule's body; whether every type a claim can
+  write has a value; the lookup by name fact and its round trips.
 - The reader takes `(claim (:xyz.chat/say T))` as a form; the check was not
   asked whether it accepts a claim of one part.
