@@ -333,6 +333,10 @@ What this changes for you:
   until a rule changes, not until the next commit.
 - A write of an entry that takes the place of a derived value withdraws no
   stored claim, as a write of a plain relation does not.
+- In a session layer too, an inductive rule's write of a value the layer holds
+  under a newer one makes it the newest, and a retraction another rule makes in
+  the same round does not take it out. Rules that write over each other there
+  end their commit as they do in the primary.
 - A commit that installs inductive rules writing over each other without end
   (`w` over `v`, `v` over `w`) is refused with
   `CommitError::InductionDivergence` where the store holds both values and one

@@ -470,7 +470,7 @@ async fn writes_a_held_value_by_a_rule<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
-    for (layer, by_rule) in ["memory:", "memory:notes"]
+    for (layer, by_rule) in ["memory:", "memory:notes", "session:", "session:a"]
         .into_iter()
         .flat_map(|layer| [(layer, false), (layer, true)])
     {
@@ -555,7 +555,7 @@ async fn stores_nothing_for_a_value_a_read_returns<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
-    for layer in ["memory:", "memory:notes"] {
+    for layer in ["memory:", "memory:notes", "session:", "session:a"] {
         for held in [&["w"][..], &["y", "w"]] {
             let stack = holding(&peers, layer, held).await?;
             stack
@@ -625,7 +625,7 @@ async fn judges_a_ring_alike_over_held_values<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
-    for layer in ["memory:", "memory:notes"] {
+    for layer in ["memory:", "memory:notes", "session:", "session:a"] {
         for held in [&[][..], &["w", "v", "y"], &["v", "w", "y"]] {
             let stack = holding(&peers, layer, held).await?;
             let rules = ring(layer)?;
@@ -659,6 +659,138 @@ async fn it_judges_a_ring_alike_over_held_values() -> Result<()> {
 async fn it_judges_a_ring_alike_over_held_values_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     judges_a_ring_alike_over_held_values(filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// Rules writing over a value a layer holds under a newer one: whether they
+/// keep writing over each other or one writes its value again each round.
+#[derive(Clone, Copy, Debug)]
+enum Rewriting {
+    /// `w` over `v`, `v` over `w`, and `w` on a command: they never settle.
+    Ring,
+    /// `w` in each of four rounds a command starts.
+    EachRound,
+}
+
+impl Rewriting {
+    /// The rules, writing the relation `the` of `layer`. Their identities,
+    /// and so the order they fire in, follow the name.
+    fn rules(self, the: &str, layer: &str) -> Result<Vec<InductiveRule>> {
+        let field = |the: &str| {
+            json!({ "with": { "tag": {
+                "the": the, "as": "Text", "cardinality": "one", "in": layer
+            } } })
+        };
+        let step = format!("{the}-step");
+        let command = json!({
+            "assert": { "with": { "target": { "the": "cmd.write/target", "as": "Entity" } } },
+            "where": { "this": var("command"), "target": var("this") }
+        });
+        let holds = |the: &str, is: Json| json!({ "assert": field(the), "where": { "this": var("this"), "tag": is } });
+        let rules = match self {
+            Self::Ring => vec![
+                (command, the, "w"),
+                (holds(the, json!("w")), the, "v"),
+                (holds(the, json!("v")), the, "w"),
+            ],
+            Self::EachRound => vec![
+                (command, &*step, "1"),
+                (holds(&step, json!("1")), &step, "2"),
+                (holds(&step, json!("2")), &step, "3"),
+                (holds(&step, json!("3")), &step, "4"),
+                (holds(&step, var("step")), the, "w"),
+            ],
+        };
+        rules
+            .into_iter()
+            .map(|(when, the, to)| {
+                Ok(serde_json::from_value(json!({
+                    "assert!": field(the),
+                    "when": [when, {
+                        "assert": "==",
+                        "where": { "this": var("tag"), "is": to }
+                    }]
+                }))?)
+            })
+            .collect()
+    }
+}
+
+/// Rules that write a held, older value again end their commit in a session
+/// layer as in the primary: with the same answer, as many rules set aside
+/// and no more rounds of reads, whatever the rules are named.
+async fn ends_a_commit_that_rewrites_held_values<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for rewriting in [Rewriting::Ring, Rewriting::EachRound] {
+        for held in [&[][..], &["w"], &["w", "v"], &["v", "w"], &["w", "v", "y"]] {
+            for naming in 0..6 {
+                let the = format!("doc/tag{naming}");
+                let mut primary = None;
+                for layer in ["memory:", "memory:notes", "session:", "session:a"] {
+                    let stack = holding(&peers, layer, &[]).await?;
+                    // Held before the rules arrive, each by its own commit.
+                    for is in held {
+                        let mut changes = Changes::new();
+                        AttributeStatement {
+                            the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+                            of: entity("doc:1"),
+                            is: Value::String((*is).into()),
+                            cardinality: Some(Cardinality::Many),
+                        }
+                        .at(entity(layer))
+                        .assert(&mut changes);
+                        stack.assert(changes).perform(env).await?;
+                    }
+                    let rules = rewriting.rules(&the, layer)?;
+                    let case = format!("{rewriting:?} over {held:?}, {layer} named {naming}");
+                    // Values that fire the ring at once refuse its install.
+                    let installed = stack.assert(installing(&rules)).perform(env).await;
+                    let refused = matches!(installed, Err(CommitError::InductionDivergence(_)));
+                    if !refused {
+                        installed?;
+                    }
+                    let mut left = (refused, Vec::new(), 0);
+                    let mut rounds = 0;
+                    if !refused {
+                        HeldCaches::of(env).release(&stack.primary().of().clone());
+                        let cold = Counting::new(env.clone());
+                        let write = stack
+                            .transaction()
+                            .dispatch(command("w"))
+                            .commit()
+                            .publish();
+                        let (landed, read) = cold.in_rounds(write.perform(&cold)).await;
+                        landed?;
+                        rounds = read.len();
+                        let line = Line::Stack(stack.clone());
+                        left.1 = newest(&line, env, (json!(the), "Text")).await?;
+                        left.2 = set_aside(&stack, &rules);
+                        assert_eq!(left.1, text("w"), "{case}");
+                        assert!(rounds > 0, "{case}: a cold commit reads");
+                    }
+                    let (as_primary, trips) = primary.get_or_insert((left.clone(), rounds));
+                    assert_eq!(left, *as_primary, "{case}");
+                    if layer.starts_with("session:") {
+                        assert!(rounds <= *trips, "{case}: {rounds} rounds, primary {trips}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_ends_a_commit_that_rewrites_held_values() -> Result<()> {
+    ends_a_commit_that_rewrites_held_values(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_ends_a_commit_that_rewrites_held_values_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    ends_a_commit_that_rewrites_held_values(filesystem_session_with_peer(root.path()).await?).await
 }
 
 /// `count` rules, each deriving a relation nothing here writes.
@@ -899,7 +1031,7 @@ async fn turns_a_toggle_once_a_command<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
-    for layer in ["memory:", "memory:notes"] {
+    for layer in ["memory:", "memory:notes", "session:", "session:a"] {
         for held in [&["on"][..], &["off", "on"]] {
             let stack = holding(&peers, layer, held).await?;
             let rules = toggle(layer)?;
