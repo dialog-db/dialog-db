@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A batch on a branch reads the branch's metadata
+
+For [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
+
+A read of a branch answers what the branch says of itself, such as
+`dialog.branch/revision`. A transaction batch of a branch without a stack did
+not, so a rule that joins it stored rows for the first link of a batch and
+none for the later ones, with no error.
+
+What this changes for you:
+
+- A rule fires alike in every link of a batch: publishing the batch stores what
+  publishing its links one at a time stores, each link's revision its own.
+- `TransactionBatch::query` and `TransactionBatch::select`, and a read inside
+  the batch's next transaction, answer the branch's metadata, with the tip of
+  the batch as its revision. This holds for a batch of a stack from its first
+  link, where it held from the second.
+- Rows an earlier release left out are not added: the rule fires on writes made
+  from now on.
+
+Why: a chain of commits means the same whether it is published at once or link
+by link.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of

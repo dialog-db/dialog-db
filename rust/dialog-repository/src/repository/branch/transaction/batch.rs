@@ -352,7 +352,6 @@ impl TransactionBatch {
     /// sync's merge names, were the first link's, and are not read again.
     fn carried(&mut self) -> Option<StackContext> {
         let stack = self.stack.as_mut()?;
-        self.snapshot.stage_on(stack.layout.primary());
         let overlay = if self.overlay_retractions.is_empty() {
             self.overlay.clone()
         } else {
@@ -809,7 +808,7 @@ impl TransactionPublish<&Branch> {
             + ConditionalSync
             + 'static,
     {
-        let batch = Box::pin(self.commit.perform(env)).await?;
+        let batch = Box::pin(self.commit.stage(env)).await?;
         batch.publish().perform(env).await
     }
 }
@@ -875,7 +874,43 @@ impl TransactionCommit<&Branch> {
     ///
     /// Staging needs no publish capability; only
     /// [`TransactionBatch::publish`] does.
-    pub async fn perform<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
+    pub async fn perform<Env>(self, env: &Env) -> Result<TransactionBatch, CommitError>
+    where
+        Env: Provider<BlobSize>
+            + Provider<BlobImport>
+            + Provider<Get>
+            + Provider<BlobRead>
+            + Provider<Put>
+            + Provider<Import>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<Attest>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let branch = self.line;
+        let mut batch = Box::pin(self.stage(env)).await?;
+        batch.snapshot.stage_on(branch);
+        Ok(batch)
+    }
+
+    /// [`perform`](Self::perform), without handing the batch its branch: a
+    /// commit published at once opens no later link and reads nothing of
+    /// the batch, so it pays nothing for what only they need.
+    async fn stage<Env>(mut self, env: &Env) -> Result<TransactionBatch, CommitError>
     where
         Env: Provider<BlobSize>
             + Provider<BlobImport>
