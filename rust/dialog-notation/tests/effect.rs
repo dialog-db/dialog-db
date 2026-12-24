@@ -757,18 +757,6 @@ where
     desk.apply(&format!("{FLIP} (retract {flip}) {new}"))
         .await?;
     assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
-    desk.apply("(retract (effect :todo/toggle! @name _))")
-        .await?;
-    // And revoked again: the second revoke is no repeat of the first, for a
-    // definition stands between.
-    for text in [
-        format!("{FLIP} {revoke} {FLIP} {revoke}"),
-        format!("{FLIP} {revoke} {FLIP} {revoke} {FLIP} {revoke}"),
-    ] {
-        desk.apply(&text).await?;
-        assert!(desk.stored(&flip, "source").await?.is_empty(), "{text}");
-        assert!(desk.stored(&flip, "name").await?.is_empty(), "{text}");
-    }
     Ok(())
 }
 
@@ -1499,4 +1487,50 @@ async fn two_replicas_agree_on_an_effect_renamed_and_revoked_at_once() -> Result
         }
     }
     Ok(())
+}
+
+/// A revoke written again after the effect was defined again is no repeat of
+/// the first: of one document the last word stands, and the effect is gone,
+/// with its name.
+async fn revokes_again<S: PeerSpace + 'static>(
+    operator: Peer<S, Session>,
+    branch: Branch,
+) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = one_induced(FLIP)?.this();
+    let revoke = "(retract (effect :todo/toggle! @name :app.todo/flip))";
+    for revoke in [revoke, "(retract (effect :todo/toggle! @name _))"] {
+        for times in 1..4 {
+            let text = format!("{FLIP} {revoke} ").repeat(times);
+            desk.apply(&text).await?;
+            assert!(desk.stored(&flip, "source").await?.is_empty(), "{text}");
+            assert!(desk.stored(&flip, "name").await?.is_empty(), "{text}");
+            desk.apply(&format!("{text} {FLIP}")).await?;
+            assert_eq!(desk.stored(&flip, "source").await?.len(), 1, "{text}");
+            assert_eq!(desk.stored(&flip, "name").await?.len(), 1, "{text}");
+            desk.apply(revoke).await?;
+        }
+    }
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_revokes_an_effect_again_in_one_document_on_a_volatile_branch() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    revokes_again(operator, branch).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_revokes_an_effect_again_in_one_document_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    revokes_again(operator, branch).await
 }
