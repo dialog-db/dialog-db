@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### The order of reads that may be missing does not decide whether a body is accepted
+
+[#1535](https://github.com/dialog-db/dialog-db/issues/1535).
+
+One value read by facts that may each be missing, two of them of number
+types and one of another kind, was accepted or refused by the order they
+were written in: `(?p :a/text (option ?x)) (?p :a/natural (option ?x))
+(?p :a/integer (option ?x))` was accepted, and refused with the text last.
+
+What this changes for you:
+
+- Such a body is accepted in every order. It matches where every one of the
+  facts is missing, as the accepted order did: no value is of all the types.
+- Two number types that may both be missing, with no read of another kind
+  beside them, stay refused, `Error::Unsupported`, in the same words in
+  either order.
+
+Why: premises have no order, so none may decide what is accepted.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
@@ -112,6 +131,8 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
+- A body accepted in more orders (#1535) is stored as any rule is. Nothing
+  is rewritten, and there is nothing to run.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and
