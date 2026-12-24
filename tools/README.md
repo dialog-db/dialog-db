@@ -14,6 +14,12 @@ hands one worktree what it built for another.
   `soakwt`) and runs the two in turn, six times. `ben1422.txt` is the run in
   the pull request: integration d23ef79a4 against the branch.
 
+- `zz_walk_rec.rs`: `live_in_layers.rs` with the walk of `wip/tools-1395` and a
+  second one, `zz_walk_rec`, over recursions that read derived relations in
+  layers: `FROM=0 TO=400`, one case a seed. It declares the recursive relation
+  `integer` over `natural` ones, which shows the lost rows of #1299, also with
+  `SIMPLE=1` and no derived member; with `natural` in its claim it finds none.
+
 ## 1423: reads that share a free layer
 
 - `sp1423.py <worktree>` adds phases to `dialog-soak` that open such reads on
