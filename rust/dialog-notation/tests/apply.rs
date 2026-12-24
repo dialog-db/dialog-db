@@ -256,6 +256,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                 .iter()
                 .map(|did| match did {
                     Did::Asserted(statement) => format!("asserted {:?}", statement.this),
+                    Did::Claimed(claim) => format!("claimed {}", claim.name),
                     Did::Related(meta) => format!("said {} of {}", meta.the, meta.of),
                     Did::Retracted(statement) => format!("retracted {:?}", statement.this),
                     Did::NotStored(statement) => format!("not stored {:?}", statement.this),
@@ -285,7 +286,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
     assert_eq!(
         did,
         vec![
-            "0 false: ",
+            "0 false: claimed q/v",
             "1 false: asserted x:1",
             "2 false: asked",
             "3 false: installed Induction true",

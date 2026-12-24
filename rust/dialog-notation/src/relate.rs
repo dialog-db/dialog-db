@@ -5,7 +5,8 @@
 //! what the form is, so two forms that differ in it alone are one
 //! definition ([`take`]). Once the form is compiled, a fact is written
 //! for each value and each definition the form came to, on the entity the
-//! definition goes by: a rule's, a concept's, or a claim's attribute's.
+//! definition goes by: a rule's, a concept's, or a claim's
+//! ([`crate::StoredClaim`]).
 //!
 //! `@my/name v` is a fact a document may write, and is checked and
 //! compiled as `(assert (<definition> :my/name v))` is. `@name v` is a
@@ -179,8 +180,9 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
+                let claims = entities.iter().any(crate::claimed::is_claim);
                 match crate::form::said_key(&said.key)
-                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value)?)))
+                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value, claims)?)))
                 {
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
                         let the = the.clone();
@@ -281,9 +283,20 @@ pub(crate) fn called(is: &Value) -> Option<String> {
 
 /// The value `node` gives the relation `@key` of the notation's own:
 /// `@name` takes a keyword, which is kept as the entity `app/greet:`, and
-/// `@description` a text.
-fn typed(key: &str, node: &Syntax) -> Result<Value, Error> {
+/// `@description` a text. The name of a claim, `claims`, is another short
+/// name of it, so it is one a claim may have.
+fn typed(key: &str, node: &Syntax, claims: bool) -> Result<Value, Error> {
     let is = constant(node)?;
+    let short = |name: &str| {
+        crate::phase::claim::bare(name) == name && !crate::phase::claim::attribute_shape(name)
+    };
+    if key == "name" && claims && called(&is).is_some_and(|name| !short(&name)) {
+        return Err(Error::SaidType(
+            key.to_string(),
+            "a short name on a claim, with no `*` and no `!`, `@name :todo/title`",
+            node.to_string(),
+        ));
+    }
     let takes = match (key, &is) {
         ("name", Value::Entity(_)) if called(&is).is_some() => return Ok(is),
         ("description", Value::String(_)) => return Ok(is),

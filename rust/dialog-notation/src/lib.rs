@@ -202,6 +202,7 @@ mod analyze;
 #[cfg(feature = "repository")]
 pub mod apply;
 mod check;
+mod claimed;
 mod compile;
 mod data;
 mod declare;
@@ -209,6 +210,8 @@ mod diagnostic;
 mod form;
 #[cfg(feature = "repository")]
 pub mod live;
+#[cfg(feature = "repository")]
+mod names;
 mod parse;
 mod pattern;
 pub mod phase;
@@ -230,10 +233,13 @@ pub use apply::{
     apply, stage,
 };
 pub use check::{Checked, check, check_forms, check_trees};
+pub use claimed::{Aside, SetAside, StoredClaim, Taken};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
+#[cfg(feature = "repository")]
+pub use names::{check_forms_on, check_on};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
 pub use relate::Meta;
@@ -394,6 +400,7 @@ impl Error {
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
+            Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
@@ -1115,6 +1122,17 @@ pub enum Error {
          channel by its `!` name, `({1} …)`"
     )]
     BangClaim(String, String, String),
+    /// A name the document uses and does not claim, which the claims a
+    /// database holds under it, with those the analyzer has been told,
+    /// leave open: two of one type keep their facts under different
+    /// relations, or one relation is claimed both one value a subject and
+    /// many. The name as written, and those claims, each as the document
+    /// would write it to say which it means.
+    #[error(
+        "{0} is claimed in more than one way that a use of it cannot tell apart, and this \
+         document claims none: write the claim it means in it, one of {claims}", claims = .1.join(" or ")
+    )]
+    Contested(String, Vec<String>),
     /// A relation no claim declares, the one given as written, where a
     /// claim declares the name it differs from by a trailing `!` or `*`,
     /// the second given.

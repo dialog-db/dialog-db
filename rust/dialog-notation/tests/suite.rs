@@ -36,6 +36,10 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claimed_names.rs"]
+mod claimed_names;
+#[path = "claimed_names_cost.rs"]
+mod claimed_names_cost;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collections.rs"]

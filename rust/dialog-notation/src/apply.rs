@@ -60,7 +60,7 @@ use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use crate::store::{LeftOut, Read, Rows};
 use crate::written::Segment;
-use crate::{Checked, Diagnostic, Error, Step, Syntax};
+use crate::{Checked, Declaration, Diagnostic, Error, Step, StoredClaim, Syntax};
 
 /// What a document is applied through: what a [`Reader`] reads through,
 /// and what a commit publishes through.
@@ -329,6 +329,8 @@ pub enum Did {
     /// A fact written about a definition of the form, said on it with a
     /// key of no namespace, `@name :todo/card`.
     Related(crate::Meta),
+    /// A claim stored, under its short name.
+    Claimed(StoredClaim),
     /// Facts retracted: what [`stage`] says of every retraction, and once
     /// the commit has told what it found ([`DocumentReport::told`]), as
     /// [`apply`] has it do, those that were stored in the layer the
@@ -363,7 +365,7 @@ pub enum Did {
     /// A rule, a concept or a query written again: it is the same as the
     /// one the form named here came to, installed once, at that form.
     Repeats(usize),
-    /// A stored rule retracted, by its entity: every fact it was stored
+    /// A stored rule or claim retracted, by its entity: every fact it was stored
     /// as, as stored.
     Uninstalled(Entity),
     /// A rule's retraction that took nothing: no rule is stored under the
@@ -467,8 +469,33 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             report.did.push(Did::Repeats(*earlier));
         }
     }
+    let mut claims: Vec<(usize, &StoredClaim)> = checked
+        .declarations
+        .iter()
+        .zip(&checked.declaration_forms)
+        .filter_map(|(declaration, at)| match declaration {
+            Declaration::Claim(claim) => Some((*at, &claim.stored)),
+            _ => None,
+        })
+        .collect();
+    claims.sort_by_key(|(at, _)| *at);
+    let mut claims = claims.into_iter().peekable();
+    // The claims up to a form are stored before what the form comes to, so
+    // one retracted and then claimed again stands.
+    let mut claim = |mut transaction: T, until: usize, forms: &mut Vec<FormReport>| {
+        while let Some((at, stored)) = claims.next_if(|(at, _)| *at <= until) {
+            if let Some(report) = forms.get_mut(at)
+                && report.refused.is_none()
+            {
+                report.did.push(Did::Claimed(stored.clone()));
+                transaction = transaction.assert(stored.clone());
+            }
+        }
+        transaction
+    };
     let mut left: Vec<Diagnostic> = Vec::new();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
+        transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
@@ -551,6 +578,15 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                     .into_iter()
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
+                // A claim goes whole, and a name of one that is not there
+                // with it.
+                if crate::claimed::is_claim(rule) && !facts.is_empty() {
+                    for claim in facts {
+                        transaction = withdraw(transaction, &claim);
+                    }
+                    did.push(Did::Uninstalled(rule.clone()));
+                    break 'step transaction;
+                }
                 if !facts.iter().any(|claim| {
                         *claim.the()
                             == dialog_query::Relation::from(
@@ -601,6 +637,7 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             report.did.extend(did);
         }
     }
+    transaction = claim(transaction, usize::MAX, &mut forms);
     Ok((
         transaction,
         DocumentReport {
@@ -613,11 +650,13 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
 
-/// Whether a fact of `the` about a rule goes when the rule is retracted:
-/// what it is stored as, and what its form said of it under
+/// Whether a fact of `the` about a rule or a claim goes when it is
+/// retracted: what it is stored as, and what its form said of it under
 /// `dialog.meta/`, which no document can retract on its own.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+    the.starts_with(RULE_FACTS)
+        || the == dialog_corpus::tree::CLAIM_VALUE
+        || the.starts_with(dialog_corpus::tree::META)
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
@@ -749,9 +788,11 @@ fn read(checked: &Checked) -> usize {
                 _ => None,
             });
     let repeated = checked.repeats.iter().map(|(at, _)| *at);
+    let declared = checked.declaration_forms.iter().copied();
     noted
         .chain(refused)
         .chain(repeated)
+        .chain(declared)
         .chain(checked.step_forms.iter().copied())
         .max()
         .map_or(0, |last| last + 1)

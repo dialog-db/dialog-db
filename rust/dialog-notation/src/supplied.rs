@@ -383,6 +383,7 @@ fn word(error: &Error) -> &str {
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ClaimLayer(..) => "claim-layer",
         Error::BangClaim(..) => "bang-claim",
+        Error::Contested(..) => "contested",
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",

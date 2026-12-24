@@ -52,6 +52,11 @@ pub struct Checked {
     pub(crate) declaration_forms: Vec<usize>,
     /// What the trees of the document leave out of its text.
     pub(crate) written: Written,
+    /// The claims the document took from a database, by the name it uses
+    /// each by.
+    pub(crate) taken: Vec<crate::claimed::Taken>,
+    /// What a database held under a name the document uses, set aside.
+    pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -100,6 +105,21 @@ impl Checked {
         &self.declaration_forms
     }
 
+    /// The claims the document took from the database it was checked
+    /// against ([`check_on`](crate::check_on)), for the names it uses and
+    /// neither claims nor was given by an earlier document: which claim
+    /// each name was.
+    pub fn taken(&self) -> &[crate::claimed::Taken] {
+        &self.taken
+    }
+
+    /// What that database held under a name the document uses and could not
+    /// be used, each also said as a warning at the first form using the
+    /// name.
+    pub fn set_aside(&self) -> &[crate::claimed::SetAside] {
+        &self.set_aside
+    }
+
     /// Everything there is to say about the document, each with where in
     /// the text it is.
     pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -138,6 +158,8 @@ impl Checked {
                 declarations: Vec::new(),
                 declaration_forms: Vec::new(),
                 written: parsed.written,
+                taken: Vec::new(),
+                set_aside: Vec::new(),
                 diagnostics: parsed.diagnostics,
             },
             parsed.trees,
@@ -158,7 +180,7 @@ impl Checked {
             let entities = defined.entry(*at).or_default();
             match declaration {
                 Declaration::Claim(claim) => {
-                    entities.extend(claim.descriptor.to_uri().parse::<dialog_corpus::Entity>());
+                    entities.insert(claim.stored.this.clone());
                 }
                 Declaration::Concept(concept) => {
                     entities.extend(concept.descriptors.iter().map(|concept| concept.this()));
@@ -539,7 +561,10 @@ fn checked_without(
         for (step, origin) in steps.iter().zip(&forms) {
             match step {
                 Step::Relate(said) => trial.keep_name(said),
-                Step::Unrule(rule) => trial.unname(rule),
+                Step::Unrule(rule) => {
+                    trial.unname(rule);
+                    trial.unclaim(rule, *origin);
+                }
                 _ => {}
             }
             if !matches!(step, Step::Revoke { .. }) {
@@ -1184,6 +1209,7 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
         for step in steps.iter() {
             if let Step::Unrule(rule) = step {
                 analyzer.unname(rule);
+                analyzer.unclaim(rule, *origin);
             }
             for rule in analyzer.retracting(step) {
                 analyzer.unname(&rule);
@@ -1685,6 +1711,7 @@ mod tests {
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::ClaimLayer(..) => "claim-layer",
             Error::BangClaim(..) => "bang-claim",
+            Error::Contested(..) => "contested",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",

@@ -443,6 +443,14 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// What a form it takes becomes: its templates, as written.
+    pub(crate) fn templates(&self) -> &[Syntax] {
+        match &self.answer {
+            Answer::Syntax(templates) => templates,
+            Answer::Refusal(..) => &[],
+        }
+    }
+
     /// Whether `form` is a rule about syntax, as a document writes one:
     /// a `deduce` that concludes `(syntax …)` or `(refusal …)`.
     pub fn is(form: &Syntax) -> bool {

@@ -1,0 +1,261 @@
+//! Checking a document against a database: a name it uses and does not
+//! claim is the claim the database holds by that name.
+//!
+//! [`check_on`] and [`check_forms_on`] are [`check`] and [`check_forms`]
+//! with that added. Where a name is looked for:
+//!
+//! - The document's own claim comes first, and a name it claims is not
+//!   asked for. A document that claims every name it uses reads nothing.
+//! - Every other name is asked for, all of them together, whether or not
+//!   the analyzer was told a claim of it by an earlier document: what a
+//!   document means does not turn on which documents a session read before.
+//! - One claim, or several a use can tell apart by type: used. Several it
+//!   cannot: the use is refused with the claims to choose from
+//!   ([`Error::Contested`](crate::Error::Contested)).
+//!
+//! Only text checked anew looks a name up. What is compiled holds the
+//! relation in full, so no stored rule, standing query or document already
+//! applied changes with what the database comes to call a claim.
+//!
+//! What a peer wrote and cannot be used is set aside and said, and
+//! everything else resolves as if it were not there
+//! ([`Checked::set_aside`](crate::Checked::set_aside)).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
+use dialog_corpus::{Entity, Value};
+use dialog_query::Term;
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::error::EvaluationError;
+use futures_util::future::try_join_all;
+
+use crate::analyze::Analyzer;
+use crate::check::{Checked, check, check_forms};
+use crate::claimed::{self, Aside, SetAside, Taken};
+use crate::diagnostic::Diagnostic;
+use crate::live::Reader;
+use crate::parse::parse_document;
+use crate::phase::claim::{Claim, attribute_shape, bare};
+use crate::store::Read;
+use crate::syntax::Syntax;
+use crate::written::Segment;
+
+/// [`check`] of `text` against `store`: a name it uses and does not claim
+/// is what `store` holds under it. See the [module docs](self).
+pub async fn check_on<S: Read<E>, E: Reader>(
+    analyzer: &mut Analyzer,
+    store: &S,
+    text: &str,
+    env: &E,
+) -> Result<Checked, EvaluationError> {
+    against(analyzer, store, text, env, check).await
+}
+
+/// [`check_forms`] of `text` against `store`, as [`check_on`] is of
+/// [`check`].
+pub async fn check_forms_on<S: Read<E>, E: Reader>(
+    analyzer: &mut Analyzer,
+    store: &S,
+    text: &str,
+    env: &E,
+) -> Result<Checked, EvaluationError> {
+    against(analyzer, store, text, env, check_forms).await
+}
+
+async fn against<S: Read<E>, E: Reader>(
+    analyzer: &mut Analyzer,
+    store: &S,
+    text: &str,
+    env: &E,
+    check: fn(&mut Analyzer, &str) -> Checked,
+) -> Result<Checked, EvaluationError> {
+    let wanted = wanted(&parse_document(text).trees, analyzer);
+    let mut held = held(wanted.keys().cloned().collect(), store, env).await?;
+    let relations = analyzer.relations_mut();
+    let mut taken = Vec::new();
+    for (name, claims) in std::mem::take(&mut held.claims) {
+        for claim in relations.supply(&name, claims) {
+            if let Ok(stored) = claimed::StoredClaim::of(&claim) {
+                taken.push(Taken {
+                    name: claim.name.clone(),
+                    this: stored.this,
+                    claim: claim.line(),
+                });
+            }
+        }
+    }
+    let mut checked = check(analyzer, text);
+    analyzer.relations_mut().withdraw();
+    for aside in &held.set_aside {
+        let path = wanted
+            .get(&aside.name)
+            .map(|at| vec![Segment::Item(*at)])
+            .unwrap_or_default();
+        let mut warning = Diagnostic::warned(None, path, aside.to_string());
+        warning.span = warning.place(&checked.written);
+        checked.diagnostics.push(warning);
+    }
+    checked.taken = taken;
+    checked.set_aside = held.set_aside;
+    Ok(checked)
+}
+
+/// What a store holds under some names.
+#[derive(Default)]
+struct Held {
+    claims: BTreeMap<String, Vec<Claim>>,
+    set_aside: Vec<SetAside>,
+}
+
+/// What `store` holds under each of `names`: the entities of every name are
+/// read together, and then what each of those holds.
+async fn held<S: Read<E>, E: Reader>(
+    names: Vec<String>,
+    store: &S,
+    env: &E,
+) -> Result<Held, EvaluationError> {
+    let query = |the: &str, of: Term<Entity>, is| {
+        the.parse::<dialog_query::Relation>()
+            .map(|the| AttributeQueryAll::new(Term::from(the), of, is, Term::var("cause")))
+            .ok()
+    };
+    let named = names.iter().filter_map(|name| {
+        let is = Term::Constant(claimed::called(name)?);
+        let query = query(META_NAME, Term::var("of"), is)?;
+        Some(async move {
+            let rows = store.read(query, &[], env).await?.rows;
+            let of: BTreeSet<Entity> = rows
+                .into_iter()
+                .map(|row| row.of)
+                .filter(claimed::is_claim)
+                .collect();
+            Ok::<_, EvaluationError>((name.clone(), of))
+        })
+    });
+    let named: Vec<(String, BTreeSet<Entity>)> = try_join_all(named).await?;
+    let entities: BTreeSet<&Entity> = named.iter().flat_map(|(_, of)| of).collect();
+    let values = entities.into_iter().filter_map(|of| {
+        let query = query(CLAIM_VALUE, Term::from(of.clone()), Term::var("is"))?;
+        Some(async move {
+            let rows = store.read(query, &[], env).await?.rows;
+            let values: Vec<Value> = rows.into_iter().map(|row| row.is).collect();
+            Ok::<_, EvaluationError>((of, values))
+        })
+    });
+    let values: BTreeMap<&Entity, Vec<Value>> = try_join_all(values).await?.into_iter().collect();
+    let mut held = Held::default();
+    for (name, of) in &named {
+        for this in of {
+            let stored = values.get(this).map(Vec::as_slice).unwrap_or_default();
+            // Another value written under a claim's entity takes nothing
+            // from the claim: the one the entity is the reference of is it.
+            let read = stored
+                .iter()
+                .map(|value| claimed::read(name, this, value))
+                .min_by_key(|read| match read {
+                    Ok(_) => 0,
+                    Err(Aside::Unread) => 1,
+                    Err(_) => 2,
+                })
+                .unwrap_or(Err(Aside::Absent));
+            match read {
+                Ok(claim) => held.claims.entry(name.clone()).or_default().push(claim),
+                Err(why) => held.set_aside.push(SetAside {
+                    name: name.clone(),
+                    this: this.clone(),
+                    why,
+                }),
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// The short names `trees` use as relations and do not claim, each with the
+/// first form that uses it: with no star and no `!`, as a claim's name is
+/// stored. A form of a word a document defined uses what the word's rules
+/// write too.
+fn wanted(trees: &[Syntax], analyzer: &Analyzer) -> BTreeMap<String, usize> {
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    let rules = analyzer.syntax_rules();
+    let mut words: BTreeSet<&str> = BTreeSet::new();
+    for (at, tree) in trees.iter().enumerate() {
+        let form = match tree {
+            Syntax::Said(form, _) => form,
+            form => form,
+        };
+        if form.applies() == Some("claim") {
+            let head = form.operand().and_then(|operand| operand.items.first());
+            if let Some(Syntax::Application(name, _)) = head
+                && let Some(name) = name.as_label()
+            {
+                claimed.insert(bare(name).to_string());
+            }
+        }
+        let mut open = vec![tree];
+        while let Some(part) = open.pop() {
+            let mut used = |name: &str| {
+                let name = bare(name);
+                if !name.is_empty() && !attribute_shape(name) {
+                    found.entry(name.to_string()).or_insert(at);
+                }
+            };
+            match part {
+                Syntax::Application(operator, operand) => {
+                    let items = operand.items.as_slice();
+                    if let Some(name) = operator.as_label() {
+                        used(name);
+                    } else if let Syntax::Reference(word) = &**operator {
+                        // A word given a relation by its name, `(retract
+                        // (effect :todo/toggle! …))`.
+                        let names = items.iter().filter_map(Syntax::as_label);
+                        names.filter(|name| name.contains('/')).for_each(&mut used);
+                        if let Some(clauses) = rules.definition(word)
+                            && words.insert(word)
+                        {
+                            open.extend(clauses.iter().flat_map(|rule| rule.templates()));
+                        }
+                    }
+                    // `(?t :todo/title ?x :todo/done ?d :in :session)`: a
+                    // relation stands before each value.
+                    if !matches!(&**operator, Syntax::Reference(_)) {
+                        for name in items.iter().step_by(2).filter_map(Syntax::as_label) {
+                            if name != "in" && operator.as_label().is_none() {
+                                used(name);
+                            }
+                        }
+                    }
+                    open.push(operator);
+                    open.extend(items);
+                    open.extend(operand.terms.values());
+                }
+                Syntax::Map(entries) => {
+                    for (key, value) in entries {
+                        // What a send's entity is derived from names its
+                        // relation as a value.
+                        if crate::phase::member(key) == Some("relation")
+                            && let Some(name) = value.as_label()
+                        {
+                            used(name);
+                        }
+                        open.push(key);
+                        open.push(value);
+                    }
+                }
+                Syntax::Tuple(items) => open.extend(items),
+                Syntax::Said(form, said) => {
+                    for said in said.iter().filter(|said| said.key.contains('/')) {
+                        used(&said.key);
+                    }
+                    open.push(form);
+                    open.extend(said.iter().flat_map(|said| &said.values));
+                }
+                _ => {}
+            }
+        }
+    }
+    found.retain(|name, _| !claimed.contains(name));
+    found
+}
