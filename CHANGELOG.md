@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A premise of a relation a rule derives finds every row its entity has
+
+An attribute premise, required or optional, whose relation some rule derives
+lost rows when the planner merged it with another premise on a shared
+variable. The merge reads each input in the order a scan would give it, and
+the rows a rule derives were handed over in the order the rule made them. A
+row out of that order was passed over: an optional premise bound its value
+absent for an entity that had one, and a required premise dropped the row.
+
+What this changes for you:
+
+- Results that differ: an optional attribute premise after a read of the same
+  entity now binds the derived value for every entity that has one. A count a
+  rule folds was lost where two entities' names differ in length and the
+  shorter sorts after the longer (a `did:key` entity is 55 or 56 characters
+  long); what a rule that folds nothing derives
+  was lost wherever its body yields rows in another order than their entity's.
+- Results that differ: two required attribute premises merged on their entity,
+  or on their value where both name one entity by a constant, now give every
+  row both hold when one of them reads a derived relation. That merge is taken
+  only where both ranges hold some hundreds of written facts.
+- No error is new or gone, and a concept premise of a derived relation
+  answered rightly before and answers as it did.
+
+Why: a wrong answer, with no error, that depended on how the entities' names
+sort.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
