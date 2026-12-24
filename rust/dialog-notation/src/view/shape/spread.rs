@@ -21,8 +21,9 @@
 //! [`ROWS`] to the row, and to the key where it is keyed, which the shape
 //! reads as a repeat. That node is the shape's own: no text reads as it,
 //! since its operator's name holds a space, and it prints as the spread
-//! it was. A repeat written `(... ROW)`, the retired spelling, is refused
-//! where a spread is read ([`collapsed`]).
+//! it was. The reader gives `... form` as one node, the application of
+//! `...` to the form ([`crate::pattern::rest_of`]); [`collapsed`] reads
+//! the one whose form is a map of one entry as a spread of rows.
 
 use crate::syntax::{Parameters, Syntax};
 
@@ -102,11 +103,6 @@ impl Gather {
     }
 }
 
-/// Whether `tree` is `...`.
-fn dots(tree: &Syntax) -> bool {
-    matches!(tree, Syntax::Reference(name) if name == crate::pattern::REST)
-}
-
 /// Whether `tree` is the operator of a repeat node, a spread's or a
 /// gathering's.
 fn rows(tree: &Syntax) -> bool {
@@ -145,6 +141,11 @@ fn node(next: &Syntax) -> Option<Syntax> {
     let [(key, row)] = entries.as_slice() else {
         return None;
     };
+    // A row that is itself `... form` is no one row: `... #{... #{ROW}}`
+    // spreads a spread.
+    if crate::pattern::rest_of(row).is_some() {
+        return None;
+    }
     let items = match key {
         Syntax::Variable(_) => vec![row.clone(), key.clone()],
         // A set's member is under the empty name.
@@ -192,15 +193,14 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
             let mut at = 0;
             while at < items.len() {
                 let item = &items[at];
-                if dots(item)
-                    && let Some(next) = items.get(at + 1)
+                if let Some(next) = crate::pattern::rest_of(item)
                     && matches!(next, Syntax::Map(_))
                 {
                     let Some(rows) = node(next) else {
-                        return Err(ShapeError::Malformed(format!("... {next}")));
+                        return Err(ShapeError::Malformed(item.to_string()));
                     };
                     kept.push(collapsed_rows(&rows)?);
-                    at += 2;
+                    at += 1;
                     continue;
                 }
                 kept.push(match Gather::written(item) {

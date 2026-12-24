@@ -25,7 +25,8 @@ pub use input::*;
 pub use number::*;
 pub use query::*;
 
-/// Formulas over a collection held as one value (collection/member)
+/// Formulas over a collection held as one value (collection/member,
+/// collection/apart)
 pub mod collection;
 /// Type conversion formulas (to_string, parse_number)
 pub mod conversions;
@@ -50,6 +51,7 @@ pub mod position;
 pub mod revision;
 
 pub use attribute::AttributeParts as AttributePartsFormula;
+pub use collection::Apart as CollectionApart;
 pub use collection::Member as CollectionMember;
 pub use conversions::{ParseFloat, ParseSignedInteger, ParseUnsignedInteger, ToString};
 pub use entity::Derive as DeriveEntity;

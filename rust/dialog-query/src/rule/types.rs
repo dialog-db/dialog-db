@@ -648,7 +648,21 @@ impl TypeEnv {
                 for part in list.items() {
                     Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
-                Self::infer_remainder(ctx, list.run(), records, leaf)
+                match list.each() {
+                    // Each variable of a pattern every item of the run
+                    // matches holds a list, of what it took of each: it
+                    // is checked as a run's variable is.
+                    Some(each) => {
+                        for term in each.terms() {
+                            Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                        }
+                    }
+                    None => Self::infer_remainder(ctx, list.run(), records, leaf)?,
+                }
+                for part in list.after() {
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
             }
         }
     }

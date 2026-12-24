@@ -40,7 +40,7 @@ use dialog_query::{
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::{REST, rest_of};
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
 };
@@ -2107,6 +2107,10 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
+/// The word a pattern each item of a run matches is written under,
+/// `[... (each PATTERN)]`.
+pub(crate) const EACH: &str = "each";
+
 /// The pattern a struct or a list is, a list written `[a b]`, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
@@ -2149,30 +2153,71 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The list `items` are: `... ?run` after the first of them takes
+    /// the ones after them, as a list, and the items written after that
+    /// are the last of the list, `[?first ... ?between ?last]`.
+    /// `(each PATTERN)` after `...` is a pattern each of those items
+    /// matches, and each of its variables takes a list,
+    /// `[... (each {:sku ?skus})]`. It is spelled out because `...`
+    /// before a map in a tuple is a spread of rows where a view is laid
+    /// out (`crate::view::shape::spread`).
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: bool,
     ) -> Result<Pattern, Error> {
-        let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
-        let run = match items.iter().position(|item| dots(item)) {
-            Some(at) if at + 2 == items.len() => {
-                let taken = rest(items[at + 1], name)?;
+        let mut last = Vec::new();
+        let mut each = None;
+        let run = match items.iter().position(|item| rest_of(item).is_some()) {
+            Some(at) => {
+                let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
+                    taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
+                    pattern => {
+                        // A call of one struct of field names is read
+                        // as its named parts, so `(each {:sku ?skus})`
+                        // is the record of them.
+                        let item = match pattern.operand() {
+                            Some(operand)
+                                if pattern.applies() == Some(EACH)
+                                    && operand.terms.is_empty()
+                                    && operand.items.len() == 1 =>
+                            {
+                                operand.items[0].clone()
+                            }
+                            Some(operand)
+                                if pattern.applies() == Some(EACH) && operand.items.is_empty() =>
+                            {
+                                Syntax::Map(
+                                    operand
+                                        .terms
+                                        .iter()
+                                        .map(|(key, value)| {
+                                            (Syntax::Reference(key.clone()), value.clone())
+                                        })
+                                        .collect(),
+                                )
+                            }
+                            _ => {
+                                return Err(Error::Unsupported(format!(
+                                    "`... {pattern}` where a value stands: a variable takes the \
+                                     parts not named, or `(each PATTERN)` matches each of them"
+                                )));
+                            }
+                        };
+                        each = Some(walk(&item, name, open)?);
+                        None
+                    }
+                };
+                last = items.split_off(at + 1);
+                if let Some(again) = last.iter().find(|item| rest_of(item).is_some()) {
+                    return Err(Error::Refused(format!(
+                        "{node}: `{again}` stands twice in a list: one run takes the items \
+                         between its first and its last"
+                    )));
+                }
                 items.truncate(at);
-                Some(taken)
-            }
-            Some(at) if at + 1 == items.len() => {
-                items.truncate(at);
-                Some(name(None))
-            }
-            Some(_) => {
-                return Err(Error::Refused(format!(
-                    "{node}: `...` stands after the items of a list, with what takes \
-                     the ones after them"
-                )));
+                taken
             }
             None => None,
         };
@@ -2182,9 +2227,18 @@ fn shape(
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
-        Ok(match run {
-            Some(run) => list.with_run(run),
-            None => list,
+        let list = match (run, each) {
+            (Some(run), _) => list.with_run(run),
+            (None, Some(each)) => list.with_each(each),
+            (None, None) => list,
+        };
+        Ok(match last.is_empty() {
+            true => list,
+            false => list.with_after(
+                last.into_iter()
+                    .map(|item| walk(item, name, open))
+                    .collect::<Result<Vec<_>, Error>>()?,
+            ),
         }
         .into())
     }
@@ -2492,7 +2546,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 22] = [
     ("math/sum", &["of", "with"]),
     ("math/difference", &["of", "subtract"]),
     ("math/product", &["of", "times"]),
@@ -2514,6 +2568,7 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("layer/memory", &["name"]),
     ("dialog/position", &["member", "after", "before"]),
     ("collection/member", &["of"]),
+    ("collection/apart", &["of"]),
 ];
 
 /// Whether a struct holds a variable, which a rule binds: a struct with
@@ -4215,6 +4270,14 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         .find(|(_, written, _)| written == form)
                         .map(|(_, _, pattern)| pattern.clone());
                     match read {
+                        // A direct select says an answer as the value
+                        // the pattern builds, and one that holds a
+                        // pattern for each item that names no variable
+                        // builds none: the relation derived below says
+                        // the value as it was read.
+                        Some(pattern) if pattern.has_blank() => Err(Error::Unsupported(
+                            "a report of a pattern no row builds from one read".into(),
+                        )),
                         Some(pattern) => Ok(Slot::Built(pattern)),
                         None => Ok(Slot::Built(shape(form, false, &mut |name| match name {
                             Some(name) => Variable::var(scope.name(name)),

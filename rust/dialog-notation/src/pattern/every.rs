@@ -27,12 +27,13 @@
 //! up, as it does where the budget runs out ([`burn`]), and its caller
 //! says so.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::{
-    Binding, Bindings, COPY, Order, Run, absent, bind, burn, burn_bindings, burn_bulk, burn_copy,
-    dots, entry, exhausted, is_set, key_label, leaf, matches_in, members, rank, repeat, row_key,
-    same, split, struct_call,
+    Binding, Bindings, COPY, Order, PairOf, Repeated, Run, absent, bind, burn, burn_bindings,
+    burn_bulk, burn_copy, burn_held, dots, entry, exhausted, gather, is_set, key_label, leaf,
+    matches_in, members_of, rank, repeat, rest_of, row_key, same, split, struct_call,
 };
 use crate::syntax::Syntax;
 
@@ -47,7 +48,7 @@ thread_local! {
 
 /// The ways found so far: `None` where the search gave up, out of
 /// budget or past [`MOST`]; no way is `Some` of none.
-type Ways = Option<Vec<Bindings>>;
+type Ways<'t> = Option<Vec<Bindings<'t>>>;
 
 /// Why a search gave up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +61,7 @@ pub enum GaveUp {
 
 /// No way, or giving up where a helper returned nothing because the
 /// budget ran out.
-fn none() -> Ways {
+fn none<'t>() -> Ways<'t> {
     match exhausted() {
         true => None,
         false => Some(Vec::new()),
@@ -68,7 +69,7 @@ fn none() -> Ways {
 }
 
 /// What [`matches_in`] and its helpers give, as ways: one or none.
-fn one(found: Option<Bindings>) -> Ways {
+fn one(found: Option<Bindings<'_>>) -> Ways<'_> {
     match found {
         Some(bindings) => Some(vec![bindings]),
         None => none(),
@@ -76,7 +77,7 @@ fn one(found: Option<Bindings>) -> Ways {
 }
 
 /// Each of `ways` carried on by `next`, the ways it gives gathered.
-fn then(ways: Vec<Bindings>, mut next: impl FnMut(Bindings) -> Ways) -> Ways {
+fn then<'t>(ways: Vec<Bindings<'t>>, mut next: impl FnMut(Bindings<'t>) -> Ways<'t>) -> Ways<'t> {
     let mut gathered = Vec::new();
     for bindings in ways {
         gathered.extend(next(bindings)?);
@@ -99,12 +100,11 @@ pub(crate) fn choosy(pattern: &Syntax) -> bool {
                 || operand.terms.values().any(choosy)
         }
         Syntax::Map(entries) if crate::select::is_set(pattern) => {
-            let mut after_dots = false;
-            entries.iter().any(|(_, member)| {
-                let rest = std::mem::replace(&mut after_dots, dots(member));
-                // A member after `...` is the rest, with one way unless
-                // it has a choice inside; any other is a choice.
-                !dots(member) && (!rest || choosy(member))
+            // A member `... form` is the rest, with one way unless the
+            // form has a choice inside; any other is a choice.
+            entries.iter().any(|(_, member)| match rest_of(member) {
+                Some(rest) => choosy(rest),
+                None => true,
             })
         }
         Syntax::Map(entries) => entries
@@ -119,7 +119,11 @@ pub(crate) fn choosy(pattern: &Syntax) -> bool {
 /// each what [`matches_in`] could have bound had it tried the members of
 /// a set in another order. The first of them is what [`matches_in`]
 /// gives. `Err` where the search gave up.
-pub fn every(tree: &Syntax, pattern: &Syntax, order: Order) -> Result<Vec<Bindings>, GaveUp> {
+pub fn every<'t>(
+    tree: &'t Syntax,
+    pattern: &Syntax,
+    order: Order,
+) -> Result<Vec<Bindings<'t>>, GaveUp> {
     OVER.with(|over| over.set(false));
     match ways(tree, pattern, Bindings::new(), order) {
         Some(found) => Ok(found),
@@ -129,7 +133,7 @@ pub fn every(tree: &Syntax, pattern: &Syntax, order: Order) -> Result<Vec<Bindin
 }
 
 /// [`every`] on top of `bindings`.
-fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Ways {
+fn ways<'t>(tree: &'t Syntax, pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Ways<'t> {
     // A pattern with no choice in it has the one way the matcher finds.
     if !burn_bulk(pattern) {
         return None;
@@ -159,7 +163,7 @@ fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Wa
             .first()
             .into_iter()
             .chain(operand.terms.values());
-        let entries: Vec<(&Syntax, &Syntax)> = keys.iter().zip(values).collect();
+        let entries: Vec<(&Syntax, &'t Syntax)> = keys.iter().zip(values).collect();
         let Syntax::Map(patterns) = fields else {
             return none();
         };
@@ -172,7 +176,7 @@ fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Wa
             _ => Some(Vec::new()),
         },
         Syntax::Map(_) if crate::select::is_set(pattern) => {
-            let (Some(given), Some(wanted)) = (members_of(tree), members(pattern)) else {
+            let (Some(given), Some(wanted)) = (members_of(tree), members_of(pattern)) else {
                 return none();
             };
             among(given, &wanted, bindings, order)
@@ -192,7 +196,7 @@ fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Wa
                 let found = ways(given, key, bindings, order)?;
                 return then(found, |bindings| ways(value, wanted, bindings, order));
             }
-            let entries: Vec<(&Syntax, &Syntax)> =
+            let entries: Vec<(&Syntax, &'t Syntax)> =
                 entries.iter().map(|(key, value)| (key, value)).collect();
             keyed(&entries, patterns, bindings, order)
         }
@@ -212,27 +216,22 @@ fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Wa
             }
             // The named parts the pattern does not name, as the matcher
             // takes them: by the first rest that is a variable or `_`.
-            let mut taker = None;
-            for (at, part) in named.items.iter().enumerate() {
-                if dots(part) {
-                    let rest = named.items.get(at + 1).unwrap_or(&Syntax::Blank);
-                    if matches!(rest, Syntax::Variable(_) | Syntax::Blank) {
-                        taker = Some(rest);
-                        break;
-                    }
-                }
-            }
-            let mut extra: BTreeMap<String, Syntax> = BTreeMap::new();
+            let taker = named
+                .items
+                .iter()
+                .filter_map(rest_of)
+                .find(|rest| matches!(rest, Syntax::Variable(_) | Syntax::Blank));
+            let mut extra: BTreeMap<String, Cow<'t, Syntax>> = BTreeMap::new();
             for (label, item) in &operand.terms {
                 if named.terms.contains_key(label) {
                     continue;
                 }
                 match taker {
                     Some(Syntax::Variable(_)) => {
-                        if !burn_copy(item) {
+                        if !burn(COPY + label.len()) {
                             return None;
                         }
-                        extra.insert(label.clone(), item.clone());
+                        extra.insert(label.clone(), Cow::Borrowed(item));
                     }
                     Some(_) => {}
                     None => return Some(Vec::new()),
@@ -251,7 +250,12 @@ fn ways(tree: &Syntax, pattern: &Syntax, bindings: Bindings, order: Order) -> Wa
 }
 
 /// Every way a run of patterns matches a run of trees ([`super::run`]).
-fn run(given: &[Syntax], wanted: &[Syntax], bindings: Bindings, order: Order) -> Ways {
+fn run<'t>(
+    given: &'t [Syntax],
+    wanted: &[Syntax],
+    bindings: Bindings<'t>,
+    order: Order,
+) -> Ways<'t> {
     let Some(Run {
         before,
         rest,
@@ -260,7 +264,7 @@ fn run(given: &[Syntax], wanted: &[Syntax], bindings: Bindings, order: Order) ->
     else {
         return none();
     };
-    let pairs = |found: Vec<Bindings>, items: &[Syntax], patterns: &[Syntax]| -> Ways {
+    let pairs = |found: Vec<Bindings<'t>>, items: &'t [Syntax], patterns: &[Syntax]| -> Ways<'t> {
         let mut found = found;
         for (item, pattern) in items.iter().zip(patterns) {
             found = then(found, |bindings| ways(item, pattern, bindings, order))?;
@@ -284,7 +288,7 @@ fn run(given: &[Syntax], wanted: &[Syntax], bindings: Bindings, order: Order) ->
         return Some(Vec::new());
     }
     let tail = given.len() - after.len();
-    let found = repeated_ways(&given[before.len()..tail], repeated, bindings, order)?;
+    let found = repeated_ways(given[before.len()..tail].iter(), repeated, bindings, order)?;
     let found = pairs(found, &given[..before.len()], before)?;
     pairs(found, &given[tail..], after)
 }
@@ -292,14 +296,14 @@ fn run(given: &[Syntax], wanted: &[Syntax], bindings: Bindings, order: Order) ->
 /// Every way a run whose first rest is a run of entries matches
 /// ([`super::entries`]): the keyword pairs it takes are as many as
 /// there are, so the choice is in the patterns alone.
-fn entries(
-    given: &[Syntax],
+fn entries<'t>(
+    given: &'t [Syntax],
     before: &[Syntax],
     (key, value): (&Syntax, &Syntax),
     after: &[Syntax],
-    bindings: Bindings,
+    bindings: Bindings<'t>,
     order: Order,
-) -> Ways {
+) -> Ways<'t> {
     if given.len() < before.len() {
         return Some(Vec::new());
     }
@@ -310,51 +314,90 @@ fn entries(
     let mut needed = 0;
     let mut at = 0;
     while at < after.len() {
-        match dots(&after[at]) {
-            true => at += 2,
-            false => {
-                needed += 1;
-                at += 1;
-            }
+        if rest_of(&after[at]).is_none() {
+            needed += 1;
         }
+        at += 1;
     }
-    let mut at = before.len();
-    let mut pairs = Vec::new();
+    let from = before.len();
+    let mut at = from;
     while at + 1 < given.len() && given[at].as_label().is_some() && given.len() - (at + 2) >= needed
     {
-        if !(burn_copy(&given[at]) && burn_copy(&given[at + 1])) {
+        if !burn(1) {
             return None;
         }
-        pairs.push(Syntax::Tuple(vec![
-            given[at].clone(),
-            given[at + 1].clone(),
-        ]));
         at += 2;
     }
-    let pair = Syntax::Tuple(vec![key.clone(), value.clone()]);
+    let pair = [key.clone(), value.clone()];
     let found = then(found, |bindings| {
-        repeated_ways(&pairs, &pair, bindings, order)
+        paired_ways(
+            given[from..at].as_chunks::<2>().0.iter(),
+            &pair,
+            bindings,
+            order,
+        )
     })?;
     then(found, |bindings| run(&given[at..], after, bindings, order))
 }
 
 /// Every way `... repeated` matches `items` ([`repeat`]): a way of
 /// `repeated` chosen for each item.
-fn repeated_ways(items: &[Syntax], repeated: &Syntax, bindings: Bindings, order: Order) -> Ways {
+fn repeated_ways<'t>(
+    items: impl Iterator<Item = &'t Syntax>,
+    repeated: &Syntax,
+    bindings: Bindings<'t>,
+    order: Order,
+) -> Ways<'t> {
     if !choosy(repeated) {
         return one(repeat(items, repeated, bindings, order));
     }
-    let mut names = Vec::new();
-    repeated.variables(&mut names);
+    chosen(items, repeated.names(), bindings, |item| {
+        ways(item, repeated, Bindings::new(), order)
+    })
+}
+
+/// Every way a run of entries, `... {?key ?value}`, matches the keyword
+/// pairs it takes, each read as the list of its two parts where it
+/// stands: a way of the pair chosen for each.
+fn paired_ways<'t>(
+    pairs: impl Iterator<Item = &'t [Syntax; 2]>,
+    pair: &[Syntax; 2],
+    bindings: Bindings<'t>,
+    order: Order,
+) -> Ways<'t> {
+    if !pair.iter().any(choosy) {
+        return one(gather(pairs, PairOf(pair), bindings, |parts| {
+            match burn(1) {
+                true => super::run(parts, pair, Bindings::new(), order),
+                false => None,
+            }
+        }));
+    }
+    chosen(pairs, PairOf(pair).names(), bindings, |parts| {
+        if !(PairOf(pair).walked() && burn(1)) {
+            return None;
+        }
+        run(parts, pair, Bindings::new(), order)
+    })
+}
+
+/// Every choice of a way for each of `items`, `each` giving the ways of
+/// one: what the variables `names` took of them all, on `bindings`.
+fn chosen<'t, I>(
+    items: impl Iterator<Item = I>,
+    names: Vec<String>,
+    bindings: Bindings<'t>,
+    each: impl Fn(I) -> Ways<'t>,
+) -> Ways<'t> {
     // Each choice so far: what every variable took of the items before.
-    let mut columns: Vec<BTreeMap<&str, Vec<Syntax>>> = vec![
+    let mut columns: Vec<BTreeMap<&str, Vec<Cow<'t, Syntax>>>> = vec![
         names
             .iter()
             .map(|name| (name.as_str(), Vec::new()))
             .collect(),
     ];
     for item in items {
-        let each = ways(item, repeated, Bindings::new(), order)?;
+        let each = each(item)?;
         let mut grown = Vec::with_capacity(columns.len() * each.len());
         for column in &columns {
             for way in &each {
@@ -363,7 +406,7 @@ fn repeated_ways(items: &[Syntax], repeated: &Syntax, bindings: Bindings, order:
                     let Some(Binding::One(taken)) = way.get(name) else {
                         return Some(Vec::new());
                     };
-                    if !burn_copy(taken) {
+                    if !burn_held(taken) {
                         return None;
                     }
                     if let Some(held) = column.get_mut(name.as_str()) {
@@ -393,28 +436,15 @@ fn repeated_ways(items: &[Syntax], repeated: &Syntax, bindings: Bindings, order:
     Some(found)
 }
 
-/// The members of `tree` where it is a set, as [`members`] gives them,
-/// read where they are: the search copies a member only into what it
-/// binds.
-fn members_of(tree: &Syntax) -> Option<Vec<&Syntax>> {
-    if crate::select::is_empty_set(tree) {
-        return Some(Vec::new());
-    }
-    match tree {
-        Syntax::Map(entries) if is_set(tree)? => {
-            if !burn(entries.len()) {
-                return None;
-            }
-            Some(entries.iter().map(|(_, member)| member).collect())
-        }
-        _ => None,
-    }
-}
-
 /// Every way a set of patterns matches a set of trees
 /// ([`super::among`]): each assignment of the patterns written beside
 /// `...` to members of their own.
-fn among(mut given: Vec<&Syntax>, wanted: &[Syntax], bindings: Bindings, order: Order) -> Ways {
+fn among<'t>(
+    mut given: Vec<&'t Syntax>,
+    wanted: &[&Syntax],
+    bindings: Bindings<'t>,
+    order: Order,
+) -> Ways<'t> {
     let Some(Run {
         before,
         rest,
@@ -426,7 +456,7 @@ fn among(mut given: Vec<&Syntax>, wanted: &[Syntax], bindings: Bindings, order: 
     if !burn(wanted.len() + given.len()) {
         return None;
     }
-    let own: Vec<&Syntax> = before.iter().chain(after).collect();
+    let own: Vec<&Syntax> = before.iter().chain(after).copied().collect();
     if order == Order::Ranked {
         given.sort_by_cached_key(|member| rank(member));
     }
@@ -434,7 +464,7 @@ fn among(mut given: Vec<&Syntax>, wanted: &[Syntax], bindings: Bindings, order: 
     let mut found = Vec::new();
     take(&given, &mut taken, &own, rest, bindings, order, &mut found)?;
     // Two assignments that bind every variable alike are one way.
-    let mut distinct: Vec<Bindings> = Vec::with_capacity(found.len());
+    let mut distinct: Vec<Bindings<'t>> = Vec::with_capacity(found.len());
     for way in found {
         if !distinct.contains(&way) {
             distinct.push(way);
@@ -445,14 +475,14 @@ fn among(mut given: Vec<&Syntax>, wanted: &[Syntax], bindings: Bindings, order: 
 
 /// [`super::take`], going on past the first assignment that fits: each
 /// is pushed onto `found`. `None` where the search gave up.
-fn take(
-    given: &[&Syntax],
+fn take<'t>(
+    given: &[&'t Syntax],
     taken: &mut Vec<bool>,
     own: &[&Syntax],
     rest: Option<&Syntax>,
-    bindings: Bindings,
+    bindings: Bindings<'t>,
     order: Order,
-    found: &mut Vec<Bindings>,
+    found: &mut Vec<Bindings<'t>>,
 ) -> Option<()> {
     let Some((pattern, others)) = own.split_first() else {
         if !burn(given.len()) {
@@ -476,15 +506,11 @@ fn take(
         }
         let mut left = Vec::new();
         for (member, taken) in given.iter().zip(taken.iter()) {
-            if *taken {
-                continue;
+            if !*taken {
+                left.push(*member);
             }
-            if !burn_copy(member) {
-                return None;
-            }
-            left.push((*member).clone());
         }
-        found.extend(repeated_ways(&left, repeated, bindings, order)?);
+        found.extend(repeated_ways(left.into_iter(), repeated, bindings, order)?);
         if found.len() > MOST {
             OVER.with(|over| over.set(true));
             return None;
@@ -512,12 +538,12 @@ fn take(
 }
 
 /// Every way a map pattern's entries match a map's ([`super::keyed`]).
-fn keyed(
-    entries: &[(&Syntax, &Syntax)],
+fn keyed<'t>(
+    entries: &[(&Syntax, &'t Syntax)],
     patterns: &[(Syntax, Syntax)],
-    bindings: Bindings,
+    bindings: Bindings<'t>,
     order: Order,
-) -> Ways {
+) -> Ways<'t> {
     let mut rest = None;
     let mut named: Vec<&(Syntax, Syntax)> = Vec::new();
     for pair in patterns {
@@ -547,7 +573,7 @@ fn keyed(
     if rest.is_some_and(|rest| !matches!(rest, Syntax::Variable(_))) {
         return Some(found);
     }
-    let mut extra: Vec<(&Syntax, &Syntax)> = Vec::new();
+    let mut extra: Vec<(&Syntax, &'t Syntax)> = Vec::new();
     for entry in entries.iter().copied() {
         let mut said = false;
         for (key, _) in &named {
@@ -568,13 +594,13 @@ fn keyed(
         Some(Syntax::Variable(name)) => {
             let mut taken = BTreeMap::new();
             for (key, value) in extra {
-                if !(burn_copy(key) && burn_copy(value)) {
+                if !burn_copy(key) {
                     return None;
                 }
                 let Some(label) = key_label(key) else {
                     return Some(Vec::new());
                 };
-                taken.insert(label, value.clone());
+                taken.insert(label, Cow::Borrowed(value));
             }
             then(found, |bindings| {
                 one(bind(bindings, &row_key(name), Binding::Row(taken.clone())))
@@ -592,15 +618,19 @@ mod tests {
     use super::*;
     use crate::pattern::bounded;
 
+    /// The tree `text` reads as after a backtick, as a pattern of a
+    /// rule about syntax is read: `...` and the form after it one node.
     fn tree(text: &str) -> Syntax {
-        let forms = crate::read(text).expect("text that reads");
-        Syntax::try_from(forms.first().expect("one form")).expect("a tree")
+        let forms = crate::read(&format!("`{text}")).expect("text that reads");
+        let held = Syntax::try_from(forms.first().expect("one form")).expect("a tree");
+        held.operand().expect("a backtick's form").items[0].clone()
     }
 
     /// Each way `pattern` matches `form`, as what the variables `names`
     /// took, printed.
     fn found(form: &str, pattern: &str, names: &[&str]) -> Result<Vec<Vec<String>>, GaveUp> {
-        let ways = every(&tree(form), &tree(pattern), Order::Ranked)?;
+        let form = tree(form);
+        let ways = every(&form, &tree(pattern), Order::Ranked)?;
         Ok(ways
             .iter()
             .map(|way| {
@@ -634,8 +664,9 @@ mod tests {
             ("(app/a #{1})", "(app/a #{?one})"),
             ("(app/a (item 1) (item 2))", "(app/a ... (item ?x))"),
         ] {
-            let first = matches_in(&tree(form), &tree(pattern), Bindings::new(), Order::Ranked);
-            let all = every(&tree(form), &tree(pattern), Order::Ranked).expect("no giving up");
+            let form = tree(form);
+            let first = matches_in(&form, &tree(pattern), Bindings::new(), Order::Ranked);
+            let all = every(&form, &tree(pattern), Order::Ranked).expect("no giving up");
             assert_eq!(all, first.into_iter().collect::<Vec<_>>(), "{pattern}");
         }
     }
@@ -656,14 +687,18 @@ mod tests {
             ]
         );
         // The matcher the expander asks gives the first of them.
+        let form = tree("(app/do #{(assert 1) (retract 2) (assert 3)})");
         let first = matches_in(
-            &tree("(app/do #{(assert 1) (retract 2) (assert 3)})"),
+            &form,
             &tree("(app/do #{(assert ?fact) ... ?others})"),
             Bindings::new(),
             Order::Ranked,
         )
         .expect("a match");
-        assert_eq!(first.get("fact"), Some(&Binding::One(tree("1"))));
+        assert_eq!(
+            first.get("fact"),
+            Some(&Binding::One(Cow::Owned(tree("1"))))
+        );
     }
 
     /// `tree` with `_` where the variable `name` stands: the reader
