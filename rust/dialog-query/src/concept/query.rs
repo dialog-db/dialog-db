@@ -787,14 +787,15 @@ impl ConceptQuery {
                 return None;
             }
             let mut terms = Parameters::new();
-            if let Some(value) = self.terms.get(name) {
-                terms.insert(ConceptDescriptor::VALUE.to_string(), value.clone());
+            // With the map or list a term stands for, where it is one.
+            if let Some(value) = self.terms.pattern(name) {
+                terms.set(ConceptDescriptor::VALUE.to_string(), value);
                 taken += 1;
             }
             if let The::Collection { .. } = field.the()
-                && let Some(key) = self.terms.get(&The::key_operand(name))
+                && let Some(key) = self.terms.pattern(&The::key_operand(name))
             {
-                terms.insert(The::key_operand(ConceptDescriptor::VALUE), key.clone());
+                terms.set(The::key_operand(ConceptDescriptor::VALUE), key);
                 taken += 1;
             }
             let own: BTreeSet<String> = terms
