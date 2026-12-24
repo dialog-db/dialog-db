@@ -39,8 +39,12 @@
 //! no layer, so such a member reads every layer, as it did before reads
 //! `:in` a layer evaluated a body within the layer. Which members read
 //! one is the program's to say, and the caller's to give
-//! ([`DeductiveRule::within_layer`]). What a fold takes of the outer
-//! layer is not decided: a rule that folds is not rewritten.
+//! ([`DeductiveRule::within_layer`]).
+//!
+//! A rule that folds is rewritten as any other, and folds the rows of each
+//! layer apart ([`DeductiveRule::reducer`]): read in one layer it folds what
+//! that layer holds, and read in each, once for each, so a value two layers
+//! hold counts in both.
 
 use super::DeductiveRule;
 use crate::attribute::layer::{each_place, every_layer, unsaid};
@@ -54,7 +58,9 @@ use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::Shaped;
+use crate::reduce::ReduceSpec;
 use crate::rule::compile_within;
+use crate::rule::deductive::rename::variables;
 use crate::term::Term;
 use crate::types::Any;
 #[cfg(test)]
@@ -99,7 +105,7 @@ impl DeductiveRule {
     /// in the layer `within` says, but the premises at the indices in
     /// `cyclic`, which read what a cycle of rules derives and are kept as
     /// they are (see the module). `None` where nothing would bind the
-    /// layer, where the rule folds, or, for a read binding each layer or
+    /// layer, or, for a read binding each layer or
     /// a body reading a cycle and no member said to read every layer,
     /// where no member changes. A read naming one
     /// layer of a body whose every member names its own is the body with
@@ -113,7 +119,9 @@ impl DeductiveRule {
         cyclic: &[usize],
         plan_key: Option<(Entity, Vec<u8>)>,
     ) -> Result<Option<Self>, TypeError> {
-        if !self.reduce().is_empty() {
+        // A fold answers once for a group, not for each place a member
+        // lies in.
+        if !self.reduce().is_empty() && *within == Within::Places {
             return Ok(None);
         }
         #[cfg(test)]
@@ -220,13 +228,26 @@ impl DeductiveRule {
             .writes
             .as_deref()
             .map(|writes| (writes.clone(), self.analysis.shaped));
-        let mut rule: Self = compile_within(self.conclusion().clone(), premises, head)?;
+        let reduce = self
+            .reduce()
+            .iter()
+            .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+            .collect();
+        let mut rule: Self = compile_within(self.conclusion().clone(), premises, reduce, head)?;
         if let Some(key) = plan_key
             && let Some(analysis) = Arc::get_mut(&mut rule.analysis)
         {
             analysis.plan_key = Some(Arc::new(key));
         }
         Ok(rule)
+    }
+
+    /// Whether this rule is one rewritten within a layer, whose body binds
+    /// [`LAYER`].
+    pub(crate) fn reads_within(&self) -> bool {
+        variables(&self.analysis.premises)
+            .iter()
+            .any(|variable| variable.as_str() == LAYER)
     }
 
     /// Whether this rule, which a read binding each layer evaluates as it

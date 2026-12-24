@@ -448,9 +448,10 @@ pub(crate) fn compile_concept<T: Compile>(
 pub(crate) fn compile_within<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
+    reduce: Vec<(String, ReduceSpec)>,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Deferred, head)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, head)
 }
 
 #[cfg(test)]

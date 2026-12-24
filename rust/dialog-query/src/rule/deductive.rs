@@ -434,8 +434,9 @@ impl DeductiveRule {
 
     /// The runtime fold for a reducing rule: the [`Reduce`] over the
     /// *derived* grouping fields (`this` plus every head field not in
-    /// the reduce clause) and the checked entries. `None` for a
-    /// plain rule.
+    /// the reduce clause) and the checked entries, and for a rule
+    /// rewritten within a layer that layer, so each is folded apart.
+    /// `None` for a plain rule.
     pub fn reducer(&self) -> Option<Reduce> {
         if self.analysis.reduce.is_empty() {
             return None;
@@ -449,6 +450,7 @@ impl DeductiveRule {
                     .filter(|name| !reduced(name))
                     .map(String::from),
             )
+            .chain(self.reads_within().then(|| within::LAYER.to_string()))
             .collect();
         Some(Reduce::new(groups, self.analysis.reduce.clone()))
     }

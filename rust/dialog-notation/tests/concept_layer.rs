@@ -868,6 +868,191 @@ async fn it_folds_a_members_named_layer_in_whatever_layer_is_read() -> Result<()
     Ok(())
 }
 
+/// A member folding and naming no layer folds what the layer the
+/// definition is read in holds (#1261): read in a layer it answers what
+/// the definition naming that layer in its fold answers, beside another
+/// member, alone and under `unless`, and read in a free layer, a fold for
+/// each. It answered `0`, or no tags, read in the session: the fold was
+/// made once a query, in no layer, and its relation holds nothing there.
+#[dialog_common::test]
+async fn it_folds_a_member_naming_no_layer_within_the_layer_read() -> Result<()> {
+    let concepts = |tail: &str, within: &str| {
+        format!(
+            "(concept (?t :h/counted{tail}* {{:n ?n}}) (?t :todo/title _) (?t :todo/tag* (count ?n){within}))
+             (concept (?t :h/tagged{tail}* {{:s ?s}}) (?t :todo/title _) (?t :todo/tag* (distinct ?s){within}))
+             (concept (?t :h/alone{tail}* {{:n ?n}}) (?t :todo/tag* (count ?n){within}))
+             (concept (?t :h/most{tail}* {{:n ?n}}) (?t :todo/num* (max ?n){within}))
+             (concept (?t :h/least{tail}* {{:n ?n}}) (?t :todo/num* (min ?n){within}))
+             (concept (?t :h/short{tail}* {{:n ?n}}) (?t :todo/goal ?n)
+               (unless (?t :todo/tag* (count ?n){within})))"
+        )
+    };
+    let declared = format!(
+        "(claim (:todo/title text) :app.todo/title)
+         (claim (:todo/tag* text) :app.todo/tag)
+         (claim (:todo/goal natural) :app.todo/goal)
+         (claim (:todo/num* natural) :app.todo/num)
+         {} {} {}",
+        concepts("", ""),
+        concepts("-memory", " :in :memory"),
+        concepts("-session", " :in :session"),
+    );
+    let mut notebook = Notebook::open().await?;
+    // `both` is a tag each layer holds: it counts in each.
+    notebook
+        .submit(&format!(
+            r#"{declared}
+               (assert (todo:1 :todo/title "memory"))
+               (assert (todo:1 :todo/title "session" :in :session))
+               (assert (todo:1 :todo/goal 2))
+               (assert (todo:1 :todo/goal 3 :in :session))
+               (assert (todo:2 :todo/goal 9))
+               (assert (todo:2 :todo/goal 9 :in :session))
+               (assert (todo:1 :todo/num* 1))
+               (assert (todo:1 :todo/num* 5))
+               (assert (todo:1 :todo/num* 3 :in :session))
+               (assert (todo:1 :todo/num* 9 :in :session))
+               (assert (todo:1 :todo/tag* "m"))
+               (assert (todo:1 :todo/tag* "both"))
+               (assert (todo:1 :todo/tag* "both" :in :session))
+               (assert (todo:1 :todo/tag* "s1" :in :session))
+               (assert (todo:1 :todo/tag* "s2" :in :session))"#
+        ))
+        .await?;
+    let mut wrong = Vec::new();
+    for (concept, field, memory, session, every) in [
+        ("counted", "n", "2", "3", "4"),
+        (
+            "tagged",
+            "s",
+            r#"#{"both" "m"}"#,
+            r#"#{"both" "s1" "s2"}"#,
+            r##"#{"both" "m" "s1" "s2"}"##,
+        ),
+        ("alone", "n", "2", "3", "4"),
+        ("most", "n", "5", "9", "9"),
+        ("least", "n", "1", "3", "1"),
+    ] {
+        let row = |value: &str| format!("(todo:1 :h/{concept}* {{:{field} {value}}})");
+        for (read, expected) in [
+            ("", vec![row(memory)]),
+            (" :in :memory", vec![row(memory)]),
+            (" :in :session", vec![row(session)]),
+            (" :in ?layer", vec![row(memory), row(session)]),
+            (" :in _", vec![row(every)]),
+        ] {
+            let mut rows = notebook
+                .submit(&format!(
+                    "{declared} (select (?t :h/{concept}* {{:{field} ?v}}{read}))"
+                ))
+                .await?
+                .0;
+            rows.sort();
+            if rows != expected {
+                wrong.push(format!("{concept}{read}: {rows:?}"));
+            }
+        }
+        for layer in ["memory", "session"] {
+            let mut answers = Vec::new();
+            for tail in ["".to_string(), format!("-{layer}")] {
+                let rows = notebook
+                    .submit(&format!(
+                        "{declared} (select (?t :h/{concept}{tail}* {{:{field} ?v}} :in :{layer}))"
+                    ))
+                    .await?
+                    .0;
+                answers.push(
+                    rows.join(" ")
+                        .replace(&format!("{concept}{tail}*"), concept),
+                );
+            }
+            if answers[0] != answers[1] {
+                wrong.push(format!("{concept} in {layer}: {answers:?}"));
+            }
+        }
+    }
+    // `todo:1`'s goal is its layer's count, so only `todo:2` is short.
+    for (read, times) in [
+        ("", 1),
+        (" :in :memory", 1),
+        (" :in :session", 1),
+        (" :in ?layer", 2),
+    ] {
+        let rows = notebook
+            .submit(&format!(
+                "{declared} (select (?t :h/short* {{:n ?n}}{read}))"
+            ))
+            .await?
+            .0;
+        if rows != vec!["(todo:2 :h/short* {:n 9})".to_string(); times] {
+            wrong.push(format!("short{read}: {rows:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A select of a fold read within a layer kept standing follows that
+/// layer: a tag the session gains and loses moves the session's count and
+/// leaves the primary's, as a select asked anew answers.
+#[dialog_common::test]
+async fn it_keeps_a_fold_read_within_a_layer_standing() -> Result<()> {
+    let declared = "(claim (:todo/tag* text) :app.todo/tag)
+        (concept (?t :h/alone* {:n ?n}) (?t :todo/tag* (count ?n)))";
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            r#"{declared} (assert (todo:1 :todo/tag* "m"))
+               (assert (todo:1 :todo/tag* "s1" :in :session))"#
+        ))
+        .await?;
+    let env = notebook.operator.clone();
+    let live = Live::new(notebook.branch.clone());
+    let row = |n: usize| format!("(todo:1 :h/alone* {{:n {n}}})");
+    let mut kept = Vec::new();
+    for read in ["", ":in :session", ":in ?layer"] {
+        let select = format!("{declared} (select (?t :h/alone* {{:n ?n}} {read}))");
+        let mut standing = live.standing(notebook.select(&select)?)?;
+        let rows = sorted(standing.poll(&env).await?.unwrap_or_default());
+        kept.push((read, select, standing, rows));
+    }
+    let mut wrong = Vec::new();
+    for (write, session) in [
+        (None, 1),
+        (Some(r#"(assert (todo:1 :todo/tag* "s2" :in :session))"#), 2),
+        (Some(r#"(assert (todo:1 :todo/tag* "s3" :in :session))"#), 3),
+        (
+            Some(r#"(retract (todo:1 :todo/tag* "s3" :in :session))"#),
+            2,
+        ),
+        (
+            Some(r#"(retract (todo:1 :todo/tag* "s2" :in :session))"#),
+            1,
+        ),
+    ] {
+        if let Some(write) = write {
+            notebook.submit(&format!("{declared} {write}")).await?;
+        }
+        for (read, select, standing, rows) in &mut kept {
+            if let Some(moved) = standing.poll(&env).await? {
+                *rows = sorted(moved);
+            }
+            let expected = match *read {
+                "" => vec![row(1)],
+                ":in :session" => vec![row(session)],
+                _ => vec![row(1), row(session)],
+            };
+            let mut anew = notebook.submit(select).await?.0;
+            anew.sort();
+            if *rows != expected || anew != expected {
+                wrong.push(format!("{write:?} {read}: kept {rows:?}, anew {anew:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// A rule's premise reading one value a subject `:in ?layer`, a record by
 /// its members or an entry of a keyed relation, with `?layer` used
 /// nowhere else, reads a row a layer, so an `induce` and an `effect` write
