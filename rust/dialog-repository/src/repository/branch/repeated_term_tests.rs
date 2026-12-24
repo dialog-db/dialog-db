@@ -130,6 +130,7 @@ fn pairs() -> Vec<(&'static str, Json, &'static str)> {
     let v = || var("v");
     vec![
         ("subject, value", json!({ "is": var("this") }), "this"),
+        ("relation, value", json!({ "the": v(), "is": v() }), "v"),
         ("value, layer", json!({ "is": v(), "in": v() }), "v"),
         ("subject, layer", json!({ "in": var("this") }), "this"),
         ("value, cause", json!({ "is": v(), "cause": v() }), "v"),
@@ -149,12 +150,23 @@ fn rules(cardinality: &str) -> Result<Vec<(String, DeductiveRule)>> {
         .map(|(name, terms, is)| (name, read(cardinality, &terms), is))
         .collect();
     reads.push(("a concept", read_concept(cardinality), "this"));
+    // The greatest of many values is elected as the one of a single-valued
+    // relation is.
+    let mut greatest = read(cardinality, &json!({ "is": var("this") }));
+    if cardinality == "one" {
+        greatest["assert"]["pick"] = json!({ "aggregate": "max", "listed": [] });
+    }
+    reads.push(("the greatest", greatest, "this"));
     let mut rules = Vec::new();
     for (name, read, is) in reads {
-        rules.push((
-            format!("{name}, alone"),
-            concluding(is, vec![read.clone()], vec![]),
-        ));
+        // A relation no premise names is looked up by its subject, which
+        // another premise binds.
+        if name != "relation, value" {
+            rules.push((
+                format!("{name}, alone"),
+                concluding(is, vec![read.clone()], vec![]),
+            ));
+        }
         for (at, when) in orders(&[number(), read.clone()]).into_iter().enumerate() {
             rules.push((format!("{name}, order {at}"), concluding(is, when, vec![])));
         }
