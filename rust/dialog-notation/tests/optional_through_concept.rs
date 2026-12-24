@@ -302,19 +302,30 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
                 "{rule}: {refusals:?}"
             );
             assert!(notebook.submit(&rule).await.is_err(), "{rule}");
-            // What the refusal says to write is taken.
-            let advised = rule
-                .replace("(option ?y)", "?y")
-                .replace("(option (text ?y))", "?y");
-            let refusals: Vec<String> = notebook
-                .check(&advised)
-                .refusals()
-                .map(|refused| refused.message.clone())
-                .collect();
-            assert!(refusals.is_empty(), "{advised}: {refusals:?}");
         }
     }
     assert_eq!(notebook.branch.revision(), before);
+    Ok(())
+}
+
+/// What that refusal says to write, `?y` in place of the `(option …)`, is
+/// taken for every one of the rules it refuses.
+#[dialog_common::test]
+async fn it_takes_what_the_refusal_of_a_missing_field_says_to_write() -> Result<()> {
+    for (rule, _) in CONCLUDING {
+        for body in OPTIONAL {
+            let mut notebook = Notebook::open().await?;
+            for document in [DEFINED, TODOS, CONCLUDED] {
+                notebook.submit(document).await?;
+            }
+            let advised = rule
+                .replace("BODY", body)
+                .replace("(option ?y)", "?y")
+                .replace("(option (text ?y))", "?y");
+            assert!(!advised.contains("option"), "{advised}");
+            notebook.submit(&advised).await?;
+        }
+    }
     Ok(())
 }
 
