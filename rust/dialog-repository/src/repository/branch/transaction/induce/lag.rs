@@ -32,10 +32,10 @@ use crate::{CommitError, Index, TreeEnv, TreeReference};
 
 /// What entered the branch since the last inducing instant.
 #[derive(Default)]
-pub(super) struct Arrivals {
+pub(in crate::repository::branch::transaction) struct Arrivals {
     /// The facts that entered (`Assert`) or left (`Retract`) each layer,
     /// the primary first.
-    pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
+    pub(in crate::repository::branch::transaction) rows: Vec<(Entity, Vec<Instruction>)>,
     /// The other trees a layer that moved is pointed at, beside the one it
     /// is read at: two replicas moved it, and no merge has made one tree of
     /// theirs.
@@ -71,7 +71,7 @@ struct Moved<'d> {
 ///
 /// The primary and the layers are read together, so a layer that moved
 /// puts none of its reads behind the primary's.
-pub(super) async fn arrivals<Env: RuleEnv>(
+pub(in crate::repository::branch::transaction) async fn arrivals<Env: RuleEnv>(
     view: &View<'_>,
     reads: Reads<'_>,
     changes: &Changes,

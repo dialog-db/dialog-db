@@ -20,20 +20,21 @@
 use dialog_capability::history::Origin;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, region_entry};
-use dialog_corpus::{Changes, Selector};
+use dialog_corpus::{Changes, Instruction, Selector};
 use dialog_query::rule::statement::Reach;
-use futures_util::future::join_all;
 use futures_util::{StreamExt as _, join, stream};
-use std::iter::once;
+use std::collections::BTreeSet;
 
 use super::batch::{elected_keys, written_keys};
-use super::induce::{Dispatch, LOOKUPS, RuleEnv, committed, derives};
+use super::induce::lag::arrivals;
+use super::induce::{
+    Dispatch, Halted, LOOKUPS, OverlayTriggers, Reads, RuleEnv, committed, derives,
+};
 use crate::placement::{branch_revision_attr, is_channel, is_session};
 use crate::repository::archive::erased;
 use crate::repository::archive::routes::once_asked;
 use crate::repository::source::View;
-use crate::rules::Watch;
-use crate::stack::durable::DurableLayer;
+use crate::rules::{Watch, reads_attr};
 use crate::{Index, Routes, Staged};
 
 /// An environment that holds anything under this key has its commits read
@@ -137,33 +138,58 @@ impl Ahead<'_> {
     }
 }
 
-/// Look up the rules that concern the pointer of a stack's layer in the
-/// tree of the primary at `primary` and of each of `lines`: what the
-/// dispatch that closes a sync starts with, once the sync has merged the
-/// layers. For the blocks alone, where the replica may have to fetch them,
-/// so what fails is dropped: the dispatch reads them again and answers for
-/// it.
-pub(crate) async fn foretell_pointing<Env: RuleEnv>(
-    primary: View<'_>,
-    lines: &[DurableLayer],
-    env: &Env,
-) {
-    if !Routes::of(env).fetches(primary.subject().did()) {
-        return;
-    }
-    let keys = Reach::Relation(branch_revision_attr()).probes();
-    let layers = lines
-        .iter()
-        .map(|line| line.view_at(line.revision.as_ref()));
-    let looks = once(primary).chain(layers).map(|view| {
-        let keys = &keys;
-        async move {
-            let dispatch = Dispatch::resolve(view);
-            let _ = join!(
-                dispatch.look_up(Watch::Reads, keys, env),
-                dispatch.look_up(Watch::On, keys, env),
-            );
+/// What the dispatch that closes a sync reads before it evaluates a rule:
+/// what entered the primary at `view` and the layers of `reads` since the
+/// rules last ran, the rules that arrived with it, and the rules that watch
+/// it or the pointer of a layer. The sync knows where all of it lies once
+/// it has pulled, and the dispatch reads it after the layers are merged.
+///
+/// For the blocks alone, so what fails is dropped: the dispatch reads it
+/// again and answers for it.
+pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads<'_>, env: &Env) {
+    let dispatch = Dispatch::over(view.clone(), reads.composite);
+    let written = Changes::new();
+    let overlay = OverlayTriggers::default();
+    let moved = Reach::Relation(branch_revision_attr());
+    let pointer = async {
+        let _ = watching(&dispatch, BTreeSet::from([moved.clone()]), &overlay, env).await;
+    };
+    let entered = async {
+        let Ok(arrivals) = arrivals(&view, reads, &written, env).await else {
+            return;
+        };
+        let rows = arrivals.rows.iter().flat_map(|(_, rows)| rows);
+        let mut touched = BTreeSet::from([moved.clone()]);
+        let mut arrived = BTreeSet::new();
+        for row in rows {
+            let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = row;
+            touched.insert(Reach::Relation(fact.the.clone()));
+            if fact.the == reads_attr() {
+                arrived.insert(&fact.of);
+            }
         }
-    });
-    join_all(looks.collect::<Vec<_>>()).await;
+        for rule in arrived {
+            if let Ok(Some(body)) = dispatch.deductive(rule, &overlay, env).await {
+                let concluded = body.conclusion().with().iter();
+                touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
+            }
+        }
+        let _ = watching(&dispatch, touched, &overlay, env).await;
+    };
+    join!(pointer, entered);
+}
+
+/// Look up the rules that watch `touched`, or what a rule derives of it.
+async fn watching<Env: RuleEnv>(
+    dispatch: &Dispatch<'_>,
+    mut touched: BTreeSet<Reach>,
+    overlay: &OverlayTriggers,
+    env: &Env,
+) -> Result<(), Halted> {
+    let mut derived = BTreeSet::new();
+    let keys = dispatch
+        .expand_through_deduction(&mut touched, &mut derived, overlay, env)
+        .await?;
+    dispatch.filed(Watch::On, &keys, overlay, env).await?;
+    Ok(())
 }

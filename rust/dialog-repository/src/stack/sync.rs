@@ -10,14 +10,14 @@ use futures_util::join;
 use thiserror::Error;
 
 use crate::repository::branch::resolve::resolve;
-use crate::repository::branch::transaction::ahead::foretell_pointing;
-use crate::repository::branch::transaction::probe_lines;
+use crate::repository::branch::transaction::ahead::foretell_dispatch;
+use crate::repository::branch::transaction::{Reads, probe_lines};
 use crate::repository::source::{Live, View};
 use crate::stack::durable::{Durables, Pinned, merge};
 
 use crate::{
     CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError,
-    Revision, Stack, StackEnv,
+    Revision, Routes, Stack, StackEnv, once_asked,
 };
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
@@ -224,53 +224,60 @@ impl SyncStack<'_> {
         // that nothing names until the dispatch below points at them, so
         // one made of a tree that turns out not to read is dropped, with
         // whatever it failed with, and made again without that tree.
-        let merging = Box::pin(merge_layers(&durables, &before, &after, env));
         let every = durables.lines(&after);
-        let mut lines = every.clone();
-        // Where a revision moved or a merge writes a pointer, the dispatch
-        // below looks up the rules that concern the pointer in every layer.
-        // That is known now, so it is asked for here.
-        let pointing = async {
-            if moved || every.iter().any(|line| !line.contested.is_empty()) {
-                let head = primary.revision();
-                let view = View::at(Live::Branch(primary), head.as_ref());
-                Box::pin(foretell_pointing(view, &every, env)).await;
+        let head = primary.revision();
+        let view = View::at(Live::Branch(primary), head.as_ref());
+        let composite = stack.composite_over(view.to_source(), &every);
+        let landing = async {
+            let mut lines = every.clone();
+            if !doubted {
+                let mut stood = before.revisions.iter().map(Option::as_ref);
+                lines.retain(|line| {
+                    let tree = |revision: Option<&Revision>| revision.map(|at| at.tree.clone());
+                    tree(stood.next().flatten()) != tree(line.revision.as_ref())
+                        || !line.contested.is_empty()
+                });
             }
-        };
-        if !doubted {
-            let mut stood = before.revisions.iter().map(Option::as_ref);
-            lines.retain(|line| {
-                let tree = |revision: Option<&Revision>| revision.map(|at| at.tree.clone());
-                tree(stood.next().flatten()) != tree(line.revision.as_ref())
-                    || !line.contested.is_empty()
-            });
-        }
-        let merged = if (moved || doubted) && !lines.is_empty() {
-            let probing = Box::pin(probe_lines(&durables, &lines, env));
-            let (faulted, merged, ()) = join!(probing, merging, pointing);
-            (!faulted?).then_some(merged).transpose()?
-        } else {
-            let (merged, ()) = join!(merging, pointing);
-            Some(merged?)
-        };
-        let merged = match merged {
-            Some(merged) => merged,
-            None => {
-                after = durables.resolve(primary.revision().as_ref(), env).await?;
-                if durables.adopt(&after) {
-                    stack.schedule_poll();
+            let merging = Box::pin(merge_layers(&durables, &before, &after, env));
+            let merged = if (moved || doubted) && !lines.is_empty() {
+                let probing = Box::pin(probe_lines(&durables, &lines, env));
+                let (faulted, merged) = join!(probing, merging);
+                (!faulted?).then_some(merged).transpose()?
+            } else {
+                Some(merging.await?)
+            };
+            let merged = match merged {
+                Some(merged) => merged,
+                None => {
+                    after = durables.resolve(primary.revision().as_ref(), env).await?;
+                    if durables.adopt(&after) {
+                        stack.schedule_poll();
+                    }
+                    Box::pin(merge_layers(&durables, &before, &after, env)).await?
                 }
-                Box::pin(merge_layers(&durables, &before, &after, env)).await?
+            };
+            stack.repoint(env).await?;
+            // One dispatch writes the merged pointers and records, in
+            // `session:`, the revisions the pull moved; with no pointer to
+            // write, it runs only when a revision moved, to record it. The
+            // stack then holds the layers where the merged pointers name
+            // them: a dispatch reads back the pointers it writes itself.
+            if !merged.is_empty() || stack.unrecorded() {
+                Box::pin(stack.pointing(merged).perform(env)).await?;
             }
+            Ok::<_, SyncError>(())
         };
-        stack.repoint(env).await?;
-        // One dispatch writes the merged pointers and records, in
-        // `session:`, the revisions the pull moved; with no pointer to
-        // write, it runs only when a revision moved, to record it. The
-        // stack then holds the layers where the merged pointers name
-        // them: a dispatch reads back the pointers it writes itself.
-        if !merged.is_empty() || stack.unrecorded() {
-            Box::pin(stack.pointing(merged).perform(env)).await?;
+        // What that dispatch reads first is known here, so it is asked for
+        // beside the merges, where the sync asks a remote for anything.
+        if moved || every.iter().any(|line| !line.contested.is_empty()) {
+            let reads = Reads {
+                composite: &composite,
+                durables: &every,
+            };
+            let ahead = async { Box::pin(foretell_dispatch(view.clone(), reads, env)).await };
+            once_asked(&Routes::of(env), Box::pin(landing), ahead).await?;
+        } else {
+            Box::pin(landing).await?;
         }
         if !primary.pushes().is_empty() {
             Box::pin(primary.push().perform(env)).await?;

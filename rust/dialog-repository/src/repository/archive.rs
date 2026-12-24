@@ -18,6 +18,7 @@ pub use hydrate::*;
 
 /// Where a subject's blocks hydrate from, as its open branches register.
 pub mod routes;
+pub(crate) use routes::once_asked;
 pub use routes::{Routes, Routing};
 
 mod persist;

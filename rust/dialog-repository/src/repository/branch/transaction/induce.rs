@@ -1003,7 +1003,7 @@ pub(super) struct Dispatch<'a> {
 /// retractions, re-scanned each round, or what the session layers hold.
 /// What a channel carries is in neither.
 #[derive(Default)]
-struct OverlayTriggers {
+pub(super) struct OverlayTriggers {
     /// `on:` entity → inductive-rule entities asserted, by holder.
     on: HashMap<Entity, Vec<(Holder, Entity)>>,
     /// `on:` entity → deductive-rule entities asserted, by holder.
@@ -1421,7 +1421,7 @@ impl<'a> Dispatch<'a> {
     /// Resolve the dispatch of an induction over `composite` with the
     /// primary at `view`: the primary's committed slice, each durable
     /// layer's, and what the session layers hold. Reads nothing.
-    fn over(view: View<'a>, composite: &'a Composite) -> Dispatch<'a> {
+    pub(super) fn over(view: View<'a>, composite: &'a Composite) -> Dispatch<'a> {
         let mut dispatch = Self::resolve(view);
         for (index, source) in composite.sources.iter().enumerate().skip(1) {
             let Some(Some(layer)) = composite.names.get(index) else {
@@ -1487,7 +1487,7 @@ impl<'a> Dispatch<'a> {
     /// committed slice, in what the session layers hold, and in the
     /// overlay's, minus rules the overlay retracts from where they are
     /// held.
-    async fn filed<Env: RuleEnv>(
+    pub(super) async fn filed<Env: RuleEnv>(
         &self,
         trigger: Watch,
         keys: &[Entity],
@@ -1652,7 +1652,7 @@ impl<'a> Dispatch<'a> {
     ///
     /// Returns the trigger-index entities of all that is `touched` then, and
     /// none where no rule is held that one could name.
-    async fn expand_through_deduction<Env: RuleEnv>(
+    pub(super) async fn expand_through_deduction<Env: RuleEnv>(
         &self,
         touched: &mut BTreeSet<Reach>,
         derived: &mut BTreeSet<Reach>,
@@ -1723,7 +1723,7 @@ impl<'a> Dispatch<'a> {
     /// bytes, then the bytes a session layer or a committed tree holds.
     /// A dangling or undecodable entry yields `None`, skipped like any
     /// dangling index entry.
-    async fn deductive<Env: RuleEnv>(
+    pub(super) async fn deductive<Env: RuleEnv>(
         &self,
         entity: &Entity,
         overlay: &OverlayTriggers,
@@ -3309,7 +3309,7 @@ mod oracle {
 }
 
 mod dormancy;
-mod lag;
+pub(super) mod lag;
 mod trigger;
 
 #[cfg(test)]

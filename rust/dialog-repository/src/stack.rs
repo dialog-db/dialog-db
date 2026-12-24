@@ -854,6 +854,12 @@ impl Stack {
         }
     }
 
+    /// [`composite`](Self::composite) of the stack as it stands, with each
+    /// durable layer as `durables` hold it.
+    pub(crate) fn composite_over(&self, primary: Source, durables: &[DurableLayer]) -> Composite {
+        self.composite(primary, durables, self.memories(), &self.channels())
+    }
+
     /// A query over the stack: the primary and every layer it holds. A
     /// read with `in` unbound reads them all and binds each row's layer;
     /// one with `in` bound reads that layer alone, and reads nothing of a
