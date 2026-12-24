@@ -1465,6 +1465,41 @@ fn reduces(members: &HashMap<Entity, Member>) -> bool {
     })
 }
 
+/// Whether a row lost builds the table anew: where a rule of the
+/// component reads a concept under `unless`, or one whose rules read more
+/// than the entity they are about. Taking a row away re-derives every row
+/// that may rest on it, one read after another, each through such a
+/// concept, which costs many times what building the table does.
+async fn loss_rebuilds<'a, Env>(
+    members: &HashMap<Entity, Member>,
+    env: &'a Env,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut read = Vec::new();
+    for premise in members
+        .values()
+        .flat_map(|member| &member.rules)
+        .flat_map(|split| &split.base)
+    {
+        match premise {
+            Premise::Unless(Negation(Proposition::Concept(_))) => return Ok(true),
+            Premise::Assert(Proposition::Concept(query)) => read.push(query),
+            _ => {}
+        }
+    }
+    for query in read {
+        let bundle = Provider::<SelectRules>::execute(env, query.predicate.clone()).await?;
+        if bundle.recursion().is_some()
+            || !bundle.rules().all(|rule| rule.analysis().is_entity_local())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a constant slot admits the value (a variable or blank
 /// slot admits anything).
 fn constant_admits(constant: Option<&Value>, value: &Value) -> bool {
@@ -2115,11 +2150,17 @@ impl Continuation {
     {
         let (added, deleted) = (&self.additions, &self.deletions);
         let members = discover(root, analysis, env).await?;
+        if !deleted.is_empty() && loss_rebuilds(&members, env).await? {
+            return Ok(None);
+        }
         let Some(moves) = Moves::of(&members, added, deleted, env).await? else {
             return Ok(None);
         };
         // A fact that is added may take a derived row away, and one that
         // is deleted may leave one to be derived.
+        if deleted.is_empty() && moves.lose() && loss_rebuilds(&members, env).await? {
+            return Ok(None);
+        }
         if (!deleted.is_empty() || moves.lose())
             && retract_within(root, &members, &moves, env, table, deleted, descent)
                 .await?

@@ -142,6 +142,7 @@ where
         if let Some(elected) = note_elected(body.premises(), joins, &mut attributes, &mut queue) {
             return Ok(elected);
         }
+        queue_derived(body.premises(), env, &mut queue).await?;
     }
     while let Some(descriptor) = queue.pop() {
         if !seen.insert(descriptor.this()) {
@@ -159,12 +160,28 @@ where
             ) {
                 return Ok(elected);
             }
+            queue_derived(&rule.analysis().premises, env, &mut queue).await?;
         }
     }
     if !joins {
         attributes.clear();
     }
     Ok(Elected::Of(attributes))
+}
+
+/// Queue the relations rules derive that `premises` read: their rules
+/// elect among claims as those of a concept premise do.
+async fn queue_derived<'a, Env>(
+    premises: &[Premise],
+    env: &'a Env,
+    queue: &mut Vec<ConceptDescriptor>,
+) -> Result<(), EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let reads = derived_reads(premises, env).await?;
+    queue.extend(reads.into_iter().map(|read| read.concept));
+    Ok(())
 }
 
 /// Note the attributes `premises` read as single-valued into
