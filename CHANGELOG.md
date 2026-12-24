@@ -621,6 +621,36 @@ them, and what a commit is accepted with has to be read afterwards.
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
 
+### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
+
+[#1431](https://github.com/dialog-db/dialog-db/issues/1431).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. A young branch therefore
+stores one entry, the first fact it ever wrote, and holds the rest in the
+buffer. A pull that took over a retraction of that first fact deleted the
+entry, and the buffer above it was dropped with it: facts nobody had
+retracted, the replica's own among them, and their history. It took a pull
+between two sides that had each made eight commits or more since they last
+met, by the side that had made more.
+
+What this changes for you:
+
+- A deletion inside the tree moves the writes buffered over what it empties
+  to where they still belong, so a pull loses none of them.
+- Nothing else reads or writes differently.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form.
+- A fact already lost does not come back by itself, nor by pulling a replica
+  that still has it: the damaged replica counts it as seen. Assert it again.
+- A replica on an older release can still lose facts in such a pull, and the
+  loss reaches the replicas that pull it. A group is safe once every replica
+  in it is upgraded.
+
 ### A stack keeps the layers of the head its primary stands at
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
@@ -11846,6 +11876,80 @@ full evaluation to deductive rules that can derive for another entity
 than the one they read is not sound: a value derived at the entity
 read, or derived from another attribute written beside it, is missed
 as well.
+
+### Breaking: a report says which retracted facts were not stored
+
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1137](https://github.com/dialog-db/dialog-db/issues/1137).
+
+A retract of a fact only a rule derives was reported as retracted, and the
+fact went on being read.
+
+What this changes for you:
+
+- `Did::NotStored` is new: the facts a retract names that were not stored in
+  the layer it names. `Did::Retracted` holds only those that were. A retract
+  from a session layer also takes, by hiding it, a fact that reads in the
+  primary or a durable layer. A match on `Did` needs an arm for it.
+- A retract of a derived fact is still accepted: where the fact is stored
+  beside its derivation, it is taken.
+- If you stage a document yourself, have the transaction `tell` and give the
+  report what it told, with `DocumentReport::told`, once you have committed.
+  Until then every retract reads as `Did::Retracted`.
+
+Why: a check cannot know what is stored, and the commit does, whoever wrote
+the rule and whatever another writer took meanwhile.
+
+Compatibility: nothing stored changes.
+
+### Breaking: a retract of a name alone is refused
+
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1343](https://github.com/dialog-db/dialog-db/issues/1343).
+
+`(retract :todo/open)` of a concept was accepted and did nothing: a name is no
+rule's entity, and the concept went on answering.
+
+What this changes for you:
+
+- It is `Error::ByName` at the check, for any name, whether or not the session
+  has read a definition of it. The error gives the entity of each rule of that
+  name the session knows; retract those, `(retract rule:…)`.
+- A retract of any other entity no rule is stored under is taken as before,
+  and reported as `Did::NoRule`.
+
+Why: a name may be defined by several rules, some of them other writers', so
+which to take is the author's to say.
+
+Compatibility: nothing stored changes.
+
+### A commit can tell which retracted facts it found stored
+
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1137](https://github.com/dialog-db/dialog-db/issues/1137).
+
+A retraction of a fact that is not stored takes nothing: a rule derives it,
+another writer took it, or another layer holds it. The commit saw that and
+said nothing.
+
+What this changes for you:
+
+- `Transaction::tell(&retractions)`, and the same on a transaction through a
+  stack, has the commit put a `Retraction` in `retractions` for each fact the
+  transaction retracts without asserting it first: the layer, the fact, and
+  whether it was `held`.
+- For the primary and a durable layer, `held` is whether that layer stored the
+  fact. For a session layer it is whether that layer stored it, or it read as
+  stored in the primary or a durable layer, where the retraction hides it.
+- A retraction from a durable layer of a fact it stores, which a session layer
+  hides and a rule derives, takes the fact. It was dropped, and the fact stayed
+  stored.
+- What a rule retracts as the commit runs is not listed.
+- `BufferedBatch::apply_telling` is the same for a batch on a tree.
+
+Why: the commit reads a fact to take it out, so it knows at no further read,
+where a lookup before the commit costs one and can be overtaken by another
+writer.
+
+Compatibility: nothing stored changes, and a transaction that does not ask
+commits as before.
 
 ### A concept read copies no inner evaluation, and a concept's descriptor clones without copying its fields
 

@@ -740,6 +740,30 @@ impl Analyzer {
         self.shapes.remove(relation);
     }
 
+    /// Have the relations know the rules held by the name each defines, a
+    /// concept's or an effect's.
+    fn name_rules(&mut self) {
+        use crate::phase::primitive::Definition;
+        let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut name = |name: &str, rules: &[dialog_corpus::Entity]| {
+            named
+                .entry(name.trim_end_matches('*').to_string())
+                .or_default()
+                .extend(rules.iter().map(ToString::to_string));
+        };
+        for (rules, (concept, _), _) in &self.definitions {
+            name(concept, rules);
+        }
+        for (rules, tree) in &self.stored {
+            if let Ok(definition) = Definition::read(tree)
+                && let Some(of) = definition.key("name").and_then(Syntax::as_label)
+            {
+                name(of, rules);
+            }
+        }
+        self.state.relations.name_rules(named);
+    }
+
     /// Analyze `trees`: keep the definitions among them, and give every
     /// other analyzed.
     ///
@@ -752,6 +776,7 @@ impl Analyzer {
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
     pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let mut trial = self.state.clone();
         // The document's forms are bounded together, each within its own
         // bound and a grant for each (`phase::expand::WALK_GRANT`).
@@ -805,6 +830,7 @@ impl Analyzer {
 
     /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
     fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a
