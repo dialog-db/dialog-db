@@ -18,8 +18,8 @@ use dialog_capability::{Provider, Subject};
 use dialog_common::helpers::entropy;
 use dialog_common::{Blake3Hash, Holds as _};
 use dialog_corpus::{
-    AttributeKey, Cardinality, Changes, Datum, Entity, EntityKey, Fact, FetchBudget, Instruction,
-    Key, Selector, Speculation, State, Statement as _, Update as _, Value, ValueKey,
+    AttributeKey, Cardinality, Changes, Datum, Entity, EntityKey, Extent, Fact, FetchBudget,
+    Instruction, Key, Selector, Speculation, State, Statement as _, Update as _, Value, ValueKey,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -78,6 +78,8 @@ enum Bodies {
     /// Under it, so bodies lie beside each other in the tree's nodes, and
     /// a node fetched for one of its entries brings its neighbours.
     Inline,
+    /// As short as a rule can be, so that many of them can be held.
+    Short,
 }
 
 impl Bodies {
@@ -87,6 +89,7 @@ impl Bodies {
         let length = match self {
             Bodies::Spilled => 5000,
             Bodies::Inline => 1000,
+            Bodies::Short => 0,
         };
         format!("{:.<length$}", marked(index))
     }
@@ -1035,7 +1038,7 @@ async fn cost(origin: &Origin, the: &str, ahead: bool) -> Result<(u64, usize)> {
 /// A cold read on a branch with no layer asks at once for what it is known
 /// to need: the facts beside the rules, and the bodies of all the rules
 /// beside the lookup that tells which are wanted, where they lie in
-/// [`Extent::TOGETHER`](dialog_corpus::Extent::TOGETHER) blocks or fewer.
+/// [`Extent::TOGETHER`] blocks or fewer.
 /// Beside that it follows its rules by the relations each is filed as
 /// reading, which many rules share a block of, and has the bodies of a
 /// chain asked for before the first of them is read.
@@ -1193,6 +1196,113 @@ async fn it_follows_the_rules_one_block_names_at_once() -> Result<()> {
     let on_demand = cost(&origin, &ring(3), false).await?;
     let ahead = cost(&origin, &ring(3), true).await?;
     assert_eq!([on_demand, ahead], [(6, 7), (3, 8)]);
+    Ok(())
+}
+
+/// What a guess at the rule bodies brings never passes
+/// [`Extent::TOGETHER`] blocks, however
+/// many rules are held: a read of a relation that no rule derives uses none
+/// of them, so all it fetches ahead and not on demand is the guess.
+#[dialog_common::test]
+async fn it_guesses_at_a_fixed_number_of_blocks_whatever_is_held() -> Result<()> {
+    let mut guessed = Vec::new();
+    for unused in [10, 60, 130, 1_000, 10_000] {
+        let origin = Origin::holding(unused, Bodies::Short).await?;
+        let mut fetched = Vec::new();
+        for ahead in [false, true] {
+            let (env, _, branch) = origin
+                .replica(test_session_with_peer().await, ahead)
+                .await?;
+            env.reset();
+            read(&env, &branch, "plain/name").await?;
+            fetched.push(env.fetched());
+        }
+        let extra = fetched[1]
+            .iter()
+            .filter(|block| !fetched[0].contains(block));
+        guessed.push((unused, extra.count()));
+    }
+    let most = Extent::TOGETHER;
+    assert!(
+        guessed.iter().all(|&(_, extra)| extra <= most)
+            && guessed.iter().any(|&(_, extra)| extra == most),
+        "at most {most} blocks, and that many somewhere: rules held, blocks guessed {guessed:?}"
+    );
+    Ok(())
+}
+
+/// The relation `the` under a name that has nothing to do with it, so that
+/// the relations of one program lie apart in the index.
+fn scattered(the: &str) -> String {
+    let hash = Blake3Hash::hash(the.as_bytes());
+    let [first, second, third, ..] = hash.as_bytes();
+    format!("h{first:02x}{second:02x}{third:02x}-{the}")
+}
+
+impl Origin {
+    /// A branch of several programs whose relations are [`scattered`]: a
+    /// ring of six rules, a chain of twenty, a relation that 45 rules derive
+    /// and one that two do, beside `unused` rules nothing reaches.
+    async fn of_scattered_programs(unused: usize) -> Result<Self> {
+        let origin = Self::create().await?;
+        let mut facts = Vec::new();
+        for index in 0..40 {
+            let of = format!("id:{index}");
+            let source = format!("src-{index}/name");
+            for the in ["stuff/name", "doc/body", &source] {
+                facts.push(text(&scattered(the), &of, &format!("text {index}"))?);
+            }
+        }
+        let mut rules = vec![("stuff/name".to_string(), "ring-0/name".to_string())];
+        let mut rule = |from: String, to: String| rules.push((from, to));
+        for at in 0..RING {
+            rule(
+                format!("ring-{at}/name"),
+                format!("ring-{}/name", (at + 1) % RING),
+            );
+        }
+        rule("stuff/name".into(), "tail-1/name".into());
+        for at in 2..=20 {
+            rule(format!("tail-{}/name", at - 1), format!("tail-{at}/name"));
+        }
+        for at in 0..45 {
+            rule(format!("src-{at}/name"), "many/name".into());
+        }
+        for from in ["stuff/name", "doc/body"] {
+            rule(from.into(), "few/name".into());
+        }
+        for at in 0..unused {
+            rule(format!("source-{at}/name"), format!("unrelated-{at}/name"));
+        }
+        let mut program = origin
+            .branch
+            .transaction()
+            .integrate(facts.into_iter().collect::<Changes>());
+        for (from, to) in rules {
+            program = program.assert(copy(&scattered(&from), &scattered(&to))?);
+        }
+        origin.moves_on(program).await?;
+        Ok(origin)
+    }
+}
+
+/// Where the relations of a program lie apart, the block that names its
+/// first rule tells nothing of the next, and only the guess at the bodies
+/// saves the trip. Fetching the bodies of all rules, as a cold read once
+/// did, these took two, three and four round trips; with a guess of two
+/// blocks each took one more.
+#[dialog_common::test]
+async fn it_waits_no_longer_for_rules_whose_relations_lie_apart() -> Result<()> {
+    let mut trips = Vec::new();
+    for (unused, the) in [
+        (100, "tail-1/name"),
+        (200, "tail-1/name"),
+        (200, "tail-10/name"),
+    ] {
+        let origin = Origin::of_scattered_programs(unused).await?;
+        trips.push(cost(&origin, &scattered(the), true).await?.0);
+    }
+    assert_eq!(trips, [2, 3, 3]);
     Ok(())
 }
 

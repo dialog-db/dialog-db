@@ -31,7 +31,7 @@ const CARDS: usize = 2_000;
 /// fetches and the longest run of fetches one after another, over a replica
 /// that adopted a head of [`CARDS`] cards and holds none of its tree.
 /// `states` is the listing the read is typed by, none for a bare read.
-async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
+async fn cold_read(states: Option<&[&str]>) -> Result<(usize, usize, usize)> {
     let (session, peer) = test_session_with_peer().await;
     // One seed for every read, so that each is over a tree of one shape.
     let seed = Seed::new(1311);
@@ -137,7 +137,7 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
         .await?;
     Ok((
         rows.len(),
-        env.count("Hydrate"),
+        env.fetched().len(),
         env.longest_serial_fetch_run(),
     ))
 }

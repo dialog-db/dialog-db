@@ -316,8 +316,9 @@ async fn warm_source(
     futures_util::pin_mut!(visits);
     if request.extent == Extent::Together {
         // The walk hands out a node before it asks for anything beneath it,
-        // and then for all of that at once.
-        let mut asked = 1;
+        // and then for all of that at once. The root is what every read
+        // starts from, so it is not counted.
+        let (mut asked, mut left) = (1, Extent::TOGETHER);
         while asked > 0 {
             let Some(Ok(Visit::Present(node))) = visits.next().await else {
                 return Ok(());
@@ -328,10 +329,10 @@ async fn warm_source(
                 let beneath = within.saturating_sub(index.route(scope[0].start())?);
                 // Of several nodes that have more beneath them nothing more
                 // is asked for: the range is no short one.
-                if asked > 0 || beneath > Extent::TOGETHER {
+                if asked > 0 || beneath > left {
                     return Ok(());
                 }
-                asked = beneath;
+                (asked, left) = (beneath, left - beneath);
             }
         }
         return Ok(());

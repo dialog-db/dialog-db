@@ -133,9 +133,10 @@ pub enum Extent {
 }
 
 impl Extent {
-    /// The most blocks [`Together`](Self::Together) brings: a fixed number,
-    /// so a guess never costs more for more held in its range.
-    pub const TOGETHER: usize = 2;
+    /// The most blocks [`Together`](Self::Together) brings beside the root,
+    /// the nodes above the range among them: a fixed number, so a guess never
+    /// costs more for more held in its range.
+    pub const TOGETHER: usize = 4;
 }
 
 /// A hint that a selector's blocks should replicate ahead of demand.
