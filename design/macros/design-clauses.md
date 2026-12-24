@@ -1080,6 +1080,11 @@ A set pattern, a member that fits two runs, settled (2026-12-24). Asked whether 
 - The way out for an author, the session's, to confirm: the overlap written as a run of its own, `... {:a ?a :b ?b ... _}` beside `... {:a ?a ... _}` and `... {:b ?b ... _}`, which is more specific than either.
 - Not built. Open still: a part that takes one member.
 
+A set pattern, a part written without the dots, decided (2026-12-24). His words: "Exactly one member"
+- A part of a set pattern written without `...` holds the one member for which it is the most specific part. `#{?m}` is a set of one member; `#{(assert ?f) ... (?op ?x)}` fits only a set with exactly one `assert`.
+- By the entry before, `#{?first ... ?rest}` is two plain variables of equal specificity and is rejected where the rule is defined. The port writes it to say that a set is not empty, in `:do/both`, `:do/both-retracting` and `:do/deduce`, and has to say it otherwise, as by a premise over the run's variable. Which premise is not settled. The rejection's message has to say what to write.
+- With this the meaning of a set pattern is whole, none of it built: runs part the set; the more specific run takes a member, from the left; equal specificity is rejected; a set pattern is closed; a part without dots is exactly one member. `collection/apart` is not taken.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:

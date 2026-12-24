@@ -639,8 +639,10 @@ and the first part that differs decides, so `(assert ?a)` is more specific than
 `(?op :b)`. Where two runs are equally specific, as two map patterns of which
 neither holds the other, the pattern is rejected where the rule is defined
 (his words: "we reject spelling where two patterns have equal specificity";
-read as: where the two can fit one member). Open: a part that takes one
-member.
+read as: where the two can fit one member). A part written without `...`
+holds exactly one member, the one it is the most specific part for, decided
+the same day; so `#{?first ... ?rest}` is rejected, and that a set is not
+empty is said by a premise.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
