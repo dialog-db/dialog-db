@@ -296,6 +296,8 @@ mod views;
 mod within;
 #[path = "writes.rs"]
 mod writes;
+#[path = "written_number_heads.rs"]
+mod written_number_heads;
 #[path = "written_types.rs"]
 mod written_types;
 
