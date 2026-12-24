@@ -385,6 +385,54 @@ Why: neither premise order nor variable naming may change an answer, a
 refusal or a choice of claim; a planner is free to reorder premises,
 and two authors name the same rule's variables differently.
 
+### Breaking: a variable tied to a constant elects among the values of its kind, in every form
+
+[#1436](https://github.com/dialog-db/dialog-db/issues/1436).
+
+A field of one value may hold values of several types, and a reader elects
+among those its type reads. `(?v = :a)` says that `?v` is an entity, and
+`(?v = 1)` that it is a number, so a read of `?v` now elects among entities, or
+among numbers of any type, before the `=` compares. Only a rule, a concept and
+a select did so, and only for a constant that is no number. An effect and an
+`induce` elected among every type, and so did every form for a number.
+
+What this changes for you:
+
+- With `:a` and then `"a"` stored in `:c/v`, an effect or an `induce` reading
+  `(?t :c/v ?v) (?v = :a)` writes where the rule of that body concludes. It
+  wrote nothing before.
+- With `1` and then `"a"` stored, `(?t :c/v ?v) (?v = 1)` answers `1` in every
+  form, as `(?t :c/v 1)` does. It answered nothing. This corrects what the
+  entry of #1078 below says of a tie to a number: it is still compared by its
+  value, so `(?x = 3)` over a `float` answers `3.0` and not `3.5`, but with the
+  value elected among numbers, not among every type.
+- The same holds of a variable tied through another, `(?v = ?w) (?w = 1)`, and
+  of a fact that may be missing, `(option ?v)`.
+- `(any ?v)` beside a tie reads as `?v` does there.
+- The value reaches within `unless`: `(?t :c/w ?v) (?v = :a) (unless (?t :c/v
+  ?v))` holds where `(?t :c/w :a) (unless (?t :c/v :a))` does, in every form, so
+  a fact and its opposite never hold together. A type written outside `unless`
+  still does not reach inside; with both written, `(?t :c/w (entity ?v)) (?v =
+  :a)`, the value does.
+- To ask whether the value elected among every type is `:a`, read it in a rule
+  of its own and compare what that concludes.
+- Not yet so where a rule concludes into the relation read
+  ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)): with `1` and then
+  `"x"` stored in `:k/e` and a `deduce` that concludes `:k/e`, `(?t :k/e ?v) (?v
+  = 1)` holds in a select and not in a rule, an effect or an `induce`.
+- A tie refuses nothing it did not refuse: a constant no value of the
+  variable's type equals holds of no row, as before.
+
+Why: one body means one thing wherever it is written.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity moves and there is nothing to run. A
+  stored rule or effect with such a tie answers by this rule once it is read by
+  this release, one a peer wrote included. An older release answers it as
+  before, so the two may derive differently from the same facts until both are
+  upgraded.
+
 ### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
 [#1179](https://github.com/dialog-db/dialog-db/pull/1179). The milestone
@@ -1472,6 +1520,34 @@ What this changes for you:
   read in a layer other than the primary (#1261).
 
 Why: a wrong answer nothing reports.
+
+### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
+
+For [#1453](https://github.com/dialog-db/dialog-db/issues/1453).
+
+A row is moved, its node kept, only within one repeat of the template. One
+that leaves a repeat for another, a to-do that goes from open to done, is
+removed and drawn anew. Before, the node of the first list was carried into
+the second.
+
+What this changes for you:
+
+- The item has the second list's text, tag, attributes, listeners and nested
+  lists. It kept those of the first, and with other nested lists the page
+  could fail with "no HTML row is held at …".
+- Focus, selection and what a person typed in such an item are not kept, as
+  the control they were in is another list's. A card that goes between two
+  columns drawn by one repeat keeps them, as before, and does now also while
+  another list of the view holds the same card.
+- A row that moves while its own lists or its key change in the same commit is
+  drawn right. It could fail with "no HTML row is held at …", stand in the
+  wrong place or leave a copy behind. A row that leaves or enters another row
+  that moves in the same commit is drawn anew, and does not keep focus.
+- `Mount::apply` gives `Edit::Remove` and `Edit::Insert` where it gave an
+  `Edit::Move` whose paths were of two chains.
+
+Why: each repeat has markup of its own, so nothing of the first one's node
+is right in the second.
 
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
@@ -3393,6 +3469,26 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
+
+### A browser's requests to an access service go on while large blobs lie unread
+
+[#1555](https://github.com/dialog-db/dialog-db/pull/1555), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
+
+In a browser, over HTTP/1.1, six blobs of about 2.5 MB or more opened from an
+access service and not read stopped every other request to it: a cell read or
+published and a block stored each failed after 30 seconds, for as long as the
+blobs lay unread. The body of a read is read on now whether or not anybody
+waits for it, as a read from S3 is.
+
+What this changes for you:
+
+- A push, a publish or a read beside blobs left open is answered.
+- The bodies are held in memory until they are read. 16 MB may lie unread, or
+  sixteen reads have no answer yet, over all S3 and access-service reads of a
+  thread, before another read is sent only once its reader waits for it.
+- Natively nothing changes.
+
+Why: a reader that is away must not stop the ones that are there.
 
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 

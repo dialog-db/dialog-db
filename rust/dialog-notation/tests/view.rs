@@ -1945,3 +1945,71 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     );
     Ok(())
 }
+
+/// A row that goes from one row of a repeat to another in the commit that
+/// changes what is under it, or under the row it leaves or enters: each
+/// page held is the page drawn afresh, which `step` checks.
+#[dialog_common::test]
+async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
+    let document = r#"
+        (claim (:s/title text) {:the :xyz.s/title :cardinality :one})
+        (claim (:s/has* entity) :xyz.s/has)
+        (claim (:s/to* entity) :xyz.s/to)
+        (claim (:s/block* entity) :xyz.s/block)
+        (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
+        (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
+    let cases = [
+        // One of a second list of the row leaves.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/to* ?b) (?b :s/block* ?d) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... #{[:li {:of ?b} [:ol ... #{[:b {:of ?d}]}] [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/to* e:3)) (assert (e:3 :s/to* e:4))"#,
+            r#"(retract (e:1 :s/to* e:3)) (assert (e:2 :s/to* e:3)) (retract (e:3 :s/to* e:4))"#,
+        ),
+        // The same, and one enters its first list.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/to* ?b) (?b :s/block* ?d) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... #{[:li {:of ?b} [:ol ... #{[:b {:of ?d}]}] [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/to* e:3)) (assert (e:3 :s/to* e:4))"#,
+            r#"(retract (e:1 :s/to* e:3)) (assert (e:2 :s/to* e:3)) (retract (e:3 :s/to* e:4)) (assert (e:3 :s/block* e:4))"#,
+        ),
+        // In a keyed list, the row's key changes too.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/log {?k ?b})
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... {?k [:i {:of ?b}]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/log {"c" e:4})) (assert (e:2 :s/log {"a" e:3}))"#,
+            r#"(retract (e:1 :s/log {"c" e:4})) (assert (e:2 :s/log {"c" e:4})) (assert (e:2 :s/log {"b" e:4}))"#,
+        ),
+        // A row leaves one that moves.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/block* ?x) (?a :s/to* ?b) (?b :s/block* ?d) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ol ... #{[:b {:of ?x}]}] [:ul ... #{[:li {:of ?b} [:ol ... #{[:b {:of ?d}]}] [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (page:1 :s/has* e:3)) (assert (e:1 :s/to* e:4)) (assert (e:4 :s/to* e:5)) (assert (e:3 :s/to* e:6))"#,
+            r#"(retract (e:1 :s/to* e:4)) (assert (e:2 :s/to* e:4)) (retract (e:4 :s/to* e:5)) (assert (e:6 :s/to* e:5))"#,
+        ),
+        // A row enters one that moves.
+        (
+            r#"(?p :s/title _) (?p :s/has* ?a) (?a :s/to* ?b) (?b :s/to* ?c)
+                (?view = [:main [:ul ... #{[:li {:of ?a} [:ul ... #{[:li {:of ?b} [:ul ... #{[:i {:of ?c}]}]]}]]}]])"#,
+            r#"(assert (page:1 :s/title "T")) (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2)) (assert (e:1 :s/to* e:4)) (assert (e:1 :s/to* e:6)) (assert (e:6 :s/to* e:5))"#,
+            r#"(retract (e:1 :s/to* e:4)) (assert (e:2 :s/to* e:4)) (retract (e:6 :s/to* e:5)) (assert (e:4 :s/to* e:5))"#,
+        ),
+    ];
+    for (body, facts, commit) in cases {
+        let mut notebook = Notebook::open().await?;
+        write(&mut notebook, document).await?;
+        write(&mut notebook, facts).await?;
+        let view = format!("(view/html (?p :s/view ?view) {body})");
+        let mut page = Page::new(
+            &notebook,
+            &[document, &view],
+            "(select (page:1 :s/view {:html ?view}))",
+        )?;
+        page.step(&notebook).await?;
+        write(&mut notebook, commit).await?;
+        page.step(&notebook)
+            .await
+            .map_err(|why| anyhow::anyhow!("{why}: {commit}"))?;
+    }
+    Ok(())
+}
