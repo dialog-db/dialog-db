@@ -33,6 +33,13 @@
 //! - `the_core_form_of_a_definition_beside_its_body`: a definition as
 //!   the canonical core form, a plain value, written from the engine's
 //!   body and read back to the same rule, with bytes and times.
+//! - `a_claim_as_a_canonical_form`: a claim as its form's value, for
+//!   `design/macros/claim-stored-form.md`.
+//! - `the_canonical_core_form_by_content_alone`: the canonical core
+//!   form made from the form alone (a tied constant put in place, a
+//!   variable used once a blank, sets, the labelling), and whether it is
+//!   one value where the engine's body is one rule.
+//! - `a_form_told_by_its_value_and_what_is_written_on_it`.
 //!
 //! Every test prints lines that start `FORM`; the document cites them.
 //!
@@ -2206,5 +2213,457 @@ fn the_core_form_of_a_definition_beside_its_body() -> Result<()> {
              body; for the value that and {write:?} through text"
         );
     }
+    Ok(())
+}
+
+/// A claim as a canonical form in the proposed value, for
+/// `design/macros/claim-stored-form.md`: the relation in full with its
+/// type, the short name left out as a fact beside it. What two claims
+/// are one, and that a rule's core form writes a typed relation as the
+/// same value.
+#[test]
+fn a_claim_as_a_canonical_form() -> Result<()> {
+    let claim = |text: &str| -> Result<(Value, String)> {
+        let (node, _) = form(text)?;
+        let value = plain(&node, Layout::Proposed)?;
+        let entity = Syntax::entity_of(&value)?.to_string();
+        Ok((value, entity))
+    };
+    let record = "(claim (:xyz.chat/say {:text text :at natural}))";
+    for text in [
+        record,
+        "(claim (:xyz.chat/say {:text natural}))",
+        "(claim (:xyz.badge/tag* keyword))",
+        "(claim (:xyz.badge/tag* entity))",
+        "(claim (:xyz.thing/size integer))",
+    ] {
+        let (value, entity) = claim(text)?;
+        println!(
+            "FORM claim {text}: {} bytes written, {} as its value, {entity}; {}",
+            text.len(),
+            bytes_of(&value),
+            shown(&value)
+        );
+    }
+    let same = |one: &str, other: &str| -> Result<bool> { Ok(claim(one)?.1 == claim(other)?.1) };
+    assert!(
+        same(record, "(claim (:xyz.chat/say {:at natural :text text}))")?,
+        "a record's members in another order are one claim"
+    );
+    assert!(
+        !same(record, "(claim (:xyz.chat/say {:text natural}))")?,
+        "another type under one relation is another claim"
+    );
+    assert!(
+        !same(
+            "(claim (:xyz.badge/tag* keyword))",
+            "(claim (:xyz.badge/tag keyword))"
+        )?,
+        "one and many are two claims"
+    );
+    println!(
+        "FORM claim: members reordered are one claim; another type, or many for one, is another"
+    );
+
+    // As the reader takes it today, with its short name inside.
+    let (written, relations) = form("(claim (:chat/say {:text text :at natural}) :xyz.chat/say)")?;
+    println!(
+        "FORM claim as written today: {} bytes as its value, {} relations beside it; {}",
+        bytes_of(&plain(&written, Layout::Proposed)?),
+        relations.len(),
+        shown(&plain(&written, Layout::Proposed)?)
+    );
+
+    // A typed relation in a rule's core form is the claim's own head.
+    let (head, _) = form("(:xyz.thing/size integer)")?;
+    let (Node::Apply(parts), _) = form("(claim (:xyz.thing/size integer))")? else {
+        bail!("a claim is a form");
+    };
+    assert_eq!(
+        Some(&head),
+        parts.get(1),
+        "a claim holds the head a rule's core form writes for a typed relation"
+    );
+    Ok(())
+}
+
+/// `node` with each node `change` answers for replaced by the answer,
+/// and a set's repeated members dropped.
+fn rewritten(node: &Node, change: &dyn Fn(&Node) -> Option<Node>) -> Node {
+    if let Some(changed) = change(node) {
+        return changed;
+    }
+    let each = |nodes: &[Node]| -> Vec<Node> {
+        nodes.iter().map(|node| rewritten(node, change)).collect()
+    };
+    match node {
+        Node::List(items) => Node::List(each(items)),
+        Node::Apply(parts) => Node::Apply(each(parts)),
+        Node::Set(members) => {
+            let mut kept: Vec<Node> = Vec::new();
+            for member in each(members) {
+                if !kept.contains(&member) {
+                    kept.push(member);
+                }
+            }
+            Node::Set(kept)
+        }
+        Node::Map(entries) => Node::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (rewritten(key, change), rewritten(value, change)))
+                .collect(),
+        ),
+        leaf => leaf.clone(),
+    }
+}
+
+/// How often each variable is written in `node`.
+fn uses(node: &Node, into: &mut BTreeMap<String, usize>) {
+    match node {
+        Node::Variable(name) => *into.entry(name.clone()).or_default() += 1,
+        Node::List(items) | Node::Apply(items) | Node::Set(items) => {
+            items.iter().for_each(|item| uses(item, into));
+        }
+        Node::Map(entries) => {
+            for (key, value) in entries {
+                uses(key, into);
+                uses(value, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The variable and the constant a premise `(?v = c)` or `(c = ?v)`
+/// ties.
+fn tied(premise: &Node) -> Option<(String, Node)> {
+    let Node::Apply(parts) = premise else {
+        return None;
+    };
+    match parts.as_slice() {
+        [
+            Node::Variable(name),
+            Node::Word(equal),
+            constant @ Node::Constant(_),
+        ]
+        | [
+            constant @ Node::Constant(_),
+            Node::Word(equal),
+            Node::Variable(name),
+        ] if equal == "=" => Some((name.clone(), constant.clone())),
+        _ => None,
+    }
+}
+
+/// The canonical core form of a definition written in the core form's
+/// shape, made from the form alone, with no engine rule: a constant an
+/// equality ties to a variable is put where the variable stands; a
+/// variable written once, and that among the premises, is a blank; a
+/// set holds a member once; and the variables left are named `0`, `1`,
+/// … by the labelling of [`canonical`]. Relations are as written: none
+/// is resolved against a claim and no type is added.
+fn canonical_core(text: &str) -> Result<Value> {
+    let (node, _) = form(text)?;
+    let Node::Apply(parts) = &node else {
+        bail!("a definition is a form");
+    };
+    let [word @ Node::Word(_), Node::Map(entries)] = parts.as_slice() else {
+        bail!("the core form is a word and one struct");
+    };
+    let premises = Node::Constant(Value::String("when".to_string()));
+    let mut when = Vec::new();
+    let mut rest = Vec::new();
+    for (key, value) in entries {
+        match value {
+            Node::Set(members) if *key == premises => when = members.clone(),
+            _ => rest.push((key.clone(), value.clone())),
+        }
+    }
+    while let Some(at) = when.iter().position(|premise| tied(premise).is_some()) {
+        let Some((name, constant)) = tied(&when.remove(at)) else {
+            bail!("the premise found ties a constant");
+        };
+        let put = |node: &Node| {
+            matches!(node, Node::Variable(found) if *found == name).then(|| constant.clone())
+        };
+        when = when
+            .iter()
+            .map(|premise| rewritten(premise, &put))
+            .collect();
+        rest = rest
+            .iter()
+            .map(|(key, value)| (key.clone(), rewritten(value, &put)))
+            .collect();
+    }
+    loop {
+        let Node::Set(distinct) = rewritten(&Node::Set(when), &|_| None) else {
+            bail!("a set is rewritten as a set");
+        };
+        when = distinct;
+        let mut inside = BTreeMap::new();
+        when.iter().for_each(|premise| uses(premise, &mut inside));
+        let mut outside = BTreeMap::new();
+        rest.iter().for_each(|(_, value)| uses(value, &mut outside));
+        let once: BTreeSet<String> = inside
+            .into_iter()
+            .filter(|(name, count)| *count == 1 && !outside.contains_key(name))
+            .map(|(name, _)| name)
+            .collect();
+        if once.is_empty() {
+            break;
+        }
+        let blank = |node: &Node| {
+            matches!(node, Node::Variable(name) if once.contains(name)).then_some(Node::Blank)
+        };
+        when = when
+            .iter()
+            .map(|premise| rewritten(premise, &blank))
+            .collect();
+    }
+    rest.push((premises, Node::Set(when)));
+    let whole = Node::Apply(vec![word.clone(), Node::Map(rest)]);
+    canonical(&whole)?
+        .value
+        .ok_or_else(|| anyhow!("the labelling refused {text}"))
+}
+
+/// Whether the canonical core form, a plain value, is one value for the
+/// spellings the engine's canonical body is one rule for, with nothing
+/// of the engine but its labelling. Each case is a second spelling of
+/// the rule before it, or another rule; the engine's verdict on the
+/// ordinary rule's cases is printed beside the value's.
+#[test]
+fn the_canonical_core_form_by_content_alone() -> Result<()> {
+    let entity = |text: &str| -> Result<String> {
+        Ok(Syntax::entity_of(&canonical_core(text)?)?.to_string())
+    };
+    let engine = |text: &str| -> Vec<String> {
+        match bodies(&format!("{THING_CLAIMS}{text}")) {
+            Ok(bodies) => bodies
+                .iter()
+                .map(|body| match DeductiveRule::decode(body) {
+                    Ok(rule) => rule.this().to_string(),
+                    Err(error) => format!("refused: {error}"),
+                })
+                .collect(),
+            Err(error) => vec![format!("refused: {error}")],
+        }
+    };
+    let ordinary = "(deduce {:assert #{(?x :thing/big true)} \
+                    :when #{(?x :thing/size ?n) (?x :thing/kind :small)}})";
+    let overdue = "(deduce {:assert #{(?f :syntax/expansion `(?t :todo/overdue true))} \
+                   :when #{(?f :syntax/form `(app/overdue ?t))}})";
+    let each = "(deduce {:assert #{(?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)} \
+                :when #{... ?premise}}))} \
+                :when #{(?f :syntax/form `(app/assert-each #{... ?fact} ... ?premise))}})";
+    let pair = "(deduce {:assert #{(?f :syntax/expansion `(app/both ?a ?b))} \
+                :when #{(?f :syntax/form `(app/pair #{(first ?a) (second ?b)}))}})";
+    let cases: [(&str, &str, &str, bool, bool); 14] = [
+        (
+            "an ordinary rule, other names and premises exchanged",
+            ordinary,
+            "(deduce {:when #{(?t :thing/kind :small) (?t :thing/size ?s)} \
+             :assert #{(?t :thing/big true)}})",
+            true,
+            true,
+        ),
+        (
+            "an ordinary rule, a premise written twice",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size ?n) (?x :thing/size ?n) (?x :thing/kind :small)}})",
+            true,
+            true,
+        ),
+        (
+            "an ordinary rule, a premise twice under two names",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size ?n) (?x :thing/size ?m) (?x :thing/kind :small)}})",
+            true,
+            true,
+        ),
+        (
+            "an ordinary rule, the constant by an equality",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size ?n) (?x :thing/kind ?k) (?k = :small)}})",
+            true,
+            true,
+        ),
+        (
+            "an ordinary rule, the equality the other way",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size ?n) (:small = ?k) (?x :thing/kind ?k)}})",
+            true,
+            true,
+        ),
+        (
+            "an ordinary rule, a blank for the variable used once",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size _) (?x :thing/kind :small)}})",
+            true,
+            true,
+        ),
+        (
+            "an ordinary rule, another constant",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size ?n) (?x :thing/kind :large)}})",
+            false,
+            true,
+        ),
+        (
+            "an ordinary rule, the variable used once now used twice",
+            ordinary,
+            "(deduce {:assert #{(?x :thing/big true)} \
+             :when #{(?x :thing/size ?n) (?x :thing/kind :small) (?y :thing/size ?n)}})",
+            false,
+            true,
+        ),
+        (
+            "rule (a), other names",
+            overdue,
+            "(deduce {:when #{(?form :syntax/form `(app/overdue ?todo))} \
+             :assert #{(?form :syntax/expansion `(?todo :todo/overdue true))}})",
+            true,
+            false,
+        ),
+        (
+            "rule (a), another word",
+            overdue,
+            "(deduce {:assert #{(?f :syntax/expansion `(?t :todo/overdue true))} \
+             :when #{(?f :syntax/form `(app/late ?t))}})",
+            false,
+            false,
+        ),
+        (
+            "rule (b), other names and its struct in another order",
+            each,
+            "(deduce {:assert #{(?g :syntax/expansion `(app/do {:when #{... ?p} \
+             :effect #{... (assert ?each)}}))} \
+             :when #{(?g :syntax/form `(app/assert-each #{... ?each} ... ?p))}})",
+            true,
+            false,
+        ),
+        (
+            "a set pattern naming two members, in two orders",
+            pair,
+            "(deduce {:assert #{(?f :syntax/expansion `(app/both ?a ?b))} \
+             :when #{(?f :syntax/form `(app/pair #{(second ?b) (first ?a)}))}})",
+            true,
+            false,
+        ),
+        (
+            "a set pattern, its two members' variables exchanged",
+            pair,
+            "(deduce {:assert #{(?f :syntax/expansion `(app/both ?a ?b))} \
+             :when #{(?f :syntax/form `(app/pair #{(first ?b) (second ?a)}))}})",
+            false,
+            false,
+        ),
+        (
+            "a pattern's variable the template leaves out, and a blank",
+            "(deduce {:assert #{(?f :syntax/expansion `(app/seen))} \
+             :when #{(?f :syntax/form `(app/see ?t))}})",
+            "(deduce {:assert #{(?f :syntax/expansion `(app/seen))} \
+             :when #{(?f :syntax/form `(app/see _))}})",
+            true,
+            false,
+        ),
+    ];
+    for (label, one, other, same, ordinary) in cases {
+        let by_value = entity(one)? == entity(other)?;
+        let by_engine = if ordinary {
+            let (one, other) = (engine(one), engine(other));
+            let refused = one
+                .iter()
+                .chain(&other)
+                .any(|found| found.starts_with("refused"));
+            match (refused, one == other) {
+                (true, _) => format!("refused {other:?}"),
+                (false, same) => format!("{same}"),
+            }
+        } else {
+            "not asked".to_string()
+        };
+        println!("FORM core, {label}: one value {by_value}; one rule in the engine: {by_engine}");
+        assert_eq!(by_value, same, "{label}");
+    }
+
+    for (label, text) in [("ordinary", ordinary), ("(a)", overdue), ("(b)", each)] {
+        let value = canonical_core(text)?;
+        let listed = plain(&back(&value), Layout::CallIsList)?;
+        const TIMES: u32 = 50;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            canonical_core(text)?;
+        }
+        println!(
+            "FORM core {label}: {} bytes of text; {} as its canonical value, {} with the call as \
+             the plain list; made from the text in {:?}; {}",
+            text.len(),
+            bytes_of(&value),
+            bytes_of(&listed),
+            start.elapsed() / TIMES,
+            shown(&value)
+        );
+    }
+    Ok(())
+}
+
+/// A third answer to what a rule about syntax reads: a form told by its
+/// value and by what is written on it with `@key value`, where the
+/// value alone leaves the relations out. The entity is of the pair of
+/// the value and the set of `[place key value]`.
+#[test]
+fn a_form_told_by_its_value_and_what_is_written_on_it() -> Result<()> {
+    let told = |text: &str| -> Result<(String, String)> {
+        let (node, relations) = form(text)?;
+        let value = plain(&node, Layout::Proposed)?;
+        let written = relations
+            .iter()
+            .map(|(at, key, value)| {
+                composite(Composite::list([
+                    Value::String(at.clone()),
+                    Value::String(key.clone()),
+                    plain(value, Layout::Proposed)?,
+                ]))
+            })
+            .collect::<Result<Vec<Value>>>()?;
+        let pair = composite(Composite::list([
+            value.clone(),
+            composite(Composite::set(written))?,
+        ]))?;
+        Ok((
+            Syntax::entity_of(&value)?.to_string(),
+            Syntax::entity_of(&pair)?.to_string(),
+        ))
+    };
+    let plain_note = told("(note \"x\")")?;
+    let tagged = told("(note \"x\" @doc/tag :draft)")?;
+    let two = told("(note \"x\" @doc/tag :draft @doc/by :me)")?;
+    let two_exchanged = told("(note \"x\" @doc/by :me @doc/tag :draft)")?;
+    let inside = told("(page (note \"x\" @doc/tag :draft))")?;
+    let inside_plain = told("(page (note \"x\"))")?;
+    assert_eq!(plain_note.0, tagged.0, "the value leaves the relation out");
+    assert_ne!(plain_note.1, tagged.1, "the pair holds it");
+    assert_eq!(
+        two.1, two_exchanged.1,
+        "two relations in two orders are one"
+    );
+    assert_eq!(inside.0, inside_plain.0);
+    assert_ne!(
+        inside.1, inside_plain.1,
+        "a relation on a form inside tells the whole apart"
+    );
+    println!(
+        "FORM told: (note \"x\") with and without `@doc/tag :draft` is one form by its value and \
+         two by its value and what is written on it; two relations in two orders are one; a \
+         relation on a form inside tells the form around it apart"
+    );
     Ok(())
 }
