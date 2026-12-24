@@ -9787,7 +9787,7 @@ dictionary's key is part of what its entry is.
 
 ### Breaking: a rule that counts without end is left out and reported, and fails no read
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for
+[#1482](https://github.com/dialog-db/dialog-db/pull/1482), for
 [#1375](https://github.com/dialog-db/dialog-db/issues/1375).
 
 A peer's rule that makes values without end, `?n` one more than every count
