@@ -237,3 +237,74 @@ async fn it_refuses_a_blank_member_that_may_be_missing_in_every_place() -> Resul
     }
     Ok(())
 }
+
+/// Each value that holds nothing is a value wherever it is written, beside a
+/// type on a `_` or not: the empty set's tree holds a `_` that is no blank.
+#[dialog_common::test]
+async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
+    for empty in ["#{}", "[]", "{}", "\"\"", "#{1 2}"] {
+        let facts = [
+            format!("(assert (t:1 :m/a* {empty}))"),
+            format!("(assert (t:1 :m/r* {{:v {empty}}}))"),
+            format!("(assert (t:1 :m/e* {{:k {empty}}}))"),
+            "(assert (t:2 :m/a* \"x\")) (assert (t:2 :m/r* {:v \"x\"}))
+             (assert (t:2 :m/e* {:k \"x\"})) (assert (t:1 :m/s :a)) (assert (t:2 :m/s :a))"
+                .to_string(),
+            "(assert (t:1 :m/b* 1)) (assert (t:2 :m/b* 2))".to_string(),
+        ];
+        let mut stored = Notebook::open().await?;
+        stored.submit(CLAIMS).await?;
+        for fact in &facts {
+            stored.submit(fact).await?;
+        }
+        for read in [
+            format!(":m/a* {empty}"),
+            format!(":m/r* {{:v {empty}}}"),
+            format!(":m/e* {{:k {empty}}}"),
+            format!(":m/e* {{_ {empty}}}"),
+        ] {
+            for fact in [
+                format!("(?x {read})"),
+                format!("(?x :m/b* ?v {read})"),
+                format!("(?x {read} :m/b* ?v)"),
+                format!("(?x :m/b* (integer _) {read})"),
+                format!("(?x {read} :m/s ([:a] _))"),
+            ] {
+                for select in [
+                    format!("(select {fact})"),
+                    format!("(select {fact} (?x :m/b* ?n))"),
+                    format!("(select (?x :m/b* ?n) {fact})"),
+                ] {
+                    let answered = rows(&mut stored, &select).await?;
+                    assert_eq!(entities(&answered), ["t:1"], "{select}");
+                }
+                let mut derived = Notebook::open().await?;
+                derived.submit(CLAIMS).await?;
+                derived
+                    .submit("(claim (:out/o* any) :xyz.out/o) (claim (:out/f* any) :xyz.out/f)")
+                    .await?;
+                derived
+                    .submit(&format!(
+                        "(deduce (?x :out/o* true) (?x :m/b* ?n) {fact})
+                         (effect (?x :m/b* ?n) :name :app/e {fact} (assert (?x :out/f* true)))"
+                    ))
+                    .await?;
+                for fact in &facts {
+                    derived.submit(fact).await?;
+                }
+                for select in ["(select (?x :out/o* ?v))", "(select (?x :out/f* ?v))"] {
+                    let answered = rows(&mut derived, select).await?;
+                    assert_eq!(entities(&answered), ["t:1"], "{fact}: {select}");
+                }
+            }
+            // A key in `unless` is bound by another premise or written out.
+            if read.contains("{_") {
+                continue;
+            }
+            let select = format!("(select (?x :m/b* ?n) (unless (?x {read})))");
+            let answered = rows(&mut stored, &select).await?;
+            assert_eq!(entities(&answered), ["t:2"], "{select}");
+        }
+    }
+    Ok(())
+}

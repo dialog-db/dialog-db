@@ -318,6 +318,8 @@ fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
         return named;
     }
     match tree {
+        // The tree of the empty set holds a `_` that is no blank.
+        set if crate::select::is_set(set) => set.clone(),
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
@@ -349,7 +351,9 @@ fn types_a_blank(tree: &Syntax) -> bool {
             named_blank(tree, &mut || Syntax::Blank).is_some()
                 || operand.items.iter().any(types_a_blank)
         }
-        Syntax::Map(entries) => entries.iter().any(|(_, value)| types_a_blank(value)),
+        Syntax::Map(entries) if !crate::select::is_set(tree) => {
+            entries.iter().any(|(_, value)| types_a_blank(value))
+        }
         _ => false,
     }
 }
