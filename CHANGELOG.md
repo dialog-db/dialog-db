@@ -14,6 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
+### A fact written with no subject says its layer
+
+For [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
+
+`(assert (:x/y {…} :in :channel))` is `(assert (:x/y! {…}))`, written in
+full. A fact with no subject took no `:in`, so one could be sent into
+`:channel` alone, through `!`.
+
+What this changes for you:
+
+- `(:x/y {…} :in channel:outbox)` is taken at the top level in an `assert`,
+  in an effect's body, as an effect's trigger, and as a premise. It was
+  refused, `Error::Unknown` or `Error::Refused`.
+- The entity it gets is the one that its relation and value derive, in every
+  layer the same.
+- Refused as before: `:in` beside a `!` name, `:in _` on a write, a retract
+  with no subject, and a handler that names a layer.
+
+Why: a send into a named channel had to be given an entity by hand, which
+the `!` form derives.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).

@@ -1830,19 +1830,19 @@ fn resolved(
     // `:in _` reads across every layer, the value elected among them
     // (R45, by R28); `:in ?layer` binds each layer's. A write names one
     // layer: `_` there is refused, `Error::Unplaced`.
+    let at_layer = || {
+        member.written(&[Segment::Item(match super::subjectless(form) {
+            true => 2,
+            false => 3,
+        })])
+    };
     let layer = if let Some(at) = super::applied_layer(form) {
         // `!` is the channel (R46): a `!` fact names no layer beside it.
         if relations.sent(name) {
-            return Err((
-                member.written(&[Segment::Item(3)]),
-                Error::Sent(form.to_string()),
-            ));
+            return Err((at_layer(), Error::Sent(form.to_string())));
         }
         if *at == Syntax::Blank && matches!(role, Role::Write | Role::Retract) {
-            return Err((
-                member.written(&[Segment::Item(3)]),
-                Error::Unplaced(form.to_string()),
-            ));
+            return Err((at_layer(), Error::Unplaced(form.to_string())));
         }
         if !matches!(at, Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))
             && !(*at == Syntax::Blank && role == Role::Read)
@@ -1852,7 +1852,7 @@ fn resolved(
                 .is_some_and(|fixed| at != &keyword(fixed) && !channel_named(at))
         {
             return Err((
-                member.written(&[Segment::Item(3)]),
+                at_layer(),
                 Error::Refused(format!(
                     "{form} needs a layer compatible with its declaration"
                 )),
