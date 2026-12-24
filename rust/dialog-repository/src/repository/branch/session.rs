@@ -3267,15 +3267,15 @@ impl QueryEnv<'_> {
     /// Read the record of the revision the first line is at. A commit made on
     /// it that writes anything reads the record, for the revision it mints,
     /// once it knows that it does; what fails here fails there.
-    pub(crate) async fn read_parent(&self) {
-        if let Some(view) = self.sources.first().map(Source::as_view)
-            && let Some(parent) = view.revision()
-        {
-            let _ = view
-                .history(self.env)
-                .revision_record(&parent.version())
-                .await;
-        }
+    pub(crate) fn read_parent(&self) -> Resume<'_, ()> {
+        Resume::later(async move {
+            if let Some(source) = self.sources.first()
+                && let Some(parent) = source.as_view().revision()
+            {
+                let history = source.as_view().history(self.env);
+                let _ = history.revision_record(&parent.version()).await;
+            }
+        })
     }
 
     /// Whether a layer rules are read from that is held in memory has a

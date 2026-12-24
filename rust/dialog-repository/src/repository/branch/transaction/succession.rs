@@ -39,7 +39,7 @@ use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::{derived_relation, derives_attr, derives_selector, reads_attr};
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
-use dialog_capability::Provider;
+use dialog_capability::{Provider, Resume};
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, FactView, Instruction,
@@ -200,70 +200,77 @@ const AHEAD: usize = 16;
 /// matter. This runs beside it, so that over a remote they arrive while it
 /// waits for something else. It answers nothing: what it reads is held for
 /// the commit, and what fails here fails there, if the commit asks for it.
-pub(crate) async fn look_ahead(
+pub(crate) fn look_ahead<'a>(
     composite: Composite,
     overlay: Ephemeral,
-    staged: &Staged,
-    env: &Erased,
-) {
-    let line = QueryEnv::over(composite, overlay, env);
-    let edition = line.pending_edition();
-    let primary = memory_layer();
-    let layer = staged.layer().unwrap_or(&primary);
-    let line = &line;
-    let bodies = &Box::pin(bodies_read(line)).shared();
-    let parent = &Box::pin(line.read_parent()).shared();
-    let elects = |(_, _, change): &&(CorpusRelation, Entity, Change)| change.elects();
-    let cells = stream::iter(staged.log().iter().filter(elects)).for_each_concurrent(
-        AHEAD,
-        |(the, of, change)| async move {
-            let rules = async {
-                if !rules_derive(line, the).await.ok()? {
-                    return None;
-                }
-                let derived = Derives::default().at(line, the).await.ok()?;
-                let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
-                let mut ahead = Box::pin(derives_ahead(line, the, bodies.clone())).fuse();
-                // Asked first: where the rules are held nothing is read.
-                beside(
-                    try_join_all(reads.iter().map(|read| rules_of(line, read))),
-                    &mut ahead,
-                )
-                .await
-                .ok()?;
-                Some(derived)
-            };
-            let rules = Box::pin(rules).shared();
-            let cell = async {
-                let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
-                let asks = Cell::over(claims).asks(change, edition);
-                // A write of what is stored lands only where a rule may
-                // conclude another value.
-                let lands = async {
-                    if !asks || !matches!(rules.peek(), Some(None)) {
-                        parent.clone().await;
+    staged: &'a Staged,
+    env: &'a Erased,
+) -> Resume<'a, ()> {
+    Resume::later(async move {
+        let line = QueryEnv::over(composite, overlay, env);
+        let edition = line.pending_edition();
+        let primary = memory_layer();
+        let layer = staged.layer().unwrap_or(&primary);
+        let line = &line;
+        let bodies = &Box::pin(bodies_read(line)).shared();
+        let parent = &line.read_parent().shared();
+        let mut others = false;
+        let mut cells = Vec::new();
+        for (the, of, change) in staged.log() {
+            if !change.elects() {
+                others = true;
+                continue;
+            }
+            cells.push(Resume::later(async move {
+                let rules = async {
+                    if !rules_derive(line, the).await.ok()? {
+                        return None;
                     }
+                    let derived = Derives::default().at(line, the).await.ok()?;
+                    let reads: Vec<ConceptQuery> = derived_reads(the, of, derived).collect();
+                    let mut ahead = Box::pin(derives_ahead(line, the, bodies.clone())).fuse();
+                    // Asked first: where the rules are held nothing is read.
+                    beside(
+                        try_join_all(reads.iter().map(|read| rules_of(line, read))),
+                        &mut ahead,
+                    )
+                    .await
+                    .ok()?;
+                    Some(derived)
                 };
-                let concluded = async {
-                    if asks && let Some(derived) = rules.clone().await {
-                        let known = &mut HashMap::new();
-                        let _ = derived_candidates(line, the, of, derived, known).await;
-                    }
+                let rules = Box::pin(rules).shared();
+                let cell = async {
+                    let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
+                    let asks = Cell::over(claims).asks(change, edition);
+                    // A write of what is stored lands only where a rule may
+                    // conclude another value.
+                    let lands = async {
+                        if !asks || !matches!(rules.peek(), Some(None)) {
+                            parent.clone().await;
+                        }
+                    };
+                    let concluded = async {
+                        if asks && let Some(derived) = rules.clone().await {
+                            let known = &mut HashMap::new();
+                            let _ = derived_candidates(line, the, of, derived, known).await;
+                        }
+                    };
+                    join(lands, concluded).await;
+                    Some(())
                 };
-                join(lands, concluded).await;
-                Some(())
-            };
-            // The rules first, so that it is known here where none derive the
-            // relation and that is held already.
-            join(rules.clone(), cell).await;
-        },
-    );
-    let others = async {
-        if !staged.log().iter().all(|write| elects(&write)) {
-            parent.clone().await;
+                // The rules first, so that it is known here where none derive the
+                // relation and that is held already.
+                join(rules.clone(), cell).await;
+            }));
         }
-    };
-    join(cells, others).await;
+        let cells = stream::iter(cells).buffer_unordered(AHEAD).collect::<()>();
+        let others = async {
+            if others {
+                parent.clone().await;
+            }
+        };
+        join(cells, others).await;
+    })
 }
 
 /// What the body of each rule reads, by rule.
