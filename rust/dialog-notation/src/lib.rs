@@ -1190,8 +1190,10 @@ pub enum Error {
     )]
     Untriggered(String),
     /// An effect's trigger, its `:on` as written, that its premises read
-    /// an entry of, `(?x :m/k* {"p" ?v})`: an effect fires on a relation,
-    /// and none is stored yet that fires on an entry of a collection.
+    /// an entry of, `(?x :m/k* {"p" ?v})`, whether it names the collection
+    /// or the entry in full, `:app.m.k/p`. The notation writes no effect
+    /// that fires on an entry yet. One stored by another writer with the
+    /// name of a single entry as its trigger is read, and fires on it.
     #[error(
         "an effect cannot fire on an entry of a collection yet, and `{0}` is one: write it \
          with no trigger, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \

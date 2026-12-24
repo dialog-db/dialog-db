@@ -83,6 +83,7 @@ use crate::syntax::Syntax;
 use crate::written::Segment;
 
 use super::claim::{Claim, Field, Relations, Type};
+use super::compile::key_name;
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{
@@ -505,8 +506,8 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
         let written = fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label());
         let attribute = match &fact.the {
             The::Attribute(attribute) => attribute,
-            The::Entry { .. } => {
-                entry |= written == Some(name);
+            The::Entry { domain, key, .. } => {
+                entry |= written == Some(name) || is_entry(name, domain, key);
                 continue;
             }
             The::Variable(_) => continue,
@@ -530,6 +531,20 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
             ),
         )),
     }
+}
+
+/// Whether `name`, a relation written in full, is one a premise that reads
+/// the entry of `domain` under `key` reads: the entry's own name, or any in
+/// the domain where the key is a variable.
+fn is_entry(name: &str, domain: &str, key: &Syntax) -> bool {
+    let Some((of, entry)) = name.split_once('/') else {
+        return false;
+    };
+    of == domain
+        && match key {
+            Syntax::Variable(_) | Syntax::Blank => true,
+            key => matches!(key_name(key), Ok(Some(key)) if key == entry),
+        }
 }
 
 /// The attributes of `definition` nothing reads, where it writes once

@@ -3083,6 +3083,7 @@ What this changes for you:
 - The refusal is `Error::EntryTrigger`, of the kind `entry-trigger`, where it
   was `Error::Untriggered`. It is new, so a `match` over every `Error` has to
   name it.
+- It is the same for an entry named in full, `:on :app.todo.tags/home`.
 - Written with no trigger, `(induce {:when #{(?x :todo/tags* {"home" ?v})}
   :assert #{(?x :todo/home ?v)}})`, the rule is taken as before. It fires on a
   write of any relation its premises read.

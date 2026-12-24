@@ -194,6 +194,18 @@ async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> R
             "{effect}: {refused:?}"
         );
 
+        // The entry named in full is one the premise reads as well.
+        let full = format!(
+            "(induce {{:when #{{{head}}} :on :app.todo.tags/home :name :app.todo/home :assert \
+             #{{(?x :todo/home* ?v)}}}})"
+        );
+        let checked = check(&mut analyzer, &full);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":app.todo.tags/home"),
+            "{full}: {refused:?}"
+        );
+
         let mut notebook = Notebook::open().await?;
         notebook.submit(TAGS).await?;
         notebook
@@ -213,6 +225,32 @@ async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> R
             .map(|value| format!("(todo:1 :todo/home* {value})"))
             .collect();
         assert_eq!(rows, fired, "{key}");
+    }
+    Ok(())
+}
+
+/// An entry its premise does not read, and one of another collection, are
+/// refused as a trigger no premise reads.
+#[dialog_common::test]
+async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    let claims = check(
+        &mut analyzer,
+        "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)",
+    );
+    assert!(claims.refusals().next().is_none());
+    for on in [":app.todo.tags/away", ":app.todo.notes/home"] {
+        let induce = format!(
+            "(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :on {on} :name \
+             :app.todo/home :assert #{{(?x :todo/home* ?v)}}}})"
+        );
+        let checked = check(&mut analyzer, &induce);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::Untriggered(named)) if named == on),
+            "{induce}: {refused:?}"
+        );
     }
     Ok(())
 }
