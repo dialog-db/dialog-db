@@ -261,7 +261,8 @@ async fn it_answers_each_fixture_query_through_its_premises() -> Result<()> {
             let (_, diagnostics) = notebook.submit(writes).await?;
             anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
             let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-            let checked = check(&mut analyzer, &format!("{definitions}\n{views}"));
+            let checked = check(&analyzer, &format!("{definitions}\n{views}"));
+            analyzer.applied(&checked);
             anyhow::ensure!(
                 checked.refusals().next().is_none(),
                 "{:?}",
@@ -273,7 +274,8 @@ async fn it_answers_each_fixture_query_through_its_premises() -> Result<()> {
             }
             for relation in relations {
                 let select = format!("(select (?subject {relation} {{:html ?html}}))");
-                let checked = check(&mut analyzer, &select);
+                let checked = check(&analyzer, &select);
+                analyzer.applied(&checked);
                 let subscription = checked
                     .steps()
                     .iter()

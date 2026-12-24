@@ -62,8 +62,8 @@ fn spellings() -> Vec<(&'static str, String)> {
 /// The refusals of `document`, checked whole, asserting nothing of it is
 /// kept.
 fn refused(document: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, document);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, document);
     let refusals: Vec<Error> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())

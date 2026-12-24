@@ -205,8 +205,8 @@ async fn a_peers_fact_under_a_selects_report_does_not_change_its_answer() -> Res
     ];
     let (rows, _) = notebook.submit(select).await?;
     assert_eq!(rows, expected, "before");
-    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, &format!("{CLAIMS} {select}"));
+    let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
         .steps()
         .iter()

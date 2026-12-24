@@ -240,7 +240,7 @@ where
                 .perform(&env)
                 .try_collect()
                 .await?;
-            let took = env.round_trips();
+            let took = env.fetch_chain();
             let trips = if cardinality == "one" { one } else { many };
             let fetched = env.count("hydrate::Hydrate");
             // The same read again finds what the first one read, whichever
