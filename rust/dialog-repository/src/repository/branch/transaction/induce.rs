@@ -1384,13 +1384,25 @@ impl<'a> Dispatch<'a> {
                 }
             }
         }
-        if missing.is_empty() {
-            return Ok(found);
+        if !missing.is_empty() {
+            // Boxed, as most commits find every key remembered: what reading
+            // takes is a large future, moved with this one otherwise.
+            let read = Box::pin(self.look_up_missing(trigger, missing, env)).await?;
+            for (key, entities) in read {
+                found.extend(entities.iter().cloned());
+                cache.record_triggered(trigger, key, rules, entities);
+            }
         }
-        let mut filed = |key: Entity, entities: Arc<[Entity]>| {
-            found.extend(entities.iter().cloned());
-            cache.record_triggered(trigger, key, rules, entities);
-        };
+        Ok(found)
+    }
+
+    /// The rules filed under each of `missing`, read from the tree.
+    async fn look_up_missing<Env: TreeEnv>(
+        &self,
+        trigger: Trigger,
+        mut missing: Vec<Entity>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, Arc<[Entity]>)>, DialogCorpusError> {
         // A relation has two keys, its own and its collection's: two are
         // read without gathering, as most commits have no more.
         if missing.len() <= 2 {
@@ -1401,18 +1413,14 @@ impl<'a> Dispatch<'a> {
                 None => Ok(None),
             };
             let (one, other) = join!(read(one), read(other));
-            for (key, entities) in [one?, other?].into_iter().flatten() {
-                filed(key, entities);
-            }
+            Ok([one?, other?].into_iter().flatten().collect())
         } else {
-            let mut lookups = stream::iter(missing)
+            stream::iter(missing)
                 .map(|key| self.read_filed(trigger, key, env))
-                .buffer_unordered(LOOKUPS);
-            while let Some((key, entities)) = lookups.try_next().await? {
-                filed(key, entities);
-            }
+                .buffer_unordered(LOOKUPS)
+                .try_collect()
+                .await
         }
-        Ok(found)
     }
 
     /// The rules filed under `key` in the index `trigger` of this line's
