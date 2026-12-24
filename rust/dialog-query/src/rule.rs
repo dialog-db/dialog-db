@@ -769,8 +769,7 @@ fn compile_rule_as<T: Compile>(
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
-    let join = Planner::with_types(analysis.premises.clone(), analysis.types.clone())
-        .plan(&Environment::new())?;
+    let binds = Planner::binds(&analysis.premises, &analysis.types)?;
 
     // Verify that every conclusion parameter is derived by one of
     // the premises; otherwise the rule could never fully bind its
@@ -800,7 +799,7 @@ fn compile_rule_as<T: Compile>(
     let unbound = required
         .into_iter()
         .filter(|name| !reduced(name))
-        .find(|name| !join.binds.contains(name))
+        .find(|name| !binds.contains(name))
         .or_else(|| {
             // A reducing rule's optional non-reduced fields join the
             // derived grouping set, and the fold looks every grouping
@@ -815,7 +814,7 @@ fn compile_rule_as<T: Compile>(
                         .filter(|(_, attribute)| attribute.is_optional())
                         .map(|(name, _)| name)
                         .filter(|name| !reduced(name))
-                        .find(|name| !join.binds.contains(name))
+                        .find(|name| !binds.contains(name))
                         .map(String::from)
                 })
                 .flatten()
@@ -829,7 +828,7 @@ fn compile_rule_as<T: Compile>(
                         .chain(entry.by.as_ref())
                         .filter_map(Term::name)
                 })
-                .find(|name| !join.binds.contains(name))
+                .find(|name| !binds.contains(name))
                 .map(String::from)
         });
     if let Some(variable) = unbound {
@@ -847,7 +846,7 @@ fn compile_rule_as<T: Compile>(
         .with()
         .iter()
         .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
-        .find(|layer| !join.binds.contains(layer));
+        .find(|layer| !binds.contains(layer));
     if let Some(layer) = unbound_layer {
         let mut required = Environment::new();
         required.add(layer);
