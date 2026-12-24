@@ -610,13 +610,15 @@ impl BatchPublish {
             // Another writer may have run the rules up to this same head
             // since the chain read the watermark. What it owes at it stands
             // then, and not what this chain passed over from further back.
-            let standing = induction.content();
-            if !owing.is_empty() && standing.as_ref() != Some(&tip) {
+            let standing = induction.read(|mark| (mark.edition, mark.tree.clone()));
+            let stood = standing.as_ref().map(|(_, tree)| tree.clone());
+            if !owing.is_empty() && stood.as_ref() != Some(&tip.tree) {
                 induction.resolve().perform(env).await?;
             }
-            let moved = standing != induction.content();
-            if !moved || induction.content().as_ref() != Some(&tip) {
-                owed.record(standing.as_ref(), &tip, owing, env).await?;
+            let stands = induction.read(|mark| mark.tree.clone());
+            if stood == stands || stands.as_ref() != Some(&tip.tree) {
+                let edition = standing.map(|(edition, _)| edition);
+                owed.record(edition, &tip, owing, env).await?;
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
@@ -663,8 +665,8 @@ impl BatchPublish {
         // What the rules did not run over in a durable layer is recorded
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
-        owed.record(induction.content().as_ref(), &tip, owing, env)
-            .await?;
+        let standing = induction.read(|mark| mark.edition);
+        owed.record(standing, &tip, owing, env).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
         land()?;

@@ -911,6 +911,7 @@ impl Branch {
             rewrites: self.rewrite_cache.clone(),
             spine: self.spine.clone(),
             metadata: self.layer_metadata_cache.clone(),
+            owed: self.owed.clear(),
             limits: self.cache_limits,
         }
     }

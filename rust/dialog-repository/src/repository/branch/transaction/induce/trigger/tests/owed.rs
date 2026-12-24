@@ -16,6 +16,7 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::HeldCaches;
 use crate::helpers::Interposed;
 use crate::layer_type_attr;
 use crate::repository::branch::induction::Owed;
@@ -189,13 +190,20 @@ async fn recorded<S: PeerSpace>(
 
 const NONE: [String; 0] = [];
 
-/// A commit that owes nothing writes no cell of it, and a handle reads it
-/// once, at its first commit.
+/// A commit that owes nothing writes no cell of it, and an environment
+/// reads it once for a branch, at the first commit: a handle opened again
+/// knows what the one before it knew.
 async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
     listening(&repo, &operator, "main", &["doc:1"]).await?;
     let cells = Cells::new(operator.clone());
+    let again = repo.branch("main").open().perform(&cells).await?;
+    cells.marks();
+    stacked!(again, &cells, note("doc:6")?);
+    assert_eq!(cells.marks(), ["read induction", "write induction"]);
+    // An environment that knows nothing of the branch reads it.
+    HeldCaches::of(&operator).clear();
     let branch = repo.branch("main").open().perform(&cells).await?;
     cells.marks();
     stacked!(branch, &cells, note("doc:7")?);

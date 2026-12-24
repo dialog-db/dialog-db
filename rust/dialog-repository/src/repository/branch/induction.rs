@@ -17,6 +17,7 @@ use std::sync::Arc;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::Entity;
+use dialog_corpus::history::Edition;
 use dialog_effects::memory::{Publish, Resolve};
 use futures_util::future::try_join;
 use parking_lot::RwLock;
@@ -104,17 +105,40 @@ pub(crate) struct OwedCell(Arc<Held>);
 #[derive(Debug)]
 struct Held {
     cell: Cell<Owed>,
-    /// The mark this handle knows nothing to be owed at, which spares its
-    /// next commit the read.
-    clear: RwLock<Option<Revision>>,
+    clear: Clear,
+}
+
+/// The tree of the mark at which nothing is known to be owed, which spares
+/// the next commit the read. A tree holds its own revision's record, so it
+/// tells the mark, and costs no allocation to keep.
+///
+/// Every handle of a branch one environment opens shares it, so the first
+/// commit of a handle opened again does not read the cell either.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Clear(Arc<RwLock<Option<TreeReference>>>);
+
+impl Clear {
+    /// Whether nothing is known to be owed at the mark of tree `mark`.
+    fn at(&self, mark: &TreeReference) -> bool {
+        self.0.read().as_ref() == Some(mark)
+    }
+
+    fn set(&self, mark: Option<TreeReference>) {
+        *self.0.write() = mark;
+    }
 }
 
 impl OwedCell {
-    pub(crate) fn of(branch: &BranchReference) -> Self {
+    pub(crate) fn of(branch: &BranchReference, clear: Clear) -> Self {
         Self(Arc::new(Held {
             cell: branch.cell("owed"),
-            clear: RwLock::default(),
+            clear,
         }))
+    }
+
+    /// What the handles of the branch share.
+    pub(crate) fn clear(&self) -> Clear {
+        self.0.clear.clone()
     }
 
     /// What is owed at `mark`. Read after the mark was, as it is written
@@ -123,7 +147,7 @@ impl OwedCell {
     where
         Env: Provider<Resolve>,
     {
-        if self.0.clear.read().as_ref() == Some(mark) {
+        if self.0.clear.at(&mark.tree) {
             return Ok(Vec::new());
         }
         if !self.resolve(env).await? {
@@ -131,7 +155,7 @@ impl OwedCell {
         }
         let owed = self.held(mark);
         if owed.is_empty() {
-            *self.0.clear.write() = Some(mark.clone());
+            self.0.clear.set(Some(mark.tree.clone()));
         }
         Ok(owed)
     }
@@ -151,8 +175,8 @@ impl OwedCell {
     where
         Env: Provider<Resolve> + ConditionalSync,
     {
-        let known = mark.content();
-        let clear = known.is_some() && *self.0.clear.read() == known;
+        let known = mark.read(|mark| mark.tree.clone());
+        let clear = known.as_ref().is_some_and(|known| self.0.clear.at(known));
         let standing = async {
             mark.resolve().perform(env).await?;
             Ok::<_, CommitError>(())
@@ -167,7 +191,7 @@ impl OwedCell {
         let Some(at) = mark.content() else {
             return Ok(None);
         };
-        if known.as_ref() != Some(&at) {
+        if known.as_ref() != Some(&at.tree) {
             let owed = self.at(&at, env).await?;
             return Ok(Some((at, owed)));
         }
@@ -176,7 +200,7 @@ impl OwedCell {
         }
         let owed = self.held(&at);
         if owed.is_empty() {
-            *self.0.clear.write() = Some(at.clone());
+            self.0.clear.set(Some(at.tree.clone()));
         }
         Ok(Some((at, owed)))
     }
@@ -219,7 +243,7 @@ impl OwedCell {
     /// moving it to.
     pub(crate) async fn record<Env>(
         &self,
-        standing: Option<&Revision>,
+        standing: Option<Edition>,
         tip: &Revision,
         debts: Vec<Debt>,
         env: &Env,
@@ -230,10 +254,7 @@ impl OwedCell {
         while self.held(tip) != debts {
             let mut owed = self.0.cell.content().unwrap_or_default();
             owed.marks.retain(|owed| {
-                owed.at != *tip
-                    && standing.is_none_or(|standing| {
-                        owed.at.version().edition >= standing.version().edition
-                    })
+                owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
             });
             if !debts.is_empty() {
                 owed.marks.push(OwedAt {
@@ -251,7 +272,8 @@ impl OwedCell {
                 Err(error) => return Err(error.into()),
             }
         }
-        *self.0.clear.write() = debts.is_empty().then(|| tip.clone());
+        let clear = debts.is_empty().then(|| tip.tree.clone());
+        self.0.clear.set(clear);
         Ok(())
     }
 }

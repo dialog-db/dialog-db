@@ -55,6 +55,7 @@ use std::sync::Arc;
 
 use crate::repository::branch::BranchMetadata;
 use crate::repository::branch::LayerMetadataMemo;
+use crate::repository::branch::induction::Clear;
 use crate::repository::caches::CacheBudget;
 use crate::rules::{RuleCache, RuleContent, SharedRuleCache};
 use crate::schema::Replica;
@@ -618,6 +619,9 @@ pub(crate) struct Caches {
     /// [`Branch::layer_metadata`](crate::Branch)), so a branch opened again
     /// does not derive and key it again.
     pub(crate) metadata: LayerMetadataMemo,
+    /// Where nothing is owed the durable layers, so a branch opened again
+    /// commits without reading it.
+    pub(crate) owed: Clear,
     /// How large the caches of a set derived from this one (a transaction
     /// batch's) may grow.
     pub(crate) limits: CacheBudget,
@@ -640,6 +644,7 @@ impl Caches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            owed: Clear::default(),
             limits,
         }
     }

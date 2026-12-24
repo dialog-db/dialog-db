@@ -62,7 +62,7 @@ impl OpenBranch {
 
         let branch = Branch {
             writer: writer.clone(),
-            owed: OwedCell::of(&self.branch),
+            owed: OwedCell::of(&self.branch, caches.owed),
             reference: self.branch,
             revision,
             tracking,

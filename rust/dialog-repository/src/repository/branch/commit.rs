@@ -614,7 +614,7 @@ where
     }
     branch
         .owed()
-        .record(Some(&standing), revision, owed, env)
+        .record(Some(standing.edition), revision, owed, env)
         .await?;
     // The head is already published, so this commit stands whatever happens
     // here. A watermark another writer moved in the meantime is left where
