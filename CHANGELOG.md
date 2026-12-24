@@ -14,26 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: an effect on an entry of a collection is refused as one
-
-[#1553](https://github.com/dialog-db/dialog-db/pull/1553), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
-
-`(effect (?x :todo/tags* {"home" ?v}) …)` was refused with `no premise under
-:when reads it`, which its head does. The refusal says now that an effect
-cannot fire on an entry of a collection yet, and what to write instead.
-
-What this changes for you:
-
-- The refusal is `Error::EntryTrigger`, of the kind `entry-trigger`, where it
-  was `Error::Untriggered`. It is new, so a `match` over every `Error` has to
-  name it.
-- Written with no trigger, `(induce {:when #{(?x :todo/tags* {"home" ?v})}
-  :assert #{(?x :todo/home ?v)}})`, the rule is taken as before. It fires on a
-  write of any relation its premises read.
-- An effect on a trigger no premise reads is refused as before.
-
-Why: a refusal has to say something its author can act on.
-
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
@@ -3089,6 +3069,26 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### Breaking: an effect on an entry of a collection is refused as one
+
+[#1553](https://github.com/dialog-db/dialog-db/pull/1553), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
+
+`(effect (?x :todo/tags* {"home" ?v}) …)` was refused with `no premise under
+:when reads it`, which its head does. The refusal says now that an effect
+cannot fire on an entry of a collection yet, and what to write instead.
+
+What this changes for you:
+
+- The refusal is `Error::EntryTrigger`, of the kind `entry-trigger`, where it
+  was `Error::Untriggered`. It is new, so a `match` over every `Error` has to
+  name it.
+- Written with no trigger, `(induce {:when #{(?x :todo/tags* {"home" ?v})}
+  :assert #{(?x :todo/home ?v)}})`, the rule is taken as before. It fires on a
+  write of any relation its premises read.
+- An effect on a trigger no premise reads is refused as before.
+
+Why: a refusal has to say something its author can act on.
 
 ### A window over a keyed collection read by its entries reads a window's worth too
 
