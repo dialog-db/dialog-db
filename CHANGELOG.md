@@ -159,6 +159,8 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
+- A body accepted in more orders (#1571) is stored as any rule is. Nothing
+  is rewritten, and there is nothing to run.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and
@@ -3010,6 +3012,91 @@ name a rule what it is not.
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
 
+### Breaking: a head states its format level, and this release mints level 1, which a 0.5 release refuses
+
+[#1545](https://github.com/dialog-db/dialog-db/pull/1545), for [#1446](https://github.com/dialog-db/dialog-db/issues/1446).
+
+A branch head (`Revision`) carries format fields, `Revision::format`:
+`code, length, value` integers, as a search-tree node's manifest
+carries its tree's settings. The one field is the format level, a
+number a reader compares against the highest level it reads
+(`READS_UP_TO`). A head at a higher level, or one carrying an odd field
+code the reader does not know, is refused wherever a head is taken: a
+pull (adopting, fast-forwarding or merging), observing a remote,
+creating a branch at a revision or resetting one to it, a push onto a remote (whose head is
+verified first), opening or refreshing a branch, a commit's base, a
+race merge's re-read, a transaction run again after a lost race, a
+snapshot of a revision, and a download of one. A fetch still hands the
+revision out. A head refused for its level never enters a branch handle,
+not for a moment: every handle keeps the head it held, so a read or
+commit through one afterwards is refused again rather than reading the
+newer tree. A head is never minted over one this release does not read.
+The level lives in the head, which a branch's revision cell holds, and
+nowhere in the tree: a revision's in-tree record is what it was. A stack
+layer has no cell of its own and is found only through its pointer in
+the primary's tree, so the primary's level gates it.
+This release mints level 1 and reads up to level 1. Level 0 is what
+0.5.0 wrote, a head carrying no fields; level 1 is what a release
+reading level 0 alone would misread or read in part: a label outside the
+subset 0.5 stores, which it skips as a corrupt entry; a map, a list, a
+record or a set, whose type it does not know; a rule body in formats 4 to
+6, which it sets aside. Every head this release
+mints is at level 1, including one minted over a level-0 head, and a
+merge is at the higher of its two sides.
+
+What this changes for you:
+
+- New: `Revision::format` (`Fields`), `Fields::level`, `READS_UP_TO`
+  and `MINTS` (both 1), and `Revision::readable()`. Building a
+  `Revision` by struct literal needs the new field.
+- Changed: `Revision::advance` and `Revision::merge` return
+  `Result<Revision, HistoryError>`, refusing to mint over a head this
+  release does not read.
+- Changed: `Repository::snapshot`, `Repository::snapshot_in` and
+  `Snapshot::new` return `Result<Snapshot, ResolveError>`, refusing a
+  revision this release does not read.
+- New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
+  `HistoryError::UnknownField { code }`, carried as the
+  `DialogCorpusError` variants of the same names; `ResolveError::NewerFormat`,
+  `ResolveError::UnknownField` and `ResolveError::MalformedHead` for a
+  local head (`Branch::open`, `Branch::refresh`, a commit). Creating a
+  branch at such a revision is refused with `BranchError::Refused`.
+  Resetting a branch to one is refused with `Rejection::Unsupported`, and
+  downloading one with `DownloadError::Resolve`.
+  Matching these enums exhaustively needs the new arms.
+
+Why: a release that writes what an older one would misread needs a way
+to stop the older one before it reads, without rewriting stored trees.
+The level is a number compared, not a field recognized: a known field
+read whatever its value is a silent misreading, as the search tree's
+manifest showed with `value_encoding`.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. Heads and records an older release stored read
+  as level 0, and the first commit on a branch mints level 1 over them.
+- **Upgrade every replica of a space together.** Every head this release
+  mints carries the level-1 field, signed. 0.5.0 does not know the field and
+  reads such a head as one with a bad signature (`InvalidSignature`); the
+  release cut from `release/0.5` refuses it by its level
+  (`NewerFormat { level: 1, reads_up_to: 0 }`). Neither reads it in part:
+  from the first commit this release pushes to a branch, a replica on 0.5
+  can neither pull that branch nor push to it, and goes on answering and
+  committing from what it holds. Once upgraded it pulls, merges and pushes
+  what it wrote meanwhile.
+- A replica of this release that only pulls leaves a level-0 head as it is,
+  so replicas on 0.5 go on reading that branch until this release writes to
+  it.
+- A replica on 0.5.0 that fetched such a head kept it without its level. After
+  the upgrade, `pull().assuming_upstream()` fails with `InvalidSignature` on
+  that branch until a plain pull or a fetch has asked the remote once.
+- Do not open the storage of an upgraded replica with 0.5.0 again: it checks
+  a head it takes from a remote, not the one in its own storage. The release
+  cut from `release/0.5` refuses to open such a branch.
+- Trees are laid out as before: a revision record encodes and is
+  signed as an older release's, whatever the head's level, so an older
+  release verifies it, and a commit writes the blocks it wrote before.
+
 ### In a browser, a read of a large object goes on when nobody waits for it
 
 For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
@@ -3773,6 +3860,28 @@ Why: a display defined as data, `view/svg` for one, checks its own
 vocabulary and must say which check refused, the way a built-in macro's
 refusal says by its variant.
 
+### A merge on a replica that holds part of the tree asks together for the blocks it needs
+
+[#1570](https://github.com/dialog-db/dialog-db/pull/1570), for [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
+
+A merge compares the two sides and applies what differs. It fetched the
+blocks of the comparison one step at a time, and those of the tree it writes
+only after that, one change after another. It now asks for the blocks of the
+changes it knows of while the comparison still waits for the next, and
+compares the revision history and the facts beside each other.
+
+What this changes for you:
+
+- A pull that merges on a partial replica waits for fewer round trips: one fact
+  changed on each side of 2,000 takes 3 or 4, where it took from 4 to 14 by
+  how the tree is cut.
+- It fetches the blocks it did, now and then one more or one fewer, and the
+  merged tree is the same.
+
+Why: a merge fetches only what the two sides changed, which left it waiting
+for more, smaller answers in turn. A round trip is what a replica far from
+its remote waits for.
+
 ### Breaking: a value read as two number types holds what both hold, matched by exact value
 
 [#1078](https://github.com/dialog-db/dialog-db/issues/1078).
@@ -3798,28 +3907,6 @@ What this changes for you:
 - A tree that keys each number type in its own band (`value_encoding` 0) is read without the exact read's bounds, and the join keeps the rows of that number. This release does not write such a tree.
 
 Why: adding a type to a read should only ever remove rows, never change which values count as equal; refusing the pair made adding a type turn a working join into an error. Comparing floats above 2^53 exactly (the band keys a float as the decimal it prints) is left to a change of its own, since it re-keys stored floats.
-
-### A merge on a replica that holds part of the tree asks together for the blocks it needs
-
-[#1570](https://github.com/dialog-db/dialog-db/pull/1570), for [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
-
-A merge compares the two sides and applies what differs. It fetched the
-blocks of the comparison one step at a time, and those of the tree it writes
-only after that, one change after another. It now asks for the blocks of the
-changes it knows of while the comparison still waits for the next, and
-compares the revision history and the facts beside each other.
-
-What this changes for you:
-
-- A pull that merges on a partial replica waits for fewer round trips: one fact
-  changed on each side of 2,000 takes 3 or 4, where it took from 4 to 14 by
-  how the tree is cut.
-- It fetches the blocks it did, now and then one more or one fewer, and the
-  merged tree is the same.
-
-Why: a merge fetches only what the two sides changed, which left it waiting
-for more, smaller answers in turn. A round trip is what a replica far from
-its remote waits for.
 
 ### A number pinned under `float32` in a rule meets every stored number that reads as it
 
@@ -4028,6 +4115,25 @@ What this changes for you:
 
 Why: what the check accepts must run, and data a peer writes must not
 change what unrelated data answers.
+
+### The order of reads that may be missing does not decide whether a body is accepted
+
+[#1571](https://github.com/dialog-db/dialog-db/pull/1571), for [#1535](https://github.com/dialog-db/dialog-db/issues/1535).
+
+One value read by facts that may each be missing, two of them of number
+types and one of another kind, was accepted or refused by the order they
+were written in: `(?p :a/text (option ?x)) (?p :a/natural (option ?x))
+(?p :a/integer (option ?x))` was accepted, and refused with the text last.
+
+What this changes for you:
+
+- Such a body is accepted in every order. It matches where every one of the
+  facts is missing, as the accepted order did: no value is of all the types.
+- Two number types that may both be missing, with no read of another kind
+  beside them, stay refused, `Error::Unsupported`, in the same words in
+  either order.
+
+Why: premises have no order, so none may decide what is accepted.
 
 ### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
 
