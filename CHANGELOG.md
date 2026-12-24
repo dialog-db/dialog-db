@@ -3578,6 +3578,27 @@ forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
 
+### Breaking: an effect on an entry of a collection is refused as one
+
+[#1553](https://github.com/dialog-db/dialog-db/pull/1553), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
+
+`(effect (?x :todo/tags* {"home" ?v}) …)` was refused with `no premise under
+:when reads it`, which its head does. The refusal says now that an effect
+cannot fire on an entry of a collection yet, and what to write instead.
+
+What this changes for you:
+
+- The refusal is `Error::EntryTrigger`, of the kind `entry-trigger`, where it
+  was `Error::Untriggered`. It is new, so a `match` over every `Error` has to
+  name it.
+- It is the same for an entry named in full, `:on :app.todo.tags/home`.
+- Written with no trigger, `(induce {:when #{(?x :todo/tags* {"home" ?v})}
+  :assert #{(?x :todo/home ?v)}})`, the rule is taken as before. It fires on a
+  write of any relation its premises read.
+- An effect on a trigger no premise reads is refused as before.
+
+Why: a refusal has to say something its author can act on.
+
 ### A window over a keyed collection read by its entries reads a window's worth too
 
 [#1116](https://github.com/dialog-db/dialog-db/pull/1116) (branch `wip/m3-attribute-bound`).
@@ -3920,31 +3941,6 @@ What this changes for you:
 
 Why: a value pinned under a sized float is a range of no name, so no join order follows from it (`dialog-query` `sort_order`); a merge needs both sides sorted on the entity.
 
-### Breaking: a value of no declared type takes the type its rule's other uses give it, at the check
-
-[#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
-
-The check now treats a read of a relation claimed as `any` as a type hole that the variable's other uses fill, as Dialog-DB's inference already did. A variable read from such a relation and from a `float32` one is a `float32` in both reads, whatever order the premises and the ties between them are written in, and whether the reads share the variable or are tied by `=`. Before, the check counted `any` as one more number type and refused rules that hold no contradiction.
-
-What this changes for you:
-
-- Newly accepted, each `Error::Unsupported` before:
-  - arithmetic of a variable read as `any` and as one sized float type (`float32`, `float64`), by one variable or through `=`: `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)`, computed in that type;
-  - a number written out tied to such a variable where the type is a sized float (`float32`, `float64`): `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)` meets the stored values as the `float32` nearest the number, and answers what `(?v <= 0.1) (?v >= 0.1)` answers;
-  - the same number in a concept's field read so: `(select (?p :c/k {:x 0.1}))`.
-- Newly refused, accepted before: a hole tied by `=` to a typed read and concluded into a field of another type, `(deduce (?p :r/i ?v) (?p :a/f32 ?w) (?p :a/any ?v) (?w = ?v))`, is `Error::Mistyped`, as the same rule written with one variable already was.
-- Changed variant: a number tied to a variable read as `any` and a type that does not hold it, `(?p :a/any ?v) (?p :a/n ?v) (?v = 0.1)` or `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 1e39)`, is `Error::Refused` ("no value is both"), the variant #1074 gives reads no value is of. It was `Error::Unsupported`.
-- Still `Error::Unsupported`, as before: arithmetic of a hole an `integer`, `natural` or unsized `float` read narrows, `(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?v)`, in either premise order and through `=` (the sum is computed in that type and a fraction tied to it is read through it, so `0.1` would meet a sum of `0`); a number tied to a hole an unsized `float` read narrows (a rule or a concept would compare the number exactly with the hole), and one an `integer` or `natural` read narrows, `(?p :a/any ?v) (?p :a/i ?v) (?v = 1)` (the hole reads a stored fraction rounded down while the number matches exactly, so `1` and `1.0`, a select and a rule, would differ); arithmetic of a hole `unless` reads too, beside a read that must hold; a number tied to a hole the check cannot read it through, a hole behind a concept's field, `(concept (?p :c/u {:x ?x}) (?p :a/any ?x))` then `(select (?p :c/u {:x ?v}) (?p :a/f32 ?v) (?v = 0.1))`, and a hole read under `unless` beside one that must hold. Dialog-DB narrows neither: a concept's field compares a number written into it exactly, and what must not hold is not narrowed (#1073).
-- Still refused as before: arithmetic of a variable read as two declared number types (`Error::Mistyped`, or `Error::Unsupported` through `=`), `?x + 0.5` with `?x` an integer (`Error::Mistyped`), arithmetic of a variable only `any` reads, which nothing narrows (`Error::Unsupported`), a number tied to a variable read as two declared number types, a concept's field included (`Error::Unsupported`), and a hole only arithmetic's result reads, `(?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?w)` (`Error::Unsupported`): Dialog-DB would read it through the result's type where the formula must hold and exactly under `unless`, so a fraction stored under `any` would answer both ways.
-- A variable only `any` reads still reads values as stored. A fraction stored under `any` and read through a variable an `integer` read narrows is still seen rounded down, as the guide's lens says; whether such reads should be explicit is open for milestone 1.2.
-- Where a number is tied to a variable a sized float narrows, the `any` reads of it that must hold are written through that type, `(?p :a/any (float32 ?v))`, since the number becomes the value of every read and a read of `any` would compare it exactly. The rule's identity is that of the rule written so.
-
-Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole that usage narrows, not a type of its own, and that the order of premises must not change an answer.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
-
 ### Breaking: an `induce` with a key its listing cannot hold is refused at the check
 
 [#1574](https://github.com/dialog-db/dialog-db/pull/1574), for [#1485](https://github.com/dialog-db/dialog-db/issues/1485).
@@ -3970,6 +3966,31 @@ What this changes for you:
 - Rules already stored are not checked again and keep their identity.
 
 Why: what a check accepts has to run.
+
+### Breaking: a value of no declared type takes the type its rule's other uses give it, at the check
+
+[#1085](https://github.com/dialog-db/dialog-db/pull/1085), [#1071](https://github.com/dialog-db/dialog-db/issues/1071).
+
+The check now treats a read of a relation claimed as `any` as a type hole that the variable's other uses fill, as Dialog-DB's inference already did. A variable read from such a relation and from a `float32` one is a `float32` in both reads, whatever order the premises and the ties between them are written in, and whether the reads share the variable or are tied by `=`. Before, the check counted `any` as one more number type and refused rules that hold no contradiction.
+
+What this changes for you:
+
+- Newly accepted, each `Error::Unsupported` before:
+  - arithmetic of a variable read as `any` and as one sized float type (`float32`, `float64`), by one variable or through `=`: `(?p :a/any ?x) (?p :a/f32 ?x) ({:of ?x :with 1} math/sum ?r)`, computed in that type;
+  - a number written out tied to such a variable where the type is a sized float (`float32`, `float64`): `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 0.1)` meets the stored values as the `float32` nearest the number, and answers what `(?v <= 0.1) (?v >= 0.1)` answers;
+  - the same number in a concept's field read so: `(select (?p :c/k {:x 0.1}))`.
+- Newly refused, accepted before: a hole tied by `=` to a typed read and concluded into a field of another type, `(deduce (?p :r/i ?v) (?p :a/f32 ?w) (?p :a/any ?v) (?w = ?v))`, is `Error::Mistyped`, as the same rule written with one variable already was.
+- Changed variant: a number tied to a variable read as `any` and a type that does not hold it, `(?p :a/any ?v) (?p :a/n ?v) (?v = 0.1)` or `(?p :a/any ?v) (?p :a/f32 ?v) (?v = 1e39)`, is `Error::Refused` ("no value is both"), the variant #1074 gives reads no value is of. It was `Error::Unsupported`.
+- Still `Error::Unsupported`, as before: arithmetic of a hole an `integer`, `natural` or unsized `float` read narrows, `(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 1} math/sum ?v)`, in either premise order and through `=` (the sum is computed in that type and a fraction tied to it is read through it, so `0.1` would meet a sum of `0`); a number tied to a hole an unsized `float` read narrows (a rule or a concept would compare the number exactly with the hole), and one an `integer` or `natural` read narrows, `(?p :a/any ?v) (?p :a/i ?v) (?v = 1)` (the hole reads a stored fraction rounded down while the number matches exactly, so `1` and `1.0`, a select and a rule, would differ); arithmetic of a hole `unless` reads too, beside a read that must hold; a number tied to a hole the check cannot read it through, a hole behind a concept's field, `(concept (?p :c/u {:x ?x}) (?p :a/any ?x))` then `(select (?p :c/u {:x ?v}) (?p :a/f32 ?v) (?v = 0.1))`, and a hole read under `unless` beside one that must hold. Dialog-DB narrows neither: a concept's field compares a number written into it exactly, and what must not hold is not narrowed (#1073).
+- Still refused as before: arithmetic of a variable read as two declared number types (`Error::Mistyped`, or `Error::Unsupported` through `=`), `?x + 0.5` with `?x` an integer (`Error::Mistyped`), arithmetic of a variable only `any` reads, which nothing narrows (`Error::Unsupported`), a number tied to a variable read as two declared number types, a concept's field included (`Error::Unsupported`), and a hole only arithmetic's result reads, `(?p :a/f32 ?a) ({:of ?a :with 1} math/sum ?w) (?q :a/any ?w)` (`Error::Unsupported`): Dialog-DB would read it through the result's type where the formula must hold and exactly under `unless`, so a fraction stored under `any` would answer both ways.
+- A variable only `any` reads still reads values as stored. A fraction stored under `any` and read through a variable an `integer` read narrows is still seen rounded down, as the guide's lens says; whether such reads should be explicit is open for milestone 1.2.
+- Where a number is tied to a variable a sized float narrows, the `any` reads of it that must hold are written through that type, `(?p :a/any (float32 ?v))`, since the number becomes the value of every read and a read of `any` would compare it exactly. The rule's identity is that of the rule written so.
+
+Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole that usage narrows, not a type of its own, and that the order of premises must not change an answer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
 
 ### Opening a stack reads its durable layers together
 
