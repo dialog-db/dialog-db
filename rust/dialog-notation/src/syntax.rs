@@ -597,6 +597,44 @@ pub fn tagged(name: &str, tag: &str) -> String {
     format!("{name}[{tag}]")
 }
 
+/// A number two trees that are the same have the same: what a tree
+/// given twice is found by among many, without comparing it with each.
+pub(crate) fn numbered(form: &Syntax) -> u64 {
+    fn walk(node: &Syntax, state: &mut std::collections::hash_map::DefaultHasher) {
+        use std::hash::Hash;
+        std::mem::discriminant(node).hash(state);
+        match node {
+            Syntax::Application(operator, operand) => {
+                walk(operator, state);
+                operand.items.len().hash(state);
+                operand.items.iter().for_each(|item| walk(item, state));
+                for (label, term) in &operand.terms {
+                    label.hash(state);
+                    walk(term, state);
+                }
+            }
+            Syntax::Variable(name) | Syntax::Reference(name) => name.hash(state),
+            Syntax::Blank => {}
+            Syntax::Constant(value) => value.hash(state),
+            Syntax::Map(entries) => {
+                entries.len().hash(state);
+                for (key, value) in entries {
+                    walk(key, state);
+                    walk(value, state);
+                }
+            }
+            Syntax::Tuple(items) => {
+                items.len().hash(state);
+                items.iter().for_each(|item| walk(item, state));
+            }
+        }
+    }
+    use std::hash::Hasher;
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    walk(form, &mut state);
+    state.finish()
+}
+
 /// A node of the syntax tree.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Syntax {

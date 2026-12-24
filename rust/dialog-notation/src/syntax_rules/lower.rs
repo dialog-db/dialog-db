@@ -566,6 +566,11 @@ pub struct Lowered {
     /// The ordinary rules it is, each a `deduce` the notation checks and
     /// compiles as any rule.
     pub rules: Vec<Syntax>,
+    /// For each of [`Lowered::rules`], the words of the patterns it
+    /// reads a form by outside `unless`: it concludes nothing where the
+    /// forms asked about apply none of one of them, since a form fits a
+    /// pattern of its own word alone.
+    pub needs: Vec<Vec<String>>,
     /// The patterns its rules read a form by, each kept as facts of the
     /// forms that fit it.
     pub patterns: Vec<Pattern>,
@@ -712,6 +717,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut words = Vec::new();
     let mut concludes = Vec::new();
     let mut rules = Vec::new();
+    let mut needs = Vec::new();
     let mut patterns = Vec::new();
     let mut heads = Vec::new();
     {
@@ -729,13 +735,17 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
                 concludes.push(conclusion);
             }
         }
-        rules.extend(made);
+        for (made, needed) in made {
+            rules.push(made);
+            needs.push(needed);
+        }
     }
     Ok(Lowered {
         name: rule.name.clone(),
         words,
         concludes,
         rules,
+        needs,
         patterns,
         heads,
     })
@@ -871,9 +881,16 @@ impl Lowering {
     }
 
     /// The ordinary rules the rule `rule` called `name` is, one a
-    /// conclusion.
-    fn rule(&mut self, rule: &Core, name: &str, survey: &Survey) -> Result<Vec<Syntax>, Error> {
+    /// conclusion, each with the words of the patterns it reads a form
+    /// by outside `unless` ([`Lowered::needs`]).
+    fn rule(
+        &mut self,
+        rule: &Core,
+        name: &str,
+        survey: &Survey,
+    ) -> Result<Vec<(Syntax, Vec<String>)>, Error> {
         let mut premises = Vec::new();
+        let mut needed: Vec<String> = Vec::new();
         // Beside a read that names no layer, or that takes a value
         // apart and names its layer by a variable, the engine gives a
         // fold its value over nothing and says nothing of it. So every
@@ -914,6 +931,9 @@ impl Lowering {
             };
             if !self.words.iter().any(|known| known == word) {
                 self.words.push(word.to_string());
+            }
+            if !needed.iter().any(|known| known == word) {
+                needed.push(word.to_string());
             }
             // The form is read by the pattern outside the engine, by
             // the notation's matcher, and the rule reads what is kept
@@ -1103,7 +1123,7 @@ impl Lowering {
             let head = self.conclusion(&member.form, name)?;
             let mut items = vec![head];
             items.extend(premises.iter().cloned());
-            rules.push(phase::apply(Kind::Deduce.word(), items));
+            rules.push((phase::apply(Kind::Deduce.word(), items), needed.clone()));
         }
         rules.extend(fitting);
         Ok(rules)

@@ -238,10 +238,13 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         .map(|(tree, origin)| described(tree, &checked.written, *origin))
         .collect();
     let prior = foresee(described_trees.iter(), &mut trial);
+    // The relations read as one value a subject, gathered once for the
+    // document: compiling a form keeps shapes and changes no claim.
+    let functional = trial.functional();
     // The rules kept on the branch, which read what is stored.
     let mut stored = Vec::new();
     for (tree, origin) in described_trees.into_iter().zip(&analysis.origin) {
-        let compiled = compiled_under(&tree, &mut trial, &prior);
+        let compiled = compiled_under(&tree, &mut trial, &prior, &functional);
         let shown = tree.to_string();
         if let Ok(steps) = &compiled
             && let rules = installed(steps)
@@ -664,14 +667,17 @@ fn foresee<'t>(
     analyzer: &mut Analyzer,
 ) -> std::collections::BTreeMap<String, crate::view::shape::Shaped> {
     let prior = analyzer.shapes().clone();
+    // The relations read as one value a subject, gathered once: keeping
+    // a shape changes none of them, and gathering them again for every
+    // form costs the claims times the forms.
+    let functional = analyzer.functional();
     // A shape that calls another is laid out once that one is kept, so
     // the forms are passed over until no pass keeps another.
     let mut defined: BTreeSet<String> = BTreeSet::new();
     loop {
         let before = defined.len();
         for tree in trees.clone() {
-            let Ok(steps) =
-                crate::compile::compiled_with(tree, analyzer.shapes(), &analyzer.functional())
+            let Ok(steps) = crate::compile::compiled_with(tree, analyzer.shapes(), &functional)
             else {
                 continue;
             };
@@ -702,11 +708,12 @@ fn compiled_under(
     tree: &Syntax,
     analyzer: &mut Analyzer,
     prior: &std::collections::BTreeMap<String, crate::view::shape::Shaped>,
+    functional: &BTreeSet<String>,
 ) -> Result<Vec<Step>, Error> {
     if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
-    let mut steps = crate::compile::compiled_with(tree, analyzer.shapes(), &analyzer.functional())?;
+    let mut steps = crate::compile::compiled_with(tree, analyzer.shapes(), functional)?;
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
@@ -801,7 +808,8 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         }
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        match compiled_under(&tree, analyzer, &prior) {
+        let functional = analyzer.functional();
+        match compiled_under(&tree, analyzer, &prior, &functional) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
                 checked
