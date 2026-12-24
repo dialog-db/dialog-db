@@ -766,11 +766,12 @@ fn spellings_of_one_rule_that_are_one_entity_today() -> Result<()> {
 }
 
 /// Spellings of one rule that are two entities today and that part 6
-/// does not list. The first two say one thing with a formula's sides
-/// exchanged. The third is the decision of 2026-12-02 ("should lift
-/// `:tui` into a head so different spelling does not affect identity")
-/// where the variable stands inside a pattern, which is where a rule
-/// about syntax has nearly all of its variables.
+/// did not list at `d0d7ae71`. The first two say one thing with a
+/// formula's sides exchanged. The third is a number tied by an
+/// equality, which a `deduce` keeps and compares on purpose (#1145): the
+/// review first read it as the lifting not reaching a variable inside a
+/// pattern, which was wrong (see
+/// `a_keyword_tied_inside_a_pattern_is_lifted_and_a_number_is_not`).
 #[test]
 fn spellings_of_one_rule_that_are_two_entities_today_and_the_document_does_not_list() -> Result<()>
 {
@@ -1816,5 +1817,149 @@ fn a_tagged_form_and_its_bare_twin_in_a_set_are_one_member_told_apart_by_the_ord
     assert_eq!(first.0, alone.0, "the set's value holds one member");
     assert_eq!(first.1, alone.1, "the bare twin is not told from no twin");
     assert_ne!(first.1, second.1, "the order a set was written in tells");
+    Ok(())
+}
+
+/// The second pass, of the document at `1c17e0aa`. Where the author
+/// disagrees with the first review's finding 6, they are right: a
+/// keyword or a text tied by an equality to a variable inside a pattern
+/// is lifted, in a struct and in a list. The review's case was a number,
+/// and a number is not lifted anywhere.
+#[test]
+fn a_keyword_tied_inside_a_pattern_is_lifted_and_a_number_is_not() -> Result<()> {
+    let rule = |premises: &str| entity(&format!("(deduce (?x :thing/big true) {premises})"));
+    for (written, tied) in [
+        (
+            "(?x :thing/code {:a :open})",
+            "(?x :thing/code {:a ?a}) (?a = :open)",
+        ),
+        (
+            r#"(?x :thing/code {:a "t"})"#,
+            r#"(?x :thing/code {:a ?a}) (?a = "t")"#,
+        ),
+        (
+            "(?x :thing/code [:open ?b])",
+            "(?x :thing/code [?a ?b]) (?a = :open)",
+        ),
+    ] {
+        assert_eq!(rule(written)?, rule(tied)?, "{written}");
+    }
+    assert_ne!(
+        rule("(?x :thing/code {:a 1})")?,
+        rule("(?x :thing/code {:a ?a}) (?a = 1)")?
+    );
+    Ok(())
+}
+
+/// The variables of `node` that stand outside every quote, as the
+/// prototype's `free` counts them.
+fn loose(node: &Node, into: &mut BTreeSet<String>) {
+    match node {
+        Node::Variable(name) => {
+            into.insert(name.clone());
+        }
+        Node::Apply(parts) if parts.first() == Some(&Node::Word("quote".to_string())) => {}
+        Node::List(items) | Node::Apply(items) | Node::Set(items) => {
+            items.iter().for_each(|item| loose(item, into));
+        }
+        Node::Map(entries) => {
+            for (key, value) in entries {
+                loose(key, into);
+                loose(value, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `template` with each variable `bound` does not hold put under a
+/// quote: rule 1 of part 4 as the prototype's
+/// `data_built_into_a_template_is_built_under_a_quote` applies it.
+fn guarded(template: &str, bound: &BTreeSet<String>) -> Result<Node> {
+    Ok(rewritten(&form(template)?.0, &|node| match node {
+        Node::Variable(name) if !bound.contains(name) => Some(Node::Apply(vec![
+            Node::Word("quote".to_string()),
+            node.clone(),
+        ])),
+        _ => None,
+    }))
+}
+
+/// Part 4's rule 1, "a variable of a template that no pattern over the
+/// form binds is built under a quote", broken by an expansion expanded
+/// again. A quote is a call like any other, so a second rule whose
+/// pattern takes any call of one part takes the quote, binds what it
+/// holds by a pattern over the form, and its template, which rule 1
+/// leaves alone, builds the datum bare: the variable of the datum is the
+/// second expansion's. The second rule's author wrote no `quote`.
+#[test]
+fn a_rule_that_takes_any_call_takes_a_quote_and_builds_what_it_holds_bare() -> Result<()> {
+    let first = guarded("(assert (thing:1 :app/default ?p))", &BTreeSet::new())?;
+    let first = pattern(&first, Layout::Proposed, &mut Made::default())?;
+    let datum = list([symbol("?t")?])?;
+    let mut row = Match::new();
+    assert!(Pattern::Term(variable("p")).unify(&datum, &mut row)?);
+    let expansion = first
+        .build(&row)
+        .ok_or_else(|| anyhow!("the first template builds a value"))?;
+    assert_eq!(
+        back(&expansion),
+        form("(assert (thing:1 :app/default '[?t]))")?.0
+    );
+    let mut outside = BTreeSet::new();
+    loose(&back(&expansion), &mut outside);
+    assert!(outside.is_empty(), "rule 1 holds of the first expansion");
+
+    let taken = form("(assert (?s ?r (?op ?x)))")?.0;
+    let mut bound = BTreeSet::new();
+    variables(&taken, &mut bound);
+    let second = guarded("(assert (?s ?r ?x))", &bound)?;
+    assert_eq!(
+        second,
+        form("(assert (?s ?r ?x))")?.0,
+        "rule 1 adds no quote"
+    );
+    let taken = pattern(&taken, Layout::Proposed, &mut Made::default())?;
+    let second = pattern(&second, Layout::Proposed, &mut Made::default())?;
+    let mut row = Match::new();
+    assert!(taken.unify(&expansion, &mut row)?);
+    let again = second
+        .build(&row)
+        .ok_or_else(|| anyhow!("the second template builds a value"))?;
+    assert_eq!(
+        back(&again),
+        form("(assert (thing:1 :app/default [?t]))")?.0
+    );
+    let mut outside = BTreeSet::new();
+    loose(&back(&again), &mut outside);
+    assert_eq!(outside, BTreeSet::from(["t".to_string()]));
+    Ok(())
+}
+
+/// Rule 1 where the template's variable is a run and where it is a
+/// struct's key. At a run it holds: each member is built under a quote
+/// of its own. At a key it has no spelling: a quote is a call, a call is
+/// a map, and no map is a key, so a datum built as a key is built bare
+/// or the template is refused where it is defined.
+#[test]
+fn rule_one_holds_at_a_run_and_has_no_spelling_at_a_key() -> Result<()> {
+    let run = guarded("(app/do ... ?ps)", &BTreeSet::new())?;
+    let run = pattern(&run, Layout::Proposed, &mut Made::default())?;
+    let mut row = Match::new();
+    let data = list([symbol("?a")?, symbol("?b")?])?;
+    assert!(Pattern::Term(variable("ps")).unify(&data, &mut row)?);
+    let built = run
+        .build(&row)
+        .ok_or_else(|| anyhow!("the template builds a value"))?;
+    assert_eq!(back(&built), form("(app/do '?a '?b)")?.0);
+
+    let key = guarded("{?k 1}", &BTreeSet::new())?;
+    let refused = plain(&key, Layout::Proposed)
+        .err()
+        .ok_or_else(|| anyhow!("a quote stands as a key"))?;
+    assert!(
+        refused.to_string().contains("no map holds one"),
+        "{refused}"
+    );
     Ok(())
 }
