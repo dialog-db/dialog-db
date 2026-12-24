@@ -1639,6 +1639,7 @@ impl ConceptQuery {
             // Which conjunction of the plan reads the stored claims; each
             // other is an installed head's, whose write may spell a layer.
             let stored_first = rules.plans_implicit();
+            let tell = trial() && relation_name().starts_with("syntax.rule/");
 
             // The survivors of an election no input row informed: an input
             // binding none of the query's variables asks the same question
@@ -1821,6 +1822,7 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced: true,
+                                    rule: head.filter(|_| tell).map(trial_source),
                                     source: Source::Shared(shared.clone(), index),
                                 });
                             }
@@ -1877,6 +1879,7 @@ impl ConceptQuery {
                                     standing,
                                     layer,
                                     deduced,
+                                    rule: head.filter(|_| tell).map(trial_source),
                                     source: Source::Owned(row),
                                 });
                             }
@@ -1921,6 +1924,10 @@ impl ConceptQuery {
                         standing: folded.standing.clone(),
                         layer,
                         deduced: true,
+                        rule: match row.get("~rule") {
+                            Some(Value::Entity(rule)) => Some(rule.clone()),
+                            _ => None,
+                        },
                         source: Source::Folded,
                     });
                 }
@@ -1963,7 +1970,8 @@ impl ConceptQuery {
                     continue;
                 }
                 for candidate in survivors {
-                    if let Some(merged) = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)? {
+                    let merged = merge_candidate(&input, &app.terms, candidate, key_operand, reads.as_deref(), &unseeded)?;
+                    if let Some(merged) = merged {
                         yield merged;
                     }
                 }
@@ -2038,7 +2046,24 @@ impl ConceptQuery {
             Box::pin(try_stream! {
                 let mut reduced = fixpoint::Folded::none();
                 for rule in rules.reducing() {
-                    let rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
+                    let mut rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
+                    if trial()
+                        && self
+                            .predicate
+                            .attribute_field()
+                            .is_some_and(|(_, field)| field.the().to_string().starts_with("syntax.rule/"))
+                    {
+                        let through = Value::Entity(trial_source(rule));
+                        rows = Arc::new(fixpoint::Folded::new(
+                            rows.iter()
+                                .cloned()
+                                .map(|mut answer| {
+                                    answer.row.insert("~rule".to_string(), through.clone());
+                                    answer
+                                })
+                                .collect(),
+                        ));
+                    }
                     reduced = also_reduced(reduced, rows);
                 }
                 for await row in self.relation(rules, reduced, ranking, selection, env, exact, reading) {
@@ -2753,7 +2778,10 @@ fn merge_candidate(
         if let Some(slot) = &reads.slot {
             row.insert(
                 slot.clone(),
-                Value::Entity(candidate.layer.map_or_else(memory_layer, LayerId::entity)),
+                Value::Entity(match candidate.rule.clone() {
+                    Some(rule) => rule,
+                    None => candidate.layer.map_or_else(memory_layer, LayerId::entity),
+                }),
             );
         }
         if reads.deduced.is_some() {
@@ -2850,7 +2878,24 @@ struct Candidate {
     layer: Option<LayerId>,
     /// Whether a rule deduced it, rather than a write storing it.
     deduced: bool,
+    /// TRIAL: the rule it came through.
+    rule: Option<Entity>,
     source: Source,
+}
+
+/// TRIAL: bind a read's layer slot to the rule a row came through.
+pub static TELL_RULE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn trial() -> bool {
+    TELL_RULE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn trial_source(rule: &DeductiveRule) -> Entity {
+    let rule = rule.origin().map_or(rule, |origin| &origin.rule);
+    match rule.plan_key() {
+        Some((entity, _)) => entity,
+        None => rule.this(),
+    }
 }
 
 /// The parameter an attribute read binds whether a fact was deduced to,
@@ -3135,6 +3180,9 @@ impl Asked {
                 .filter(|layer| !layer.is_primary())
                 .map_or(0, LayerId::get);
             apart.extend_from_slice(&layer.to_be_bytes());
+            if let Some(rule) = &candidate.rule {
+                apart.extend_from_slice(rule.to_string().as_bytes());
+            }
         }
         if self.by_deduced {
             apart.push(u8::from(candidate.deduced));

@@ -53,7 +53,9 @@ pub struct Rules {
     /// Each lowered rule compiled, with the words of the patterns it
     /// reads a form by outside `unless` ([`Lowered::needs`]); `None`
     /// for a rule laid over every round, whatever its forms apply.
-    compiled: Vec<(DeductiveRule, Option<Vec<String>>)>,
+    compiled: Vec<(DeductiveRule, Option<Vec<String>>, Option<usize>)>,
+    /// TRIAL: the lowered rules a compiled rule's entity is of.
+    through: HashMap<Entity, Vec<usize>>,
     /// For each relation a rule concludes about a form: the query of
     /// it over every form, the rules of that query alone, and the words
     /// of each rule that concludes it, as `compiled` holds them.
@@ -106,7 +108,7 @@ struct Asked {
     /// Each relation some rule laid here concludes, with its query and
     /// the rules laid over it, as the layer a query reads them through:
     /// built once, it keeps the store its first query builds of them.
-    asks: Vec<(Conclusion, ConceptQuery, QueryLayer<'static>)>,
+    asks: Vec<(Conclusion, ConceptQuery, QueryLayer<'static>, Option<usize>)>,
     /// The rule sets the queries assemble, kept from one round to the
     /// next and from one text of forms to the next.
     kept: KeptRules,
@@ -222,6 +224,14 @@ pub struct Expanded {
     /// What rules said about it, or about a form on the way, without
     /// refusing it.
     pub warnings: Vec<String>,
+}
+
+/// TRIAL: how the driver is told which rule a row came through.
+fn trial() -> Option<&'static str> {
+    static CHOSEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CHOSEN
+        .get_or_init(|| std::env::var("SYNTAX_TELL").ok())
+        .as_deref()
 }
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
@@ -360,11 +370,13 @@ impl Rules {
         let mut needed: HashMap<usize, Vec<String>> = HashMap::new();
         // Each lowered rule as its core form, likewise.
         let mut cores: HashMap<usize, String> = HashMap::new();
-        for rule in &lowered {
+        let mut owners: HashMap<usize, usize> = HashMap::new();
+        for (index, rule) in lowered.iter().enumerate() {
             for (form, needs) in rule.rules.iter().zip(&rule.needs) {
                 let text = form.to_string();
                 let what = format!("the rule {}, which is the rule `{text}`,", rule.name);
                 needed.insert(submitted.len(), needs.clone());
+                owners.insert(submitted.len(), index);
                 if let Ok(steps) = prelude.steps(form)
                     && let Some(last) = steps.last()
                 {
@@ -457,16 +469,25 @@ impl Rules {
             let text = tree.to_string();
             text.contains("syntax-match") || text.contains("syntax.match")
         });
-        let compiled: Vec<(DeductiveRule, Option<Vec<String>>)> = rules
+        let compiled: Vec<(DeductiveRule, Option<Vec<String>>, Option<usize>)> = rules
             .into_iter()
             .map(|(at, rule)| {
                 let needs = match written || own(&rule) {
                     true => None,
                     false => needed.get(&at).cloned(),
                 };
-                (rule, needs)
+                (rule, needs, owners.get(&at).copied())
             })
             .collect();
+        let mut through: HashMap<Entity, Vec<usize>> = HashMap::new();
+        for (rule, _, owner) in &compiled {
+            if let Some(owner) = owner {
+                let of = through.entry(rule.this()).or_default();
+                if !of.contains(owner) {
+                    of.push(*owner);
+                }
+            }
+        }
 
         // One query a relation the rules conclude about a form. It names
         // a layer by a variable: a rule that gathers answers in no layer
@@ -533,6 +554,7 @@ impl Rules {
             words,
             prelude,
             compiled,
+            through,
             asks,
             asked: Mutex::default(),
             patterns,
@@ -738,8 +760,45 @@ impl Rules {
             if !ask.needs.iter().any(|needs| applied(needs)) {
                 continue;
             }
+            if trial() == Some("each") {
+                let the = ask.conclusion.concluded().trim_end_matches('*').replacen(
+                    "syntax-rule",
+                    "syntax.rule",
+                    1,
+                );
+                let concludes = |rule: &DeductiveRule| {
+                    rule.concluded()
+                        .iter()
+                        .any(|field| field.descriptor().the().to_string() == the)
+                };
+                let mut owners: Vec<usize> = Vec::new();
+                for (rule, needs, owner) in &self.compiled {
+                    if let Some(owner) = owner
+                        && needs.as_deref().is_none_or(applied)
+                        && concludes(rule)
+                        && !owners.contains(owner)
+                    {
+                        owners.push(*owner);
+                    }
+                }
+                for this in owners {
+                    let mut layer = QueryLayer::new();
+                    for (rule, needs, owner) in &self.compiled {
+                        if needs.as_deref().is_none_or(applied)
+                            && (!concludes(rule) || *owner == Some(this))
+                        {
+                            layer = layer.with(rule.clone());
+                        }
+                    }
+                    for rule in &ask.own {
+                        layer = layer.with(rule.clone());
+                    }
+                    asks.push((ask.conclusion, ask.select.clone(), layer, Some(this)));
+                }
+                continue;
+            }
             let mut layer = QueryLayer::new();
-            for (rule, needs) in &self.compiled {
+            for (rule, needs, _) in &self.compiled {
                 if needs.as_deref().is_none_or(applied) {
                     layer = layer.with(rule.clone());
                 }
@@ -747,7 +806,7 @@ impl Rules {
             for rule in &ask.own {
                 layer = layer.with(rule.clone());
             }
-            asks.push((ask.conclusion, ask.select.clone(), layer));
+            asks.push((ask.conclusion, ask.select.clone(), layer, None));
         }
         let asked = Arc::new(Asked {
             asks,
@@ -773,7 +832,10 @@ impl Rules {
     ) -> Result<Answers, Error> {
         let mut rows = Vec::new();
         let asking = self.asking(&forms.words);
-        for (conclusion, select, laid) in &asking.asks {
+        let tell = trial() == Some("engine");
+        dialog_query::concept::query::TELL_RULE.store(tell, std::sync::atomic::Ordering::Relaxed);
+        let mut told = 0usize;
+        for (conclusion, select, laid, owner) in &asking.asks {
             let (answered, report) = QueryLayer::from(memory)
                 .join(laid.clone())
                 .keeping(&asking.kept)
@@ -792,8 +854,20 @@ impl Rules {
             for row in answered {
                 let mut form = None;
                 let mut concluded = None;
+                let mut owners: Option<&Vec<usize>> = None;
                 for (field, term) in row.terms().iter() {
                     if field.ends_with("/in") {
+                        if tell
+                            && let Ok(Value::Entity(rule)) = row
+                                .source()
+                                .lookup(term)
+                                .and_then(|binding| binding.content())
+                        {
+                            owners = self.through.get(&rule);
+                            if owners.is_none() {
+                                return Err(Error::Refused(format!("TRIAL: no rule {rule}")));
+                            }
+                        }
                         continue;
                     }
                     let Ok(value) = row
@@ -809,11 +883,17 @@ impl Rules {
                         (_, value) => concluded = Some(value),
                     }
                 }
+                if tell && owners.is_none() {
+                    return Err(Error::Refused("TRIAL: a row with no rule".to_string()));
+                }
+                told += owners.map_or(0, Vec::len) + owner.map_or(0, |_| 1);
                 if let (Some(form), Some(concluded)) = (form, concluded) {
                     rows.push((*conclusion, form, concluded));
                 }
             }
         }
+        std::hint::black_box(told);
+        dialog_query::concept::query::TELL_RULE.store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(Answers { rows })
     }
 
