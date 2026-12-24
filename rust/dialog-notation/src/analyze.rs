@@ -868,7 +868,10 @@ impl Analyzer {
                 .map(|(_, concept, definition)| (concept.clone(), definition.clone()))
                 .collect(),
             rules: self.ruled,
-            declared: self.state.relations.declared_since(&before.state.relations),
+            declared: self
+                .state
+                .relations
+                .declared_since(&before.state.relations, refused),
         }
     }
 

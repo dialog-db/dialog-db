@@ -1670,8 +1670,27 @@ impl Relations {
     /// `before` they no longer do: what the document read since changed.
     /// The claims of a select's head fold are the document's alone and are
     /// no part of it.
-    pub(crate) fn declared_since(mut self, before: &Relations) -> Declared {
+    ///
+    /// The claim of a concept the document defines, in a tree not `refused`,
+    /// is among what it declares though `before` declared it alike: another
+    /// document may have retracted the definitions it stood by then, and
+    /// the claim with them, before this one lands.
+    pub(crate) fn declared_since(
+        mut self,
+        before: &Relations,
+        refused: &BTreeSet<usize>,
+    ) -> Declared {
         self.forget_transient();
+        let defined: BTreeSet<&Concept> = self
+            .fresh_definitions
+            .iter()
+            .filter(|(at, _, _)| !refused.contains(at))
+            .map(|(_, concept, _)| concept)
+            .collect();
+        let own = |claim: &Claim| {
+            let concept = (claim.name.clone(), claim.the.clone());
+            claim.concept && defined.contains(&concept)
+        };
         let mut known = before.clone();
         known.forget_transient();
         let missing = |from: &[Claim], of: &[Claim]| -> Vec<Claim> {
@@ -1683,7 +1702,12 @@ impl Relations {
         let mut claims = BTreeMap::new();
         for name in known.claims.keys().chain(self.claims.keys()) {
             let (old, new) = (known.declared(name), self.declared(name));
-            let (dropped, given) = (missing(new, old), missing(old, new));
+            let dropped = missing(new, old);
+            let given: Vec<Claim> = new
+                .iter()
+                .filter(|claim| own(claim) || !old.iter().any(|other| other.alike(claim)))
+                .cloned()
+                .collect();
             if !dropped.is_empty() || !given.is_empty() {
                 claims.insert(name.clone(), (dropped, given));
             }

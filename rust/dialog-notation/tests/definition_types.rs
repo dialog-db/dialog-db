@@ -537,8 +537,9 @@ async fn it_forgets_the_record_of_a_retracted_definition() -> Result<()> {
 }
 
 /// A concept named in full keeps its attribute however many definitions it
-/// has: given one by one or in one document, each answers, and so does the
-/// one left once the other is retracted.
+/// has: given one by one or in one document, each answers, to an analyzer
+/// that opens the branch again too, and so does the one left once the other
+/// is retracted.
 #[dialog_common::test]
 async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
     let first = "(concept (?x :demo.k/entry {:m ?v}) (?x :c/i ?v))";
@@ -559,6 +560,8 @@ async fn it_reads_a_concept_named_in_full_by_every_definition() -> Result<()> {
             notebook.submit(second).await?;
         }
         assert_eq!(notebook.submit(read).await?.0, both, "{together}");
+        notebook.reopen(&[BASE, first, second])?;
+        assert_eq!(notebook.submit(read).await?.0, both, "{together}, reopened");
         let mut base = Analyzer::new()?;
         landed(&mut base, BASE);
         let rule = identities(&check(&base, second)).remove(0);
