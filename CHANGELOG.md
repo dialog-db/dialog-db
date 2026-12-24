@@ -127,6 +127,34 @@ What this changes for you:
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
 
+### An optional read in a layer another premise binds keeps its row, in any premise order
+
+Pull request pending, for [#1331](https://github.com/dialog-db/dialog-db/issues/1331).
+
+`(?d :doc/note (option ?n) :in ?l)` beside `(?d :doc/shared* ?l)` reads the
+note of the layer `?l` names, and where that layer holds none it gives the row
+with no note. The optional read is now taken after a premise that names its
+layer, and a merge of the reads looks for the note in the layer of each row.
+
+What this changes for you:
+
+- These reads lost rows, and keep them now: a rule, a concept or a query with
+  an optional read in a layer a variable names, where another premise binds
+  the variable from many values or from a derived relation, or where the read
+  is merged with the other premises. The row of an entity with no value in
+  that layer was missing, in every premise order.
+- These reads failed, and answer now: the same, merged, where some entity has
+  no value of the relation in any layer. The error was `Can not set "l" to
+  Absent because it is already set`.
+- Two optional reads of one variable, `(option ?n)`, compare what the layer
+  read holds. A value in another layer no longer drops the row.
+- A name no layer has, bound by a stored or a derived fact, is a layer that
+  holds nothing. A layer named by `=` or written in place answered so already.
+- The reads and their round trips are the same.
+
+Why: `option` says the row stays. Which premise bound the layer, and the order
+the engine reads in, are not the author's to know.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of

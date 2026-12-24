@@ -207,13 +207,21 @@ impl Planner {
             .iter()
             .map(|premise| (Needs::of(premise), None))
             .collect();
+        // Whether any premise can wait for its layer, asked once: a rule of
+        // none asks nothing of each premise at each step.
+        let layered = remaining.len() > 1
+            && remaining
+                .iter()
+                .any(|premise| widened_layer(premise).is_some());
 
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
             // bound set. Feasibility (which vars it binds, or which it
             // still needs) is the shared `categorize`; cost is the
             // premise's own estimate over the bound variables.
-            let mut best: Option<(usize, usize, Environment)> = None;
+            // A read that only widens in a layer another premise binds is
+            // taken after every premise that can run.
+            let mut best: Option<(bool, usize, usize, Environment)> = None;
             for (index, premise) in remaining.iter().enumerate() {
                 let (needs, asked) = &mut asked[index];
                 if matches!(premise, Premise::Unless(_)) {
@@ -226,9 +234,11 @@ impl Planner {
                     // It lets no filter run, so it is taken over another
                     // premise only where it costs less.
                     if let Some(cost) = verdict
-                        && best.as_ref().is_none_or(|(least, _, _)| cost < *least)
+                        && best
+                            .as_ref()
+                            .is_none_or(|(waits, least, _, _)| *waits || cost < *least)
                     {
-                        best = Some((cost, index, Environment::new()));
+                        best = Some((false, cost, index, Environment::new()));
                     }
                     continue;
                 }
@@ -255,21 +265,23 @@ impl Planner {
                 // a tie asks, so a rule whose estimates differ plans as
                 // it did, and a tie no filter decides goes to the premise
                 // listed first, as before.
+                let waits = layered && awaits_its_layer(premise, index, &bound, &remaining);
                 let better = match &best {
                     None => true,
-                    Some((best_cost, _, _)) if cost < *best_cost => true,
-                    Some((best_cost, at, best_binds)) if cost == *best_cost => {
+                    Some((best_waits, _, _, _)) if waits != *best_waits => *best_waits,
+                    Some((_, best_cost, _, _)) if cost < *best_cost => true,
+                    Some((_, best_cost, at, best_binds)) if cost == *best_cost => {
                         enabled_filters(&remaining, index, &bound, &binds)
                             > enabled_filters(&remaining, *at, &bound, best_binds)
                     }
                     Some(_) => false,
                 };
                 if better {
-                    best = Some((cost, index, binds));
+                    best = Some((waits, cost, index, binds));
                 }
             }
 
-            let Some((step_cost, index, binds)) = best else {
+            let Some((_, step_cost, index, binds)) = best else {
                 return Self::fail(&remaining, &bound);
             };
 
@@ -486,6 +498,54 @@ impl Planner {
 
         unreachable!("a non-empty remaining set has at least one premise with requirements");
     }
+}
+
+/// The variable naming the layer `premise` reads, where the premise only
+/// widens: an optional read, which gives a row of an entity with no fact.
+fn widened_layer(premise: &Premise) -> Option<&str> {
+    match premise {
+        Premise::Assert(Proposition::OptionalAttribute(optional)) => {
+            optional.query().layer().name()
+        }
+        Premise::Assert(Proposition::Concept(query)) => {
+            // The layer first: most reads name none, and are not asked more.
+            let (_, field) = query.predicate.attribute_field()?;
+            let slot = field.descriptor().layer()?.name()?;
+            query.widens().then(|| query.terms.get(slot)?.name())?
+        }
+        _ => None,
+    }
+}
+
+/// Whether `premise`, at `at` of `remaining`, is an optional read in a
+/// layer `bound` does not hold yet and another of the premises names.
+///
+/// Run first, it reads every layer: it binds the variable to the layer it
+/// found a fact in, or to none, and the other premise then agrees with
+/// neither. The entity with no fact in the layer asked for is lost, where
+/// the read is there to keep it.
+fn awaits_its_layer(
+    premise: &Premise,
+    at: usize,
+    bound: &Environment,
+    remaining: &[Premise],
+) -> bool {
+    let Some(layer) = widened_layer(premise).filter(|layer| !bound.contains(layer)) else {
+        return false;
+    };
+    remaining.iter().enumerate().any(|(index, other)| {
+        if index == at || matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer)
+        {
+            return false;
+        }
+        let (binds, requires) = categorize(
+            &other.schema(),
+            &other.parameters(),
+            false,
+            &Environment::new(),
+        );
+        binds.contains(layer) || requires.contains(layer)
+    })
 }
 
 /// How many comparisons among `remaining`, other than the premise at

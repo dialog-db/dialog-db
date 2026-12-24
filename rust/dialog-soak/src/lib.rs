@@ -43,6 +43,8 @@
 pub mod catchup;
 pub mod compare;
 pub mod join;
+#[cfg(test)]
+mod optional_layer_tests;
 pub mod report;
 pub mod scenario;
 pub mod sweep;
