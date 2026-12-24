@@ -92,6 +92,14 @@ impl OptionalAttributeQuery {
         }
     }
 
+    /// This left-join of the entity `of` and the value `is` (see
+    /// [`DynamicAttributeQuery::reading`]).
+    pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
+        Self {
+            query: self.query.reading(of, is),
+        }
+    }
+
     /// Unwrap into the scalar lookup, dropping the left-join. The
     /// planner uses this to demote an optional lookup whose value variable was
     /// narrowed to non-optional by rule inference: when a sibling

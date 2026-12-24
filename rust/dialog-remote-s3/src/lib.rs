@@ -45,6 +45,7 @@
 
 mod client;
 mod error;
+mod fetch;
 pub mod request;
 pub mod s3;
 
