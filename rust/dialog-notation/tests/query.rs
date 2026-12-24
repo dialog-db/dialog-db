@@ -155,8 +155,8 @@ struct Watched {
 
 impl Watched {
     fn of(notebook: &Notebook, definitions: &str, select: &str) -> Result<Self> {
-        let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = dialog_notation::check(&mut analyzer, &format!("{definitions}\n{select}"));
+        let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = dialog_notation::check(&analyzer, &format!("{definitions}\n{select}"));
         let subscription = checked
             .steps()
             .iter()
