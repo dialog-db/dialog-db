@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dialog chat demo</title>
+<meta name="claude:search" content="A working chat channel of 10,000 sample messages, drawn from a live query of a Dialog database that runs as WebAssembly in a worker, with a panel that explains the virtual window step by step and shows the source. A person scrolls the channel, jumps to the oldest or newest message, writes a message, and sees how long each scroll step takes and how many frames came late. Looks like a team chat app with one channel.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15171c);--ink:light-dark(#1c1d22,#e9e9ee);--soft:light-dark(#5d606b,#a3a7b5);--line:light-dark(#e4e4ea,#2b2e37);--bar:light-dark(#3a2a5c,#241a3b);--act:light-dark(#5b34b5,#a98bf5);--on:light-dark(#fff,#17121f);--gap:light-dark(#f3f2f7,#1d2027)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;overflow:hidden}
+header{background:var(--bar);color:#fff;padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+h1{font-size:18px;margin:0;flex:1 1 200px}
+button{font:inherit;min-height:40px;padding:0 14px;border:0;border-radius:8px;background:var(--act);color:var(--on);cursor:pointer}
+header button{background:#ffffff24;color:#fff}
+header button[aria-pressed=true],header button[aria-expanded=true]{background:#fff;color:#2b1f47}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}header :focus-visible{outline-color:#fff}
+#body{flex:1;display:flex;overflow:hidden;position:relative}
+main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+#panel{flex:0 0 48%;overflow-y:auto;border-left:1px solid var(--line);padding:18px 20px 40px;background:var(--bg)}
+#panel h2{font-size:22px;line-height:1.15;margin:0 0 8px}#panel h3{font-size:16px;margin:26px 0 4px}#panel p{margin:0 0 10px;max-width:66ch}
+#strip{position:relative;height:44px;background:var(--gap);border-radius:6px;margin:14px 0 6px;overflow:hidden}
+#strip i{position:absolute;top:0;bottom:0;min-width:4px;background:var(--act)}
+#nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 4px}
+#nums div{font-size:13px;color:var(--soft)}#nums b{display:block;font-size:22px;color:var(--ink);font-variant-numeric:tabular-nums}
+pre{margin:0 0 8px;padding:12px;background:var(--gap);border-radius:8px;overflow-x:auto;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;tab-size:2}
+#files{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+#files button{background:var(--gap);color:var(--ink)}#files button[aria-pressed=true]{background:var(--act);color:var(--on)}
+#file{max-height:70vh;overflow:auto}
+a{color:var(--act)}
+@media(max-width:899px){#panel{position:absolute;inset:0;z-index:2;border:0}}
+#app{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.chat{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.chat h2{margin:0;padding:10px 16px;font-size:17px;border-bottom:1px solid var(--line)}
+steady-scroll{flex:1;height:0}
+steady-scroll::part(above),steady-scroll::part(below){background:repeating-linear-gradient(var(--bg) 0 60px,var(--gap) 60px 64px)}
+.row{padding:8px 16px;overflow-wrap:anywhere}
+.row b{display:block;font-size:15px}
+.row span{display:block;max-width:75ch}
+.row img{display:block;margin-top:6px;border-radius:8px;max-width:100%}
+form{display:flex;gap:8px;padding:10px 16px;border-top:1px solid var(--line)}
+input{flex:1;font:inherit;min-height:44px;padding:0 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);color:var(--ink)}
+form button{min-height:44px}
+#said{margin:0;padding:6px 16px 10px;font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}
+#wait{margin:auto;padding:24px;text-align:center;max-width:46ch}
+#wait strong{display:block;font-size:20px;margin-bottom:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dialog chat demo</h1>
+  <button id="oldest" disabled>Oldest</button>
+  <button id="newest" disabled>Newest</button>
+  <button id="busy" disabled aria-pressed="false">Others keep posting</button>
+  <button id="how" aria-expanded="false" aria-controls="panel">How it works</button>
+</header>
+<div id="body">
+<main>
+  <div id="wait"><strong id="stage">Loading the database…</strong><span id="detail">It runs in a worker of this page. Nothing is sent anywhere, and a reload starts over.</span></div>
+  <div id="app" hidden></div>
+</main>
+<aside id="panel" hidden aria-label="How it works">
+  <h2>The page holds 64 messages, whatever the length of the channel</h2>
+  <p>Which 64 is a fact in the database. Scrolling writes that fact, and one live query draws the rows it picks. Scroll the chat and watch:</p>
+  <div id="strip" role="img" aria-label="Where the drawn messages lie in the whole channel"><i></i></div>
+  <div id="nums"><div><b id="first">0</b>first message drawn</div><div><b id="drawn">0</b>messages on the page</div><div><b id="all">0</b>in the channel</div></div>
+  <h3>The last command the scroll sent</h3>
+  <pre id="command">none yet</pre>
+
+  <h3>1. The scroll box says which rows it wants</h3>
+  <p>A small web component gets the drawn rows, and two counts: how many rows stand before them and after them. When you come close to an edge of the drawn rows, it fires an event with the row numbers it wants. It knows nothing of chats or databases.</p>
+  <pre data-from="source/steady-scroll" data-start="    this.#asked = next;" data-end="  }
+
+  /** Show the row"></pre>
+  <h3>2. The view turns the event into a command</h3>
+  <p>The view is notation. <code>:before</code> and <code>:after</code> are the two counts, and <code>:onwindow</code> names the command to send, filled from the event.</p>
+  <pre data-from="source/chat.clj" data-start="             [:steady-scroll" data-end="(select (page:1"></pre>
+  <h3>3. An effect writes one fact</h3>
+  <p>The fact goes into the session layer: it lives in this page only, is never saved and never synced.</p>
+  <pre data-from="source/chat.clj" data-start="(effect (_ :chat/scroll!" data-end="; ---- Views"></pre>
+  <h3>4. The query reads the fact and picks the rows</h3>
+  <p>The log is keyed by message number. So the window is a range of keys, from <code>?low</code> up to <code>?high</code>, and the messages outside it need not be read. The rest joins each message to its author's name.</p>
+  <pre data-from="source/chat.clj" data-start="(view/html (?p :chat/transcript" data-end="  (?view = [:section"></pre>
+  <h3>5. Only the difference reaches the page</h3>
+  <p>The database runs in a worker. Its answer is compared with the one before, and the page gets a list of changes: rows to add, change, move or remove.</p>
+  <pre data-from="source/chat.rs" data-start="        let frame = self.leveled.poll" data-end="        Ok(Took {"></pre>
+  <h3>6. The box keeps what you read in place</h3>
+  <p>Rows differ in height, and nobody knows the height of a row that was never drawn. So the box measures each row it has seen and takes the average for the others. When rows come, go or grow, as a late picture does, it finds the row nearest the middle of the view and sizes the empty space above so that this row does not move.</p>
+  <pre data-from="source/steady-scroll" data-start="  #keep(at, was, drawn) {" data-end="  /**
+   * Take the rows"></pre>
+
+  <h3>The whole source</h3>
+  <p>This is a prototype. The scroll box and the first version of the chat are on the <a href="https://github.com/dialog-db/dialog-db/tree/spike/steady-scrolling/rust/dialog-html">spike/steady-scrolling branch of dialog-db</a>. The message box and the sample sentences were added for this page.</p>
+  <div id="files"></div>
+  <pre id="file" tabindex="0"></pre>
+</aside>
+</div>
+<form id="compose">
+  <input id="text" aria-label="Message" placeholder="Message #general" autocomplete="off" disabled>
+  <button id="send" disabled>Send</button>
+</form>
+<p id="said">10,000 sample messages, some with pictures that load late.</p>
+<script type="module">
+import "./steady-scroll.js";
+import { mount } from "./applier.js";
+const $ = (id) => document.getElementById(id);
+
+// A picture that arrives 0.2 to 1.5 seconds after its row is drawn, so its row grows.
+customElements.define("late-picture", class extends HTMLElement {
+  static observedAttributes = ["of"];
+  attributeChangedCallback(_, old, of) {
+    if (old === of) return;
+    clearTimeout(this.timer);
+    this.replaceChildren();
+    if (!of) return;
+    const n = Number(of), tall = 100 + ((n * 37) % 300), hue = (n * 47) % 360;
+    this.timer = setTimeout(() => {
+      const image = document.createElement("img");
+      image.alt = "Sample picture";
+      image.src = "data:image/svg+xml," + encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="${tall}"><rect width="300" height="${tall}" fill="hsl(${hue} 45% 62%)"/><circle cx="220" cy="${tall * 0.35}" r="28" fill="hsl(${hue} 70% 85%)"/><path d="M0 ${tall}L110 ${tall * 0.45}L190 ${tall * 0.8}L240 ${tall * 0.6}L300 ${tall}Z" fill="hsl(${hue} 40% 38%)"/></svg>`);
+      this.append(image);
+    }, 200 + ((n * 131) % 1300));
+  }
+});
+
+// The database: in a worker, or on this thread if the browser refuses one.
+let where = "a worker";
+async function connect() {
+  try {
+    const worker = new Worker(new URL("./chat-worker.js", import.meta.url), { type: "module" });
+    const waiting = new Map();
+    let next = 0;
+    const ready = new Promise((done, failed) => {
+      worker.onerror = (event) => failed(new Error(event.message || "the worker did not start"));
+      worker.onmessage = ({ data }) => {
+        if (data.ready) return done();
+        if (data.broken) return failed(new Error(data.broken));
+        const ask = waiting.get(data.id);
+        waiting.delete(data.id);
+        data.error ? ask.failed(new Error(data.error)) : ask.done(data.answer);
+      };
+    });
+    await ready;
+    return (request) => new Promise((done, failed) => {
+      waiting.set(++next, { done, failed });
+      worker.postMessage({ id: next, request: JSON.stringify(request) });
+    });
+  } catch (error) {
+    console.warn("no worker:", error);
+    where = "the page's own thread (no worker here)";
+    const wasm = await import("./pkg/steady_chat.js");
+    await wasm.default();
+    return (request) => globalThis.dialogChat(JSON.stringify(request));
+  }
+}
+
+const root = $("app");
+let ask, total = 10000, last = null, moves = 0, late = 0, scrolling = 0, seen = 0;
+const say = () => {
+  $("said").textContent = last
+    ? `${total.toLocaleString()} messages · last step ${(last.check + last.commit + last.query + last.draw).toFixed(1)} ms, ${last.query.toFixed(1)} of it the query · ${moves} window moves · ${late} late frames of ${seen} while scrolling · database in ${where}`
+    : `${total.toLocaleString()} sample messages, some with pictures that load late · database in ${where}`;
+};
+// Where the drawn rows lie in the channel.
+function place() {
+  const box = root.querySelector("steady-scroll");
+  if (!box) return;
+  const first = Number(box.getAttribute("before")) || 0, drawn = box.childElementCount;
+  $("first").textContent = first.toLocaleString();
+  $("drawn").textContent = drawn;
+  $("all").textContent = total.toLocaleString();
+  const mark = $("strip").firstElementChild;
+  mark.style.left = `min(${(first / total) * 100}%, 100% - 4px)`;
+  mark.style.width = `${(drawn / total) * 100}%`;
+}
+// One request at a time, each answer drawn before the next is asked.
+let queue = Promise.resolve();
+const send = (request) => (queue = queue.then(async () => {
+  const { ops, ...took } = JSON.parse(await ask(request));
+  if (ops) applier.apply(ops);
+  if (took.query !== undefined) { last = took; total = took.length; }
+  if (request.fired) {
+    moves += 1;
+    const [from, to] = request.fired.data.map((read) => read.Number);
+    if (from !== undefined) $("command").textContent = `(:chat/scroll! {:page page:1 :from ${from} :to ${to}})`;
+  }
+  place();
+  say();
+}).catch((error) => { $("said").textContent = `Something failed: ${error.message ?? error}`; console.error(error); }));
+const applier = mount(root, (fired) => send({ fired }));
+
+// Frames that start more than 25 ms after the one before, while a scroll is under way.
+let before = 0;
+requestAnimationFrame(function frame(now) {
+  if (now < scrolling && before) { seen += 1; if (now - before > 25) late += 1; }
+  before = now;
+  requestAnimationFrame(frame);
+});
+
+// The panel, and the files it quotes: the excerpts are cut from the files the page runs.
+const FILES = {
+  "source/chat.clj": ["The chat, in notation", "./source/chat.clj.txt"],
+  "source/steady-scroll": ["The scroll box", "./steady-scroll.js"],
+  "source/chat.rs": ["The host, in Rust", "./source/chat.rs.txt"],
+  "source/main.rs": ["Its page interface", "./source/main.rs.txt"],
+  "source/worker": ["The worker", "./chat-worker.js"],
+  "source/applier": ["Changes to the page", "./applier.js"],
+};
+const held = {};
+const load = (name) => (held[name] ??= fetch(FILES[name][1]).then((answer) => {
+  if (!answer.ok) throw new Error(`${FILES[name][0]}: ${answer.status}`);
+  return answer.text();
+}));
+async function show(name) {
+  for (const button of $("files").children) button.setAttribute("aria-pressed", button.dataset.name === name);
+  $("file").textContent = await load(name).catch(String);
+  $("file").scrollTop = 0;
+}
+let explained = false;
+function explain() {
+  if (explained) return;
+  explained = true;
+  for (const [name, [label]] of Object.entries(FILES)) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.dataset.name = name;
+    button.onclick = () => show(name);
+    $("files").append(button);
+  }
+  show("source/chat.clj");
+  for (const at of document.querySelectorAll("pre[data-from]")) load(at.dataset.from).then((text) => {
+    const start = text.indexOf(at.dataset.start), end = text.indexOf(at.dataset.end, start);
+    const lines = text.slice(start, end).trimEnd().split("\n");
+    const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => line.search(/\S/)));
+    at.textContent = start < 0 || end < 0 ? "This part of the source was not found." : lines.map((line) => line.slice(indent)).join("\n");
+  }, (error) => { at.textContent = String(error); });
+}
+function open(on) {
+  $("panel").hidden = !on;
+  $("how").setAttribute("aria-expanded", on);
+  if (on) { explain(); place(); }
+}
+$("how").onclick = () => {
+  const on = $("panel").hidden;
+  open(on);
+  history.replaceState(null, "", on ? "#how-it-works" : "#chat");
+};
+const routed = () => open(location.hash === "#how-it-works");
+addEventListener("hashchange", routed);
+routed();
+
+const begun = performance.now();
+const clock = setInterval(() => { if (ask) $("stage").textContent = `Writing 10,000 messages… ${Math.round((performance.now() - begun) / 1000)} s`; }, 250);
+try {
+  ask = await connect();
+  await send({ open: total });
+} catch (error) {
+  $("stage").textContent = "The database could not start";
+  $("detail").textContent = String(error.message ?? error);
+}
+clearInterval(clock);
+const list = root.querySelector("steady-scroll");
+if (list) {
+  $("wait").remove();
+  root.hidden = false;
+  list.tabIndex = 0;
+  list.addEventListener("scroll", () => { scrolling = performance.now() + 150; }, { passive: true });
+  for (const id of ["oldest", "newest", "busy", "text", "send"]) $(id).disabled = false;
+  const jump = (key) => list.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+  $("oldest").onclick = () => jump("Home");
+  $("newest").onclick = () => jump("End");
+  let timer;
+  $("busy").onclick = () => {
+    const on = $("busy").getAttribute("aria-pressed") !== "true";
+    $("busy").setAttribute("aria-pressed", on);
+    clearInterval(timer);
+    if (on) timer = setInterval(() => send({ post: true }), 1500);
+  };
+  $("compose").onsubmit = async (event) => {
+    event.preventDefault();
+    const text = $("text").value.trim();
+    if (!text) return;
+    $("text").value = "";
+    await send({ say: text });
+    jump("End");
+  };
+  window.list = list;
+}
+say();
+</script>
+</body>
+</html>

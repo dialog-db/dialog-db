@@ -63,17 +63,36 @@ pub struct Chat {
     pub length: usize,
 }
 
-/// The words a message is made of.
-const WORDS: &str =
-    "the window is data and one query reads the rows in it while scrolling writes the window";
+/// What sample messages are made of.
+const SAID: &[&str] = &[
+    "Morning!",
+    "The build is green again.",
+    "Can someone look at the import page? It takes a while on my phone.",
+    "I moved the launch notes into the shared folder.",
+    "Lunch at one?",
+    "The second draft reads much better than the first.",
+    "I could not reproduce it, which browser was that?",
+    "Same here.",
+    "Let us keep the old layout until people have tried the new one.",
+    "The numbers from yesterday were off by a day, I fixed the chart.",
+    "Thanks, that did it.",
+    "I will be back online after the train gets out of the tunnel.",
+    "Who has the key to the storage room?",
+    "The trick is to keep only the rows you can see, and to ask for the others as you get there.",
+    "Yes please.",
+    "We should write this down somewhere before we all forget it.",
+    "It works offline too, I tried it on the plane.",
+];
 
-/// What the `n`th message says: between 3 and 90 words, most of them
-/// short, as the made-up list of `page.html` has it.
+/// What the `n`th message says: one to eight sentences, most of them few.
 fn text(n: usize) -> String {
-    let words: Vec<&str> = WORDS.split(' ').collect();
-    let hash = f64::from((n as u32 + 1).wrapping_mul(2_654_435_761)) / 4_294_967_296.0;
-    let long = (3.0 + hash * hash * 87.0) as usize;
-    let said: Vec<&str> = (0..long).map(|at| words[(n + at) % words.len()]).collect();
+    let mix = |salt: u32| (n as u32 + 1).wrapping_mul(2_654_435_761).rotate_left(salt);
+    let hash = f64::from(mix(0)) / 4_294_967_296.0;
+    let long = 1 + (hash * hash * hash * 8.0) as usize;
+    let first = mix(13) as usize;
+    let said: Vec<&str> = (0..long)
+        .map(|at| SAID[(first + at * 5) % SAID.len()])
+        .collect();
     format!("{n}. {}", said.join(" "))
 }
 
@@ -123,6 +142,7 @@ impl Chat {
             r#"(assert (person:ada :person/name "Ada"))
                (assert (person:bob :person/name "Bob"))
                (assert (person:cy :person/name "Cy"))
+               (assert (person:you :person/name "You"))
                (assert (channel:1 :channel/name "general" :channel/head {length}))"#
         );
         let people = checked(&mut analyzer, &people)?;
@@ -187,6 +207,19 @@ impl Chat {
             "{}(assert (channel:1 :channel/head {}))",
             message(n),
             n + 1
+        ))
+        .await
+    }
+
+    /// Post what the reader wrote, by the notebook's own command.
+    pub async fn say(&mut self, text: &str) -> Result<Took> {
+        let n = self.length;
+        self.length += 1;
+        let text = serde_json::to_string(&text.replace(['\n', '\r', '\t'], " "))?;
+        self.send(&format!(
+            "(:chat/post! {{:channel channel:1 :text {text} :page page:1 :nonce \"{n}\" \
+             :author person:you :time {n} :position \"n{}\"}})",
+            1_000_000 + n
         ))
         .await
     }

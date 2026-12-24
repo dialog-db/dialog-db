@@ -143,9 +143,10 @@ mod page {
                 let (rows, ms) = chat.rows(select).await?;
                 return Ok(json!({ "rows": rows.len(), "ms": ms }));
             }
-            let took = match request.get("fired") {
-                Some(fired) => chat.fire(&serde_json::from_value(fired.clone())?).await?,
-                None => chat.post().await?,
+            let took = match (request.get("fired"), request.get("say").and_then(Value::as_str)) {
+                (Some(fired), _) => chat.fire(&serde_json::from_value(fired.clone())?).await?,
+                (None, Some(text)) => chat.say(text).await?,
+                (None, None) => chat.post().await?,
             };
             let ops = chat.take();
             Ok(said(took, ops, chat.length))

@@ -126,7 +126,8 @@
   :name :chat/message
 
   ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m)
-  (assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x)))
+  (assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x
+              :message/picture "")))
 
 ; A post to a channel puts its message in the channel's log at the post's
 ; key, which is then the channel's newest, and counts it.
