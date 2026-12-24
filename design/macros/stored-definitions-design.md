@@ -22,11 +22,13 @@
   Lines that start `STORED` are the laid-out document's measurements
   (`tests/stored_definitions.rs`,
   [`stored-definitions/measurements.txt`](stored-definitions/measurements.txt)).
-- The body this document proposes is not built. The tests build its bytes
-  from the rules' text, with the engine's own labelling, and change no
-  crate. Sizes of bodies and what the labelling does are measured.
-  Entities of the proposed bodies are not computed and are written
-  `rule:<h>`.
+- The body this document proposes is not built in the engine. The tests
+  build its bytes from the rules' text, with the engine's own labelling,
+  and change no crate. Sizes of bodies and what the labelling does are
+  measured. A prototype in the test reads a rule back from its body
+  alone, and carries one from a replica to a second that held no block,
+  which compiles a form with it (part 10). Entities of the proposed
+  bodies are not computed and are written `rule:<h>`.
 
 Words used:
 
@@ -568,6 +570,16 @@ Printed back from the body alone:
 Printed back with the name fact and the map, which hold `f`, `t`, the
 name and where each part stood: the text as written, in the printer's
 layout.
+
+Measured (`a_rule_read_back_from_its_body_expands_alike`): the test
+prints (a), (b) and (c) from their bodies alone, with a printer of about
+ninety lines, naming a variable `?v1` where the body has `~1`. Each text
+read back and stored again is the same body, byte for byte (part 11,
+case 26, on the prototype). The driver that exists, given the rule read
+back, expands a form as it does with the rule as written:
+`(app/overdue :thing/one)` to `(:thing/one :todo/overdue true)`, and a
+call of `app/assert-each` with and without keyword pairs to the same
+`app/do` form (`DESIGN read back`).
 
 #### (b) A rest, and a template written once for each member
 
@@ -1422,6 +1434,21 @@ Where each open issue lands:
 - #1235 decides what step 3's conflict gives. #1198 and #1185 are step
   5's. #1167 is step 7's.
 
+**Step 1 was run as a prototype outside the engine** (`synced`, in
+`stored_definitions_design.rs`, with `integration-tests`). One replica
+stores rules (a), (b), (c) and the `app/memo-kind` rule as their
+proposed bodies, each with an index fact for its word, and two index
+facts for `app/overdue` that no body bears out (one on an entity with no
+body, one on the entity of a rule that takes another word), and pushes
+to a local S3 server. A second replica pulls the head, holding no block.
+It reads the index for `app/overdue` and finds three facts, sets aside
+the two that no body bears out, reads the one body back, and compiles
+`(app/overdue :thing/one)` to `(:thing/one :todo/overdue true)`, in 2
+requests (`DESIGN synced`). What the prototype does not do is what step
+1 has to build: the facts are under `design.` names, the entity is not
+the body's reference, the body is not checked against its entity, and
+nothing is installed through the engine.
+
 **Step 1 is the first thing to build, and is a day or two.** It is small
 because the engine does not have to evaluate a form pattern yet: the
 notation's driver evaluates the rule, as it evaluates every rule about
@@ -1442,8 +1469,9 @@ cannot serve is refused where its author can act. This order is his words of 202
 don't care about syntax rules if users can't define them and sync them":
 defining and syncing come first.
 
-The prototype of step 1's labelling is `stored_definitions_design.rs`
-(about 300 lines for the nodes, the atoms and the spelling). The
+The prototype of step 1's labelling, of reading a body back and of the
+path between two replicas is `stored_definitions_design.rs` (about 300
+lines for the nodes, the atoms and the spelling, 90 for the printer). The
 prototype of its finding and loading is the spike's
 `syntax_rules/store.rs` on `spike/syntax-rules-partial-replica`, whose
 stored text is replaced by the body.
@@ -1788,13 +1816,15 @@ may be right, and readings 1 and 2 of part 12 say so.
 
 ## What was not verified
 
-- **Nothing of the proposed body is built.** Its bytes and its labelling
-  are measured by a test that builds them from text, for the rules of
-  part 2 and for 400 generated ones. The generator does not cover
-  premises beside the pattern, several conclusions, or a rest over
-  anything but a variable. Its reference, and
-  so any entity, is not computed. No install, no load and no sync of it
-  was run.
+- **Nothing of the proposed body is built in the engine.** Its bytes and
+  its labelling are measured by a test that builds them from text, for
+  the rules of part 2 and for 400 generated ones. The generator does not
+  cover premises beside the pattern, several conclusions, or a rest over
+  anything but a variable. The body's reference, and so any entity, is
+  not computed. The prototype that reads a body back and syncs one (part
+  10) is test code beside the crates: it shows that the body is enough
+  to rebuild a rule that works and that it is found by its word on a
+  second replica, not that the engine stores, checks or installs one.
 - **The premises beside a pattern are spelled approximately** in the
   measured body of `app.do/induce` (703 bytes): format 6's own spelling
   of `distinct` and of typed variables was not reproduced. The bodies of

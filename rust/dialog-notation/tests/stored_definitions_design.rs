@@ -11,7 +11,12 @@
 //! - that two spellings of a rule (other names, premises, set members or
 //!   keys in another order) are one body, byte for byte;
 //! - what the labelling does with members that are alike but for their
-//!   variables.
+//!   variables, and over generated rules;
+//! - that a rule read back from its body alone is stored again as the
+//!   same body and expands a form as the rule as written does;
+//! - with `integration-tests`, that such a body pushed by one replica is
+//!   found by its word on a second that held no block, and compiles a
+//!   form there (`synced`).
 //!
 //! The body built here is the proposed one, not one the engine reads:
 //! nothing in the crates is changed. The labelling is the engine's own
@@ -19,10 +24,13 @@
 //!
 //! Every test prints lines that start `DESIGN`; the document cites them.
 //!
-//! Run: `cargo test -p dialog-notation --test stored_definitions_design -- --nocapture --test-threads=1`.
+//! Run: `cargo test -p dialog-notation --test stored_definitions_design -- --nocapture --test-threads=1`,
+//! and with `--features integration-tests` for `synced`.
 //!
 //! Native only: the measurements are of bytes, which do not differ in
-//! the browser.
+//! the browser, and the S3 server `synced` uses is provisioned natively.
+//! No test here covers the browser: these are experiments for a design,
+//! not tests of what the crates do.
 #![cfg(not(target_arch = "wasm32"))]
 // One test commits to a branch nothing else writes.
 #![allow(deprecated)]
@@ -1370,6 +1378,337 @@ fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
         distinct.len()
     );
     Ok(())
+}
+
+/// A part of a decoded body, by its key.
+fn held<'a>(ipld: &'a Ipld, key: &str) -> Result<&'a Ipld> {
+    match ipld {
+        Ipld::Map(map) => map
+            .get(key)
+            .ok_or_else(|| anyhow!("no `{key}` in a body's map")),
+        _ => bail!("not a map where `{key}` was looked for"),
+    }
+}
+
+/// The form a stored node says, in the notation: variables by the
+/// number of their stored names, since no map is read.
+fn said(node: &Ipld) -> Result<String> {
+    let Ipld::Map(map) = node else {
+        bail!("a node that is not a map");
+    };
+    let list = |items: &Ipld| -> Result<Vec<String>> {
+        match items {
+            Ipld::List(items) => items.iter().map(said).collect(),
+            _ => bail!("not a list"),
+        }
+    };
+    if let Some(variable) = map.get("?") {
+        return Ok(match held(variable, "name") {
+            Ok(Ipld::String(name)) => format!("?v{}", name.trim_start_matches('~')),
+            _ => "_".to_string(),
+        });
+    }
+    if let Some(Ipld::String(word)) = map.get("word") {
+        return Ok(word.clone());
+    }
+    if let Some(operator) = map.get("apply") {
+        let mut parts = vec![said(operator)?];
+        if let Some(items) = map.get("items") {
+            parts.extend(list(items)?);
+        }
+        if let Some(Ipld::Map(terms)) = map.get("terms") {
+            let terms: Vec<String> = terms
+                .iter()
+                .map(|(key, term)| Ok(format!(":{key} {}", said(term)?)))
+                .collect::<Result<_>>()?;
+            parts.push(format!("{{{}}}", terms.join(" ")));
+        }
+        return Ok(format!("({})", parts.join(" ")));
+    }
+    if let Some(items) = map.get("tuple") {
+        return Ok(format!("[{}]", list(items)?.join(" ")));
+    }
+    if let Some(members) = map.get("set") {
+        return Ok(format!("#{{{}}}", list(members)?.join(" ")));
+    }
+    if let Some(Ipld::List(entries)) = map.get("struct") {
+        let mut parts = Vec::new();
+        for entry in entries {
+            let Ipld::List(pair) = entry else {
+                bail!("a struct's entry that is not a pair");
+            };
+            let key = match &pair[0] {
+                Ipld::Map(key) => match key.get("word") {
+                    Some(Ipld::String(word)) => format!(":{word}"),
+                    _ => said(&pair[0])?,
+                },
+                _ => bail!("a struct's key that is not a node"),
+            };
+            parts.push(format!("{key} {}", said(&pair[1])?));
+        }
+        if let Some(rest) = map.get("...") {
+            parts.push(format!("... {}", said(rest)?));
+        }
+        return Ok(format!("{{{}}}", parts.join(" ")));
+    }
+    if let Some(rest) = map.get("...") {
+        return Ok(format!("... {}", said(rest)?));
+    }
+    if let Some(Ipld::String(entity)) = map.get("entity:") {
+        return Ok(format!(":{}", entity.trim_end_matches(':')));
+    }
+    if let Some(Ipld::Bool(flag)) = map.get("boolean:") {
+        return Ok(flag.to_string());
+    }
+    bail!("a node this printer does not know: {node:?}")
+}
+
+/// The rule a proposed body says, printed from the body alone: one
+/// conclusion and one premise, each over a form pattern.
+fn printed(body: &[u8]) -> Result<String> {
+    let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    let rule = held(&ipld, "rule")?;
+    let (Ipld::List(writes), Ipld::List(premises)) = (held(rule, "deduce")?, held(rule, "when")?)
+    else {
+        bail!("a body whose writes or premises are not lists");
+    };
+    let ([write], [premise]) = (writes.as_slice(), premises.as_slice()) else {
+        bail!("this printer reads one conclusion and one premise");
+    };
+    let form = |holder: &Ipld| said(held(held(held(holder, "is")?, "match")?, "form")?);
+    let (Ipld::String(concluded), Ipld::String(read)) = (
+        held(held(write, "attribute")?, "the")?,
+        held(held(held(premise, "assert")?, "the")?, "symbol:")?,
+    ) else {
+        bail!("a relation that is not text");
+    };
+    let within = held(premise, "where")?;
+    Ok(format!(
+        "(deduce ({} :{concluded} `{}) ({} :{read} `{}))",
+        said(held(write, "of")?)?,
+        form(write)?,
+        said(held(within, "of")?)?,
+        form(within)?
+    ))
+}
+
+/// What the rules `text` writes make of `form`, printed.
+async fn made(text: &str, form: &str) -> Result<Vec<String>> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let rules = Rules::read(text).map_err(|error| anyhow!("{error}"))?;
+    let forms = read(form)?;
+    let form = Syntax::try_from(forms.first().ok_or_else(|| anyhow!("a form"))?)?;
+    let mut expanded = rules
+        .expand(&[form], &operator)
+        .await
+        .map_err(|error| anyhow!("{error}"))?;
+    let expanded = expanded.remove(0).map_err(|error| anyhow!("{error}"))?;
+    Ok(expanded.forms.iter().map(Syntax::to_string).collect())
+}
+
+/// A rule read back from its proposed body alone, with no map and no
+/// text: stored again it is the same body, and the driver that exists
+/// expands a form with it as it does with the rule as written.
+#[tokio::test]
+async fn a_rule_read_back_from_its_body_expands_alike() -> Result<()> {
+    for (label, text, form) in [
+        ("a", SMALLEST, "(app/overdue :thing/one)"),
+        (
+            "b",
+            EACH,
+            "(app/assert-each #{(?t :todo/done true)} (?t :todo/text ?x))",
+        ),
+        (
+            "c",
+            PAIRS,
+            "(app/assert-each #{(?t :todo/done true)} :name :app/x (?t :todo/text ?x))",
+        ),
+    ] {
+        let body = labelled(text)?
+            .body
+            .ok_or_else(|| anyhow!("{label}: the labelling refused the rule"))?;
+        let back = printed(&body)?;
+        let again = labelled(&back)?.body;
+        assert_eq!(
+            again.as_deref(),
+            Some(body.as_slice()),
+            "{label}: read back and stored again"
+        );
+        let written = made(text, form).await?;
+        let read_back = made(&back, form).await?;
+        assert_eq!(written, read_back, "{label}: {form}");
+        println!("DESIGN read back {label}: {back}");
+        println!(
+            "DESIGN read back {label}: stored again it is the same {} bytes; it expands {form} to {written:?}, as the rule as written does",
+            body.len()
+        );
+    }
+    Ok(())
+}
+
+/// The first step of the design's build, as a prototype outside the
+/// engine: a rule about syntax written on one replica is stored as its
+/// proposed body with an index fact for its word, pushed, and found by
+/// that word on a second replica that held no block, which reads the
+/// body back and compiles a form with it.
+///
+/// What it does not do: the facts are under `design.` names, since a
+/// test cannot write under `dialog.`; the entity is not the body's
+/// reference, which is not built; and the reader checks the index fact
+/// against the body by its word, not the body against its entity.
+#[cfg(feature = "integration-tests")]
+mod support {
+    pub mod s3;
+}
+
+#[cfg(feature = "integration-tests")]
+mod synced {
+    use super::*;
+    use base58::ToBase58 as _;
+    use dialog_corpus::selector::Constrained;
+    use dialog_corpus::{Entity, Relation, Statement, Update};
+    use dialog_remote_s3::helpers::S3Address;
+    use dialog_repository::helpers::Counting;
+    use dialog_repository::{Branch, Download};
+
+    const SOURCE: &str = "design.rule/source";
+    const TAKES: &str = "design.rule/takes";
+
+    struct Stored(&'static str, Entity, Value);
+
+    impl Statement for Stored {
+        fn assert(self, update: &mut impl Update) {
+            let the: Relation = self.0.parse().expect("an attribute");
+            update.associate(the, self.1, self.2, Cardinality::Many);
+        }
+
+        fn retract(self, update: &mut impl Update) {
+            let the: Relation = self.0.parse().expect("an attribute");
+            update.dissociate(the, self.1, self.2);
+        }
+    }
+
+    fn entity(text: &str) -> Entity {
+        text.parse().expect("an entity")
+    }
+
+    type Env = Counting<
+        dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>,
+    >;
+
+    async fn select(
+        branch: &Branch,
+        env: &Env,
+        selector: Selector<Constrained>,
+    ) -> Result<Vec<Fact>> {
+        Ok(branch
+            .claims()
+            .select(selector)
+            .to_owned()
+            .perform(env)
+            .await?
+            .try_collect()
+            .await?)
+    }
+
+    /// The word a proposed body's premise takes: the operator of its
+    /// form pattern.
+    fn word_of(body: &[u8]) -> Result<String> {
+        let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+        let Ipld::List(premises) = held(held(&ipld, "rule")?, "when")? else {
+            bail!("premises that are not a list");
+        };
+        let form = held(
+            held(held(held(&premises[0], "where")?, "is")?, "match")?,
+            "form",
+        )?;
+        match held(held(form, "apply")?, "word")? {
+            Ipld::String(word) => Ok(word.clone()),
+            _ => bail!("an operator that is not a word"),
+        }
+    }
+
+    #[dialog_common::test]
+    async fn it_syncs_a_rule_about_syntax_and_compiles_with_it(s3: S3Address) -> Result<()> {
+        let (writer, here, subject) = support::s3::joined(&s3, None).await?;
+        let mut transaction = here.transaction();
+        let mut stored = 0;
+        for (at, text) in [SMALLEST, EACH, PAIRS, OWN].into_iter().enumerate() {
+            let body = labelled(text)?
+                .body
+                .ok_or_else(|| anyhow!("the labelling refused a rule"))?;
+            let this = entity(&format!("rule:{}", [at as u8 + 1; 32].to_base58()));
+            let word = entity(&format!("word:{}", word_of(&body)?));
+            transaction = transaction
+                .assert(Stored(SOURCE, this.clone(), Value::Bytes(body)))
+                .assert(Stored(TAKES, this, Value::Entity(word)));
+            stored += 1;
+        }
+        // An index fact a peer could write: the word of rule (a) on an
+        // entity that holds no body, and on one whose body takes
+        // another word.
+        transaction = transaction
+            .assert(Stored(
+                TAKES,
+                entity(&format!("rule:{}", [9u8; 32].to_base58())),
+                Value::Entity(entity("word:app/overdue")),
+            ))
+            .assert(Stored(
+                TAKES,
+                entity(&format!("rule:{}", [4u8; 32].to_base58())),
+                Value::Entity(entity("word:app/overdue")),
+            ));
+        transaction.commit().publish().perform(&writer).await?;
+        here.push().perform(&writer).await?;
+
+        let (peer, branch, _) = support::s3::joined(&s3, Some(subject)).await?;
+        branch.pull(Download::MinimalRanges).perform(&peer).await?;
+        let env = Counting::new(peer);
+        let the = |name: &str| -> Relation { name.parse().expect("an attribute") };
+        let indexed = select(
+            &branch,
+            &env,
+            Selector::new()
+                .the(the(TAKES))
+                .is(Value::Entity(entity("word:app/overdue"))),
+        )
+        .await?;
+        let (mut rules, mut set_aside) = (Vec::new(), 0);
+        for fact in &indexed {
+            let bodies = select(
+                &branch,
+                &env,
+                Selector::new().the(the(SOURCE)).of(fact.of.clone()),
+            )
+            .await?;
+            let borne_out = bodies.iter().find_map(|body| match &body.is {
+                Value::Bytes(bytes) if word_of(bytes).ok().as_deref() == Some("app/overdue") => {
+                    Some(bytes.clone())
+                }
+                _ => None,
+            });
+            match borne_out {
+                Some(body) => rules.push(printed(&body)?),
+                None => set_aside += 1,
+            }
+        }
+        let fetched = env.count("hydrate::Hydrate");
+        assert_eq!(
+            (rules.len(), set_aside),
+            (1, 2),
+            "one rule of the word, and two index facts no body bears out"
+        );
+        let compiled = made(&rules.join("\n"), "(app/overdue :thing/one)").await?;
+        assert_eq!(compiled, ["(:thing/one :todo/overdue true)"]);
+        println!(
+            "DESIGN synced: {stored} rules about syntax stored on one replica as their proposed \
+             bodies with an index fact each; a second replica that held no block found {} index \
+             facts for `app/overdue`, set aside {set_aside} that no body bears out, read 1 body \
+             back in {fetched} requests and compiled (app/overdue :thing/one) to {compiled:?}",
+            indexed.len()
+        );
+        Ok(())
+    }
 }
 
 /// The part of a load this design adds on the path that matches before

@@ -112,6 +112,15 @@ DESIGN generated example: (deduce (?form :syntax/expansion `(w8 #{?n1 ?n2} [?n0]
 DESIGN generated example: (deduce (?form :syntax/expansion `(w8 (w2 ?n2 ?n1) (w7 ?n0 ?n0))) (?form :syntax/form `(w9 :k/c2 [:k/c0 {:f2 :k/c0 :f0 :k/c0 :f3 ?n2} (w1 :k/c0 ?n1)])))
 DESIGN generated example: (deduce (?form :syntax/expansion `(w8 #{?n1} (w2 ?n4 ?n0 ?n5) [?n2] (w7 ?n3 ?n3))) (?form :syntax/form `(w9 (w0 {:f3 ?n4} #{(w0 ?n5) (w1 ?n0) (w0 ?n2) ... ?n1}) :k/c1)))
 DESIGN generated: 400 rules, each in two spellings (other names, sets and structs in another order): every pair one body; 370 bodies in all; 397 rests among them; 7 needed a search, the most bodies spelled for one 3; 0 refused by the labelling
+DESIGN read back a: (deduce (?v0 :syntax/expansion `(?v1 :todo/overdue true)) (?v0 :syntax/form `(app/overdue ?v1)))
+DESIGN read back a: stored again it is the same 301 bytes; it expands (app/overdue :thing/one) to ["(:thing/one :todo/overdue true)"], as the rule as written does
+DESIGN read back b: (deduce (?v2 :syntax/expansion `(app/do {:effect #{... (assert ?v0)} :when #{... ?v1}})) (?v2 :syntax/form `(app/assert-each #{... ?v0} ... ?v1)))
+DESIGN read back b: stored again it is the same 385 bytes; it expands (app/assert-each #{(?t :todo/done true)} (?t :todo/text ?x)) to ["(app/do effect: #{(assert (?t :todo/done true))} when: #{(?t :todo/text ?x)})"], as the rule as written does
+DESIGN read back c: (deduce (?v1 :syntax/expansion `(app/do {:when #{... ?v0} :effect #{... (assert ?v4)} ... {?v3 ?v2}})) (?v1 :syntax/form `(app/assert-each #{... ?v4} ... {?v3 ?v2} ... ?v0)))
+DESIGN read back c: stored again it is the same 485 bytes; it expands (app/assert-each #{(?t :todo/done true)} :name :app/x (?t :todo/text ?x)) to ["(app/do effect: #{(assert (?t :todo/done true))} name: :app/x when: #{(?t :todo/text ?x)})"], as the rule as written does
+
+# cargo test -p dialog-notation --features integration-tests --test stored_definitions_design -- --nocapture --test-threads=1 it_syncs
+DESIGN synced: 4 rules about syntax stored on one replica as their proposed bodies with an index fact each; a second replica that held no block found 3 index facts for `app/overdue`, set aside 2 that no body bears out, read 1 body back in 2 requests and compiled (app/overdue :thing/one) to ["(:thing/one :todo/overdue true)"]
 
 # cargo test -p dialog-notation --features integration-tests --test stored_definitions_fetch -- --nocapture --test-threads=1
 DESIGN fetch 400 rules (187400 bytes of bodies), stored by entity: read by entity: 2 requests for the index, 10 with the 16 bodies; every body cold 14; every body after 5 more
