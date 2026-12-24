@@ -307,6 +307,8 @@ impl Error {
             Error::StrayComma => Error::StrayComma,
             // A key is shown as written.
             Error::Unsaid(key) => Error::Unsaid(key),
+            Error::UnknownSaid(key) => Error::UnknownSaid(key),
+            Error::SaidType(key, takes, value) => Error::SaidType(key, takes, say(&value)),
             Error::SaidTwice(key) => Error::SaidTwice(key),
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
@@ -345,7 +347,7 @@ impl Error {
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::Unread(attributes) => Error::Unread(attributes),
-            Error::Unnamed(key, value) => Error::Unnamed(key, value),
+            Error::Unnamed(on) => Error::Unnamed(on),
             Error::Untriggerable(on) => Error::Untriggerable(on),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
@@ -393,9 +395,9 @@ impl Error {
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
-            Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
@@ -627,8 +629,9 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
         true => format!(
             "{claim} would take the place of the claim a concept of {earlier} gave it: what \
              reads {earlier} would stop reading what that concept derived or what was written \
-             under its claim; give the claim another name, or, for a concept written anew, \
-             declare the claim first and write the concept over it"
+             under its claim; give the claim another name, or retract the concept's rules and \
+             write the claim and then the concept, in one text or in two, and any rule that \
+             reads {earlier} after them"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \
@@ -740,15 +743,6 @@ fn dialog_owned(attribute: &str) -> String {
     )
 }
 
-/// `key` with the mark it is written with: a name is said, `@name`, and
-/// any other is an attribute.
-fn keyed(key: &str) -> String {
-    match key {
-        "name" => "@name".to_string(),
-        key => format!(":{key}"),
-    }
-}
-
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -778,6 +772,18 @@ pub enum Error {
     /// that says nothing: no value follows it, or it has no name.
     #[error("`@{0}` says nothing: a relation is said of a form with its value, `@name :app/greet`")]
     Unsaid(String),
+    /// A relation said of a form by a key with no namespace, as written
+    /// without its `@`, that is not one of the two the notation has.
+    #[error(
+        "`@{0}` is no relation known: of those with no namespace there are `@name`, a keyword, \
+         and `@description`, a text; one of your own is written as its claim names it, \
+         `@doc/tag`"
+    )]
+    UnknownSaid(String),
+    /// A relation the notation has, its key as written without its `@`,
+    /// said with a value of another type: what it takes, and the value.
+    #[error("`@{0}` takes {1}, and `{2}` is none")]
+    SaidType(String, &'static str, String),
     /// A second value of a relation said of a form whose key, as written
     /// without its `@`, has no star.
     #[error(
@@ -1114,15 +1120,6 @@ pub enum Error {
     /// the second given.
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
-    /// Two definitions of a concept that infers its claim whose heads
-    /// give different members, or one member two types, in one document
-    /// or the second in a later one: the first head (or the claim the
-    /// earlier document inferred), the second, and the concept's name.
-    #[error(
-        "{0} and {1} define {2} with different members: every definition of a concept gives the \
-         record of its head the same members, each of one type"
-    )]
-    Unlike(String, String, String),
     /// A member of a concept, or a variable, that its premises read by
     /// listings with no case in common, so that it can hold no value: the
     /// head as written, or a read of the variable, the member or the
@@ -1143,6 +1140,16 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A retraction, by its entity, of one of several rules a form before
+    /// it in the same text stands for, as a macro's that concludes two
+    /// concepts: the rule and the relation it derives. A form of a text is
+    /// read whole or not at all, so what uses the rules left could not be
+    /// told from what uses the one retracted.
+    #[error(
+        "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
+         the text retracts it without the rest: retract it in a text of its own, after this one"
+    )]
+    RetractedPart(String, String),
     /// A retract of a name alone, `(retract :todo/open)`: the name, and the
     /// entities of the rules known here that define it, sorted. A rule is
     /// retracted by its entity: a name may be defined by several, some of
@@ -1239,16 +1246,10 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect's `:on`, or what a definition is called, `@name`, that is
-    /// no relation's name: the key, with the `@` it is written with, and
-    /// the value, as written. An effect fires on a relation, and a
-    /// definition is called by a name like one, `domain/name`.
-    #[error(
-        "`{key} {1}` names no relation: an effect fires on a relation, and a definition is \
-         called by a relation's name, `:app.todo/flip`",
-        key = keyed(.0)
-    )]
-    Unnamed(String, String),
+    /// An effect's `:on` that names no relation: the value, as written.
+    /// An effect fires on a relation, `domain/name`.
+    #[error("`:on {0}` names no relation: an effect fires on a relation, `:on :app.todo/toggle`")]
+    Unnamed(String),
     /// Attributes written on a form that writes once, beside its facts,
     /// that nothing reads there, `(assert (todo:1 :todo/title "milk") :in
     /// :session)`: their names, `:in`, in order. A rule is called by its

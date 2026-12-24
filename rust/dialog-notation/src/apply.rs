@@ -704,7 +704,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         let takes = name.is_none_or(|name| {
             facts.iter().any(|claim| {
                 names.contains(&claim.the().to_string())
-                    && matches!(&claim.is, Value::Symbol(said) if said.as_str() == name)
+                    && crate::relate::called(&claim.is).as_deref() == Some(name)
             })
         });
         if !takes {

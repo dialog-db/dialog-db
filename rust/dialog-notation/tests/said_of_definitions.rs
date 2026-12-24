@@ -4,7 +4,7 @@
 use anyhow::Result;
 use dialog_notation::apply::Writer;
 use dialog_notation::{
-    Analyzer, ApplyError, Error, Step, apply, check, check_forms, compile, parse,
+    Analyzer, ApplyError, Checked, Error, Step, apply, check, check_forms, compile, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
@@ -239,7 +239,40 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
         let refusals = refused(text)?;
         assert_eq!(refusals.len(), 1, "{text}: {refusals:?}");
         assert_eq!(refusals[0].0, error, "{text}");
+        assert!(!refusals[0].1.is_empty(), "{text} is refused at a place");
+        let apart = check_forms(&mut analyzer()?, text);
+        let place = |checked: &Checked| checked.refusals().next().and_then(|said| said.span);
+        assert_eq!(
+            place(&apart),
+            place(&check(&mut analyzer()?, text)),
+            "{text}"
+        );
     }
+    // The two relations the notation has take a value of one type each.
+    for (key, value) in [
+        ("name", "3"),
+        ("name", "\"a\""),
+        ("name", "[1 2]"),
+        ("name", "{:k 1}"),
+        ("name", "x:1"),
+        ("description", ":a/b"),
+    ] {
+        let refusals = refused(&format!("{DEDUCE} @{key} {value})"))?;
+        assert!(
+            matches!(refusals.as_slice(), [(Error::SaidType(said, _, _), at)]
+                if said == key && at == value),
+            "@{key} {value}: {refusals:?}"
+        );
+    }
+    let described = check(
+        &mut analyzer()?,
+        &format!("{DEDUCE} @description \"Loud.\")"),
+    );
+    assert_eq!(described.refusals().next(), None);
+    assert!(
+        matches!(described.steps(), [Step::Deduce(_), Step::Relate(said)]
+            if said.the.to_string() == "dialog.meta/description")
+    );
     for (said, at) in [
         ("@name ?x", "?x"),
         ("@my/rank \"high\"", "\"high\""),
@@ -274,6 +307,17 @@ fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
         checked.steps(),
         [Step::Deduce(_), Step::Assert(_)]
     ));
+    // A form refused for what is said of it defines nothing for the
+    // others, before it and after it, as one refused for itself.
+    let claim = "(claim (:q/a text) :xyz.q/a @my/unclaimed 1)";
+    let assert = "(assert (x:1 :q/a \"s\"))";
+    for text in [format!("{claim} {assert}"), format!("{assert} {claim}")] {
+        let mut analyzer = analyzer()?;
+        let checked = check_forms(&mut analyzer, &text);
+        assert!(checked.steps().is_empty(), "{text}: {:?}", checked.steps());
+        assert_eq!(checked.refusals().count(), 2, "{text}");
+        assert!(check(&mut analyzer, assert).refusals().next().is_some());
+    }
     Ok(())
 }
 
@@ -294,5 +338,33 @@ fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
     // A tree handed past the check says so and does not lose it.
     let trees = parse("(assert (x:1 :todo/title \"a\") @name :a/b)")?;
     assert!(compile(&trees[0]).is_err());
+    Ok(())
+}
+
+/// A rule a document names, retracts, and says nothing more of leaves no
+/// name, and one it names and retracts beside others leaves the others
+/// theirs, whether the document is checked whole or form by form.
+#[dialog_common::test]
+fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
+    let loud = format!("{DEDUCE} @name :n/loud)");
+    let seen = "(deduce (?t :todo/seen ?x) (?t :todo/title ?x) @name :n/seen)";
+    let [rule] = rules(&loud)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("one"))?;
+    let text = format!("{loud} {seen} (retract {rule})");
+    for checked in [
+        check(&mut analyzer()?, &text),
+        check_forms(&mut analyzer()?, &text),
+    ] {
+        assert_eq!(checked.refusals().next(), None);
+        let said: Vec<usize> = checked
+            .steps()
+            .iter()
+            .zip(checked.step_forms())
+            .filter(|(step, _)| matches!(step, Step::Relate(_)))
+            .map(|(_, at)| *at)
+            .collect();
+        assert_eq!(said, [0, 1], "each beside its rule");
+    }
     Ok(())
 }

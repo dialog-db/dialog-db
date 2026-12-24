@@ -1451,17 +1451,19 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
 }
 
 /// A concept checked again, edited so that a member is of another type,
-/// by the analyzer that checked it before: the claim the edit infers
-/// replaces the one before, and a read of it fits that one.
+/// by the analyzer that checked it before: neither definition is judged by
+/// the type the other gives the member, whichever is first, and a read of the
+/// concept fits both.
 #[dialog_common::test]
-fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<()> {
-    let refused = refusals_in_turn(&[
-        "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/name ?v))
-         (select (?e :demo.b/entry {:v ?v}))",
-        "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/done ?v))
-         (select (?e :demo.b/entry {:v ?v}))",
-    ])?;
-    assert!(refused.iter().all(Vec::is_empty), "{refused:?}");
+fn it_takes_a_concept_edited_so_that_a_member_is_of_another_type() -> Result<()> {
+    let name = "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/name ?v))
+         (select (?e :demo.b/entry {:v ?v}))";
+    let done = "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/done ?v))
+         (select (?e :demo.b/entry {:v ?v}))";
+    for turns in [[name, done, name], [done, name, done]] {
+        let refused = refusals_in_turn(&turns)?;
+        assert!(refused.iter().all(Vec::is_empty), "{turns:?}: {refused:?}");
+    }
     Ok(())
 }
 

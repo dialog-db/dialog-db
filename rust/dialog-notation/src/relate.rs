@@ -10,13 +10,13 @@
 //! `@my/name v` is a fact a document may write, and is checked and
 //! compiled as `(assert (<definition> :my/name v))` is. `@name v` is a
 //! fact of `dialog.meta/name`, which the engine alone writes
-//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes. A
-//! name is a keyword, `:todo/card`, which is what a revoke finds an effect
-//! by.
+//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes.
+//! It and `@description "…"` are the only keys with no namespace: what
+//! is written under any other could not be taken back by a document. A name
+//! is what a revoke finds an effect by ([`called`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::tree::{META, META_NAME};
 use dialog_corpus::{Cardinality, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
@@ -26,7 +26,7 @@ use crate::syntax::{Parameters, Said};
 use crate::written::{Path, Segment};
 use crate::{Error, Step, Syntax};
 
-/// A fact of the relations [`META`] holds, about a definition: what a key
+/// A fact of the relations [`META`](dialog_corpus::tree::META) holds, about a definition: what a key
 /// with no namespace says, `@name :todo/card`. Written as the engine's
 /// own ([`Update::record`]), and kept beside every other value of the
 /// relation, so two forms that give one rule two names leave it both.
@@ -169,9 +169,9 @@ pub(crate) fn relate(
                 ));
                 continue;
             };
-            let the = said.relation();
+            let own = !said.key.contains('/');
             for (of, value) in said.values.iter().enumerate() {
-                if !the.starts_with(META) {
+                if !own {
                     for entity in entities {
                         origins.push((at, path(of)));
                         // A claim of several values is named with its star.
@@ -179,12 +179,9 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
-                let named = |is: &Value| the != META_NAME || matches!(is, Value::Symbol(_));
-                let judged = constant(value).and_then(|is| match named(&is) {
-                    true => Ok((relation_of(&the)?, is)),
-                    false => Err(Error::Unnamed(said.key.clone(), value.to_string())),
-                });
-                match judged {
+                match crate::form::said_key(&said.key)
+                    .and_then(|the| Ok((relation_of(&the)?, typed(&said.key, value)?)))
+                {
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
                         let the = the.clone();
                         let (of, is) = (entity.clone(), is.clone());
@@ -266,6 +263,34 @@ fn relation_of(the: &str) -> Result<Relation, Error> {
         .map_err(|error: dialog_corpus::DialogCorpusError| {
             Error::InvalidRelation(error.to_string())
         })
+}
+
+/// What `@name` takes, as a refusal says it.
+pub(crate) const NAME_TAKES: &str = "a keyword, `@name :app/greet`";
+
+/// The name `is` says, `app/greet` of the keyword `:app/greet`: the entity
+/// a keyword is kept as, or the symbol an effect's name was kept as while
+/// it was part of its body.
+pub(crate) fn called(is: &Value) -> Option<String> {
+    match is {
+        Value::Entity(name) => name.to_string().strip_suffix(':').map(str::to_string),
+        Value::Symbol(name) => Some(name.as_str().to_string()),
+        _ => None,
+    }
+}
+
+/// The value `node` gives the relation `@key` of the notation's own:
+/// `@name` takes a keyword, which is kept as the entity `app/greet:`, and
+/// `@description` a text.
+fn typed(key: &str, node: &Syntax) -> Result<Value, Error> {
+    let is = constant(node)?;
+    let takes = match (key, &is) {
+        ("name", Value::Entity(_)) if called(&is).is_some() => return Ok(is),
+        ("description", Value::String(_)) => return Ok(is),
+        ("name", _) => NAME_TAKES,
+        _ => "a text, `@description \"…\"`",
+    };
+    Err(Error::SaidType(key.to_string(), takes, node.to_string()))
 }
 
 /// The value `node` is: nothing binds a variable here.

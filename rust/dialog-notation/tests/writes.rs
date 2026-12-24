@@ -942,20 +942,7 @@ async fn it_judges_a_write_by_the_definitions_left_after_a_retraction() -> Resul
                 assert!(taken(&mut analyzer, &retract), "{retract}");
                 let left = verdicts(&analyzer, read);
                 let alone = verdicts(&without, read);
-                // A concept whose last definition is retracted stays
-                // declared, and is read as `any`, with nothing to warn of,
-                // where one never declared is undeclared.
-                let undeclared = alone
-                    .iter()
-                    .flatten()
-                    .any(|said| said.contains("no claim declares"));
-                match undeclared {
-                    true => assert!(
-                        left[0].is_some() && left[1].is_none() && left[2].is_none(),
-                        "{order:?}: {left:?}"
-                    ),
-                    false => assert_eq!(left, alone, "{order:?} without {gone}"),
-                }
+                assert_eq!(left, alone, "{order:?} without {gone}");
                 assert!(taken(&mut analyzer, gone));
                 assert_eq!(
                     verdicts(&analyzer, read),
@@ -1626,15 +1613,18 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
 }
 
 /// A document that retracts a definition of a concept, and does not give
-/// it again, is not warned by that definition, in whatever order its forms
-/// are (#1267), through a chain too; one that gives it again is. Into a
-/// listing the write is refused either way, `Error::Unlisted`.
+/// it again, is not warned by that definition, but by the one left, in
+/// whatever order its forms are (#1267), through a chain too; one that gives
+/// it again, where it is the only one, is. Into a listing the write is refused either way, `Error::Unlisted`.
 #[dialog_common::test]
 async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
     let natural = "(concept (?x :k/w* ?v) (?x :c/n ?v))";
     let record = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
     let mut analyzer = claimed()?;
     let retract = retraction(&mut analyzer, natural);
+    let mut alone = analyzer.clone();
+    assert!(taken(&mut alone, record));
+    assert!(taken(&mut analyzer, "(concept (?x :k/w* ?v) (?x :c/f ?v))"));
     assert!(taken(&mut analyzer, record));
     for write in [
         "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
@@ -1644,10 +1634,11 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
         for document in orders(&[&retract, write]) {
             let checked = check(&mut analyzer.clone(), &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
-            assert_eq!(warned(checked.diagnostics()), None, "{document}");
+            let said = warned(checked.diagnostics());
+            assert_eq!(said.as_deref(), Some("float32"), "{document}");
         }
         let again = format!("{retract} {natural} {write}");
-        let checked = check(&mut analyzer.clone(), &again);
+        let checked = check(&mut alone.clone(), &again);
         assert_eq!(checked.refusals().count(), 0, "{again}");
         let said = warned(checked.diagnostics());
         assert_eq!(said.as_deref(), Some("natural"), "{again}");

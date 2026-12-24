@@ -139,6 +139,11 @@ fn symbol(name: &str) -> Value {
     Value::Symbol(name.parse().expect("a relation's name"))
 }
 
+/// The value the keyword `:name` is kept as.
+fn keyword(name: &str) -> Value {
+    Value::Entity(format!("{name}:").parse().expect("a keyword"))
+}
+
 /// The label `trigger` says.
 fn label(trigger: &str) -> Label {
     Label {
@@ -219,8 +224,9 @@ fn an_unlabeled_induce_keeps_its_identity() -> Result<()> {
 }
 
 /// Every malformed effect is refused at the check, each with its own
-/// variant: a trigger no premise reads, `Error::Untriggered`; a trigger or
-/// a name that is no relation's, `Error::Unnamed`; a name among its parts,
+/// variant: a trigger no premise reads, `Error::Untriggered`; a trigger
+/// that is no relation's, `Error::Unnamed`; a name that is no keyword,
+/// `Error::SaidType`; a name among its parts,
 /// `Error::NameWithin`; `:on` on a `deduce`, `Error::Untriggerable`; and
 /// an `effect` with no head or no write, the prelude's refusal,
 /// `Error::Refused`, saying which.
@@ -245,7 +251,7 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
                        :assert #{{(?todo :todo/seen true)}} :on {on}}})"
         ))?;
         assert!(
-            matches!(&unnamed, Error::Unnamed(said, _) if said == "on"),
+            matches!(&unnamed, Error::Unnamed(said) if said == on),
             "{on}: {unnamed:?}"
         );
     }
@@ -275,13 +281,13 @@ fn a_malformed_effect_is_refused_at_the_check() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
-    for name in [":flip", r#""app.todo/flip""#] {
+    for name in ["app:flip", r#""app.todo/flip""#] {
         let named = refusal(&format!(
             "(effect (?c :todo/toggle! {{:item ?todo}}) @name {name}
                (assert (?todo :todo/seen true)))"
         ))?;
         assert!(
-            matches!(&named, Error::Unnamed(key, _) if key == "name"),
+            matches!(&named, Error::SaidType(key, ..) if key == "name"),
             "{name}: {named:?}"
         );
     }
@@ -324,7 +330,7 @@ fn a_deductions_name_is_still_taken() -> Result<()> {
 
 /// A malformed revoke is refused at the check: one with no name, one of
 /// a trigger no claim declares, `Error::Undeclared`, and one whose name is
-/// no relation's, `Error::Unnamed`. A refused document writes nothing.
+/// no keyword, `Error::SaidType`. A refused document writes nothing.
 #[dialog_common::test]
 async fn a_malformed_revoke_is_refused_at_the_check() -> Result<()> {
     let refused = refusal("(retract (effect :todo/toggle!))")?;
@@ -332,13 +338,13 @@ async fn a_malformed_revoke_is_refused_at_the_check() -> Result<()> {
         matches!(&refused, Error::Refused(why) if why.contains("revokes no effect")),
         "{refused:?}"
     );
-    let refused = refusal("(retract (effect :todo/toggle! @title :app.todo/flip))")?;
+    let refused = refusal("(retract (effect :todo/toggle! @my/title :app.todo/flip))")?;
     assert!(matches!(&refused, Error::Refused(_)), "{refused:?}");
     let refused = refusal("(retract (effect :todo/nothing! @name :app.todo/flip))")?;
     assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
-    let refused = refusal("(retract (effect :todo/toggle! @name :flip))")?;
+    let refused = refusal("(retract (effect :todo/toggle! @name \"flip\"))")?;
     assert!(
-        matches!(&refused, Error::Unnamed(key, _) if key == "name"),
+        matches!(&refused, Error::SaidType(key, ..) if key == "name"),
         "{refused:?}"
     );
 
@@ -347,14 +353,32 @@ async fn a_malformed_revoke_is_refused_at_the_check() -> Result<()> {
     notebook.submit(FLIP).await?;
     let before = notebook.branch.revision();
     let refused = notebook
-        .submit("(assert (todo:1 :todo/status false)) (retract (effect :todo/toggle! @name :flip))")
+        .submit("(assert (todo:1 :todo/status false)) (retract (effect :todo/toggle! @name 1))")
         .await;
     let error = refused.expect_err("the document is refused");
     assert!(
-        matches!(error.downcast_ref::<Error>(), Some(Error::Unnamed(key, _)) if key == "name"),
+        matches!(error.downcast_ref::<Error>(), Some(Error::SaidType(key, ..)) if key == "name"),
         "{error:?}"
     );
     assert_eq!(notebook.branch.revision(), before, "nothing is written");
+    Ok(())
+}
+
+/// A name needs no domain: an effect called `:flip` is revoked by it.
+#[dialog_common::test]
+async fn it_revokes_an_effect_whose_name_has_no_domain() -> Result<()> {
+    let mut desk = {
+        let (operator, branch) = volatile().await?;
+        Desk::new(operator, branch)?
+    };
+    desk.apply(CLAIMS).await?;
+    let flip = desk
+        .install(&FLIP.replace(":app.todo/flip", ":flip"))
+        .await?;
+    let (did, _) = desk
+        .apply("(retract (effect :todo/toggle! @name :flip))")
+        .await?;
+    assert_eq!(revoked(&did), [flip]);
     Ok(())
 }
 
@@ -614,7 +638,7 @@ where
         changes.record(
             "dialog.meta/name".parse()?,
             flip.clone(),
-            symbol("peer.todo/turn"),
+            keyword("peer.todo/turn"),
             dialog_corpus::Cardinality::Many,
         );
         dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;

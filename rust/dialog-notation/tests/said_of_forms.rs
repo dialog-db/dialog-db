@@ -117,6 +117,12 @@ fn it_refuses_a_stray_comma_and_a_key_that_says_nothing() {
         ("(f @doc/tag* , :a)", comma(",")),
         ("(f @doc/tag* :a,, :b)", comma(",")),
         ("(f @doc/tag* :a,)", comma(",")),
+        ("(f @doc/tag* 1, @doc/note 2)", comma(",")),
+        ("(f x: , 1)", comma(",")),
+        ("(f of: , 1)", comma(",")),
+        ("(f x: ,)", comma(",")),
+        ("'(a, b)", comma(",")),
+        ("', a", comma(",")),
         ("(f @name)", unsaid("name")),
         ("(f @name @doc/tag* :a)", unsaid("name")),
         ("(f @ :a)", unsaid("")),
@@ -126,11 +132,26 @@ fn it_refuses_a_stray_comma_and_a_key_that_says_nothing() {
             (Error::SaidTwice("name".into()), ",".into()),
         ),
         (
-            "(f @name :a @dialog.meta/name :b)",
-            (
-                Error::SaidTwice("dialog.meta/name".into()),
-                "@dialog.meta/name".into(),
-            ),
+            "(f @name :a @name :b)",
+            (Error::SaidTwice("name".into()), "@name".into()),
+        ),
+        // One relation, spelled with its star and without, in either order.
+        (
+            "(f @doc/tag 1 @doc/tag* 2)",
+            (Error::SaidTwice("doc/tag".into()), "@doc/tag*".into()),
+        ),
+        (
+            "(f @doc/tag* 1 @doc/tag 2)",
+            (Error::SaidTwice("doc/tag".into()), "@doc/tag".into()),
+        ),
+        // Of the keys with no namespace two are known.
+        (
+            "(f @nmae :a)",
+            (Error::UnknownSaid("nmae".into()), "@nmae".into()),
+        ),
+        (
+            "(f @name* :a, :b)",
+            (Error::UnknownSaid("name*".into()), "@name*".into()),
         ),
         (
             "[@name :a]",
@@ -148,9 +169,9 @@ fn it_refuses_a_stray_comma_and_a_key_that_says_nothing() {
         assert_eq!(refused(text), [expected], "{text}");
     }
     assert!(
-        matches!(refused("(f @Name :a)").as_slice(), [(Error::InvalidRelation(_), at)] if at == "@Name"),
+        matches!(refused("(f @doc/Tag :a)").as_slice(), [(Error::InvalidRelation(_), at)] if at == "@doc/Tag"),
         "{:?}",
-        refused("(f @Name :a)")
+        refused("(f @doc/Tag :a)")
     );
 }
 
@@ -165,6 +186,8 @@ fn it_prints_what_is_said_of_a_form_and_the_commas_as_they_were_written() -> Res
         "(todo {:of ?t :state :open}\n  ; what it is called\n  @name :x/y ; so\n  @doc/tag* [:a, :b],\n    [:c])",
         "[1, 2,3 ,]\n{:k 1,\n :j 2}\n#{1, 2}",
         "(f {:k 1, ; one\n    :j 2})",
+        "(f @name ; why\n  :a/b)",
+        "(f 1 ; one\n  ; above\n  @doc/tag* ; why\n  ; and\n  :a, ; first\n  :b)",
     ] {
         let (trees, written) = parse_written(text)?;
         assert_eq!(print(&trees, &written), text);

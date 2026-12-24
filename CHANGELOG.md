@@ -40,11 +40,11 @@ What this changes for you:
   names it is one rule that goes by both, and `(retract (effect …))` by
   either takes the rule and every name of it. `@name _` takes every effect on
   the trigger, as `:name _` did.
+- Several effects on one trigger may go by one name, as before: each fires,
+  and a revoke by the name takes them all.
 - An effect may have no name. It is retracted by `@name _` or by its entity.
 - A name a peer said of an effect finds it, as one of your own does. It did
   not before, when the name was in the body.
-- What `@name` gives is a keyword with a domain, `:app.todo/flip`, of any
-  definition; anything else is refused, `Error::Unnamed`.
 - A rule about syntax cannot name the effect it writes: neither `:name` nor
   `@name` is taken in its template. Name the form that uses the rule,
   `(app/toggle … @name :app.todo/flip)`.
@@ -65,51 +65,6 @@ both fired.
 - `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
   with any rule it moves. A fact of a relation of your own about the rule,
   `@my/tag`, stays on the entity it was written on.
-
-### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
-
-[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
-
-A relation written among a form's parts, `@key value`, is a fact about each
-definition the form gives, and no part of the form:
-
-```clj
-(deduce (?t :todo/loud ?x) (?t :todo/title ?x)
-  @name :todo/loudly
-  @doc/tag* :greeting, :lobby)
-```
-
-What this changes for you:
-
-- `@name v` gives `dialog.meta/name`, and a key with a domain, `@my/name v`,
-  gives `my/name`. The fact is on the entity of each rule, concept or claim
-  the form gives. The definition is the same with it and without it, so two
-  forms that differ in it alone are one rule, with what both say.
-- A key of several values is starred, and the values stand with a comma
-  between them. A key with no star and two values is refused,
-  `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
-  that defines nothing, or on a form inside another, `Error::MisplacedSaid`.
-- `@my/name` is checked as an `assert` of the fact is: its claim has to be
-  there, and the value has to be of its type. `dialog.meta/` is the engine's
-  to write: an `assert` or a rule of it is refused as before. Retracting a
-  rule takes what is said of it under `dialog.meta/` with it.
-- A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
-  between the values of a starred key it is refused, `Error::StrayComma`. It
-  was read as part of the word beside it, so `[1, 2]` was refused and
-  `[:a, :b]` read as other names.
-- A document that prints gives back its commas and its keys as written.
-- For an embedder: `Step::Relate`, `Did::Related`, `Syntax::Said` and
-  `Segment::Said` are new cases to match.
-
-Why: what is said about a definition had no place in the notation but its
-labels, which are part of what a form is.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. An older release
-  reads the new facts as it reads any fact.
-- An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
-  can no longer be written as a word.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -143,8 +98,7 @@ order the definitions arrived in.
 What this changes for you:
 
 - Two definitions of one concept may bind a member to different types.
-  Both are held and both answer; the second was refused, `Error::Unlike`.
-  Heads with different members are refused as before.
+  Both are held and both answer; the second was refused.
 - **Write the type** where a rule computes from what a concept binds:
   `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
   refused. A type written on a value nothing else types counts now.
@@ -184,9 +138,8 @@ What this changes for you:
 
   The refusal says the claim to write before the concept,
   `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
-  domain of your own; `Unlisted::claim` holds it. A session that has read
-  the concept already refuses that claim, `Error::Supplants`
-  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+  domain of your own; `Unlisted::claim` holds it. Where the concept is
+  defined already, retract its rules first, or in the same text.
 - A definition that reads some of the cases a written claim lists derives
   into that claim. It was refused, "no claim of … with its record is
   declared".
@@ -198,9 +151,7 @@ What this changes for you:
   written into: into a `text` it is refused, `Error::Mistyped`, where it
   was taken.
 - A definition that reads its own concept says by its own text whether a
-  member may be missing. Beside a definition that always gives the member,
-  one that reads it through `(option …)` is refused, `Error::Unlike`,
-  whichever is written first.
+  member may be missing, whichever definition is written first.
 - A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
@@ -242,6 +193,54 @@ What this changes for you:
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
+
+### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
+
+[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
+
+A relation written among a form's parts, `@key value`, is a fact about each
+definition the form gives, and no part of the form:
+
+```clj
+(deduce (?t :todo/loud ?x) (?t :todo/title ?x)
+  @name :todo/loudly
+  @doc/tag* :greeting, :lobby)
+```
+
+What this changes for you:
+
+- `@name v` gives `dialog.meta/name`, and a key with a domain, `@my/name v`,
+  gives `my/name`. The fact is on the entity of each rule, concept or claim
+  the form gives. The definition is the same with it and without it, so two
+  forms that differ in it alone are one rule, with what both say.
+- `@name :app/greet`, a keyword, and `@description "…"`, a text, are the only
+  keys with no domain. Any other, `@nmae`, is refused (`Error::UnknownSaid`), as
+  is a value of another type (`Error::SaidType`).
+- A key of several values is starred, and the values stand with a comma
+  between them. A key with no star and two values is refused,
+  `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
+  that defines nothing, or on a form inside another, `Error::MisplacedSaid`.
+- `@my/name` is checked as an `assert` of the fact is: its claim has to be
+  there, and the value has to be of its type. `dialog.meta/` is the engine's
+  to write: an `assert` or a rule of it is refused as before. Retracting a
+  rule takes what is said of it under `dialog.meta/` with it.
+- A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
+  between the values of a starred key it is refused, `Error::StrayComma`. It
+  was read as part of the word beside it, so `[1, 2]` was refused and
+  `[:a, :b]` read as other names.
+- A document that prints gives back its commas and its keys as written.
+- For an embedder: `Step::Relate`, `Did::Related`, `Syntax::Said` and
+  `Segment::Said` are new cases to match.
+
+Why: what is said about a definition had no place in the notation but its
+labels, which are part of what a form is.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. An older release
+  reads the new facts as it reads any fact.
+- An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
+  can no longer be written as a word.
 
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
@@ -6444,7 +6443,8 @@ What this changes for you:
   `Cannot assign variable`. This holds for the subject, the value, the layer
   and the cause, in a select, a rule, under a subscription and in each layer.
 - The value elected is the one compared: a subject whose agreeing value was
-  superseded answers nothing.
+  superseded answers nothing. A read that picks the greatest of many values
+  compares the greatest alike.
 - An effect with such a premise concludes of the subjects that agree. Where
   one differed, the effect was set aside for the whole commit, and reported.
 
@@ -11982,6 +11982,65 @@ Why: a rule could not say a value by its shape, so a command could not be
 given a record, an entity could not be derived from one, and a syntax tree
 could not be taken apart in a rule. The pattern is the notation's struct
 with variables in it, one thing both ways.
+
+### Breaking: a concept can be given other members, and is held as its definitions are, not as the first one was
+
+[#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1355](https://github.com/dialog-db/dialog-db/issues/1355).
+
+A session refused a definition of a concept whose record has other members
+than an earlier one's, also after the earlier one was retracted, while a new
+session took it. Now both are taken, in every session and order.
+
+What this changes for you:
+
+- `Error::Unlike` is gone. Two definitions of other members both answer; of a
+  concept that holds one value a subject, one record is elected whole, which
+  may be the older definition's. The check warns, naming the other definition
+  and the `(retract rule:…)` that takes it away.
+- To change a concept's members, retract the old definition and write the new
+  one, in one text or in two.
+- Once its last definition is retracted a concept's name is no relation: a
+  read or a write through it is `Error::Undeclared` until it is defined or
+  claimed again. A text that retracts it is held to that throughout, also
+  where a use of the concept is written before the retraction.
+- **Of a rule one text both defines and retracts, the last statement stands
+  however often it is written**, as of a fact. Retracted, defined and
+  retracted, it is gone, where it stayed; defined, retracted and defined, it
+  stands, where it was gone.
+- **A text may not retract one of several rules a form of it stands for**, as
+  a macro's that concludes two concepts: `Error::RetractedPart`. Retract it in
+  a text after that one, which lets its concept go: a use of the concept was
+  still taken while another rule of the form was left.
+- A retraction that leaves a rule kept before reading nothing, as no
+  definition left gives what it reads, is warned of.
+- A claim of a defined concept's name that a read of the concept fits too,
+  `any` or a record that shares a member with one of its definitions
+  (`{:m any :z text}` beside `{:m ?v}`), is refused, `Error::Supplants`, under
+  the concept's own attribute too: it was taken, and reads of the concept were
+  then ambiguous, or answered nothing. Written first, such a claim refuses the
+  concept, as before. Retract the concept's
+  rules and write the claim and the concept, in one text or in two. A claim of
+  another value, `text`, is kept beside the concept, as before.
+- `Error::Derived` names what the definitions left read, in one order.
+
+Why: the same text was refused or taken depending on what the session had read.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+
+### A value read through a claim of `any` is refused into a listing however it is written
+
+[#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1368](https://github.com/dialog-db/dialog-db/issues/1368).
+
+A value read through a claim of `any` was refused where a rule or an effect
+asserted it into a listing, `[:done]`, and taken where one retracted it,
+wrote it under a key, or sent it from a view.
+
+What this changes for you:
+
+- Those are `Error::Unlisted` at the check too. Read the value through a
+  claim of the listing as well, or tie it to a listed case, `(?v = :done)`.
+
+Why: an unlisted case was stored under a claim that does not list it.
 
 ### A value can be a composite: a map, a record or a list, held as one value and read in place
 

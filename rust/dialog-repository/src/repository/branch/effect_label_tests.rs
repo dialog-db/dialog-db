@@ -49,6 +49,11 @@ fn symbol(name: &str) -> Value {
     Value::Symbol(name.parse().expect("a relation's name"))
 }
 
+/// The value the keyword `:name` is kept as, which `@name` writes.
+fn keyword(name: &str) -> Value {
+    Value::Entity(format!("{name}:").parse().expect("a keyword"))
+}
+
 /// What `branch` holds of `the` under `of`.
 async fn values<S: PeerSpace>(
     branch: &Branch,
@@ -241,7 +246,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         record("dialog.rule/name", &entity, symbol(name))?;
         held.push(entity);
     }
-    record("dialog.meta/name", &held[0], symbol("app/spin"))?;
+    record("dialog.meta/name", &held[0], keyword("app/spin"))?;
     arrive(&branch, session, changes).await?;
 
     let upgraded = branch.upgrade_rules().perform(session).await?;
@@ -272,7 +277,7 @@ async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         .collect();
     names.sort();
     let mut expected: Vec<String> = ["app/flip", "app/turn", "app/spin"]
-        .map(|name| format!("{:?}", symbol(name)))
+        .map(|name| format!("{:?}", keyword(name)))
         .into();
     expected.sort();
     assert_eq!(names, expected);

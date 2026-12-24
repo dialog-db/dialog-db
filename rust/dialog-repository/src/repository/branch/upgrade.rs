@@ -67,6 +67,13 @@
 //! the rule is inert until the upgrade reinstalls it, in format 6, under
 //! its identity, and withdraws its rule facts from the earlier entity.
 //!
+//! What is said of a rule under `dialog.meta/`, its names, moves with it:
+//! it is asserted of the rule's entity now and retracted from the earlier
+//! one. An effect whose body still holds its name, which no release wrote,
+//! is a rule without it, and the `dialog.rule/name` it was stored with
+//! moves as a `dialog.meta/name`. A fact of any other relation about the
+//! rule stays on the entity it was written on.
+//!
 //! A rule may keep its entity and be stored in another body than an
 //! earlier release wrote for it. The upgrade never deletes a body that
 //! reads as the rule belonging under its entity: it rewrites it, with
@@ -765,8 +772,12 @@ impl UpgradeRules<'_> {
                     let fact = fact.to_owned()?;
                     // A name an effect was stored with while it was part
                     // of its body is said of the rule as any name is.
-                    if fact.the == name_attr() && matches!(fact.is, Value::Symbol(_)) {
-                        said.push((stored.of.clone(), META_NAME.parse()?, fact.is.clone()));
+                    // It was a symbol there, and is the entity a keyword is.
+                    if fact.the == name_attr()
+                        && let Value::Symbol(name) = &fact.is
+                    {
+                        let name = Value::Entity(format!("{name}:").parse()?);
+                        said.push((stored.of.clone(), META_NAME.parse()?, name));
                     }
                     if fact.the.as_str().starts_with(META) {
                         said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
