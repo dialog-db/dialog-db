@@ -477,9 +477,9 @@ where
     Env: crate::Scope<'a>,
 {
     // An anti-join. The candidates are buffered, then either the
-    // negated relation is read once with nothing bound and the
-    // candidates are hashed against it on the variables they bind (many
-    // candidates, a relation not much larger), or every candidate is
+    // negated relation is read once, given the candidates' layers alone,
+    // and the candidates are hashed against it on the variables they bind
+    // (many candidates, a relation not much larger), or every candidate is
     // evaluated through the inner plan at once, each on its own behalf,
     // and those no result came back for pass. Evaluating the inner plan
     // once per candidate instead set the pipeline up, rules and all,
@@ -511,7 +511,7 @@ where
         // may hold a number where the premise reads by an entity. Reading
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
-        // nothing, so it reads by no candidate's value.)
+        // layers alone, so it reads by no other value of a candidate.)
         let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
@@ -549,11 +549,12 @@ where
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
-/// relation once with nothing bound and hashing the candidates against
-/// it on the variables both bind. `None` when the premise cannot be
-/// read unbound (a formula needing its inputs) or when a candidate
-/// leaves one of those variables without a value, in which case the
-/// per-candidate evaluation decides.
+/// relation once with nothing bound but the layers the candidates read it
+/// in, and hashing the candidates against it on the variables both bind.
+/// `None` when the premise cannot be read so (a formula needing its
+/// inputs), when a candidate leaves one of those variables without a
+/// value, or when the two hold numbers of different types, in which case
+/// the per-candidate evaluation decides.
 async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
@@ -570,27 +571,63 @@ where
         // a candidate binds those, never the whole.
         .leaves()
         .filter_map(|term| term.name().map(String::from))
-        // A variable any candidate binds is part of the key; a candidate
-        // that leaves it without a value (absent, from an optional
-        // premise before the negation) has no key, and the candidates
-        // then go through the per-candidate evaluation, which reads an
-        // absent value as matching nothing.
+        // A variable any candidate binds is part of the key, also one it
+        // binds as absent (from an optional premise before the negation).
+        // An absent value has no key, and the candidates then go through
+        // the per-candidate evaluation, which reads it as matching
+        // nothing. Left out of the key, as where every candidate has it
+        // absent, it would match anything.
         .filter(|name| {
             candidates
                 .iter()
-                .any(|candidate| candidate.value_of(name).is_some())
+                .any(|candidate| candidate.get(name).is_some())
         })
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
-    let Ok(plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
+    // The layers the candidates read in are given to the read, one seed for
+    // each choice of them the candidates make. Which layer a read is asked
+    // in decides what it answers: asked in none, it answers each row once,
+    // in one of the layers holding it, and a rule whose body names its own
+    // layers in theirs, where the same read asked in a candidate's layer
+    // answers there too.
+    let mut layers = premise.layers();
+    layers.retain(|name| shared.contains(name));
+    let mut bound = Environment::new();
+    for name in &layers {
+        bound.add(name.clone());
+    }
+    let mut chosen: HashSet<Vec<&Value>> = HashSet::new();
+    let mut seeds: Vec<Result<Match, EvaluationError>> = Vec::new();
+    for candidate in candidates {
+        let Some(layered) = layers
+            .iter()
+            .map(|name| candidate.value_of(name))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        if chosen.insert(layered.clone()) {
+            let mut seed = Match::new();
+            for (name, layer) in layers.iter().zip(layered) {
+                seed.bind(&Term::<Any>::var(name.clone()), layer.clone())?;
+            }
+            seeds.push(Ok(seed));
+        }
+    }
+    let Ok(plan) = Planner::from(vec![premise]).plan(&bound) else {
         return Ok(None);
     };
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
-            let value = row.value_of(name)?;
-            let encoded = serde_ipld_dagcbor::to_vec(value).ok()?;
+            let encoded = match row.value_of(name)? {
+                // The two zeros are one number, and so are the NaNs.
+                Value::Float(zero) if *zero == 0.0 => serde_ipld_dagcbor::to_vec(&0.0),
+                Value::Float(nan) if nan.is_nan() => Ok(b"NaN".to_vec()),
+                value => serde_ipld_dagcbor::to_vec(value),
+            };
+            let encoded = encoded.ok()?;
             bytes.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
             bytes.extend_from_slice(&encoded);
         }
@@ -603,8 +640,27 @@ where
         };
         keys.push(found);
     }
+    // Two numbers of one type are one where they are equal, as the keys
+    // compare them. Of two types, one is read through the other's
+    // ([`Value::reads_as`]), so the integer 4 takes the natural 4 and the
+    // float 4.3, which no key says: a row holding a number of a type some
+    // candidate's is not of leaves the candidates to be read by one by
+    // one. So does a decimal, whose places are part of how it is read.
+    let number = |row: &Match, name: &str| {
+        let kind = row.value_of(name)?.data_type();
+        kind.is_number().then_some(kind)
+    };
+    let numbers: Vec<HashSet<ValueType>> = shared
+        .iter()
+        .map(|name| {
+            candidates
+                .iter()
+                .filter_map(|row| number(row, name))
+                .collect()
+        })
+        .collect();
     let output: Pin<Box<dyn Selection + 'a>> =
-        plan.evaluate_within(Match::new().seed(), env, descent.clone());
+        plan.evaluate_within(stream::iter(seeds), env, descent.clone());
     tokio::pin!(output);
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
     let mut read = 0usize;
@@ -612,6 +668,15 @@ where
     while let Some(row) = output.try_next().await? {
         read += 1;
         if read > limit {
+            return Ok(None);
+        }
+        let unlike = shared.iter().zip(&numbers).any(|(name, held)| {
+            number(&row, name).is_some_and(|kind| {
+                held.iter()
+                    .any(|other| *other != kind || kind == ValueType::Decimal)
+            })
+        });
+        if unlike {
             return Ok(None);
         }
         if let Some(found) = key(&row) {
