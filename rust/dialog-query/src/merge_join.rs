@@ -364,6 +364,60 @@ where
     }
 }
 
+/// `rows` of one key, each extended by every row of `group`, what an
+/// optional side holds of that key. Where it holds nothing, a row is kept
+/// with the side's own terms, `absent`, bound absent, but for one that binds
+/// the side's value already: absent from it, it stands as it is, and present
+/// in it, it is no answer.
+///
+/// `placed` is as [`multi_merge_join_placed`] takes it.
+fn extended(
+    rows: Vec<Match>,
+    group: &[Match],
+    absent: &[Term<Any>],
+    placed: bool,
+) -> Result<Vec<Match>, EvaluationError> {
+    if let [only] = group {
+        return Ok(rows
+            .into_iter()
+            .filter_map(|row| row.combine(only))
+            .collect());
+    }
+    if !group.is_empty() {
+        let mut next = Vec::with_capacity(rows.len() * group.len());
+        for row in &rows {
+            for extension in group {
+                if let Some(combined) = row.clone().combine(extension) {
+                    next.push(combined);
+                }
+            }
+        }
+        return Ok(match placed {
+            true => one_a_place(next),
+            false => next,
+        });
+    }
+    let mut kept = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let value = absent.first();
+        let claimed = value
+            .and_then(Term::name)
+            .is_some_and(|name| row.absent(name));
+        if claimed {
+            kept.push(row);
+            continue;
+        }
+        if value.is_some_and(|value| row.is_present(value)) {
+            continue;
+        }
+        for term in absent.iter() {
+            row.bind_absent(term)?;
+        }
+        kept.push(row);
+    }
+    Ok(kept)
+}
+
 /// An ordered input of [`held_merge_join`], and the groups read of it so far.
 struct Held<S: Selection, Key> {
     stream: Pin<Box<Peekable<S>>>,
@@ -422,12 +476,34 @@ where
     }
 }
 
+/// `rows` of the key `at`, [`extended`] by each of `sides` in turn.
+fn extended_by_each<S, Key>(
+    mut rows: Vec<Match>,
+    sides: &[Held<S, Key>],
+    absent: &[Vec<Term<Any>>],
+    at: &Key,
+) -> Result<Vec<Match>, EvaluationError>
+where
+    S: Selection,
+    Key: Ord + Clone,
+{
+    for (side, absent) in sides.iter().zip(absent) {
+        if rows.is_empty() {
+            break;
+        }
+        rows = extended(rows, side.group(at), absent, false)?;
+    }
+    Ok(rows)
+}
+
 /// [`multi_merge_join`] where the input at `unordered` answers in no order,
 /// and every other in ascending `key` order.
 ///
 /// Each row of the unordered input is joined as it comes. The others are
 /// read as far as its key and no farther, and what was read of them is held
-/// for the rows after it, whose keys may lie before. So a caller that stops
+/// for the rows after it, whose keys may lie before. The `optional` sides,
+/// each with the terms it binds absent, are ordered too and held alike, and
+/// joined as [`left_merge_join`] joins them. So a caller that stops
 /// after a few rows has read little of any input, where sorting the unordered
 /// one reads all of it first; one that takes every row has held the ordered
 /// inputs, up to the largest key the unordered one has, in memory.
@@ -436,6 +512,7 @@ where
 pub(crate) fn held_merge_join<'a, S, K, Key>(
     mut inputs: Vec<S>,
     unordered: usize,
+    optional: Vec<(S, Vec<Term<Any>>)>,
     key: K,
 ) -> impl Selection + 'a
 where
@@ -445,7 +522,10 @@ where
 {
     try_stream! {
         let mut leading = Box::pin(inputs.remove(unordered).peekable());
-        let mut held: Vec<Held<S, Key>> = inputs.into_iter().map(Held::new).collect();
+        let required = inputs.len();
+        let (sides, absent): (Vec<S>, Vec<Vec<Term<Any>>>) = optional.into_iter().unzip();
+        let mut held: Vec<Held<S, Key>> =
+            inputs.into_iter().chain(sides).map(Held::new).collect();
 
         // The first read of each is independent work, and over a cold
         // replica a round trip: they are made together, as is what each step
@@ -458,7 +538,7 @@ where
         let mut current = first;
         while let Some((row, at)) = current {
             // An input that holds nothing has nothing to join with.
-            if held.iter().any(|input| input.ended && input.groups.is_empty()) {
+            if held[..required].iter().any(|input| input.ended && input.groups.is_empty()) {
                 break;
             }
             let (next, read) = join(
@@ -475,7 +555,7 @@ where
                 .iter()
                 .map(|input| input.group(&at))
                 .chain([row.as_slice()])
-                .chain(held[unordered..].iter().map(|input| input.group(&at)));
+                .chain(held[unordered..required].iter().map(|input| input.group(&at)));
             for (index, group) in groups.enumerate() {
                 rows = match index {
                     0 => group.to_vec(),
@@ -490,6 +570,7 @@ where
                     break;
                 }
             }
+            let rows = extended_by_each(rows, &held[required..], &absent, &at)?;
             for row in rows {
                 yield row;
             }
@@ -559,44 +640,11 @@ where
             let mut rows = vec![row];
             for (cursor, absent) in sides.iter_mut() {
                 cursor.advance_to(&key, &at).await?;
-                if cursor.key.as_ref() == Some(&at) {
-                    if let [only] = cursor.run.as_slice() {
-                        rows = rows.into_iter().filter_map(|row| row.combine(only)).collect();
-                    } else {
-                        let mut next = Vec::with_capacity(rows.len() * cursor.run.len());
-                        for row in &rows {
-                            for extension in &cursor.run {
-                                if let Some(combined) = row.clone().combine(extension) {
-                                    next.push(combined);
-                                }
-                            }
-                        }
-                        rows = match placed {
-                            true => one_a_place(next),
-                            false => next,
-                        };
-                    }
-                } else {
-                    let mut kept = Vec::with_capacity(rows.len());
-                    for mut row in rows {
-                        let value = absent.first();
-                        let claimed = value
-                            .and_then(Term::name)
-                            .is_some_and(|name| row.absent(name));
-                        if claimed {
-                            kept.push(row);
-                            continue;
-                        }
-                        if value.is_some_and(|value| row.is_present(value)) {
-                            continue;
-                        }
-                        for term in absent.iter() {
-                            row.bind_absent(term)?;
-                        }
-                        kept.push(row);
-                    }
-                    rows = kept;
-                }
+                let group = match cursor.key.as_ref() == Some(&at) {
+                    true => cursor.run.as_slice(),
+                    false => &[],
+                };
+                rows = extended(rows, group, absent, placed)?;
                 if rows.is_empty() {
                     break;
                 }
@@ -1314,7 +1362,7 @@ mod tests {
                 .collect();
             let expected = nested_intersect(&inputs);
             let streams: Vec<_> = inputs.into_iter().map(seed).collect();
-            let got: Vec<Match> = held_merge_join(streams, unordered, key)
+            let got: Vec<Match> = held_merge_join(streams, unordered, Vec::new(), key)
                 .try_collect()
                 .await
                 .unwrap();
@@ -1346,7 +1394,7 @@ mod tests {
                 other.clone(),
             )),
         ];
-        let mut joined = Box::pin(held_merge_join(inputs, 0, key));
+        let mut joined = Box::pin(held_merge_join(inputs, 0, Vec::new(), key));
         let mut answered = Vec::new();
         for (rows, reads) in [(2, (2, 7)), (2, (3, 7)), (2, (3, 63))] {
             for _ in 0..rows {
@@ -1360,5 +1408,70 @@ mod tests {
         }
         assert!(joined.next().await.is_none());
         assert_eq!(normalize_keys(answered), [0, 0, 2, 2, 30, 30]);
+    }
+
+    /// With optional sides, over random shapes, each row of what the inputs
+    /// join to is extended as a probe of every side for it would extend it.
+    #[dialog_common::test]
+    async fn it_matches_the_per_row_probe_with_an_input_in_no_order() {
+        let mut state = 0x6c07_8965_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let (mut absent, mut present) = (0, 0);
+        for round in 0..400 {
+            let unordered = next(2) as usize;
+            let mut rows = |name: &str, ordered: bool, share: bool| {
+                let mut keys: Vec<i64> = (0..next(8)).map(|_| next(6) as i64).collect();
+                if ordered {
+                    keys.sort();
+                }
+                keys.iter()
+                    .enumerate()
+                    .map(|(at, k)| {
+                        let mut row = row(*k, name, *k * 100 + at as i64);
+                        if share && next(3) == 0 {
+                            row.bind(&Term::var("v"), Value::from(next(2) as i64))
+                                .unwrap();
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let inputs = vec![
+                rows("l", unordered != 0, true),
+                rows("m", unordered != 1, true),
+            ];
+            let sides = vec![(rows("r", true, true), "r"), (rows("s", true, false), "s")];
+            let expected: Vec<Match> = nested_intersect(&inputs)
+                .iter()
+                .flat_map(|row| probe_each(row, &sides))
+                .collect();
+            let got: Vec<Match> = held_merge_join(
+                inputs.into_iter().map(seed).collect(),
+                unordered,
+                sides
+                    .into_iter()
+                    .map(|(rows, name)| (seed(rows), vec![Term::var(name)]))
+                    .collect(),
+                key,
+            )
+            .try_collect()
+            .await
+            .unwrap();
+            let sorted = |rows: &[Match]| {
+                let mut rows = markers(rows, &["l", "m", "r", "s", "v"]);
+                rows.sort();
+                rows
+            };
+            let got = sorted(&got);
+            absent += got.iter().filter(|row| row[3] == Some(-1)).count();
+            present += got.iter().filter(|row| row[3] != Some(-1)).count();
+            assert_eq!(got, sorted(&expected), "round {round}");
+        }
+        assert!(absent > 100 && present > 100, "{absent} {present}");
     }
 }

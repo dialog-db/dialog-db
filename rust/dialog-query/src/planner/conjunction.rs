@@ -789,14 +789,14 @@ impl Conjunction {
                         ));
                     }
                     // One input out of order leads: it is joined as it
-                    // streams. The rows of a key are to be together where
-                    // they are kept to one a place, and where an optional
-                    // field is joined to them, and two inputs out of order
-                    // cannot both lead: there each is sorted.
+                    // streams. An optional field cannot lead, since it does
+                    // not say which entities there are, nor can two inputs,
+                    // and the rows of a key are to be together where they
+                    // are kept to one a place: there each is sorted.
                     let mut out_of_order =
                         unsorted.iter().enumerate().filter(|(_, unsorted)| **unsorted);
                     let leading = match (out_of_order.next(), out_of_order.next()) {
-                        (Some((at, _)), None) if optional.is_empty() && !placed => Some(at),
+                        (Some((at, _)), None) if at < scans.len() && !placed => Some(at),
                         (None, _) => None,
                         _ => {
                             inputs = sorted_on(inputs, unsorted, &variable).await?;
@@ -815,27 +815,26 @@ impl Conjunction {
                         move |m: &Match| key(m)
                     };
 
+                    let sides: Vec<_> = optional
+                        .iter()
+                        .zip(sides)
+                        .map(|(optional, side)| {
+                            let query = optional.query();
+                            // The terms the probe's fallback binds Absent,
+                            // the value first (see `left_merge_join`).
+                            let absent = vec![
+                                query.is().clone(),
+                                Term::<Any>::from(query.cause()),
+                                Term::<Any>::from(query.layer()),
+                            ];
+                            (side, absent)
+                        })
+                        .collect();
                     let merged: Pin<Box<dyn Selection + 'a>> = if let Some(at) = leading {
-                        Box::pin(held_merge_join(inputs, at, key))
-                    } else if optional.is_empty() {
+                        Box::pin(held_merge_join(inputs, at, sides, key))
+                    } else if sides.is_empty() {
                         Box::pin(multi_merge_join_placed(inputs, key, placed))
                     } else {
-                        let sides = optional
-                            .iter()
-                            .zip(sides)
-                            .map(|(optional, side)| {
-                                let query = optional.query();
-                                // The terms the probe's fallback binds
-                                // Absent, the value first (see
-                                // `left_merge_join`).
-                                let absent = vec![
-                                    query.is().clone(),
-                                    Term::<Any>::from(query.cause()),
-                                    Term::<Any>::from(query.layer()),
-                                ];
-                                (side, absent)
-                            })
-                            .collect();
                         let left_key = key.clone();
                         Box::pin(left_merge_join(
                             multi_merge_join_placed(inputs, key, placed),

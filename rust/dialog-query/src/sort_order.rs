@@ -15,8 +15,9 @@
 //! reads may be merged. Whether a read answers in that order is asked again when
 //! the merge runs. One that does not is joined as it streams, and the others are
 //! held as far as they are read (`held_merge_join`), so what the merge answers is
-//! in the order of that one. Where two do not, where an optional field is merged
-//! too, and where rows are kept to one a place, the merge sorts them first:
+//! in the order of that one. Where two do not, where the one that does not is an
+//! optional field, and where rows are kept to one a place, the merge sorts them
+//! first:
 //!
 //! | read | joined on | answers in its order |
 //! |---|---|---|

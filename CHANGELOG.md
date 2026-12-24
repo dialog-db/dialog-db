@@ -40,9 +40,9 @@ What this changes for you:
     earlier premise binds under an attribute that varies.
 - Where such a read is merged, the rows of the other read are held in
   memory, as far as they were read. The rows come in another order.
-- Where two such reads are merged, one with an optional premise, or two
-  that repeat a row for each layer or value, they are read whole and sorted
-  before the first row is answered.
+- Such a read is read whole and sorted before the first row is answered where
+  two of them are merged, where it is an optional premise, or where two reads
+  repeat a row for each layer or value.
 
 Why: whether two reads are merged depends on the sizes of their ranges, so
 facts that had nothing to do with a query changed its answer, and nothing

@@ -429,6 +429,38 @@ async fn it_merges_an_optional_derived_relation() -> Result<()> {
     Ok(())
 }
 
+/// An optional field joined to a read out of order extends each entity that
+/// holds it, wherever the entity comes, and is absent from each other one.
+#[dialog_common::test]
+async fn it_joins_an_optional_field_to_a_read_out_of_order() -> Result<()> {
+    let flag = || {
+        Premise::Assert(Proposition::OptionalAttribute(Box::new(
+            OptionalAttributeQuery::new(
+                Term::from(the!("flag/a")),
+                Term::var("this"),
+                Term::var("flag"),
+                Term::blank(),
+                Some(Cardinality::Many),
+            ),
+        )))
+    };
+    let plain = || read(the!("thing/plain"), "plain");
+    for premises in [
+        vec![entries(Term::var("key")), flag()],
+        vec![entries(Term::var("key")), plain(), flag()],
+        vec![flag(), plain(), entries(Term::var("key"))],
+    ] {
+        let rows = merged(premises, RuleRegistry::new(), Match::new()).await?;
+        assert_answers(&rows, 0..THINGS, 2);
+        let (held, lacked): (Vec<Match>, Vec<Match>) = rows
+            .into_iter()
+            .partition(|row| row.value_of("flag").is_some());
+        assert_answers(&held, THINGS / 2..THINGS, 2);
+        assert!(lacked.iter().all(|row| row.absent("flag")));
+    }
+    Ok(())
+}
+
 /// Rules on a cycle: `ring/to` of a thing is each one that its
 /// `ring/next` leads to, which is all of them.
 fn around() -> Result<RuleRegistry> {
