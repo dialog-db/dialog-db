@@ -164,3 +164,88 @@ async fn it_breaks_neither_a_shape_nor_a_rule_it_did_not_know_reads_it() -> Resu
     assert!(busy.is_empty(), "the rule reads nothing stored: {busy:?}");
     Ok(())
 }
+
+/// The board's view, and a rule reading it as stored, checked by the same
+/// definitions, are each accepted. Once one has landed the other is out of
+/// date, whichever it is, and checked again it is refused: it would leave a
+/// rule on the branch that answers nothing.
+#[dialog_common::test]
+fn it_tells_a_check_from_before_another_document_landed() -> Result<()> {
+    let reads_a_shape: fn(&Error) -> bool =
+        |error| matches!(error, Error::Unsupported(said) if said.contains("app.board/view"));
+    let shapes_what_is_read: fn(&Error) -> bool =
+        |error| matches!(error, Error::Shape(ShapeError::Stored { .. }));
+    for (first, second, clash) in [
+        (VIEW, BUSY, reads_a_shape),
+        (BUSY, VIEW, shapes_what_is_read),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        checked(&mut analyzer, CLAIMS)?;
+        let landing = check(&analyzer, first);
+        let waiting = check(&analyzer, second);
+        assert!(landing.refusals().next().is_none(), "{first}");
+        assert!(waiting.refusals().next().is_none(), "{second}");
+        assert!(analyzer.is_current(&landing), "{first}");
+        assert!(analyzer.is_current(&waiting), "a check changes nothing");
+
+        analyzer.applied(&landing);
+        assert!(!analyzer.is_current(&waiting), "{second}");
+        let again = check(&analyzer, second);
+        assert!(analyzer.is_current(&again), "{second}");
+        assert!(
+            refusal(&again).as_ref().is_some_and(clash),
+            "{second}: {:?}",
+            refusal(&again)
+        );
+        assert!(again.steps().is_empty(), "nothing is installed");
+    }
+    Ok(())
+}
+
+/// A document of facts and selects defines nothing, so landing it puts no
+/// other check out of date. A definition does, and so does its retraction.
+#[dialog_common::test]
+fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, CLAIMS)?;
+    let waiting = check(&analyzer, VIEW);
+    for facts in [
+        r#"(assert (b:1 :board/name "Home"))"#,
+        r#"(retract (b:1 :board/name "Home"))"#,
+        "(select (?b :board/name ?n))",
+    ] {
+        checked(&mut analyzer, facts)?;
+        assert!(analyzer.is_current(&waiting), "{facts}");
+    }
+    let busy = checked(&mut analyzer, BUSY)?;
+    assert!(!analyzer.is_current(&waiting), "a rule landed");
+    let rule = busy
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .context("the rule reading the view")?;
+    let waiting = check(&analyzer, CLAIMS);
+    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    assert!(!analyzer.is_current(&waiting), "a rule was retracted");
+    Ok(())
+}
+
+/// Two copies of one analyzer, each told of another document, are not taken
+/// for each other: what one checked is out of date by the other.
+#[dialog_common::test]
+fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
+    let mut one = Analyzer::new()?;
+    checked(&mut one, CLAIMS)?;
+    let mut other = one.clone();
+    let shared = check(&one, "(select (?b :board/name ?n))");
+    assert!(other.is_current(&shared), "a copy holds the same");
+    checked(&mut one, VIEW)?;
+    checked(&mut other, BUSY)?;
+    let by_one = check(&one, "(select (?b :board/name ?n))");
+    assert!(one.is_current(&by_one));
+    assert!(!other.is_current(&by_one));
+    Ok(())
+}

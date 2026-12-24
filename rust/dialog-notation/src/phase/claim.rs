@@ -1355,6 +1355,11 @@ impl Declared {
     pub(crate) fn claims_nothing(&self) -> bool {
         self.claims.is_empty()
     }
+
+    /// Whether it changes nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.claims.is_empty() && self.derived.is_empty() && self.folded.is_empty()
+    }
 }
 
 /// A concept, by its name and the attribute it derives into.

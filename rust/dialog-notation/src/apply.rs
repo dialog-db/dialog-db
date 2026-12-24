@@ -95,6 +95,11 @@ pub struct Applied {
     pub diagnostics: Vec<Diagnostic>,
     /// What each form of the document staged, as [`stage`] says it.
     pub report: DocumentReport,
+    /// Whether the branch was read again once the document had committed,
+    /// for what other writers left since. An error says it could not be:
+    /// the document is on the branch all the same, and `revision` and
+    /// `answers` are of the branch as its commit left it.
+    pub refreshed: Result<(), CommitError>,
 }
 
 /// Why a document was not applied, or was applied and not answered.
@@ -734,9 +739,13 @@ async fn rows<S: Read<E>, E: Reader>(
 /// `branch`: [`stage`] it in a transaction of the branch, commit once,
 /// built again over the head that won when another writer moves the
 /// branch first, and [`answer`] it from what the commit left: once it
-/// has committed it errs no more, and a form that cannot be answered
-/// says so in [`Applied::answers`]. See the
-/// [module docs](self).
+/// has committed it errs no more, so an error always means nothing of the
+/// document was applied, and a form that cannot be answered says so in
+/// [`Applied::answers`]. See the [module docs](self).
+///
+/// Ask [`Analyzer::is_current`](crate::Analyzer::is_current) before, where
+/// another document may have landed since the check, and tell
+/// [`Analyzer::applied`](crate::Analyzer::applied) after.
 ///
 /// A document with a refusal is [`ApplyError::Refused`], with the first
 /// refusal, and nothing of it is applied: a document is applied whole.
@@ -760,7 +769,9 @@ pub async fn apply<E: Writer>(
         })
         .perform(env)
         .await?;
-    branch.refresh(env).await.map_err(CommitError::from)?;
+    // The document is on the branch from here on: an error now is not of
+    // applying it, and a caller told of one would take it for not landed.
+    let refreshed = branch.refresh(env).await.map_err(CommitError::from);
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
     let report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -783,6 +794,7 @@ pub async fn apply<E: Writer>(
         answers,
         diagnostics,
         report,
+        refreshed,
     })
 }
 

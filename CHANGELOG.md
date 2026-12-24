@@ -6888,8 +6888,18 @@ What this changes for you:
   analyzer by shared reference. A clone made to preview a document can go.
   To define something from trees, call `check_trees` and then `applied`;
   `analyze` no longer keeps what it reads.
-- Documents checked apart are both in force once both have landed, in either
-  order. A concept both define has both definitions. A relation both claim
+- Where another document may land between the check and the commit, ask
+  `analyzer.is_current(&checked)` before applying, and check again where it is
+  false. Each of two documents checked by the same definitions is accepted, and
+  one may be what the other is refused with: a view kept as a shape, and a rule
+  reading it as stored, which would answer nothing. A document that only writes
+  facts and asks puts no other out of date. Checking and committing under one
+  exclusive borrow of the analyzer needs no such question.
+- Call `applied` in the order the documents landed.
+- `apply` no longer fails once the document has committed. Where the branch
+  cannot be read again after it, `Applied::refreshed` holds the error, and an
+  `Err` always means nothing was applied.
+- Documents checked apart are both in force once both have landed. A concept both define has both definitions. A relation both claim
   for attributes of their own is refused as ambiguous (`Error::Several`) where
   a use fits both; claim the attribute meant under another name to use it. Of
   a word of the notation or a view's shape both define, the one landed last
