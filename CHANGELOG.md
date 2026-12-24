@@ -57,6 +57,29 @@ What this changes for you:
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
 
+### A fact written with no subject says its layer
+
+[#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
+
+`(assert (:x/y {…} :in :channel))` is `(assert (:x/y! {…}))`, written in
+full. A fact with no subject took no `:in`, so one could be sent into
+`:channel` alone, through `!`.
+
+What this changes for you:
+
+- `(:x/y {…} :in channel:outbox)` is taken at the top level in an `assert`,
+  in an effect's body, as an effect's trigger, and as a premise. It was
+  refused, `Error::Unknown` or `Error::Refused`.
+- The entity it gets is the one that its relation and value derive, in every
+  layer the same.
+- Refused as before: `:in` beside a `!` name, `:in _` on a write, a retract
+  with no subject, and a handler that names a layer.
+
+Why: a send into a named channel had to be given an entity by hand, which
+the `!` form derives.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -361,6 +384,54 @@ What this changes for you:
 Why: neither premise order nor variable naming may change an answer, a
 refusal or a choice of claim; a planner is free to reorder premises,
 and two authors name the same rule's variables differently.
+
+### Breaking: a variable tied to a constant elects among the values of its kind, in every form
+
+[#1436](https://github.com/dialog-db/dialog-db/issues/1436).
+
+A field of one value may hold values of several types, and a reader elects
+among those its type reads. `(?v = :a)` says that `?v` is an entity, and
+`(?v = 1)` that it is a number, so a read of `?v` now elects among entities, or
+among numbers of any type, before the `=` compares. Only a rule, a concept and
+a select did so, and only for a constant that is no number. An effect and an
+`induce` elected among every type, and so did every form for a number.
+
+What this changes for you:
+
+- With `:a` and then `"a"` stored in `:c/v`, an effect or an `induce` reading
+  `(?t :c/v ?v) (?v = :a)` writes where the rule of that body concludes. It
+  wrote nothing before.
+- With `1` and then `"a"` stored, `(?t :c/v ?v) (?v = 1)` answers `1` in every
+  form, as `(?t :c/v 1)` does. It answered nothing. This corrects what the
+  entry of #1078 below says of a tie to a number: it is still compared by its
+  value, so `(?x = 3)` over a `float` answers `3.0` and not `3.5`, but with the
+  value elected among numbers, not among every type.
+- The same holds of a variable tied through another, `(?v = ?w) (?w = 1)`, and
+  of a fact that may be missing, `(option ?v)`.
+- `(any ?v)` beside a tie reads as `?v` does there.
+- The value reaches within `unless`: `(?t :c/w ?v) (?v = :a) (unless (?t :c/v
+  ?v))` holds where `(?t :c/w :a) (unless (?t :c/v :a))` does, in every form, so
+  a fact and its opposite never hold together. A type written outside `unless`
+  still does not reach inside; with both written, `(?t :c/w (entity ?v)) (?v =
+  :a)`, the value does.
+- To ask whether the value elected among every type is `:a`, read it in a rule
+  of its own and compare what that concludes.
+- Not yet so where a rule concludes into the relation read
+  ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)): with `1` and then
+  `"x"` stored in `:k/e` and a `deduce` that concludes `:k/e`, `(?t :k/e ?v) (?v
+  = 1)` holds in a select and not in a rule, an effect or an `induce`.
+- A tie refuses nothing it did not refuse: a constant no value of the
+  variable's type equals holds of no row, as before.
+
+Why: one body means one thing wherever it is written.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity moves and there is nothing to run. A
+  stored rule or effect with such a tie answers by this rule once it is read by
+  this release, one a peer wrote included. An older release answers it as
+  before, so the two may derive differently from the same facts until both are
+  upgraded.
 
 ### Breaking: a form is taken by its head word's clauses, and a document's macro word carries a namespace
 
@@ -1384,6 +1455,34 @@ What this changes for you:
   read in a layer other than the primary (#1261).
 
 Why: a wrong answer nothing reports.
+
+### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
+
+For [#1453](https://github.com/dialog-db/dialog-db/issues/1453).
+
+A row is moved, its node kept, only within one repeat of the template. One
+that leaves a repeat for another, a to-do that goes from open to done, is
+removed and drawn anew. Before, the node of the first list was carried into
+the second.
+
+What this changes for you:
+
+- The item has the second list's text, tag, attributes, listeners and nested
+  lists. It kept those of the first, and with other nested lists the page
+  could fail with "no HTML row is held at …".
+- Focus, selection and what a person typed in such an item are not kept, as
+  the control they were in is another list's. A card that goes between two
+  columns drawn by one repeat keeps them, as before, and does now also while
+  another list of the view holds the same card.
+- A row that moves while its own lists or its key change in the same commit is
+  drawn right. It could fail with "no HTML row is held at …", stand in the
+  wrong place or leave a copy behind. A row that leaves or enters another row
+  that moves in the same commit is drawn anew, and does not keep focus.
+- `Mount::apply` gives `Edit::Remove` and `Edit::Insert` where it gave an
+  `Edit::Move` whose paths were of two chains.
+
+Why: each repeat has markup of its own, so nothing of the first one's node
+is right in the second.
 
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
@@ -2579,6 +2678,71 @@ What this changes for you:
 
 Why: an identity follows what a thing means, never how it is written.
 
+### Breaking: a variable is checked by everything `=` ties it to, at any distance
+
+[#1438](https://github.com/dialog-db/dialog-db/pull/1438), fixes
+[#1288](https://github.com/dialog-db/dialog-db/issues/1288).
+
+A write of `?n`, by a select's head, a page's event or a rule, was checked by
+what binds `?n` nearest. A tie one `=` farther said nothing of it, though
+the values are one. Every variable `=` joins is now checked as one variable
+that all their premises read.
+
+What this changes for you:
+
+- With `?a` a natural and `?b` an integer, `(?n = ?a) (?n = ?m) (?m = ?b)`
+  holds a natural. A select or a page that puts `?n` into a `text` or a
+  `float` is refused, `Error::Mistyped`, as it was with
+  `(?n = ?a) (?n = ?b)`.
+- An integer read tied to a natural, `(?c :c/i ?n) (?c :c/n ?a) (?n = ?a)`,
+  is a natural, so a select or a page may put it into one. It was refused.
+- A number read as several number types, by one variable or by a tie, goes
+  into a field of each of them, sized types included: one read as `natural`
+  and `natural8` goes into either, and one read as `natural` and `integer8`
+  into either or an `integer`. Read by one variable, `(?c :c/n ?n)
+  (?c :c/n8 ?n)`, it was refused by a sized field.
+- So a float tied to a whole number goes into either type, from a select, a
+  page or a rule, in whatever order the premises are written. Some orders
+  were refused, and so were some rules that put it into a `float`,
+  `Error::Unsupported`. A whole number tied to no float still goes into no
+  float field.
+- A rule is stricter where one of the types is `float32`: it concludes the
+  number only into a field that holds all of them, else `Error::Mistyped`. A
+  `deduce` did so before; an `induce` was accepted, and stored a whole number
+  rounded to the nearest `float32`
+  ([#1142](https://github.com/dialog-db/dialog-db/issues/1142)). Compare the
+  two there and do not tie them: `(?n <= ?b) (?n >= ?b)` for `(?n = ?b)`.
+- A count tied to a float, `(?c :c/s* (count ?a)) (?n = ?a) (?c :c/f ?b)
+  (?n = ?b)`, is one number too: a page may send it into a `natural` or a
+  `float`. A count tied to a number of another type is otherwise accepted or
+  refused as before.
+- `=` between values of types no value is both of is refused,
+  `Error::Refused`, also where a formula, arithmetic, a count or a value
+  written out gives one of them. The refusal names both premises. Of two
+  written claims it was refused already; these were accepted and matched
+  nothing:
+  - a count, `(?c :c/title ?n) (?c :c/tag* (count ?n))` of a text `:c/title`;
+  - arithmetic, `({:of ?q :with 1} math/sum ?a) (?c :c/title ?b) (?a = ?b)`;
+  - a value written out, `(?c :c/title ?n) (?n = 1)`;
+  - a count of a value whose read is given a type,
+    `(?c :c/any (text ?n)) (?c :c/tag* (count ?n))`.
+- Each refusal rests on the rule's own text (arithmetic, a count, a written
+  value) or on written claims, and never on which definitions a relation
+  happens to have: another definition may come later.
+- Where a name has several claims, a tie is checked by the one the read
+  means, `(?c :d/x (natural ?n))`, whichever was written first. A read that
+  does not say which is refused as before, `Error::Several`. A claim that
+  arrives later never turns off a rule that was accepted.
+
+Why: a tie means one thing wherever it is written.
+
+#### Compatibility and migration
+
+- Nothing stored changes and every rule keeps its identity: only the check of
+  a submitted text differs. A rule an earlier release stored that this one
+  refuses stays, and answers as before. Notation text an app keeps is
+  checked again when it is submitted.
+
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;
@@ -3192,6 +3356,26 @@ scroll is a commit that moves them. It must read a fraction of a long
 log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
+
+### A browser's requests to an access service go on while large blobs lie unread
+
+[#1555](https://github.com/dialog-db/dialog-db/pull/1555), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
+
+In a browser, over HTTP/1.1, six blobs of about 2.5 MB or more opened from an
+access service and not read stopped every other request to it: a cell read or
+published and a block stored each failed after 30 seconds, for as long as the
+blobs lay unread. The body of a read is read on now whether or not anybody
+waits for it, as a read from S3 is.
+
+What this changes for you:
+
+- A push, a publish or a read beside blobs left open is answered.
+- The bodies are held in memory until they are read. 16 MB may lie unread, or
+  sixteen reads have no answer yet, over all S3 and access-service reads of a
+  thread, before another read is sent only once its reader waits for it.
+- Natively nothing changes.
+
+Why: a reader that is away must not stop the ones that are there.
 
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 
@@ -9742,6 +9926,29 @@ What this changes for you:
   the refinement, so a rule that lists nothing does not pay for the new field.
 
 Why: what a claim may declare, a read has to be able to name.
+
+### A select may open with a type written on `_`, and a listing types any relation of a fact
+
+[#1451](https://github.com/dialog-db/dialog-db/issues/1451).
+
+A type on `_`, `(text _)` or `([:done :todo] _)`, says which values a fact is
+read for without naming one. It was taken in every premise but the one a select
+reports, the first. A listing was taken only in the first relation of a fact
+that says several.
+
+What this changes for you:
+
+- `(select (?x :m/a* (text _)))` answers, alone or with premises after it, what
+  it answers with a variable in the place of `_`. So do an entry,
+  `{:k (text _)}`, and a fact of several relations. It was refused with "is
+  concluded with no value", about a name of the notation's own.
+- `(?x :m/b ?v :m/s ([:done :todo] ?s))` reads as `(?x :m/s ([:done :todo] ?s)
+  :m/b ?v)` does. It was refused as "a ranked sentinel".
+- `(option _)` on its own is still refused, as `(option ?v)` is, now with the
+  reason it is.
+
+Why: a type means the same wherever a value is read, and an error is about what
+its author wrote.
 
 ### The greatest keys of a collection are read from its end
 

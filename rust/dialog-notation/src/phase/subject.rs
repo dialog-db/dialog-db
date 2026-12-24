@@ -76,7 +76,12 @@ pub(crate) fn given(core: &Core) -> Given {
         let Some((left, "=", right)) = super::formula_parts(&member.form) else {
             continue;
         };
-        let held = held(right, &mut |form| derive(form, member));
+        // A handler says no layer (R50): one that does is given no entity,
+        // and is refused where it is resolved.
+        let held = held(right, &mut |form| match super::applied_layer(form) {
+            Some(_) => None,
+            None => derive(form, member),
+        });
         if held != *right {
             member.form = super::apply_parts(left.clone(), "=", held);
         }
@@ -243,10 +248,16 @@ impl Names {
             "entity/from",
             entity.clone(),
         );
+        let mut items = vec![(**relation).clone(), payload];
+        // The layer is where the fact is, and no part of what it is: one
+        // relation and one value are one entity in every layer.
+        if let Some(layer) = super::applied_layer(form) {
+            items.extend([super::keyword("in"), layer.clone()]);
+        }
         let fact = Syntax::Application(
             Box::new(entity),
             Parameters {
-                items: vec![(**relation).clone(), payload],
+                items,
                 terms: Default::default(),
             },
         );
