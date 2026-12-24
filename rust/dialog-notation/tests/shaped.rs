@@ -32,8 +32,14 @@ const DATA: &str = r#"
 "#;
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
-    let checked = check(analyzer, text);
+    let checked = accepted(analyzer, text)?;
     analyzer.applied(&checked);
+    Ok(checked)
+}
+
+/// `text` checked, with nothing of it refused, and not yet landed.
+fn accepted(analyzer: &Analyzer, text: &str) -> Result<Checked> {
+    let checked = check(analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -45,9 +51,10 @@ fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
 async fn boards<E: dialog_notation::apply::Writer>(env: &E, stack: &Stack) -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?;
     for text in [BOARDS, DATA] {
-        let checked = checked(&mut analyzer, text)?;
-        let (transaction, _) = stage(stack.transaction(), &checked, env).await?;
+        let checked = accepted(&analyzer, text)?;
+        let (transaction, _) = stage(stack.transaction(), &analyzer, &checked, env).await?;
         transaction.commit().publish().perform(env).await?;
+        analyzer.applied(&checked);
     }
     Ok(analyzer)
 }

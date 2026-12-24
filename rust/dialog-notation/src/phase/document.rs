@@ -1071,7 +1071,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(error) = super::closure::self_held(&premises) {
+        // What an effect or an `induce` reads is not closed, so a constant
+        // tied to a variable of another type is refused here.
+        let mistyped = || match tree.applies() {
+            Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
+            _ => None,
+        };
+        let error = super::closure::self_held(&premises).err().or_else(mistyped);
+        if let Some(error) = error {
             refused.push((at, (Vec::new(), error)));
         }
     }
@@ -1271,6 +1278,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             && let [entity @ Syntax::Constant(dialog_corpus::Value::Entity(_))] =
                 operand.items.as_slice()
         {
+            // A name, `(retract :k/w)`, is no rule's entity.
+            if let Some(name) = entity.as_label() {
+                let error = crate::Error::ByName(name.to_string(), relations.rules_named(name));
+                phased.refuse(at, tree, (vec![Segment::Item(0)], error));
+                continue;
+            }
             phased.primitive.insert(
                 at,
                 vec![super::apply(crate::compile::UNRULED, vec![entity.clone()])],

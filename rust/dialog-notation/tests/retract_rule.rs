@@ -18,7 +18,9 @@ use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
-use dialog_notation::{Analyzer, ApplyError, Did, Step, apply, check, compile, parse};
+use dialog_notation::{
+    Analyzer, ApplyError, Did, Error, Step, apply, check, check_forms, compile, parse,
+};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -52,8 +54,7 @@ async fn submit<E: Writer>(
     text: &str,
 ) -> Result<Vec<String>, ApplyError> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
@@ -175,8 +176,7 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
     );
 
     let checked = check(&analyzer, &format!("(retract {rule})"));
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(&mut analyzer, branch, &checked, operator).await?;
     let entity: Entity = rule.parse()?;
     assert!(
         applied.report.forms.iter().any(|form| form
@@ -638,8 +638,7 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
         let entity: Entity = gone.parse()?;
         let before = branch.revision();
         let checked = check(&analyzer, &format!("(retract {gone})"));
-        let applied = apply(branch, &checked, operator).await?;
-        analyzer.applied(&checked);
+        let applied = apply(&mut analyzer, branch, &checked, operator).await?;
         assert!(
             matches!(applied.report.forms.as_slice(), [form]
                 if matches!(form.did.as_slice(), [Did::NoRule(named)] if *named == entity)),
@@ -805,4 +804,68 @@ mod support {
     pub mod filesystem;
     #[cfg(feature = "integration-tests")]
     pub mod s3;
+}
+
+/// A retract of a name alone is refused, whatever the session has read, and
+/// says the entity of each rule of that name it knows, in one order however
+/// the definitions came; retracting those takes the concept away.
+#[dialog_common::test]
+async fn it_refuses_a_retract_by_a_name() -> Result<()> {
+    let one = "(concept (?t :k/w* ?x) (?t :todo/title ?x))";
+    let other = "(concept (?t :k/w* ?x) (?t :todo/seen ?x))";
+    let mut told = Vec::new();
+    for order in [[one, other], [other, one]] {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut analyzer = Analyzer::new()?;
+        submit(&mut analyzer, &branch, &operator, CONCEPTS).await?;
+        for name in [":k/w*", ":k/w", ":todo/title", ":k/none"] {
+            let checked = check(&analyzer, &format!("(retract {name})"));
+            let refused: Vec<_> = checked
+                .refusals()
+                .filter_map(|d| d.refusal.clone())
+                .collect();
+            assert!(
+                matches!(refused.as_slice(), [Error::ByName(said, rules)]
+                    if format!(":{said}") == name && rules.is_empty()),
+                "{name}: {refused:?}"
+            );
+        }
+        for definition in order {
+            submit(&mut analyzer, &branch, &operator, definition).await?;
+        }
+        let mut rules = Vec::new();
+        for name in [":k/w*", ":k/w"] {
+            let before = branch.revision();
+            let text = format!("(retract {name})");
+            for checked in [check(&analyzer, &text), check_forms(&analyzer, &text)] {
+                let refused: Vec<_> = checked
+                    .refusals()
+                    .filter_map(|d| d.refusal.clone())
+                    .collect();
+                let [Error::ByName(_, named)] = refused.as_slice() else {
+                    anyhow::bail!("{name}: {refused:?}");
+                };
+                assert_eq!(named.len(), 2, "{name}");
+                rules = named.clone();
+            }
+            assert_eq!(branch.revision(), before);
+        }
+        told.push(rules.clone());
+        let retract: String = rules
+            .iter()
+            .map(|rule| format!("(retract {rule})"))
+            .collect();
+        submit(&mut analyzer, &branch, &operator, &retract).await?;
+        let select = check(&analyzer, "(select (?t :k/w* ?x))");
+        if select.refusals().next().is_none() {
+            let applied = apply(&mut analyzer, &branch, &select, &operator).await?;
+            for form in applied.answers.forms {
+                assert_eq!(form.answered?.len(), 0, "the concept answers nothing");
+            }
+        }
+    }
+    assert_eq!(told[0], told[1], "one order, however the definitions came");
+    Ok(())
 }

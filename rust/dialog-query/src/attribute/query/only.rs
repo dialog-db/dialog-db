@@ -299,15 +299,15 @@ fn admitted_placed(
             match selector.place(placement, base, winner)? {
                 Placed::InPlace(row, standing, viewed) => {
                     let mut extension = base.clone();
-                    selector.merge_scanned(
+                    let merged = selector.merge_scanned(
                         placement,
                         &mut extension,
                         row,
                         standing,
                         viewed,
                         layer,
-                    )?;
-                    return Ok(Some(extension));
+                    );
+                    return Ok(super::all::agreed(merged)?.then_some(extension));
                 }
                 Placed::Corrupt => return Ok(None),
                 Placed::Eager(winner) => winner,

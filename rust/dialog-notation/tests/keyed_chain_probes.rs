@@ -444,9 +444,10 @@ async fn a_deep_chain_of_many_rows_reading_one_helper_twice_a_link_answers() -> 
 }
 
 /// The answers of `select` on the notebook's branch, as text, sorted,
-/// asked through [`dialog_notation::apply`] with no notebook borrowed,
+/// asked through [`dialog_notation::apply`] with a copy of the analyzer,
 /// so several can be polled at once.
 async fn asked(
+    mut analyzer: dialog_notation::Analyzer,
     branch: &dialog_repository::Branch,
     operator: &dialog_peer::Peer<
         dialog_storage::provider::storage::VolatileSpace,
@@ -454,7 +455,7 @@ async fn asked(
     >,
     checked: &dialog_notation::Checked,
 ) -> Result<Vec<String>> {
-    let applied = dialog_notation::apply(branch, checked, operator).await?;
+    let applied = dialog_notation::apply(&mut analyzer, branch, checked, operator).await?;
     anyhow::ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
     let mut rows = Vec::new();
     for form in applied.answers.forms {
@@ -488,11 +489,20 @@ async fn two_deep_reads_polled_interleaved_answer_as_alone() -> Result<()> {
         analyzer.applied(&dialog_notation::check(&analyzer, &text));
     }
     let keyed_checked = dialog_notation::check(&analyzer, &keyed);
-    analyzer.applied(&keyed_checked);
     let mixed_checked = dialog_notation::check(&analyzer, &mixed);
     let (a, b) = futures_util::future::join(
-        asked(&notebook.branch, &notebook.operator, &keyed_checked),
-        asked(&notebook.branch, &notebook.operator, &mixed_checked),
+        asked(
+            analyzer.clone(),
+            &notebook.branch,
+            &notebook.operator,
+            &keyed_checked,
+        ),
+        asked(
+            analyzer.clone(),
+            &notebook.branch,
+            &notebook.operator,
+            &mixed_checked,
+        ),
     )
     .await;
     assert_eq!(a?, alone_keyed);
@@ -527,7 +537,8 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
                 notebook.operator.clone(),
                 checked.clone(),
             );
-            tokio::spawn(async move { asked(&branch, &operator, &checked).await })
+            let analyzer = analyzer.clone();
+            tokio::spawn(async move { asked(analyzer, &branch, &operator, &checked).await })
         })
         .collect();
     for task in tasks {

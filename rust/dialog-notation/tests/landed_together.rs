@@ -54,8 +54,7 @@ async fn land<E: dialog_notation::apply::Writer>(
         let mut analyzer = Analyzer::new()?;
         for document in *documents {
             let checked = taken(check(&analyzer, document))?;
-            apply(branch, &checked, env).await?;
-            analyzer.applied(&checked);
+            apply(&mut analyzer, branch, &checked, env).await?;
         }
     }
     Ok(())
@@ -282,8 +281,7 @@ async fn it_takes_from_the_branch_which_rules_stand() -> Result<()> {
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut analyzer = Analyzer::new()?;
     let claims = taken(check(&analyzer, CLAIMS))?;
-    apply(&branch, &claims, &env).await?;
-    analyzer.applied(&claims);
+    apply(&mut analyzer, &branch, &claims, &env).await?;
     let mut retractions = Vec::new();
     for document in [again, gone] {
         let checked = taken(check(&analyzer, document))?;
@@ -484,8 +482,7 @@ async fn it_keeps_a_view_another_document_reads_as_stored() -> Result<()> {
         let mut apart = analyzer()?;
         for document in [claims, document] {
             let checked = taken(check(&apart, document))?;
-            apply(&branch, &checked, &env).await?;
-            apart.applied(&checked);
+            apply(&mut apart, &branch, &checked, &env).await?;
         }
     }
     for order in orders(&[claims, reads, view]) {

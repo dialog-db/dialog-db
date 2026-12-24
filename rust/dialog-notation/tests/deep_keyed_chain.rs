@@ -71,8 +71,7 @@ async fn answers<E: Writer>(
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text} was refused: {}", refused.message);
     }
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     anyhow::ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
     let mut rows = Vec::new();
     for form in applied.answers.forms {

@@ -293,12 +293,18 @@ impl State {
 /// The first spelling in `tree` the design records and this release
 /// does not build, and what it is ([`Error::Unbuilt`]): a ranked
 /// sentinel, an application of a list of values to a variable,
-/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// `([:draft :published] ?state)` (A2), wherever it does not type the
+/// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form.
 fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut typing = Vec::new();
+    read_listings(tree, &mut typing);
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
+        if typing.iter().any(|listed| std::ptr::eq(*listed, part)) {
+            continue;
+        }
         let Syntax::Application(operator, operand) = part else {
             match part {
                 Syntax::Map(entries) => {
@@ -342,6 +348,43 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
         open.extend(operand.items.iter().rev());
     }
     None
+}
+
+/// Into `found`, each part of `tree` that types the value of a read by a
+/// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
+/// record: in a premise of a definition or of a select, and within
+/// `unless` there. In a head, a write or a macro's clause the
+/// same form types no read.
+fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+    fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let written = crate::phase::option(written).unwrap_or(written);
+        if crate::phase::listing(written).is_some() {
+            found.push(written);
+        } else if let Syntax::Map(entries) = written {
+            entries.iter().for_each(|(_, member)| value(member, found));
+        }
+    }
+    fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let Syntax::Application(_, operand) = written else {
+            return;
+        };
+        if crate::phase::is_fact(written) {
+            if let Some(is) = operand.items.get(1) {
+                value(is, found);
+            }
+        } else if written.applies() == Some("unless") {
+            operand.items.iter().for_each(|item| premise(item, found));
+        }
+    }
+    let Syntax::Application(_, operand) = tree else {
+        return;
+    };
+    let read = match tree.applies() {
+        Some("select" | "effect") => operand.items.as_slice(),
+        Some("deduce" | "concept") => operand.items.get(1..).unwrap_or_default(),
+        _ => return,
+    };
+    read.iter().for_each(|item| premise(item, found));
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands, so that
@@ -481,9 +524,9 @@ impl Landing {
 }
 
 impl Landing {
-    /// Whether it changes nothing a check reads: the document only writes
-    /// facts and asks.
-    fn is_empty(&self) -> bool {
+    /// Whether it changes nothing a check of another document reads: the
+    /// document only writes facts and asks.
+    fn defines_nothing(&self) -> bool {
         let Landing {
             syntax,
             declared,
@@ -497,7 +540,7 @@ impl Landing {
             uncompiled: _,
         } = self;
         syntax.is_empty()
-            && declared.is_empty()
+            && declared.is_generated()
             && shapes.is_empty()
             && handled.is_empty()
             && definitions.is_empty()
@@ -667,13 +710,14 @@ impl Analyzer {
     /// Whether `checked` was checked by what is in force now: nothing that
     /// defines or retracts has landed since ([`applied`](Self::applied)).
     ///
-    /// Ask it right before applying a document, and check the document
-    /// again where it is false. What landed meanwhile may be what the
-    /// document is refused with: two documents checked by the same
-    /// definitions are each accepted, and where one keeps a relation as a
-    /// shape that a rule of the other reads as stored, the one applied
-    /// second would leave a rule that answers nothing. A document that only
-    /// writes facts and asks makes no other out of date.
+    /// Where it is false, `apply` and `stage` refuse the document as
+    /// `ApplyError::Stale`, and it has to be checked again. What landed
+    /// meanwhile may be what the document is refused with: two documents
+    /// checked by the same definitions are each accepted, and where one
+    /// keeps a relation as a shape that a rule of the other reads as stored,
+    /// the one applied second would leave a rule that answers nothing. A
+    /// document that only writes facts and asks makes no other out of date.
+    /// A macro, a policy or a command the host gives the analyzer does.
     ///
     /// ```
     /// # use dialog_notation::{Analyzer, check};
@@ -743,6 +787,7 @@ impl Analyzer {
     ) -> Result<Self, Error> {
         self.state.agreed = self.state.agreed.clone().with_macro(expander)?;
         self.expands = true;
+        self.edition = Edition::next();
         Ok(self)
     }
 
@@ -918,12 +963,12 @@ impl Analyzer {
     /// until a host says a document landed, a later one that uses what it
     /// defines is refused, as it would fail on the branch.
     ///
-    /// Call it after the commit that applied the document succeeded. Of
+    /// `apply` calls it. Call it after committing what `stage` staged. Of
     /// documents a branch holds already, opened again or come with a pull,
     /// [`landed()`](crate::landed()) tells instead: nothing here reads the
-    /// branch, so what is said to be on it must be. A document with a refusal in it, checked whole, defines
-    /// nothing, and of one checked form by form the forms refused define
-    /// nothing.
+    /// branch, so what is said to be on it must be. A document with a refusal
+    /// in it, checked whole, defines nothing, and of one checked form by form
+    /// the forms refused define nothing.
     ///
     /// Tell it of documents in the order they landed. Told of a retraction
     /// before the definition it retracts, it would hold the definition in
@@ -931,29 +976,25 @@ impl Analyzer {
     ///
     /// It cannot fail, and adds to what is in force, whatever has landed
     /// since the check: the document is on the branch, so it is too late to
-    /// refuse it. Ask [`is_current`](Self::is_current) before applying it.
-    /// Documents checked apart, neither knowing the other, are both in
-    /// force once both land. Where
-    /// both define one name: both definitions of a concept stand, as both
+    /// refuse it, which `apply` and `stage` do before.
+    /// Documents checked apart, by two hosts of one branch, are both in
+    /// force once it is told of both. Where both define one name: both definitions of a concept stand, as both
     /// rules do on the branch, and a use of the name both claims fit is
     /// refused as ambiguous; of a word of the notation, or a relation's
     /// shape, the one landed last stands, as a document checked after
     /// another replaces them.
     ///
     /// ```no_run
-    /// # use dialog_notation::{Analyzer, ApplyError, apply, check};
+    /// # use dialog_notation::{Analyzer, ApplyError, check, stage};
     /// # async fn submit<E: dialog_notation::apply::Writer>(
     /// #     analyzer: &mut Analyzer,
     /// #     branch: &dialog_repository::Branch,
     /// #     env: &E,
     /// #     document: &str,
     /// # ) -> Result<(), ApplyError> {
-    /// let mut checked = check(analyzer, document);
-    /// // Where another document may have landed since the check:
-    /// if !analyzer.is_current(&checked) {
-    ///     checked = check(analyzer, document);
-    /// }
-    /// apply(branch, &checked, env).await?;
+    /// let checked = check(analyzer, document);
+    /// let (transaction, _) = stage(branch.transaction(), analyzer, &checked, env).await?;
+    /// transaction.commit().publish().perform(env).await?;
     /// analyzer.applied(&checked);
     /// # Ok(())
     /// # }
@@ -1013,7 +1054,7 @@ impl Analyzer {
 
     /// Put the rules about syntax and the views of `landing` in force.
     fn put_words(&mut self, landing: &Landing) {
-        if !landing.is_empty() {
+        if !landing.defines_nothing() {
             self.edition = Edition::next();
         }
         self.expands |= !landing.syntax.is_empty();
@@ -1209,6 +1250,30 @@ impl Analyzer {
         self.shapes.remove(relation);
     }
 
+    /// Have the relations know the rules held by the name each defines, a
+    /// concept's or an effect's.
+    fn name_rules(&mut self) {
+        use crate::phase::primitive::Definition;
+        let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut name = |name: &str, rules: &[dialog_corpus::Entity]| {
+            named
+                .entry(name.trim_end_matches('*').to_string())
+                .or_default()
+                .extend(rules.iter().map(ToString::to_string));
+        };
+        for (rules, (concept, _), _) in &self.definitions {
+            name(concept, rules);
+        }
+        for (rules, tree) in &self.stored {
+            if let Ok(definition) = Definition::read(tree)
+                && let Some(of) = definition.key("name").and_then(Syntax::as_label)
+            {
+                name(of, rules);
+            }
+        }
+        self.state.relations.name_rules(named);
+    }
+
     /// Analyze `trees`, by the definitions in force and the ones among
     /// them: every tree but a definition is given analyzed. None of theirs
     /// is in force after ([`applied`](Self::applied)).
@@ -1227,6 +1292,7 @@ impl Analyzer {
     /// [`analyze`](Self::analyze) `trees` in a check's own copy, which
     /// keeps the definitions among them where nothing is refused.
     pub(crate) fn take(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let mut trial = self.state.clone();
         // The document's forms are bounded together, each within its own
         // bound and a grant for each (`phase::expand::WALK_GRANT`).
@@ -1280,6 +1346,7 @@ impl Analyzer {
 
     /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
     fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         let refusal = |of: &[Diagnostic]| {

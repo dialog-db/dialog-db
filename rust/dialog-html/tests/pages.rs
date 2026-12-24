@@ -56,9 +56,8 @@ const NOTEBOOK: &str = r#"
 type Operator =
     dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
 
-fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
-    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
     }
@@ -90,9 +89,9 @@ impl Drawn {
         let repository = dialog_peer::helpers::test_repo(&operator, &peer).await;
         let branch = repository.branch("main").open().perform(&operator).await?;
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let notebook = checked(&mut analyzer, notebook)?;
-        dialog_notation::apply(&branch, &notebook, &operator).await?;
-        let select = checked(&mut analyzer, "(select (?page :app/page {:html ?html}))")?;
+        let notebook = checked(&analyzer, notebook)?;
+        dialog_notation::apply(&mut analyzer, &branch, &notebook, &operator).await?;
+        let select = checked(&analyzer, "(select (?page :app/page {:html ?html}))")?;
         let subscription: Subscription = select
             .steps()
             .iter()
@@ -124,9 +123,15 @@ impl Drawn {
 
     /// `text` written to the branch.
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = checked(&mut self.analyzer.clone(), text)?;
+        let checked = checked(&self.analyzer, text)?;
         let stack = self.branch.stack().perform(&self.operator).await?;
-        let (transaction, _) = stage(stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()

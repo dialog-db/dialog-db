@@ -194,7 +194,8 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
     /// [`apply`], and the answers said as text.
     pub async fn submitted(&mut self, text: &str) -> Result<(Vec<String>, Vec<Diagnostic>)> {
         let checked = check(&self.analyzer, text);
-        let applied = match apply(&self.branch, &checked, &self.operator).await {
+        let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
+        {
             Ok(applied) => applied,
             Err(ApplyError::Refused(refused)) => {
                 // The first refusal is the error, said with where it is.
@@ -214,7 +215,6 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
             }
             Err(error) => return Err(unwrapped(error)),
         };
-        self.analyzer.applied(&checked);
         let mut report: Vec<String> = Vec::new();
         for form in applied.answers.forms {
             let rows = form.answered.map_err(live)?;

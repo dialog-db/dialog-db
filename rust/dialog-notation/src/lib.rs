@@ -54,9 +54,8 @@
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
-//! // The branch holds the document: later ones may use what it defines.
-//! analyzer.applied(&checked);
+//! // From here on, documents may use what this one defines.
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let Ok(rows) = &applied.answers.forms[0].answered else {
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
@@ -175,9 +174,10 @@
 //!
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
-//! # let checked = check(&Analyzer::new()?, document);
+//! # let mut analyzer = Analyzer::new()?;
+//! # let checked = check(&analyzer, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
 //! for form in applied.answers.forms {
 //!     answers.extend(form.answered?.iter().map(ToString::to_string));
@@ -396,6 +396,7 @@ impl Error {
             Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -594,6 +595,27 @@ impl Mistyped {
                 self.bound,
                 self.a_declared()
             ),
+        }
+    }
+}
+
+/// What [`Error::ByName`] says of the retract of `name`, which `rules`
+/// define.
+fn by_name(name: &str, rules: &[String]) -> String {
+    let refused = format!("`(retract :{name})` names no rule: a rule is retracted by its entity");
+    match rules {
+        [] => {
+            format!("{refused}, `(retract rule:…)`, and a fact by its subject, relation and value")
+        }
+        _ => {
+            let each: Vec<String> = rules
+                .iter()
+                .map(|rule| format!("`(retract {rule})`"))
+                .collect();
+            format!(
+                "{refused}, and what is known here of that name is retracted by {}",
+                each.join(" and ")
+            )
         }
     }
 }
@@ -1087,13 +1109,14 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
-    /// A member of a concept that its premises read by listings with no
-    /// case in common, so that it can hold no value: the head as written,
-    /// the member, and the listings, in one order whatever order the
+    /// A member of a concept, or a variable, that its premises read by
+    /// listings with no case in common, so that it can hold no value: the
+    /// head as written, or a read of the variable, the member or the
+    /// variable, and the listings, in one order whatever order the
     /// premises are in.
     #[error(
         "{0} gives {1} a value its premises read as {read}: no case is in all of them, so there \
-         is no such value and the concept would hold nothing",
+         is no such value and nothing would be answered",
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
@@ -1106,6 +1129,12 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A retract of a name alone, `(retract :todo/open)`: the name, and the
+    /// entities of the rules known here that define it, sorted. A rule is
+    /// retracted by its entity: a name may be defined by several, some of
+    /// them other writers'.
+    #[error("{}", by_name(.0, .1))]
+    ByName(String, Vec<String>),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the
