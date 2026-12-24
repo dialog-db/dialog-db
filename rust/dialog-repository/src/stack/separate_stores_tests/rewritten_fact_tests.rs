@@ -284,8 +284,13 @@ async fn labels<S: PeerSpace>(replica: &Apart<S>, area: usize) -> Result<BTreeSe
             .is(Term::<String>::var("v")),
     )
     .with_layer(Term::Constant(Value::Entity(layer)));
-    let query = replica.stack.query().select(query);
-    let claims: Vec<dialog_query::Claim> = query.perform(&replica.operator).try_vec().await?;
+    let claims: Vec<dialog_query::Claim> = replica
+        .stack
+        .query()
+        .select(query)
+        .perform(&replica.operator)
+        .try_vec()
+        .await?;
     let label = |claim: dialog_query::Claim| match claim.is {
         Value::String(label) => Some(label),
         _ => None,

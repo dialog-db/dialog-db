@@ -388,17 +388,12 @@ async fn a_retraction_leaves_the_other_value_its_commit_wrote() -> anyhow::Resul
             let again =
                 merged(&base_tree, &one, &tags_seen(&expected), &their_tree, &store).await?;
             let case = format!("base {base:?}, ours {ours:?}, theirs {theirs:?}");
-            for value in 0..2 {
+            for (value, name) in VALUES.into_iter().enumerate() {
                 let held = match one.get(&tag_key(value)?, &store).await? {
                     Some(State::Added(datum)) => datum.versions().copied().collect(),
                     _ => Vec::new(),
                 };
-                assert_eq!(
-                    held,
-                    standing(&expected, value),
-                    "{}, {case}",
-                    VALUES[value]
-                );
+                assert_eq!(held, standing(&expected, value), "{name}, {case}");
             }
             assert_eq!(one.root(), other.root(), "the other way, {case}");
             assert_eq!(one.root(), again.root(), "merged twice, {case}");
