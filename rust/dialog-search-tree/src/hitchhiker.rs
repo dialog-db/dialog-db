@@ -30,6 +30,7 @@ use std::ops::{Bound, RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync};
 use futures_util::Stream;
+use futures_util::future::try_join_all;
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -1140,49 +1141,63 @@ where
         } else {
             usize::MAX
         };
+        let mut shed = Vec::new();
         for (at, link_weight, link_ops) in measures {
             let batch_worth = per_child_threshold.is_some_and(|threshold| link_ops >= threshold);
             if !batch_worth && buffered_weight <= weight_target && buffered_ops <= count_target {
                 continue;
             }
-            let took = index.novelty.take_link::<Key>(at)?;
             buffered_weight -= link_weight;
             buffered_ops -= link_ops;
-            lift_child(&mut index.children[at], env, reading).await?;
+            shed.push(at);
+        }
 
-            let child = std::mem::replace(
+        // Which links are shed depends on no child, so the children are
+        // loaded, and cascade in turn, side by side: a flush waits for one
+        // read a level, not for one a child.
+        let mut cascades = Vec::with_capacity(shed.len());
+        for &at in &shed {
+            let took = index.novelty.take_link::<Key>(at)?;
+            let mut child = std::mem::replace(
                 &mut index.children[at],
                 Node::Transient(TransientNode::Segment(TransientSegment::new(
                     Vec::new(),
                     Vec::new(),
                 ))),
-            )
-            .into_transient()?;
-            // Amortized cascades one level: the child buffers normally. Recursive
-            // flushes through to the leaves: the child gets a zero-size buffer so
-            // it overflows immediately and keeps pushing down until the ops land
-            // in leaves.
-            let child_buf_size = match config.policy {
-                FlushPolicy::Recursive => 0,
-                _ => config.op_buf_size,
-            };
-            let updated = enqueue::<Key, Value, D, Env>(
-                child,
-                took,
-                EnqueueConfig {
-                    op_buf_size: child_buf_size,
-                    // A cascade always settles the child it flushes into:
-                    // the deferral applies only to the arriving batch's
-                    // routing.
-                    settle: true,
-                    ..config.clone()
+            );
+            let config = EnqueueConfig {
+                // Amortized cascades one level: the child buffers normally.
+                // Recursive flushes through to the leaves: the child gets a
+                // zero-size buffer so it overflows immediately and keeps
+                // pushing down until the ops land in leaves.
+                op_buf_size: match config.policy {
+                    FlushPolicy::Recursive => 0,
+                    _ => config.op_buf_size,
                 },
-                deferred,
-                env,
-                reading,
-            )
-            .await?;
+                // A cascade always settles the child it flushes into: the
+                // deferral applies only to the arriving batch's routing.
+                settle: true,
+                ..config.clone()
+            };
+            cascades.push(async move {
+                lift_child(&mut child, env, reading).await?;
+                let mut landed = Vec::new();
+                let updated = enqueue::<Key, Value, D, Env>(
+                    child.into_transient()?,
+                    took,
+                    config,
+                    &mut landed,
+                    env,
+                    reading,
+                )
+                .await?;
+                Ok::<_, DialogSearchTreeError>((updated, landed))
+            });
+        }
+        // In the order they were shed, whichever is read first.
+        for (at, (updated, landed)) in shed.into_iter().zip(try_join_all(cascades).await?) {
             index.children[at] = Node::Transient(updated);
+            deferred.extend(landed);
         }
 
         Ok(node)
@@ -1657,7 +1672,7 @@ where
 mod tests {
     #![allow(unexpected_cfgs)]
 
-    use crate::helpers::Blocks;
+    use crate::helpers::{Blocks, ObservingBlocks};
     use anyhow::Result;
     use dialog_common::Blake3Hash;
 
@@ -1738,6 +1753,64 @@ mod tests {
                     .expect("a node built from its block has one")
                     .clone(),
             );
+        }
+        Ok(())
+    }
+
+    /// A full buffer sheds several links, and the children it hands them to
+    /// are read together: over a remote each would be a round trip of its own.
+    #[dialog_common::test]
+    async fn it_reads_the_children_a_full_buffer_sheds_to_together() -> Result<()> {
+        let storage = ObservingBlocks::new();
+        let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
+            crate::helpers::test_subject(),
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
+        );
+        for key in 0..8000u32 {
+            edit = edit.insert(key.to_be_bytes(), vec![1; 4], &storage).await?;
+        }
+        let mut delta = Delta::zero();
+        let tree = edit.persist(&mut delta)?;
+        for (_, node) in delta.flush() {
+            let block = node.buffer().expect("a node built from its block has one");
+            storage.store(block.clone());
+        }
+        let reading = crate::Reading::new(crate::helpers::test_subject());
+        let root: PersistentNode<[u8; 4], Vec<u8>> = reading.node(&storage, tree.root()).await?;
+        let root = TransientNode::open(&root, Vec::new())?;
+        let edges: Vec<u32> = super::link_bounds(&root.as_index()?.children)?
+            .into_iter()
+            .map(|bound| {
+                let mut key = [0; 4];
+                key[..bound.len()].copy_from_slice(bound);
+                u32::from_be_bytes(key)
+            })
+            .collect();
+
+        for children in [2, 4, 8] {
+            // Two writes a child fill its buffer and overflow the root's.
+            let writes: Vec<u32> = edges[..children]
+                .iter()
+                .flat_map(|edge| [*edge, edge + 1])
+                .collect();
+            let mut live = HitchhikerTree::open(&tree).with_op_buf_size(2);
+            for key in &writes {
+                live = live
+                    .insert_deferred(key.to_be_bytes(), vec![2; 4], &storage)
+                    .await?;
+            }
+            storage.reset();
+            let live = live.settle(&storage).await?;
+            assert_eq!(storage.read_log().len(), children);
+            assert_eq!(storage.peak_reads_in_flight(), children);
+            for key in &writes {
+                let found = live.get(&key.to_be_bytes(), &storage).await?;
+                assert_eq!(found, Some(vec![2; 4]));
+            }
         }
         Ok(())
     }

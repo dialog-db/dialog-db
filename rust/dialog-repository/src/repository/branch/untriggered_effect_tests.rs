@@ -1,0 +1,216 @@
+//! A commit pays nothing for the effects its branch holds and nobody
+//! triggers: with a thousand held it reads the blocks it reads with none,
+//! and fetches none.
+//!
+//! The first commit after a pull is the exception: it learns what the
+//! branch's rules watch by a scan that grows with them (#1489), so what
+//! that commit costs is not asserted here.
+
+use std::future::Future;
+
+use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
+use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Selector, Value};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::InductiveRule;
+use dialog_query::rule::canonical::Label;
+use dialog_remote_fs::FsAddress;
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
+use futures_util::StreamExt as _;
+use serde_json::json;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{Counting, connect};
+use crate::{Download, RepositoryExt as _, SiteAddress};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// The effects a branch holds before the commits measured.
+#[derive(Debug, Clone, Copy)]
+enum Holds {
+    /// This many, all on one trigger.
+    OneTrigger(usize),
+    /// This many, each on a trigger of its own.
+    OwnTriggers(usize),
+}
+
+fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
+    Ok(Instruction::Assert(
+        Fact {
+            the: the.parse()?,
+            of: of.parse()?,
+            is: Value::String(is.into()),
+        },
+        Cardinality::One,
+    ))
+}
+
+/// The effect `at`: copies a fact of the relation `on` into `log.effect/n<at>`.
+fn effect(at: usize, on: &str) -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": { "the": format!("log.effect/n{at}"), "as": "text:" } } },
+        "when": [{
+            "assert": { "with": { "done": { "the": on, "as": "text:" } } },
+            "where": { "this": var("this"), "done": var("seen") }
+        }]
+    }))?;
+    Ok(rule.labeled(Label {
+        name: Some(format!("app/effect-{at}")),
+        trigger: Some(on.into()),
+    })?)
+}
+
+/// What each of three commits of one plain fact read, as blocks read from
+/// the replica's own store and blocks fetched from upstream, once a first
+/// commit was made: on a replica that held none of the tree when it pulled
+/// a branch of `holds`. Each starts with no node of the tree in memory, so
+/// what it looks at is counted, and with what the branch has learned of its
+/// triggers, as a commit does whose nodes made room for others.
+async fn reads_of_commits<S: PeerSpace>(
+    holds: Holds,
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<Vec<(u64, u64)>> {
+    let seed = Seed::new(1313);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("untriggered"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("untriggered"));
+    let site = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&site)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+    let facts = (0..500)
+        .map(|at| text("plain/name", &format!("id:{at}"), &format!("{at:0>400}")))
+        .collect::<Result<Changes>>()?;
+    let mut held = upstream.transaction().integrate(facts);
+    let (count, trigger): (usize, fn(usize) -> String) = match holds {
+        Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
+        Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
+    };
+    for at in 0..count {
+        held = held.assert(effect(at, &trigger(at))?);
+    }
+    held.commit().publish().perform(&operator).await?;
+    upstream.push().perform(&operator).await?.context("push")?;
+
+    peer.access()
+        .save(
+            repository
+                .access()
+                .claim(&repository)
+                .delegate(peer.did())
+                .perform(&operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    let replica = peer
+        .space(unique_name("replica"))
+        .open()
+        .perform(&session)
+        .await?;
+    let origin = connect("origin", address, repository.did(), &session).await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = origin.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    let env = Counting::new(session);
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&env)
+        .await?
+        .context("the replica adopts the head")?;
+
+    let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
+        env.reset();
+        branch
+            .transaction()
+            .integrate([text(the, of, "ours")?].into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        Ok((env.block_reads(), env.count("Hydrate")))
+    };
+    commit("plain/name", "id:first").await?;
+    let mut reads = Vec::new();
+    for at in 0..3 {
+        branch.node_cache().clear();
+        reads.push(commit("plain/name", &format!("id:ours-{at}")).await?);
+    }
+
+    // The effects are there: the trigger of one fires it.
+    if count > 0 {
+        commit("cmd.effect/n0", "id:fired").await?;
+        let fired = branch
+            .claims()
+            .select(Selector::new().the("log.effect/n0".parse()?))
+            .to_owned()
+            .perform(&env)
+            .await?
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(fired.len(), 1, "{holds:?}: an effect fires on its trigger");
+    }
+    Ok(reads)
+}
+
+async fn assert_pays_nothing<S, Make, Made>(peers: Make) -> Result<()>
+where
+    S: PeerSpace,
+    Make: Fn() -> Made,
+    Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
+{
+    let none = reads_of_commits(Holds::OneTrigger(0), peers().await?).await?;
+    assert!(
+        none.iter()
+            .all(|(read, fetched)| *read > 0 && *fetched == 0),
+        "a commit reads the paths it writes, all of them held: {none:?}"
+    );
+    let one_trigger = reads_of_commits(Holds::OneTrigger(1_000), peers().await?).await?;
+    let own_triggers = reads_of_commits(Holds::OwnTriggers(1_000), peers().await?).await?;
+    assert_eq!(
+        [&one_trigger, &own_triggers],
+        [&none; 2],
+        "blocks read and fetched by each commit beside 1,000 effects, on one trigger and on one each, as with no effect"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_nothing_for_effects_nobody_triggers_on_a_volatile_replica() -> Result<()> {
+    assert_pays_nothing(|| async { Ok(test_session_with_peer().await) }).await
+}
+
+/// Native only: the filesystem provider is the native one. In the browser a
+/// replica is kept in IndexedDB and OPFS, and the web run of
+/// `it_reads_nothing_for_effects_nobody_triggers_on_a_volatile_replica` pins
+/// the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_nothing_for_effects_nobody_triggers_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    assert_pays_nothing(|| filesystem_session_with_peer(root.path())).await
+}
