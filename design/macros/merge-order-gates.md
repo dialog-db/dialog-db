@@ -1,5 +1,10 @@
 # Do the perf and soak gates pass with the merge-order fix?
 
+Two fixes are measured here, in the order they were made. The first,
+`80119b55`, fails the perf gate; that is the body of this report. The
+second, `26e1dcbb`, passes both gates; it is the section [The reworked
+fix](#the-reworked-fix-26e1dcbb) at the end.
+
 Measured 2026-12-24. Nothing was changed, re-recorded or fixed for this
 report; it says what the gates do at two commits.
 
@@ -404,3 +409,284 @@ debug profile, one command at a time:
    hundred listed but set apart.
 8. **`cargo test -p dialog-repository --test query_fixed_cost` not run**:
    there is no such test target at head.
+
+# The reworked fix, `26e1dcbb`
+
+Measured 2026-12-24, after the report above, which stands as the record
+of why the first fix was not taken. `fix/merge-order-on-integration`
+gained two commits on `80119b55`: `7907019b`, which orders a derived
+relation's rows only where a merge join reads them (`relation` with
+`merged` true), in place, and does nothing where they are in order
+already; and `26e1dcbb`, a clippy allow. The base is `a7bad9f5` as
+before. Nothing was changed, re-recorded or fixed for this section
+either.
+
+## Answer
+
+| gate | at the reworked head |
+|---|---|
+| Perf gate, against `perf/baseline` | PASSES, 3 of 3 sweeps |
+| Perf gate, against the base's sweep | PASSES, against each of 4 base sweeps, 12 of 12 |
+| Replication gate, against `soak/baseline` | PASSES |
+| Replication gate, against the base's sweep | PASSES, 228 rows, none moved |
+
+`rule-ranked` is back at the base's counts: the same bytes and calls,
+and instructions outside the allocator at the base's level (two of the
+three sweeps inside the range of the base's four, the third 0.04 of a
+part in a hundred above it).
+
+No gate scenario reaches the ordering now, in the perf gate or the
+replication gate. So the gates passing says the rework costs nothing
+where no merge reads a derived relation. It says nothing about what the
+fix costs where it runs. The only number for that is the direct
+measurement at the end of this section.
+
+## How it was run
+
+As above, in the same dev shell, with these differences:
+
+- The three sweeps of the reworked head ran at the same time, from one
+  build, each into its own directory (`target/perf-r1` to `-r3`), by
+  the built binary (`target/release/perf sweep --out-dir ...`).
+- The base was swept once more beside them (the fourth sweep below).
+  The three base sweeps of the first section are the same binary on the
+  same machine, and are used as they are.
+- Each sweep of the head was compared against the files and against
+  each of the four base sweeps.
+
+| sweep of the head | against the files | against base sweep 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| 1 | PASSES | PASSES | PASSES | PASSES | PASSES |
+| 2 | PASSES | PASSES | PASSES | PASSES | PASSES |
+| 3 | PASSES | PASSES | PASSES | PASSES | PASSES |
+
+The base's four sweeps against the files: PASSES / PASSES / PASSES / PASSES.
+
+Regressions any of the comparisons named: none.
+
+## `rule-ranked`, row by row
+
+The last three columns are in parts in a hundred.
+
+| scenario | metric | recorded | base, four sweeps | head, three sweeps | base over recorded (worst) | head over recorded (worst) | head over base (medians) |
+|---|---|--:|--:|--:|--:|--:|--:|
+| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 / 36,630,363 / 36,604,465 | 36,618,166 / 36,618,195 / 36,646,595 | +0.070 | +0.115 | -0.012 |
+| rule-ranked | instructions | 50,416,629 | 50,427,413 / 50,482,091 / 50,458,392 / 50,403,689 | 50,508,999 / 50,334,588 / 50,419,346 | +0.130 | +0.183 | -0.047 |
+| rule-ranked | allocator.alloc.calls | 44,475 | 44,497 / 44,497 / 44,497 / 44,497 | 44,497 / 44,497 / 44,497 | +0.049 | +0.049 | +0.000 |
+| rule-ranked | allocator.free.calls | 43,483 | 43,505 / 43,505 / 43,505 / 43,505 | 43,505 / 43,505 / 43,505 | +0.051 | +0.051 | +0.000 |
+| rule-ranked | allocator.realloc.calls | 636 | 636 / 635 / 636 / 635 | 636 / 635 / 636 | +0.000 | +0.000 | +0.079 |
+| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 / 11,426,286 / 11,426,118 | 11,426,286 / 11,426,118 / 11,426,286 | +0.004 | +0.004 | +0.001 |
+| rule-ranked | allocator.realloc.from.bytes | 1,920,149 | 1,920,149 / 1,919,957 / 1,920,149 / 1,919,957 | 1,920,149 / 1,919,957 / 1,920,149 | +0.000 | +0.000 | +0.005 |
+| rule-ranked | archive.get | 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | archive.get.bytes | 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | archive.put | 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | archive.put.bytes | 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | span.resolve_bundle | 9 | 9 / 9 / 9 / 9 | 9 / 9 / 9 | +0.000 | +0.000 | +0.000 |
+| rule-ranked | span.resolve_rules | 9 | 9 / 9 / 9 / 9 | 9 / 9 / 9 | +0.000 | +0.000 | +0.000 |
+| rule-ranked | outcome.rows | 1,000 | 1,000 / 1,000 / 1,000 / 1,000 | 1,000 / 1,000 / 1,000 | +0.000 | +0.000 | +0.000 |
+
+`subscribe-recursive`, unchanged again:
+
+| scenario | metric | recorded | base, four sweeps | head, three sweeps | base over recorded (worst) | head over recorded (worst) | head over base (medians) |
+|---|---|--:|--:|--:|--:|--:|--:|
+| subscribe-recursive | allocator.alloc.calls | 859,949 | 865,954 / 865,954 / 865,954 / 865,954 | 865,954 / 865,954 / 865,954 | +0.698 | +0.698 | +0.000 |
+| subscribe-recursive | allocator.free.calls | 847,518 | 853,523 / 853,523 / 853,523 / 853,523 | 853,523 / 853,523 / 853,523 | +0.709 | +0.709 | +0.000 |
+| subscribe-recursive | allocator.alloc.bytes | 391,379,517 | 391,475,597 / 391,475,597 / 391,475,597 / 391,475,597 | 391,475,597 / 391,475,597 / 391,475,597 | +0.025 | +0.025 | +0.000 |
+| subscribe-recursive | instructions.outside_allocator | 407,131,524 | 407,443,922 / 407,398,896 / 407,380,087 / 407,303,840 | 407,760,925 / 407,760,789 / 407,550,254 | +0.077 | +0.155 | +0.091 |
+
+## Every row that moved
+
+Rows where the head's three values and the base's four do not overlap:
+6 gated rows. Of those, by a tenth of a part in a hundred or
+more (1):
+
+| scenario | metric | recorded | base, four sweeps | head, three sweeps | head less base (medians) | parts in a hundred |
+|---|---|--:|--:|--:|--:|--:|
+| query-member | instructions.outside_allocator | 86,418,226 | 86,427,688 / 86,443,075 / 86,419,839 / 86,428,716 | 86,506,423 / 86,525,060 / 86,589,531 | +96,858 | +0.112 |
+
+All six are instructions outside the allocator, all six grew, and none
+by more than 0.11 of a part against an allowance of one (two for
+`query-member`). None of these scenarios reaches the ordering. Six rows
+moving the same way is more than the three or four sweeps' spread
+would suggest by chance, so read it as a small real cost of the rework
+outside the merge (the `merged` flag is threaded through
+`planner/conjunction.rs`, `attribute/query/dynamic.rs` and `recall.rs`,
+which every read passes), or as the binary's layout; which of the two
+was not traced. `subscribe-recursive` is among them: +371,297
+instructions, 0.09 of a part, with its allocator counts unchanged.
+
+All of them:
+
+| scenario | metric | recorded | base, four sweeps | head, three sweeps | head less base (medians) | parts in a hundred |
+|---|---|--:|--:|--:|--:|--:|
+| number-scan | instructions.outside_allocator | 20,868,472 | 20,853,873 / 20,866,510 / 20,869,541 / 20,866,720 | 20,879,255 / 20,882,537 / 20,899,308 | +15,922 | +0.076 |
+| query-member | instructions.outside_allocator | 86,418,226 | 86,427,688 / 86,443,075 / 86,419,839 / 86,428,716 | 86,506,423 / 86,525,060 / 86,589,531 | +96,858 | +0.112 |
+| read-point | instructions.outside_allocator | 12,065,445 | 12,062,900 / 12,066,504 / 12,064,589 / 12,064,742 | 12,080,168 / 12,069,738 / 12,067,476 | +5,072 | +0.042 |
+| rule-point | instructions.outside_allocator | 28,599,489 | 28,604,966 / 28,599,776 / 28,601,401 / 28,601,689 | 28,610,658 / 28,614,041 / 28,625,259 | +12,496 | +0.044 |
+| subscribe-recursive | instructions.outside_allocator | 407,131,524 | 407,443,922 / 407,398,896 / 407,380,087 / 407,303,840 | 407,760,925 / 407,760,789 / 407,550,254 | +371,297 | +0.091 |
+| transaction-reads | instructions.outside_allocator | 184,360,221 | 184,301,437 / 184,300,671 / 184,302,772 / 184,306,884 | 184,376,410 / 184,332,299 / 184,373,466 | +71,361 | +0.039 |
+
+Block counts, archive bytes, engine steps and outcomes:
+None: no block count, archive byte count, engine step or outcome differs between the new head and the base in any scenario, in any sweep.
+
+The ungated total instruction count, where the head's and the base's
+values did not overlap:
+
+| scenario | metric | recorded | base, four sweeps | head, three sweeps | head less base (medians) | parts in a hundred |
+|---|---|--:|--:|--:|--:|--:|
+| read-sibling | instructions | 20,823,026 | 20,750,001 / 20,864,089 / 20,749,318 / 20,846,590 | 21,128,340 / 20,947,874 / 20,941,793 | +149,578 | +0.719 |
+| rule-recursive | instructions | 631,200,994 | 631,408,364 / 631,292,882 / 631,164,129 / 631,184,323 | 631,626,769 / 631,588,158 / 631,591,985 | +353,382 | +0.056 |
+
+## Replication gate
+
+Swept once at the reworked head in a clean worktree and compared against
+the files and against the base's sweep of the first section. Both print
+`no regressions`; against the base 228 rows, 0 past tolerance, 0
+improved, nothing moved. `join-none` 266 ms, `catchup-none` 36 ms,
+`writer-none` 61 ms of modeled lazy join, as at the base.
+
+## Which scenarios reach the ordering now
+
+Again by a scratch copy, of `26e1dcbb` this time, printing to stderr
+where `relation` reaches the block (with `merged`), and inside
+`order_by_entity` and `order_by_value`, with a marker around the
+measured phase. Never committed. In the measured phase:
+
+| scenario | reaches the block | `merged` | orders |
+|---|---|---|---|
+| `rule-ranked` | once, entity free, 1,000 rows | false | no |
+| `commit-derived` | 200 times, entity a constant, one row or none | false | no |
+| `subscribe-repoll`, `subscribe-repoll-wide` | 10 times each, entity a constant, one row or none | false | no |
+| the other 40 perf scenarios | never | | no |
+| soak `join`, `catchup`, `writer` | never | | no |
+| the six direct scenarios below | once each, entity free | true | yes, by entity |
+
+No perf scenario and no soak scenario calls `order_by_entity` or
+`order_by_value`. The gates do not cover the path the fix is for, in
+either direction: they would not catch it getting dearer, and they do
+not show it is cheap.
+
+## The changed path, measured directly
+
+The same six scratch scenarios as in the first section, built on
+`26e1dcbb` in their own worktree, three rounds, beside the first
+section's three rounds of the base and of the first fix. The scratch
+copy confirms each runs `order_by_entity` once in its measured phase:
+300 and 3,000 rows already in order (one pass, no sort), 300 and 3,000
+out of order, 600 and 6,000 out of order. No direct scenario takes
+`order_by_value` (entity a constant, value free); that half is
+unmeasured.
+
+| scenario | quantity | base `a7bad9f5` | first fix `80119b55` | reworked `26e1dcbb` | reworked less base (medians) | parts in a hundred | reworked less first fix (medians) |
+|---|---|--:|--:|--:|--:|--:|--:|
+| merge-optional-ordered-300 | rows | 300 | 300 | 300 | +0 | +0.000 | +0 |
+| merge-optional-ordered-300 | found | 300 | 300 | 300 | +0 | +0.000 | +0 |
+| merge-optional-ordered-300 | outside allocator | 13,815,126 / 13,824,589 / 13,818,191 | 13,837,347 / 13,837,748 / 13,842,742 | 13,844,175 / 13,836,822 / 13,831,228 | +18,631 | +0.135 | -926 |
+| merge-optional-ordered-300 | instructions | 19,246,770 / 19,281,496 / 19,304,687 | 18,945,249 / 19,232,232 / 19,388,597 | 19,198,291 / 19,315,561 / 19,110,613 | -83,205 | -0.432 | -33,941 |
+| merge-optional-ordered-300 | alloc.calls | 22,639 | 22,640 / 22,640 / 22,641 | 22,639 | +0 | +0.000 | -1 |
+| merge-optional-ordered-300 | free.calls | 22,277 | 22,278 / 22,278 / 22,279 | 22,277 | +0 | +0.000 | -1 |
+| merge-optional-ordered-300 | realloc.calls | 910 | 910 | 910 | +0 | +0.000 | +0 |
+| merge-optional-ordered-300 | alloc.bytes | 4,483,892 | 4,565,492 / 4,565,492 / 4,566,156 | 4,483,892 | +0 | +0.000 | -81,600 |
+| merge-optional-ordered-3000 | rows | 3,000 | 3,000 | 3,000 | +0 | +0.000 | +0 |
+| merge-optional-ordered-3000 | found | 3,000 | 3,000 | 3,000 | +0 | +0.000 | +0 |
+| merge-optional-ordered-3000 | outside allocator | 113,849,065 / 113,824,314 / 113,757,466 | 113,967,702 / 114,085,223 / 113,991,749 | 113,967,630 / 114,111,472 / 113,921,720 | +143,316 | +0.126 | -24,119 |
+| merge-optional-ordered-3000 | instructions | 164,506,637 / 164,402,921 / 164,374,177 | 164,619,707 / 164,609,429 / 164,510,392 | 164,577,518 / 165,118,294 / 164,558,323 | +174,597 | +0.106 | -31,911 |
+| merge-optional-ordered-3000 | alloc.calls | 206,622 / 206,621 / 206,622 | 206,622 / 206,622 / 206,623 | 206,622 / 206,621 / 206,622 | +0 | +0.000 | +0 |
+| merge-optional-ordered-3000 | free.calls | 206,215 / 206,214 / 206,215 | 206,215 / 206,215 / 206,216 | 206,215 / 206,214 / 206,215 | +0 | +0.000 | +0 |
+| merge-optional-ordered-3000 | realloc.calls | 6,561 | 6,561 | 6,561 | +0 | +0.000 | +0 |
+| merge-optional-ordered-3000 | alloc.bytes | 38,654,325 / 38,653,661 / 38,654,325 | 39,469,661 / 39,469,661 / 39,470,325 | 38,654,325 / 38,653,661 / 38,654,325 | +0 | +0.000 | -815,336 |
+| merge-optional-shuffled-300 | rows | 300 | 300 | 300 | +0 | +0.000 | +0 |
+| merge-optional-shuffled-300 | found | 8 | 300 | 300 | +292 | +3650.000 | +0 |
+| merge-optional-shuffled-300 | outside allocator | 13,527,306 / 13,523,841 / 13,523,618 | 14,484,213 / 14,478,525 / 14,482,528 | 14,301,812 / 14,300,685 / 14,295,540 | +776,844 | +5.744 | -181,843 |
+| merge-optional-shuffled-300 | instructions | 18,748,961 / 18,467,846 / 18,644,568 | 19,676,085 / 19,841,112 / 19,689,773 | 19,637,014 / 19,744,732 / 19,514,332 | +992,446 | +5.323 | -52,759 |
+| merge-optional-shuffled-300 | alloc.calls | 22,276 / 22,275 / 22,276 | 22,027 / 22,028 / 22,028 | 22,027 | -249 | -1.118 | -1 |
+| merge-optional-shuffled-300 | free.calls | 21,850 / 21,849 / 21,850 | 21,601 / 21,602 / 21,602 | 21,601 | -249 | -1.140 | -1 |
+| merge-optional-shuffled-300 | realloc.calls | 605 | 1,189 | 1,189 | +584 | +96.529 | +0 |
+| merge-optional-shuffled-300 | alloc.bytes | 4,792,023 / 4,791,359 / 4,792,023 | 4,923,587 / 4,924,251 / 4,924,251 | 4,842,651 | +50,628 | +1.057 | -81,600 |
+| merge-optional-shuffled-3000 | rows | 3,000 | 3,000 | 3,000 | +0 | +0.000 | +0 |
+| merge-optional-shuffled-3000 | found | 9 | 3,000 | 3,000 | +2,991 | +33233.333 | +0 |
+| merge-optional-shuffled-3000 | outside allocator | 105,527,374 / 105,551,440 / 105,634,748 | 123,181,374 / 123,235,075 / 123,205,572 | 119,813,109 / 119,763,481 / 119,695,633 | +14,212,041 | +13.465 | -3,442,091 |
+| merge-optional-shuffled-3000 | instructions | 152,354,231 / 152,407,272 / 152,384,993 | 175,333,216 / 174,952,796 / 174,879,396 | 171,070,820 / 170,993,323 / 171,055,696 | +18,670,703 | +12.252 | -3,897,100 |
+| merge-optional-shuffled-3000 | alloc.calls | 189,967 / 189,966 / 189,966 | 200,339 / 200,340 / 200,340 | 200,338 / 200,338 / 200,339 | +10,372 | +5.460 | -2 |
+| merge-optional-shuffled-3000 | free.calls | 189,541 / 189,540 / 189,540 | 199,913 / 199,914 / 199,914 | 199,912 / 199,912 / 199,913 | +10,372 | +5.472 | -2 |
+| merge-optional-shuffled-3000 | realloc.calls | 3,368 | 9,350 | 9,350 | +5,982 | +177.613 | +0 |
+| merge-optional-shuffled-3000 | alloc.bytes | 39,698,549 / 39,697,885 / 39,697,885 | 42,718,655 / 42,719,319 / 42,719,319 | 41,902,655 / 41,902,655 / 41,903,319 | +2,204,770 | +5.554 | -816,664 |
+| merge-required-shuffled-300 | rows | 308 | 600 | 600 | +292 | +94.805 | +0 |
+| merge-required-shuffled-300 | found | 308 | 600 | 600 | +292 | +94.805 | +0 |
+| merge-required-shuffled-300 | outside allocator | 22,088,898 / 22,095,487 / 22,103,429 | 25,244,784 / 25,246,106 / 25,258,177 | 25,160,155 / 25,160,270 / 25,174,892 | +3,064,783 | +13.871 | -85,836 |
+| merge-required-shuffled-300 | instructions | 30,781,817 / 30,817,882 / 30,964,673 | 36,216,948 / 36,221,276 / 36,231,011 | 36,114,639 / 36,153,722 / 36,111,149 | +5,296,757 | +17.187 | -106,637 |
+| merge-required-shuffled-300 | alloc.calls | 34,926 | 41,351 / 41,351 / 41,352 | 41,351 / 41,350 / 41,351 | +6,425 | +18.396 | +0 |
+| merge-required-shuffled-300 | free.calls | 34,497 | 40,922 / 40,922 / 40,923 | 40,922 / 40,921 / 40,922 | +6,425 | +18.625 | +0 |
+| merge-required-shuffled-300 | realloc.calls | 1,253 | 2,130 | 2,130 | +877 | +69.992 | +0 |
+| merge-required-shuffled-300 | alloc.bytes | 8,154,393 | 9,330,717 / 9,330,717 / 9,331,381 | 9,168,181 / 9,167,517 / 9,168,181 | +1,013,788 | +12.432 | -162,536 |
+| merge-required-shuffled-3000 | rows | 3,009 | 6,000 | 6,000 | +2,991 | +99.402 | +0 |
+| merge-required-shuffled-3000 | found | 3,009 | 6,000 | 6,000 | +2,991 | +99.402 | +0 |
+| merge-required-shuffled-3000 | outside allocator | 188,454,736 / 188,339,965 / 188,566,033 | 229,259,171 / 229,324,143 / 229,205,565 | 226,800,331 / 226,729,561 / 226,971,266 | +38,345,595 | +20.347 | -2,458,840 |
+| merge-required-shuffled-3000 | instructions | 271,604,020 / 271,840,853 / 271,876,491 | 335,491,395 / 335,992,087 / 335,083,718 | 333,529,892 / 334,280,689 / 333,721,195 | +61,880,342 | +22.763 | -1,770,200 |
+| merge-required-shuffled-3000 | alloc.calls | 313,609 / 313,609 / 313,608 | 392,708 / 392,709 / 392,709 | 392,708 / 392,708 / 392,707 | +79,099 | +25.222 | -1 |
+| merge-required-shuffled-3000 | free.calls | 313,180 / 313,180 / 313,179 | 392,279 / 392,280 / 392,280 | 392,279 / 392,279 / 392,278 | +79,099 | +25.257 | -1 |
+| merge-required-shuffled-3000 | realloc.calls | 9,460 | 18,434 | 18,434 | +8,974 | +94.863 | +0 |
+| merge-required-shuffled-3000 | alloc.bytes | 72,278,846 / 72,278,846 / 72,278,182 | 85,978,968 / 85,979,632 / 85,979,632 | 84,347,632 / 84,347,632 / 84,346,968 | +12,068,786 | +16.698 | -1,632,000 |
+
+Reading it:
+
+- **Rows already in order** (the answer is right at the base too, so
+  this is like for like): the allocator's counts equal the base's, to
+  the call and to the byte. The first fix's 272 bytes a row are gone.
+  Instructions outside the allocator are 0.13 parts in a hundred over
+  the base at both sizes (+18,631 at 300 rows, +143,316 at 3,000: about
+  50 to 60 a row). The rounds of each side spread by under 0.1 of a
+  part and the two sides' values do not overlap, so the cost is real,
+  and small. Part of it is the one pass that checks the order; part may
+  be the same small rise the gate's unrelated scenarios show above (0.04
+  to 0.11 of a part). The two were not separated.
+- **Rows out of order**: the base still cannot be compared as a cost,
+  since it gives the wrong rows (8 of 300, 9 of 3,000; 308 of 600, 3,009
+  of 6,000) and does less work for it. The reworked head gives every
+  row, as the first fix did. Against the first fix it is cheaper in
+  every shape: instructions outside the allocator lower by 181,843 (300
+  rows), 3,442,091 (3,000 rows) and 2,458,840 (6,000 rows), and bytes
+  lower by 272 a row (81,600; 816,664; 1,632,000), with the calls equal
+  to within two.
+- **What the ordering itself costs where it sorts**, from the callgrind
+  profiles of round 1 (inclusive cost of `order_by_entity`): 278,363
+  instructions for 300 rows, 3,779,410 for 3,000 and 6,542,522 for
+  6,000. That is 1.4, 2.2 and 2.0 parts in a hundred of the phase's
+  total, about 930 to 1,260 instructions a row. The first fix's sort
+  cost 459,591, 7,182,608 and 8,844,942 on the same rows.
+
+## What was run for this section
+
+- Perf sweep, 44 scenarios under callgrind: three at the reworked head,
+  one more at the base. 3 comparisons against the files and 12 against
+  base sweeps for the head; 4 against the files for the base.
+- Soak sweep once at the reworked head; both comparisons.
+- Scratch copy of `26e1dcbb`: every perf scenario and the six direct
+  ones once without callgrind, each soak scenario once.
+- Direct scenarios: 6, three rounds at the reworked head.
+
+## Not verified for this section
+
+- The tests and clippy at `26e1dcbb`. They were not asked for and were
+  not run; the results in the first section are for `80119b55`.
+- CI's runner, the gates against `main`, wall-clock, wasm: as above.
+- `order_by_value`. No scenario here, gate or direct, reaches it.
+- The rework's author's figures for `rule-ranked` were taken outside the
+  dev shell; these were taken inside it, and agree in kind (the head
+  within the base's spread).
+
+## Calls taken, to confirm
+
+1. **Not three alternating rounds of base and head**, but three sweeps
+   of the head at once beside one fresh sweep of the base, with the
+   base's three earlier sweeps reused. The quantities are counts; the
+   base's four sweeps agree with each other to the spread the README
+   gives, the fresh one included. Alternative: three fresh pairs, about
+   two hours more.
+2. **The head's sweeps were run by the built binary into `perf-r1` to
+   `-r3`**, not by `cargo run` into `perf-current`, so three could share
+   one build. The scenario's own process is started the same way either
+   way.
+3. **The soak comparison used the base's sweep from the first section.**
+4. **Scratch copies and scratch scenarios**, as in the first section,
+   none committed.
