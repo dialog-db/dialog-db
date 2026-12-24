@@ -1,0 +1,1012 @@
+//! A review of `design/macros/form-value-design.md`: the cases its
+//! prototype (`tests/form_value.rs`) does not run, or prints and does not
+//! assert. The findings are in `design/macros/reviews/form-value-review.md`;
+//! each names its test here.
+//!
+//! Nothing in the crates is changed. The helpers down to [`pattern`] are
+//! the prototype's own, copied, since a test file cannot use another's
+//! private functions: [`plain`] is the proposed value of a form and
+//! [`back`] the form a value reads back as.
+//!
+//! A test whose name says `today` asserts what the code does now, and
+//! one whose name says what is lost or told apart asserts a fault of the
+//! proposal as the prototype has it. None of them is a wish: each passes
+//! on this branch.
+//!
+//! Run: `cargo test -p dialog-notation --test form_value_review -- --test-threads=1`
+//!
+//! Native only: these compare values, bytes and entities, which do not
+//! differ in the browser. No test here covers the browser: they are
+//! cases for a design, not tests of what the crates do.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::collections::BTreeSet;
+use std::str::FromStr;
+
+use anyhow::{Result, anyhow, bail};
+use dialog_corpus::{Composite, Relation, Value};
+use dialog_notation::syntax_rules::{Eval, Rules};
+use dialog_notation::{Analyzer, Step, Syntax, check, read};
+use dialog_query::{Any, DeductiveRule, ListPattern, MapPattern, Match, Pattern, Term};
+use ipld_core::ipld::Ipld;
+
+/// A form as a reader that gives plain data would give it.
+#[derive(Clone, Debug, PartialEq)]
+enum Node {
+    /// `"text"`, `42`, `true`, `:open`, `todo:1`.
+    Constant(Value),
+    /// `app/overdue`, `deduce`, `+`, `...`.
+    Word(String),
+    /// `?name`.
+    Variable(String),
+    /// `_`.
+    Blank,
+    /// `[a b]`.
+    List(Vec<Node>),
+    /// `{key value}`. A field name `:a` is the text it is in data.
+    Map(Vec<(Node, Node)>),
+    /// `#{a b}`.
+    Set(Vec<Node>),
+    /// `(operator part …)`, the operator first. `... form` is the
+    /// application of the word `...` to the form.
+    Apply(Vec<Node>),
+}
+
+/// A relation written on a form with `@key value`: where the form
+/// stands in the top form, the key and the value.
+type Relations = Vec<(String, String, Node)>;
+
+/// The node `syntax` is, with the relations written on it and inside it
+/// taken out into `relations`.
+fn node(syntax: &Syntax, path: &str, relations: &mut Relations) -> Node {
+    match syntax {
+        Syntax::Constant(value) => Node::Constant(value.clone()),
+        Syntax::Reference(name) => Node::Word(name.clone()),
+        Syntax::Variable(name) => Node::Variable(name.clone()),
+        Syntax::Blank => Node::Blank,
+        Syntax::Tuple(items) => Node::List(
+            items
+                .iter()
+                .enumerate()
+                .map(|(at, item)| node(item, &format!("{path}/{at}"), relations))
+                .collect(),
+        ),
+        Syntax::Map(entries) => {
+            let set = !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|(key, _)| matches!(key, Syntax::Reference(name) if name.is_empty()));
+            if set {
+                // The reader gives `#{}` as a set of one blank member.
+                if let [(_, Syntax::Blank)] = entries.as_slice() {
+                    return Node::Set(Vec::new());
+                }
+                return Node::Set(
+                    entries
+                        .iter()
+                        .enumerate()
+                        .map(|(at, (_, member))| node(member, &format!("{path}/#{at}"), relations))
+                        .collect(),
+                );
+            }
+            Node::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| {
+                        let key = match key {
+                            Syntax::Reference(name) if name != "..." => {
+                                Node::Constant(Value::String(name.clone()))
+                            }
+                            other => node(other, &format!("{path}/key"), relations),
+                        };
+                        let at = format!("{path}/{}", shown_node(&key));
+                        (key, node(value, &at, relations))
+                    })
+                    .collect(),
+            )
+        }
+        Syntax::Application(operator, operand) => {
+            let mut parts = vec![node(operator, &format!("{path}/0"), relations)];
+            let mut items = operand.items.iter();
+            while let Some(item) = items.next() {
+                // `@key value` is a relation on this form, not a part.
+                if let Syntax::Reference(word) = item
+                    && let Some(key) = word.strip_prefix('@')
+                    && !key.is_empty()
+                    && let Some(value) = items.next()
+                {
+                    let value = node(value, &format!("{path}/@{key}"), relations);
+                    relations.push((path.to_string(), key.to_string(), value));
+                    continue;
+                }
+                let at = format!("{path}/{}", parts.len());
+                parts.push(node(item, &at, relations));
+            }
+            // The reader gives a call's one struct as named parts; with
+            // labels dropped it is the struct, one part.
+            if !operand.terms.is_empty() {
+                let at = format!("{path}/{}", parts.len());
+                parts.push(Node::Map(
+                    operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| {
+                            let key = if label == "..." {
+                                Node::Word(label.clone())
+                            } else {
+                                Node::Constant(Value::String(label.clone()))
+                            };
+                            (key, node(term, &format!("{at}/{label}"), relations))
+                        })
+                        .collect(),
+                ));
+            }
+            Node::Apply(parts)
+        }
+    }
+}
+
+/// The node `text` reads as, and the relations written on it.
+fn form(text: &str) -> Result<(Node, Relations)> {
+    let forms = read(text)?;
+    let syntax = Syntax::try_from(forms.first().ok_or_else(|| anyhow!("a form"))?)?;
+    let mut relations = Vec::new();
+    let node = node(&syntax, "", &mut relations);
+    Ok((node, relations))
+}
+
+fn tree(text: &str) -> Result<Syntax> {
+    let forms = read(text)?;
+    Ok(Syntax::try_from(
+        forms.first().ok_or_else(|| anyhow!("a form"))?,
+    )?)
+}
+
+/// Which of the two sequences the notation writes is the plain list.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// Proposed: `[a b]` is the list, as in data; `(f a)` is marked.
+    Proposed,
+    /// The other choice: `(f a)` is the list; `[a b]` is marked.
+    CallIsList,
+}
+
+/// The symbol a word is: itself where it has a domain, of no domain
+/// otherwise, as `data::symbol` in the crate has it.
+fn symbol(name: &str) -> Result<Value> {
+    let domain = name
+        .split_once('/')
+        .is_some_and(|(domain, _)| !domain.is_empty());
+    let spelled = if domain {
+        name.to_string()
+    } else {
+        format!("/{name}")
+    };
+    Ok(Value::Symbol(Relation::from_str(&spelled).map_err(
+        |error| anyhow!("`{name}` is no symbol: {error}"),
+    )?))
+}
+
+/// The one key of the map an application is: a symbol no word, variable
+/// or key can be, since `(` and `)` never stand inside a word.
+fn mark() -> Value {
+    symbol("()").expect("a symbol")
+}
+
+/// The one key of the map a tuple is under [`Layout::CallIsList`].
+fn tuple_mark() -> Value {
+    symbol("[]").expect("a symbol")
+}
+
+fn composite(made: Result<Composite, dialog_corpus::CompositeError>) -> Result<Value> {
+    Ok(Value::from(made.map_err(|error| anyhow!("{error}"))?))
+}
+
+/// The proposed value of `node`.
+fn plain(node: &Node, layout: Layout) -> Result<Value> {
+    let each = |nodes: &[Node]| -> Result<Vec<Value>> {
+        nodes.iter().map(|node| plain(node, layout)).collect()
+    };
+    match node {
+        Node::Constant(value) => Ok(value.clone()),
+        Node::Word(name) => symbol(name),
+        Node::Variable(name) => symbol(&format!("?{name}")),
+        Node::Blank => symbol("_"),
+        Node::List(items) => match layout {
+            Layout::Proposed => composite(Composite::list(each(items)?)),
+            Layout::CallIsList => {
+                let items = composite(Composite::list(each(items)?))?;
+                composite(Composite::map([(tuple_mark(), items)]))
+            }
+        },
+        Node::Apply(parts) => match layout {
+            Layout::Proposed => {
+                let parts = composite(Composite::list(each(parts)?))?;
+                composite(Composite::map([(mark(), parts)]))
+            }
+            Layout::CallIsList => composite(Composite::list(each(parts)?)),
+        },
+        Node::Set(members) => composite(Composite::set(each(members)?)),
+        Node::Map(entries) => {
+            let mut held = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let key = plain(key, layout)?;
+                if matches!(key, Value::Composite(_)) {
+                    bail!("a struct's key that is a list, a struct or a form: no map holds one");
+                }
+                held.push((key, plain(value, layout)?));
+            }
+            composite(Composite::map(held))
+        }
+    }
+}
+
+/// The form a proposed value is: the reading back of [`plain`] under
+/// [`Layout::Proposed`]. Every value is some form.
+fn back(value: &Value) -> Node {
+    match value {
+        Value::Symbol(relation) => {
+            let spelled = relation.as_str();
+            let name = spelled.strip_prefix('/').unwrap_or(spelled);
+            if name == "_" {
+                Node::Blank
+            } else if let Some(variable) = name.strip_prefix('?') {
+                Node::Variable(variable.to_string())
+            } else {
+                Node::Word(name.to_string())
+            }
+        }
+        Value::Composite(composite) if composite.is_list() => {
+            Node::List(composite.items().map(|item| back(&item)).collect())
+        }
+        Value::Composite(composite) if composite.is_set() => {
+            Node::Set(composite.items().map(|item| back(&item)).collect())
+        }
+        Value::Composite(composite) => {
+            let entries: Vec<(Value, Value)> = composite.entries().collect();
+            if let [(key, Value::Composite(parts))] = entries.as_slice()
+                && *key == mark()
+                && parts.is_list()
+            {
+                return Node::Apply(parts.items().map(|part| back(&part)).collect());
+            }
+            Node::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (back(key), back(value)))
+                    .collect(),
+            )
+        }
+        constant => Node::Constant(constant.clone()),
+    }
+}
+
+/// A value said in the notation's own marks: a symbol bare, an entity
+/// that is a keyword as `:name`.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::Symbol(relation) => {
+            let spelled = relation.as_str();
+            spelled.strip_prefix('/').unwrap_or(spelled).to_string()
+        }
+        Value::Entity(entity) => match entity.as_str().strip_suffix(':') {
+            Some(name) => format!(":{name}"),
+            None => entity.as_str().to_string(),
+        },
+        Value::String(text) => format!("{text:?}"),
+        Value::Boolean(flag) => flag.to_string(),
+        Value::UnsignedInt(natural) => natural.to_string(),
+        Value::SignedInt(integer) => integer.to_string(),
+        Value::Float(float) => float.to_string(),
+        Value::Composite(composite) if composite.is_list() => format!(
+            "[{}]",
+            composite
+                .items()
+                .map(|item| shown(&item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Value::Composite(composite) if composite.is_set() => format!(
+            "#{{{}}}",
+            composite
+                .items()
+                .map(|item| shown(&item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Value::Composite(composite) => format!(
+            "{{{}}}",
+            composite
+                .entries()
+                .map(|(key, value)| format!("{} {}", shown(&key), shown(&value)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+fn shown_node(node: &Node) -> String {
+    plain(node, Layout::Proposed)
+        .map(|value| shown(&value))
+        .unwrap_or_else(|error| format!("<{error}>"))
+}
+
+/// How a rule's pattern over a form is made for the engine.
+#[derive(Default)]
+struct Made {
+    /// How many set patterns were written as the list pattern that
+    /// stands for them: the engine has no set pattern.
+    sets: usize,
+}
+
+fn variable(name: &str) -> Term<Any> {
+    Term::<Any>::var(name.to_string())
+}
+
+/// The engine's pattern for the form `node` under a layout: what a
+/// premise takes the form's value apart by, and what a conclusion
+/// builds. A word is the symbol it is, a variable the rule's variable.
+fn pattern(node: &Node, layout: Layout, made: &mut Made) -> Result<Pattern> {
+    let sequence = |items: &[Node], made: &mut Made| -> Result<ListPattern> {
+        let run = items.iter().position(
+            |item| matches!(item, Node::Apply(parts) if parts.first() == Some(&Node::Word("...".into()))),
+        );
+        let each = |items: &[Node], made: &mut Made| -> Result<Vec<Pattern>> {
+            items
+                .iter()
+                .map(|item| pattern(item, layout, made))
+                .collect()
+        };
+        let Some(at) = run else {
+            return Ok(ListPattern::new(each(items, made)?));
+        };
+        let Node::Apply(parts) = &items[at] else {
+            bail!("a run");
+        };
+        let [_, taken] = parts.as_slice() else {
+            bail!("`...` takes one form");
+        };
+        let list = ListPattern::new(each(&items[..at], made)?);
+        let list = match taken {
+            Node::Variable(name) => list.with_run(variable(name)),
+            Node::Blank => list.with_run(Term::blank()),
+            other => list.with_each(pattern(other, layout, made)?),
+        };
+        Ok(match items[at + 1..].is_empty() {
+            true => list,
+            false => list.with_after(each(&items[at + 1..], made)?),
+        })
+    };
+    let under = |key: Value, list: ListPattern| -> Result<Pattern> {
+        Ok(MapPattern::new([(key, Pattern::from(list))])
+            .map_err(|error| anyhow!("{error}"))?
+            .into())
+    };
+    Ok(match node {
+        Node::Constant(value) => value.clone().into(),
+        Node::Word(name) => symbol(name)?.into(),
+        Node::Variable(name) => variable(name).into(),
+        Node::Blank => Term::<Any>::blank().into(),
+        Node::List(items) => match layout {
+            Layout::Proposed => sequence(items, made)?.into(),
+            Layout::CallIsList => under(tuple_mark(), sequence(items, made)?)?,
+        },
+        Node::Apply(parts) => match layout {
+            Layout::Proposed => under(mark(), sequence(parts, made)?)?,
+            Layout::CallIsList => sequence(parts, made)?.into(),
+        },
+        Node::Set(members) => {
+            made.sets += 1;
+            sequence(members, made)?.into()
+        }
+        Node::Map(entries) => {
+            let mut named = Vec::new();
+            let mut rest = None;
+            for (key, value) in entries {
+                match (key, value) {
+                    (Node::Word(word), Node::Variable(name)) if word == "..." => {
+                        rest = Some(variable(name));
+                    }
+                    (Node::Word(word), Node::Blank) if word == "..." => {
+                        rest = Some(Term::blank());
+                    }
+                    (Node::Constant(key), value) => {
+                        named.push((key.clone(), pattern(value, layout, made)?));
+                    }
+                    _ => bail!("an entry the engine's map pattern has no place for: {key:?}"),
+                }
+            }
+            let map = MapPattern::new(named).map_err(|error| anyhow!("{error}"))?;
+            match rest {
+                Some(rest) => map.with_rest(rest),
+                None => map,
+            }
+            .into()
+        }
+    })
+}
+
+const CLAIMS: &str = "(claim (:thing/size integer) :xyz.thing/size)\n\
+                      (claim (:thing/kind entity) :xyz.thing/kind)\n\
+                      (claim (:thing/other entity) :xyz.thing/other)\n\
+                      (claim (:thing/big boolean) :xyz.thing/big)\n\
+                      (claim (:thing/code any) :xyz.thing/code)\n\
+                      (claim (:thing/label text) :xyz.thing/label)\n";
+
+/// The ordinary rule of the document's part 7.
+const ORDINARY: &str = "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/kind :small))";
+
+/// What a document of [`CLAIMS`] and `text` compiles to.
+fn checked(text: &str) -> Result<Vec<Step>> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, &format!("{CLAIMS}{text}"));
+    if let Some(refused) = checked.refusals().next() {
+        bail!("refused: {}", refused.message);
+    }
+    Ok(checked.steps().to_vec())
+}
+
+/// The one rule `text` defines, as the engine compiled it.
+fn rule(text: &str) -> Result<DeductiveRule> {
+    checked(text)?
+        .into_iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(*rule),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("{text} defines no rule"))
+}
+
+/// The entity of the one rule `text` defines.
+fn entity(text: &str) -> Result<String> {
+    Ok(rule(text)?.this().to_string())
+}
+
+/// Why `text` is refused.
+fn refusal(text: &str) -> Result<String> {
+    match checked(text) {
+        Ok(_) => bail!("{text} is not refused"),
+        Err(error) => Ok(error.to_string()),
+    }
+}
+
+/// The value of the one fact `text` asserts.
+fn asserted(text: &str) -> Result<Value> {
+    checked(text)?
+        .into_iter()
+        .find_map(|step| match step {
+            Step::Assert(statement) => statement.with.first().map(|held| held.is.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("{text} asserts no fact"))
+}
+
+/// A stored body as JSON, and the body a JSON text says.
+fn json(body: &[u8]) -> Result<String> {
+    let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    Ok(serde_json::to_string(&ipld)?)
+}
+
+fn body_of(json: &str) -> Result<Vec<u8>> {
+    let ipld: Ipld = serde_json::from_str(json)?;
+    Ok(serde_ipld_dagcbor::to_vec(&ipld)?)
+}
+
+fn decoded(body: &[u8]) -> Result<DeductiveRule> {
+    DeductiveRule::decode(body).map_err(|error| anyhow!("{error}"))
+}
+
+/// The proposed value of the form `text` reads as.
+fn valued(text: &str) -> Result<Value> {
+    plain(&form(text)?.0, Layout::Proposed)
+}
+
+fn bytes(value: &Value) -> Result<Vec<u8>> {
+    match value {
+        Value::Composite(composite) => Ok(composite.to_bytes().into_owned()),
+        other => bail!("{other:?} is no composite"),
+    }
+}
+
+fn list(items: impl IntoIterator<Item = Value>) -> Result<Value> {
+    composite(Composite::list(items))
+}
+
+/// Part 1, the row "the value a form is": a quoted form where a value
+/// stands is today's value of the form (`compile.rs`, "the form as
+/// data"), so an ordinary rule that holds one stores that value in its
+/// body, and its entity follows it. The same line is on
+/// `feat/notation-integration`.
+#[test]
+fn a_quoted_form_in_an_ordinary_rule_is_todays_value_in_its_body_and_its_entity() -> Result<()> {
+    let text = "(deduce (?x :thing/code '(f ?y)) (?x :thing/size ?n))";
+    let body: Ipld = serde_ipld_dagcbor::from_slice(&rule(text)?.encode())?;
+    let Ipld::Map(envelope) = &body else {
+        bail!("a body is a map");
+    };
+    let Some(Ipld::Map(held)) = envelope.get("rule") else {
+        bail!("a body holds a rule");
+    };
+    let Some(Ipld::List(writes)) = held.get("deduce") else {
+        bail!("a rule holds its writes");
+    };
+    let Some(Ipld::Map(write)) = writes.first() else {
+        bail!("a write");
+    };
+    let Some(Ipld::Map(constant)) = write.get("is") else {
+        bail!("a write's value");
+    };
+    let Some(Ipld::Bytes(stored)) = constant.get("composite:map") else {
+        bail!("the value is no composite: {constant:?}");
+    };
+    // The bytes the body holds are today's value of the form, the map
+    // of `operator`, `operand`, `items` and `terms`.
+    assert_eq!(*stored, bytes(&tree("(f ?y)")?.value()?)?);
+    assert_ne!(*stored, bytes(&valued("(f ?y)")?)?);
+    // And the rule is named by it: another form, another rule.
+    assert_ne!(
+        entity(text)?,
+        entity("(deduce (?x :thing/code '(f ?z)) (?x :thing/size ?n))")?
+    );
+    Ok(())
+}
+
+/// The same of a fact: `(assert (e :a '(f ?y)))` writes today's value of
+/// the form to the store, where a later release has to read it.
+#[test]
+fn a_quoted_form_asserted_is_todays_value_in_a_stored_fact() -> Result<()> {
+    let stored = asserted("(assert (thing:1 :thing/code '(f ?y)))")?;
+    assert_eq!(stored, tree("(f ?y)")?.value()?);
+    assert_ne!(stored, valued("(f ?y)")?);
+    Ok(())
+}
+
+/// And an ordinary rule takes such a value apart by the keys of today's
+/// value, which its body then names: `operator`, `type`, `application:`.
+#[test]
+fn an_ordinary_rule_reads_todays_value_of_a_form_by_its_keys() -> Result<()> {
+    let body = json(
+        &rule(
+            "(deduce (?x :thing/big true) \
+             (?x :thing/code {:type :application :operator {:name ?n ... _} ... _}))",
+        )?
+        .encode(),
+    )?;
+    for held in [
+        r#"{"text:":"operator"}"#,
+        r#"{"text:":"type"}"#,
+        r#"{"entity:":"application:"}"#,
+    ] {
+        assert!(body.contains(held), "{body} holds {held}");
+    }
+    Ok(())
+}
+
+/// Part 1's first sentence holds: the entity is of the rule's canonical
+/// spelling and not of the bytes it was read from. Five bodies of one
+/// rule, none of them the bytes the engine writes, are one entity and
+/// encode to one body.
+#[test]
+fn one_rule_read_from_five_bodies_is_one_entity() -> Result<()> {
+    let written = rule(ORDINARY)?;
+    let canonical = json(&written.encode())?;
+    let of = r#","type":{"type":{"entity":{}}}"#;
+    let blank = r#"{"?":{"type":{"type":{"int":{}}}}}"#;
+    assert!(canonical.contains(of) && canonical.contains(blank) && canonical.contains("~0"));
+    let size = canonical
+        .find(r#"{"assert":{"cardinality":"one","the":{"symbol:":"xyz.thing/size"}}"#)
+        .ok_or_else(|| anyhow!("the premise over the size"))?;
+    let kind = canonical
+        .find(r#",{"assert":{"cardinality":"one","the":{"symbol:":"xyz.thing/kind"}}"#)
+        .ok_or_else(|| anyhow!("the premise over the kind"))?;
+    let end = canonical.len() - "]}}".len();
+    let exchanged = format!(
+        "{}{},{}{}",
+        &canonical[..size],
+        &canonical[kind + 1..end],
+        &canonical[size..kind],
+        &canonical[end..]
+    );
+    for (label, respelled) in [
+        ("an author's name", canonical.replace("~0", "thing")),
+        ("a plain number", canonical.replace("~0", "0")),
+        ("the entity's type left out", canonical.replace(of, "")),
+        (
+            "a name for the variable used once",
+            canonical.replace(blank, r#"{"?":{"name":"n","type":{"type":{"int":{}}}}}"#),
+        ),
+        ("the premises exchanged", exchanged),
+    ] {
+        let given = body_of(&respelled)?;
+        assert_ne!(given, written.encode(), "{label}: other bytes");
+        let read = decoded(&given)?;
+        assert_eq!(read.this(), written.this(), "{label}: one entity");
+        assert_eq!(read.encode(), written.encode(), "{label}: one body");
+    }
+    Ok(())
+}
+
+/// Missing from part 1's table: the type a claim gives a relation is in
+/// the entity, and the engine cannot put it back. The same text under a
+/// claim of `integer` and of `any` is two rules, and the body the
+/// engine is given without the type is the second of them.
+#[test]
+fn the_type_a_claim_gives_is_in_the_entity_and_the_engine_does_not_derive_it() -> Result<()> {
+    let typed = rule(ORDINARY)?;
+    let untyped = {
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let claims = CLAIMS.replace("(:thing/size integer)", "(:thing/size any)");
+        let checked = check(&mut analyzer, &format!("{claims}{ORDINARY}"));
+        checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow!("a rule"))?
+    };
+    assert_ne!(typed.this().to_string(), untyped);
+    let stripped =
+        json(&typed.encode())?.replace(r#"{"?":{"type":{"type":{"int":{}}}}}"#, r#"{"?":{}}"#);
+    let read = decoded(&body_of(&stripped)?)?;
+    assert_eq!(read.this().to_string(), untyped);
+    assert_eq!(
+        json(&read.encode())?,
+        stripped,
+        "nothing puts the type back"
+    );
+    // A write's type is in it too.
+    let unwritten = json(&typed.encode())?.replace(r#""as":"boolean:","#, "");
+    assert_ne!(decoded(&body_of(&unwritten)?)?.this(), typed.this());
+    Ok(())
+}
+
+/// Part 2 prints this and asserts nothing: given as stored bodies, with
+/// no notation before the engine, a constant in the head and the same
+/// constant tied to the head by an equality, either way round, are
+/// three rules on this branch.
+#[test]
+fn the_engine_alone_given_a_constant_by_an_equality_names_three_rules_today() -> Result<()> {
+    let body = |kind: &str, more: &str| {
+        body_of(&format!(
+            r#"{{"format":6,"rule":{{"deduce":[{{"attribute":{{"cardinality":"one","the":"xyz.thing/kind"}},"is":{kind},"of":{{"?":{{"name":"x"}}}}}}],"when":[{{"assert":{{"cardinality":"one","the":{{"symbol:":"xyz.thing/size"}}}},"where":{{"is":{{"?":{{"name":"n"}}}},"of":{{"?":{{"name":"x"}}}}}}}}{more}]}}}}"#
+        ))
+    };
+    let small = r#"{"text:":"small"}"#;
+    let k = r#"{"?":{"name":"k"}}"#;
+    let equal =
+        |this: &str, is: &str| format!(r#",{{"assert":"==","where":{{"is":{is},"this":{this}}}}}"#);
+    let entities: BTreeSet<String> = [
+        body(small, "")?,
+        body(k, &equal(k, small))?,
+        body(k, &equal(small, k))?,
+    ]
+    .iter()
+    .map(|body| Ok(decoded(body)?.this().to_string()))
+    .collect::<Result<_>>()?;
+    assert_eq!(entities.len(), 3);
+    Ok(())
+}
+
+/// Part 6's table, its rows of one entity, asserted (the prototype
+/// prints them), with the spellings the brief asks about that it does
+/// not list: a variable used once against a blank, at a premise and
+/// inside a pattern; a premise written twice; premises under `unless`
+/// exchanged; two variables tied by an equality against one; the entity
+/// a constant by an equality; `this` for a name; the canonical names
+/// themselves for names; a number written two ways.
+#[test]
+fn spellings_of_one_rule_that_are_one_entity_today() -> Result<()> {
+    let one = |label: &str, spellings: &[&str]| -> Result<()> {
+        let entities: BTreeSet<String> = spellings
+            .iter()
+            .map(|text| entity(text))
+            .collect::<Result<_>>()?;
+        assert_eq!(entities.len(), 1, "{label}: {entities:?}");
+        Ok(())
+    };
+    one(
+        "the ordinary rule",
+        &[
+            ORDINARY,
+            "(deduce (?thing :thing/big true) (?thing :thing/kind :small) (?thing :thing/size ?size))",
+            "(deduce {:when #{(?x :thing/size ?n) (?x :thing/kind :small)} :assert #{(?x :thing/big true)}})",
+            "(deduce (?1 :thing/big true) (?1 :thing/size ?0) (?1 :thing/kind :small))",
+            "(deduce (?~1 :thing/big true) (?~1 :thing/size ?~0) (?~1 :thing/kind :small))",
+            "(deduce (?this :thing/big true) (?this :thing/size ?n) (?this :thing/kind :small))",
+            "(deduce (?x :thing/big true) (?x :thing/size _) (?x :thing/kind :small))",
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/size ?m) (?x :thing/kind :small))",
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/kind ?k) (?k = :small))",
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (?x :thing/kind ?k) (:small = ?k))",
+            "(deduce (?x :thing/big ?b) (?x :thing/size ?n) (?x :thing/kind :small) (?b = true))",
+        ],
+    )?;
+    one(
+        "premises under `unless`, exchanged",
+        &[
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (unless (?x :thing/kind :small)) (unless (?x :thing/other :o)))",
+            "(deduce (?y :thing/big true) (unless (?y :thing/other :o)) (unless (?y :thing/kind :small)) (?y :thing/size ?m))",
+        ],
+    )?;
+    one(
+        "two variables tied by an equality",
+        &[
+            "(deduce (?x :thing/big true) (?x :thing/kind ?k) (?x :thing/other ?k))",
+            "(deduce (?x :thing/big true) (?x :thing/kind ?k) (?x :thing/other ?j) (?k = ?j))",
+            "(deduce (?x :thing/big true) (?x :thing/kind ?k) (?x :thing/other ?j) (?j = ?k))",
+        ],
+    )?;
+    one(
+        "the entity a constant by an equality",
+        &[
+            "(deduce (thing:1 :thing/big true) (thing:1 :thing/size ?n) (?n > 3))",
+            "(deduce (?x :thing/big true) (?x :thing/size ?n) (?n > 3) (?x = thing:1))",
+        ],
+    )?;
+    one(
+        "a number written two ways",
+        &[
+            "(deduce (?x :thing/big true) (?x :thing/size 1))",
+            "(deduce (?x :thing/big true) (?x :thing/size 1.0))",
+        ],
+    )?;
+    one(
+        "inside a pattern: a variable used once, a rest, the order of fields",
+        &[
+            "(deduce (?x :thing/big true) (?x :thing/code {:a ?a :b 1 ... _}))",
+            "(deduce (?x :thing/big true) (?x :thing/code {:b 1 :a _ ... ?rest}))",
+            "(deduce (?x :thing/big true) (?x :thing/code {:a _ :b 1}))",
+        ],
+    )?;
+    Ok(())
+}
+
+/// Spellings of one rule that are two entities today and that part 6
+/// does not list. The first two say one thing with a formula's sides
+/// exchanged. The third is the decision of 2026-12-02 ("should lift
+/// `:tui` into a head so different spelling does not affect identity")
+/// where the variable stands inside a pattern, which is where a rule
+/// about syntax has nearly all of its variables.
+#[test]
+fn spellings_of_one_rule_that_are_two_entities_today_and_the_document_does_not_list() -> Result<()>
+{
+    let two = |label: &str, one: &str, other: &str| -> Result<()> {
+        assert_ne!(entity(one)?, entity(other)?, "{label}");
+        Ok(())
+    };
+    two(
+        "a comparison read from its other side",
+        "(deduce (?x :thing/big true) (?x :thing/size ?n) (?n > 3))",
+        "(deduce (?x :thing/big true) (?x :thing/size ?n) (3 < ?n))",
+    )?;
+    two(
+        "the inputs of a sum exchanged",
+        "(deduce (?x :thing/size ?m) (?x :thing/size ?n) ({:of ?n :with 1} math/sum ?m))",
+        "(deduce (?x :thing/size ?m) (?x :thing/size ?n) ({:of 1 :with ?n} math/sum ?m))",
+    )?;
+    two(
+        "a constant inside a pattern, written and tied by an equality",
+        "(deduce (?x :thing/big true) (?x :thing/code {:a 1}))",
+        "(deduce (?x :thing/big true) (?x :thing/code {:a ?a}) (?a = 1))",
+    )?;
+    Ok(())
+}
+
+/// Part 4, "the reader never reads `?t` as a word": it reads `/?t` as
+/// the symbol the proposal makes the variable, and `/_` as the blank's.
+/// So the data `[/?t /_]`, which the notation evaluates today, is the
+/// proposed value of the form `[?t _]`, and reads back as it.
+#[test]
+fn data_an_author_can_write_is_the_proposed_value_of_a_variable_and_a_blank() -> Result<()> {
+    let data = asserted("(assert (thing:1 :thing/code [/?t /_]))")?;
+    assert_eq!(data, list([symbol("?t")?, symbol("_")?])?);
+    assert_eq!(data, valued("[?t _]")?);
+    assert_eq!(
+        back(&data),
+        Node::List(vec![Node::Variable("t".into()), Node::Blank])
+    );
+    Ok(())
+}
+
+/// Part 4, "a form that is data is its own value": not a symbol of no
+/// domain. The notation writes one `/todo`; as data it is the symbol
+/// `/todo`, and the prototype makes the form `/todo` the symbol
+/// `//todo`, so that the word `todo` can be `/todo`. The form `[todo]`
+/// has the value of the data `[/todo]`, and as data it is refused.
+#[test]
+fn a_symbol_of_no_domain_as_a_form_is_not_the_value_it_is_as_data() -> Result<()> {
+    let data = asserted("(assert (thing:1 :thing/code [/todo]))")?;
+    assert_eq!(data, list([Value::Symbol(Relation::from_str("/todo")?)])?);
+    let form = valued("[/todo]")?;
+    assert_eq!(form, list([Value::Symbol(Relation::from_str("//todo")?)])?);
+    assert_ne!(form, data);
+    assert_eq!(valued("[todo]")?, data);
+    assert!(refusal("(assert (thing:1 :thing/code [todo]))")?.contains("is a name, not a value"));
+    Ok(())
+}
+
+/// A rule about syntax is an ordinary rule, and an ordinary premise may
+/// bind a variable of its template to a stored value (`Rules::read_by`
+/// takes such a rule today). The template then builds the value into
+/// the expansion as it is. Under the proposed value a datum is a form:
+/// the author's `[/?t]` is read back as a variable, and a map a peer
+/// wrote under the mark as a call.
+#[test]
+fn a_stored_value_built_into_an_expansion_reads_back_as_a_variable_and_as_a_call() -> Result<()> {
+    // The engine takes a rule about syntax whose template variable is
+    // bound by a premise over a stored fact, and builds the variable in.
+    let rules = Rules::read_by(
+        "(claim (:app/default any) :app.cfg/default)\n\
+         (deduce (?f :syntax/expansion `(assert (thing:1 :app/default ?p))) :name :app/snapshot\n  \
+         (?f :syntax/form `(app/snapshot)) (app:config :app/default ?p))",
+        Eval::Engine,
+    )
+    .map_err(|error| anyhow!("{error}"))?;
+    let stored: Vec<String> = rules
+        .compiled()
+        .map(|rule| json(&rule.encode()))
+        .collect::<Result<_>>()?;
+    assert!(
+        stored
+            .iter()
+            .any(|body| body.contains(r#""symbol:":"app.cfg/default""#)),
+        "the rule reads the stored fact"
+    );
+
+    let template = pattern(
+        &form("(assert (thing:1 :app/default ?p))")?.0,
+        Layout::Proposed,
+        &mut Made::default(),
+    )?;
+    let built = |datum: &Value| -> Result<Node> {
+        let mut row = Match::new();
+        assert!(Pattern::Term(variable("p")).unify(datum, &mut row)?);
+        let value = template
+            .build(&row)
+            .ok_or_else(|| anyhow!("the template builds a value"))?;
+        Ok(back(&value))
+    };
+    // The data an author wrote, a list of one symbol.
+    let written = asserted("(assert (thing:1 :thing/code [/?t]))")?;
+    assert_eq!(
+        built(&written)?,
+        form("(assert (thing:1 :app/default [?t]))")?.0
+    );
+    // The data a peer wrote: no text of the notation gives it, a store does.
+    let call = list([symbol("retract")?, symbol("?everything")?])?;
+    let peer = composite(Composite::map([(mark(), call)]))?;
+    assert_eq!(
+        built(&peer)?,
+        form("(assert (thing:1 :app/default (retract ?everything)))")?.0
+    );
+    Ok(())
+}
+
+/// A pattern for a form that holds a blank, or one variable and no
+/// other, cannot be written: in a pattern `_` takes anything and `?x`
+/// binds anything, a blank and another variable among them, and a quote
+/// in a pattern is the call of `quote`. The engine can say it, a symbol
+/// as a constant; no spelling of the prototype reaches that.
+#[test]
+fn no_pattern_takes_only_a_blank_or_only_one_variable() -> Result<()> {
+    let made = |text: &str| pattern(&form(text)?.0, Layout::Proposed, &mut Made::default());
+    let takes = |pattern: &Pattern, text: &str| -> Result<bool> {
+        Ok(pattern.unify(&valued(text)?, &mut Match::new())?)
+    };
+    let blank = made("(f _)")?;
+    assert!(takes(&blank, "(f _)")? && takes(&blank, "(f 1)")? && takes(&blank, "(f ?y)")?);
+    let named = made("(f ?x)")?;
+    assert!(takes(&named, "(f ?x)")? && takes(&named, "(f ?y)")? && takes(&named, "(f _)")?);
+    let quoted = made("(f '_)")?;
+    assert!(!takes(&quoted, "(f _)")?);
+    assert!(takes(&quoted, "(f '_)")? && takes(&quoted, "(f '7)")?);
+
+    let items = ListPattern::new(vec![symbol("f")?.into(), symbol("_")?.into()]);
+    let literal: Pattern = MapPattern::new([(mark(), Pattern::from(items))])
+        .map_err(|error| anyhow!("{error}"))?
+        .into();
+    assert!(takes(&literal, "(f _)")?);
+    assert!(!takes(&literal, "(f 1)")? && !takes(&literal, "(f ?y)")?);
+    Ok(())
+}
+
+/// Part 4, "`{:a 1}` and `{"a" 1}` are one value": a struct that says
+/// the label and the text has a value today, of two keys. Its proposed
+/// value is a map that holds the key `"a"` twice, which is written and
+/// read back so, and of which the engine makes no pattern. A struct
+/// with two `...` is the same; today's value refuses that one.
+#[test]
+fn a_struct_of_a_label_and_the_same_text_is_a_map_with_one_key_twice() -> Result<()> {
+    let text = r#"{:a 1 "a" 2}"#;
+    assert!(tree(text)?.value().is_ok(), "it has a value today");
+    for (text, key) in [
+        (text, Value::String("a".into())),
+        ("{... ?a ... ?b}", symbol("...")?),
+    ] {
+        let node = form(text)?.0;
+        let Value::Composite(proposed) = plain(&node, Layout::Proposed)? else {
+            bail!("a struct is a composite");
+        };
+        let keys: Vec<Value> = proposed.entries().map(|(key, _)| key).collect();
+        assert_eq!(keys, vec![key.clone(), key], "{text}");
+        let read =
+            Composite::from_bytes(&proposed.to_bytes()).map_err(|error| anyhow!("{error}"))?;
+        assert_eq!(read.entries().count(), 2, "{text}: the bytes keep both");
+    }
+    let refused = pattern(&form(text)?.0, Layout::Proposed, &mut Made::default())
+        .err()
+        .ok_or_else(|| anyhow!("a pattern is made of {text}"))?;
+    assert!(refused.to_string().contains("more than once"), "{refused}");
+    assert!(tree("{... ?a ... ?b}")?.value().is_err());
+    Ok(())
+}
+
+/// Where the notation tells `:a` from `"a"` in meaning today: a core
+/// form's keys. `(deduce {:when … :assert …})` is a rule and the same
+/// with text keys is refused, and the two are one proposed value, the
+/// value part 7 stores. A call's one struct is the other place: with
+/// labels it is the call's named parts, with text keys one part.
+#[test]
+fn a_core_form_with_text_keys_is_refused_today_and_is_the_value_of_the_rule() -> Result<()> {
+    let labels = "(deduce {:when #{(?x :thing/size ?n)} :assert #{(?x :thing/big true)}})";
+    let texts = r#"(deduce {"when" #{(?x :thing/size ?n)} "assert" #{(?x :thing/big true)}})"#;
+    assert!(entity(labels)?.starts_with("rule:"));
+    assert!(refusal(texts)?.contains("a key is a keyword"));
+    assert_eq!(valued(labels)?, valued(texts)?);
+
+    assert_ne!(tree("(f {:a 1})")?, tree(r#"(f {"a" 1})"#)?);
+    assert_eq!(tree("(f {:a 1})")?.to_string(), "(f a: 1)");
+    assert_eq!(valued("(f {:a 1})")?, valued(r#"(f {"a" 1})"#)?);
+    Ok(())
+}
+
+/// What does not read back, beside what part 5 gives the source map. A
+/// set that says a member twice is refused by today's value and is the
+/// set of one under the proposal. A variable's name may be one byte
+/// shorter than a word, where today it has no bound. And the read back
+/// of a float that is whole is the natural, as in every value.
+#[test]
+fn what_the_proposed_value_drops_or_refuses_that_todays_does_not() -> Result<()> {
+    assert!(tree("#{?a ?a}")?.value().is_err());
+    assert_eq!(valued("#{?a ?a}")?, valued("#{?a}")?);
+
+    let long = format!("?{}", "a".repeat(63));
+    assert!(tree(&long)?.value().is_ok());
+    assert!(valued(&long).is_err());
+    assert!(valued(&"a".repeat(63)).is_ok());
+
+    let node = form("[1.0]")?.0;
+    assert_ne!(back(&plain(&node, Layout::Proposed)?), node);
+    Ok(())
+}
+
+/// Choice 1 as the document puts it leaves this out of the second
+/// answer: where a call is the plain list, every list of data is the
+/// value of a call, `[1 2]` of `(1 2)`. Under the proposed answer it is
+/// the value of the tuple, itself.
+#[test]
+fn under_the_call_as_the_plain_list_a_list_of_data_is_a_call() -> Result<()> {
+    let data = asserted("(assert (thing:1 :thing/code [1 2]))")?;
+    assert_eq!(plain(&form("(1 2)")?.0, Layout::CallIsList)?, data);
+    assert_ne!(plain(&form("[1 2]")?.0, Layout::CallIsList)?, data);
+    assert_eq!(valued("[1 2]")?, data);
+    Ok(())
+}
+
+/// Choice 2's case, run. One form written at two places, a relation on
+/// one of them: the value is one, so the entity `form:` is one, and a
+/// relation about the form by content is about both. The two writings
+/// differ only in what the prototype keeps beside the value.
+#[test]
+fn a_form_at_two_places_with_a_relation_on_one_is_one_entity_by_content() -> Result<()> {
+    let (tagged, on_tagged) = form(r#"(note "x" @doc/tag :draft)"#)?;
+    let (bare, on_bare) = form(r#"(note "x")"#)?;
+    let tagged = plain(&tagged, Layout::Proposed)?;
+    let bare = plain(&bare, Layout::Proposed)?;
+    assert_eq!(Syntax::entity_of(&tagged)?, Syntax::entity_of(&bare)?);
+    assert_eq!(on_tagged.len(), 1);
+    assert!(on_bare.is_empty());
+    Ok(())
+}
