@@ -42,21 +42,33 @@ struct Keeper {
 impl Keepers {
     /// Opens a tab at `url` from the keeper of `binary`, whose page is at
     /// `page`, opening the keeper first when there is none.
+    ///
+    /// A keeper that does not answer is replaced, but it may only be slow,
+    /// and open the tab after all. So before a second attempt `moves` gives
+    /// the test another address and leaves nothing to run at the first. It
+    /// gives none where the first is loaded already: that tab has the test.
     pub async fn open(
         &self,
         browser: &BrowserPool,
         binary: &str,
         page: &str,
-        url: &str,
+        url: String,
+        mut moves: impl FnMut() -> Option<String>,
     ) -> Result<String> {
+        let mut url = url;
         let mut keepers = self.0.lock().await;
         if let Some(at) = keepers.iter().position(|keeper| keeper.binary == binary) {
             let keeper = keepers.remove(at);
-            if let Ok(target) = browser.open_from(&keeper.target, url).await {
+            let moved = match browser.open_from(&keeper.target, &url).await {
+                Ok(()) => None,
+                Err(_) => moves(),
+            };
+            let Some(moved) = moved else {
                 keepers.push(keeper);
-                return Ok(target);
-            }
+                return browser.opened_at(&url).await;
+            };
             // The keeper went away with its renderer or with the browser.
+            url = moved;
             browser.close_tab(&keeper.target).await;
         }
         while keepers.len() >= KEPT {
@@ -68,6 +80,9 @@ impl Keepers {
             binary: binary.to_string(),
             target: target.clone(),
         });
-        browser.open_from(&target, url).await
+        match browser.open_from(&target, &url).await {
+            Err(error) if moves().is_some() => Err(error),
+            _ => browser.opened_at(&url).await,
+        }
     }
 }

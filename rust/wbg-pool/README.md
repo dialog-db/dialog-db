@@ -156,8 +156,8 @@ Like `wasm-bindgen-test-runner` itself, the daemon's codegen must match the
 - Dedicated-worker suites run without cross-origin isolation, which a page
   cannot have and share a module: no `SharedArrayBuffer`. Their tests share
   a renderer process per binary, so one that crashes the renderer (a panic
-  or a trap does not) takes the tests running beside it down until their
-  timeout. The next test gets a new keeper.
+  or a trap does not) takes the tests running beside it down. They
+  say so at once. The next test gets a new keeper.
 - `--bench` and coverage collection are not implemented.
 - The nested-worker `console.*` forwarding shim that the stock runner
   injects into user-spawned workers is not replicated; harness-captured

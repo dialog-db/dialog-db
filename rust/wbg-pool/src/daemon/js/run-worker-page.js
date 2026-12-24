@@ -40,7 +40,9 @@ function handleHarnessMessage(event) {
     const method = data[0].slice(10);
     const args = data.slice(1);
     if (method === 'output_append') {
-        document.getElementById('output').textContent += args[0];
+        // Its own text node: every test of the binary shares this thread, and
+        // one that writes much must not hold up the others.
+        document.getElementById('output').append(args[0]);
     } else if (method === 'done') {
         report(args[0]);
     }

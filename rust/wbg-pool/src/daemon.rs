@@ -132,6 +132,21 @@ pub struct Daemon {
 }
 
 impl Daemon {
+    fn new(port: u16, state_dir: PathBuf, work_dir: PathBuf) -> Daemon {
+        Daemon {
+            port,
+            state_dir,
+            browser: browser::BrowserPool::new(work_dir.join("browser-profile")),
+            work_dir,
+            keepers: keepers::Keepers::default(),
+            binaries: tokio::sync::Mutex::new(HashMap::new()),
+            runs: Mutex::new(HashMap::new()),
+            run_counter: AtomicU64::new(1),
+            active: AtomicUsize::new(0),
+            last_activity: Mutex::new(Instant::now()),
+        }
+    }
+
     pub fn touch(&self) {
         *self.last_activity.lock().unwrap() = Instant::now();
     }
@@ -153,18 +168,7 @@ async fn run(state_dir: PathBuf, idle_timeout: u64) -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
 
-    let daemon = std::sync::Arc::new(Daemon {
-        port,
-        state_dir: state_dir.clone(),
-        work_dir: work_dir.clone(),
-        browser: browser::BrowserPool::new(work_dir.join("browser-profile")),
-        keepers: keepers::Keepers::default(),
-        binaries: tokio::sync::Mutex::new(HashMap::new()),
-        runs: Mutex::new(HashMap::new()),
-        run_counter: AtomicU64::new(1),
-        active: AtomicUsize::new(0),
-        last_activity: Mutex::new(Instant::now()),
-    });
+    let daemon = std::sync::Arc::new(Daemon::new(port, state_dir.clone(), work_dir));
 
     write_state_file(&state_dir, port)?;
     println!("wbg-pool daemon listening on http://127.0.0.1:{port}");

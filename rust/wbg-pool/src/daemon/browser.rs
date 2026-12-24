@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
 /// Process group of the running browser, if any. The daemon's shutdown
 /// watchdog runs on a plain thread with no access to async state, so it
@@ -33,6 +33,7 @@ pub fn kill_browser_group() {
 pub struct BrowserPool {
     profile_dir: PathBuf,
     inner: Mutex<Option<Browser>>,
+    crashes: broadcast::Sender<String>,
 }
 
 impl BrowserPool {
@@ -40,6 +41,7 @@ impl BrowserPool {
         BrowserPool {
             profile_dir,
             inner: Mutex::new(None),
+            crashes: broadcast::Sender::new(256),
         }
     }
 
@@ -49,7 +51,7 @@ impl BrowserPool {
         let mut inner = self.inner.lock().await;
         for attempt in 0..2 {
             if inner.is_none() {
-                *inner = Some(Browser::launch(&self.profile_dir).await?);
+                *inner = Some(Browser::launch(&self.profile_dir, self.crashes.clone()).await?);
             }
             let browser = inner.as_ref().unwrap();
             match open_tab(&browser.cdp, url).await {
@@ -79,9 +81,23 @@ impl BrowserPool {
     /// Opens a tab at `url` from the page in `opener`, so that the two can
     /// reach each other: a keeper hands its compiled module to a test's tab
     /// (see [`keepers`](super::keepers)).
-    pub async fn open_from(&self, opener: &str, url: &str) -> Result<String> {
+    ///
+    /// Whether the page did is not certain when this fails: one that wakes
+    /// late still opens its tab.
+    pub async fn open_from(&self, opener: &str, url: &str) -> Result<()> {
         let cdp = self.client().await?;
         open_tab_from(&cdp, opener, url).await
+    }
+
+    /// The tab a page opened at `url`, given focus as every test's tab is.
+    pub async fn opened_at(&self, url: &str) -> Result<String> {
+        let cdp = self.client().await?;
+        tab_opened_at(&cdp, url).await
+    }
+
+    /// The tabs whose renderer process goes away from now on, by target id.
+    pub fn crashes(&self) -> broadcast::Receiver<String> {
+        self.crashes.subscribe()
     }
 
     /// The connection to the running browser, for a call that may wait on a
@@ -182,12 +198,8 @@ async fn open_tab(cdp: &CdpClient, url: &str) -> Result<String> {
 /// replaced. One replaced though it lives costs compiling its module again.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 
-/// Opens a tab at `url` with `window.open` in the page of `opener`, and gives
-/// it focus as [`open_tab`] does.
-///
-/// The browser does not say which tab a page opened, so it is looked for by
-/// its address, which no other tab has.
-async fn open_tab_from(cdp: &CdpClient, opener: &str, url: &str) -> Result<String> {
+/// Opens a tab at `url` with `window.open` in the page of `opener`.
+async fn open_tab_from(cdp: &CdpClient, opener: &str, url: &str) -> Result<()> {
     let session = attach(cdp, opener).await?;
     // A page whose renderer died answers nothing, so it is not given the
     // time a call has.
@@ -216,7 +228,14 @@ async fn open_tab_from(cdp: &CdpClient, opener: &str, url: &str) -> Result<Strin
     if opened?.pointer("/result/value") != Some(&Value::Bool(true)) {
         bail!("the keeper page could not open a tab");
     }
+    Ok(())
+}
 
+/// The tab at `url`, given focus as [`open_tab`] does.
+///
+/// The browser does not say which tab a page opened, so it is looked for by
+/// its address, which no other tab has.
+async fn tab_opened_at(cdp: &CdpClient, url: &str) -> Result<String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let target_id = loop {
         let targets = cdp.call("Target.getTargets", json!({}), None).await?;
@@ -284,7 +303,7 @@ struct Browser {
 impl Browser {
     // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
     #[allow(unsafe_code)]
-    async fn launch(profile_dir: &PathBuf) -> Result<Browser> {
+    async fn launch(profile_dir: &PathBuf, crashes: broadcast::Sender<String>) -> Result<Browser> {
         let binary = find_browser()?;
         std::fs::create_dir_all(profile_dir)?;
 
@@ -371,7 +390,14 @@ impl Browser {
         // Keep draining stderr so the browser never blocks on a full pipe.
         tokio::spawn(async move { while lines.next_line().await.ok().flatten().is_some() {} });
 
-        let cdp = CdpClient::connect(&ws_url).await?;
+        let cdp = CdpClient::connect(&ws_url, crashes).await?;
+        // The browser tells of a tab's crash only to who watches the tabs.
+        cdp.call(
+            "Target.setDiscoverTargets",
+            json!({ "discover": true }),
+            None,
+        )
+        .await?;
         // Only published once the browser is fully up: every earlier return
         // drops `child`, which kills it (`kill_on_drop`), and a stale group
         // recorded here could later name an unrelated recycled pid.
@@ -436,7 +462,7 @@ struct CdpCall {
 }
 
 impl CdpClient {
-    async fn connect(ws_url: &str) -> Result<CdpClient> {
+    async fn connect(ws_url: &str, crashes: broadcast::Sender<String>) -> Result<CdpClient> {
         let (stream, _) = tokio_tungstenite::connect_async(ws_url)
             .await
             .with_context(|| format!("failed to connect to DevTools at {ws_url}"))?;
@@ -485,6 +511,12 @@ impl CdpClient {
                             _ => break,
                         };
                         let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                        if value["method"] == "Target.targetCrashed" {
+                            if let Some(target) = value["params"]["targetId"].as_str() {
+                                let _ = crashes.send(target.to_string());
+                            }
+                            continue;
+                        }
                         let Some(id) = value.get("id").and_then(Value::as_u64) else { continue };
                         if let Some(reply) = pending.remove(&id) {
                             let result = if let Some(error) = value.get("error") {
@@ -537,6 +569,10 @@ impl CdpClient {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    async fn connect(endpoint: &str) -> Result<CdpClient> {
+        CdpClient::connect(endpoint, broadcast::Sender::new(1)).await
+    }
 
     /// CPU time this process has burned, in milliseconds.
     // Predates the no-unsafe rule (.claude/rules/no-unsafe.md); do not add more.
@@ -602,7 +638,7 @@ mod test {
             _ => json!({ "result": {} }),
         })
         .await;
-        let client = CdpClient::connect(&endpoint).await.unwrap();
+        let client = connect(&endpoint).await.unwrap();
 
         let target = open_tab(&client, "http://t-1.localhost/r/1/")
             .await
@@ -649,11 +685,12 @@ mod test {
             _ => json!({ "result": {} }),
         })
         .await;
-        let client = CdpClient::connect(&endpoint).await.unwrap();
+        let client = connect(&endpoint).await.unwrap();
 
-        let target = open_tab_from(&client, "keeper", "http://t-1/")
+        open_tab_from(&client, "keeper", "http://t-1/")
             .await
             .unwrap();
+        let target = tab_opened_at(&client, "http://t-1/").await.unwrap();
 
         assert_eq!(target, "tab-1");
         let calls = calls.lock().unwrap();
@@ -677,7 +714,7 @@ mod test {
             _ => json!({ "result": {} }),
         })
         .await;
-        let client = CdpClient::connect(&endpoint).await.unwrap();
+        let client = connect(&endpoint).await.unwrap();
 
         let error = open_tab_from(&client, "keeper", "http://t-1/")
             .await
@@ -686,6 +723,23 @@ mod test {
             error.to_string().contains("could not open a tab"),
             "unexpected error: {error:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn it_tells_whose_process_crashed() {
+        let (endpoint, _) = scripted_devtools_endpoint(|_| {
+            json!({
+                "method": "Target.targetCrashed",
+                "params": { "targetId": "tab-1", "status": "crashed", "errorCode": 5 },
+            })
+        })
+        .await;
+        let (sender, mut crashes) = broadcast::channel(1);
+        let client = CdpClient::connect(&endpoint, sender).await.unwrap();
+
+        // The endpoint speaks only when spoken to: its answer is the event.
+        let _asked = tokio::spawn(async move { client.call("any", json!({}), None).await });
+        assert_eq!(crashes.recv().await.unwrap(), "tab-1");
     }
 
     #[tokio::test]
@@ -699,7 +753,7 @@ mod test {
             _ => json!({ "result": {} }),
         })
         .await;
-        let client = CdpClient::connect(&endpoint).await.unwrap();
+        let client = connect(&endpoint).await.unwrap();
 
         let error = open_tab(&client, "http://t-1.localhost/r/1/")
             .await
@@ -723,9 +777,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_reader_stops_when_the_browser_goes_away() {
-        let client = CdpClient::connect(&closing_devtools_endpoint().await)
-            .await
-            .unwrap();
+        let client = connect(&closing_devtools_endpoint().await).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         // A closed WebSocketStream answers every poll immediately, so a
