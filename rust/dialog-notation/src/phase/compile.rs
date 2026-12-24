@@ -521,7 +521,7 @@ fn label(definition: &Definition) -> Result<Label, Error> {
         .as_label()
         .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
         .map(str::to_string)
-        .ok_or_else(|| Error::Unnamed(on.to_string()))?;
+        .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
     let read = definition.when.iter().any(|premise| {
         matches!(premise, Premise::Fact(fact)
             if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))

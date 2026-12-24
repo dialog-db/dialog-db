@@ -182,13 +182,22 @@ fn hold(trees: &[Syntax], which: impl Fn(&Syntax) -> bool) -> (Vec<Syntax>, Vec<
 /// rule is no clause of its word: the word's other clauses are kept
 /// ([`Rules::define_all`]).
 fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
-    let written: Vec<(usize, &Syntax)> = trees
+    let mut written: Vec<(usize, &Syntax)> = trees
         .iter()
         .enumerate()
         .filter(|(_, tree)| Rule::is(tree))
         .collect();
     let defined = written.iter().map(|(at, _)| *at).collect();
-    let refused = rules.define_all(written);
+    let mut refused = Vec::new();
+    written.retain(|(at, tree)| match resolve::unread_by_syntax(tree) {
+        Some(refusal) => {
+            refused.push((*at, refusal));
+            false
+        }
+        None => true,
+    });
+    refused.extend(rules.define_all(written));
+    refused.sort_by_key(|(at, _)| *at);
     (defined, refused)
 }
 

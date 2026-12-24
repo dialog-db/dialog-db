@@ -497,6 +497,9 @@ fn checked_without(
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
+                checked
+                    .diagnostics
+                    .extend(unlabeled(&tree, &compiled, &trees, *origin, &trial));
                 forms.extend(std::iter::repeat_n(*origin, compiled.len()));
                 steps.extend(compiled);
             }
@@ -926,6 +929,43 @@ fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnos
         .collect()
 }
 
+/// A warning on a `deduce` of `tree`, a primitive form `steps` compile,
+/// that says a `:name` other than the relation it derives into, which is
+/// what a concept's says: it is stored nowhere. What a rule is called is
+/// said of its form, `@name`.
+fn unlabeled(
+    tree: &Syntax,
+    steps: &[Step],
+    trees: &[Syntax],
+    origin: usize,
+    analyzer: &Analyzer,
+) -> Option<Diagnostic> {
+    use crate::phase::Kind;
+    use crate::phase::primitive::{Definition, The};
+    if !steps.iter().any(|step| matches!(step, Step::Deduce(_))) {
+        return None;
+    }
+    let definition = Definition::read(tree).ok()?;
+    let written = trees.get(origin)?;
+    if definition.kind != Kind::Deduce || !matches!(written.applies(), Some("deduce" | "deduce*")) {
+        return None;
+    }
+    let name = definition.key("name")?.as_label()?.to_string();
+    let own = definition.assert.iter().any(
+        |fact| matches!(&fact.the, The::Attribute(attribute) if analyzer.calls(&name, attribute)),
+    );
+    (!own).then(|| {
+        Diagnostic::warned(
+            Some(written.clone()),
+            vec![Segment::Item(origin)],
+            format!(
+                "the name of this `deduce`, `:name :{name}`, is not stored, and nothing finds \
+                 the rule by it: write `@name :{name}` to call it that, or leave it out"
+            ),
+        )
+    })
+}
+
 /// Keep under `analyzer` every shape the forms `trees` of one document
 /// define, before any of them is compiled, so that what a form means
 /// does not hang on where it is written: a select or a rule written
@@ -1144,6 +1184,9 @@ fn read_forms(
         match compiled_under(&tree, analyzer, &prior) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
+                checked
+                    .diagnostics
+                    .extend(unlabeled(&tree, &steps, &trees, *origin, analyzer));
                 compiled.push((*origin, tree, steps));
             }
             Err(error) => {

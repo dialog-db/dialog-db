@@ -1835,6 +1835,34 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### An edit after a delete neither fails nor hides a write
+
+[#1454](https://github.com/dialog-db/dialog-db/issues/1454).
+
+Two faults in a tree that holds buffered writes, both set off by a delete.
+When the delete emptied a leaf under an index that is split in pieces, a write
+buffered over that leaf was put back one level too high, and the next edit
+failed. When the delete moved the left edge of an index node, a write
+buffered in the node below the new edge stayed there: a read of its key found
+nothing, a scan still did, and a later write of the key could be hidden by it.
+This one also showed where the delete only took a key out of its leaf.
+
+What this changes for you:
+
+- An edit after such a delete succeeds, and every buffered write is read.
+- Neither fault was seen at the default tree sizes, in trees of up to three
+  million entries. Trees of small nodes show both at once.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+- A tree that such a delete has already damaged is not repaired. In it a look-up
+  of a key finds nothing where a scan finds its value. Some keys are found again
+  after further edits near them, most are not. This was seen in trees of small
+  nodes alone: no way to it is known at the default sizes.
+
 ### A refusal of a stored rule names its variables as its author wrote them
 
 [#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone "0.6 · Source maps").
@@ -2767,6 +2795,43 @@ What this changes for you:
 Why: replicas hold part of a tree and fetch the rest on demand, so what a
 read fetches may not grow with rules it has nothing to do with.
 
+### Breaking: an attribute on a form that nothing reads is refused
+
+[#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
+
+An attribute written on an `induce`, `effect`, `deduce`, `deduce*`,
+`concept` or `view/html` that nothing reads there was ignored. `(induce
+{:when … :assert … :in :session})` reads as a rule that writes into the
+session, and it wrote into the primary. It is now refused at the check, as
+it is since #1239 on a form that writes once.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` refuses these forms too, with any attribute
+  but `:on`, a `deduce`'s `:name` and a `:description` that is text. It names
+  each, sorted.
+- A layer is written inside the fact: `(assert (?t :a/u ?x :in
+  :session))`.
+- `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
+- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on a
+  `deduce`, `Error::Unnamed`.
+- The `:name` of a `deduce` is stored nowhere, and a `deduce` that says
+  another than the relation it derives into is taken with a warning. What a
+  rule is called is said of its form, `@name`.
+- A rule about syntax, a `deduce` that reads `(expand …)`, is held to the
+  same: it takes a `:name` and a `:description`, and nothing else.
+- A `claim` refuses a `:description` that is not text, with
+  `Error::Unread`, and one said twice. Both were ignored.
+
+Why: what the notation accepts means what it says.
+
+#### Compatibility and migration
+
+- A rule installed from a form with an attribute nothing reads stays
+  installed and runs as before: the attribute was never stored. Nothing is
+  rewritten, and there is nothing to run. Checking the document again
+  refuses it.
+
 ### A select's head fold is named by what it folds, not by how it is written
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
@@ -3317,6 +3382,8 @@ What this changes for you:
 - `:name` on an `effect`, an `induce`, or the effect a retraction takes is
   refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
   as before.
+- `@name :a, :b` was refused with the advice to write `@name*`, which is no
+  key. It says to write the form once for each name.
 - One body on one trigger is one effect, whatever it is called. Given two
   names it is one rule that goes by both. `(retract (effect …))` by one takes
   that name, and the rule goes with its last: until then it stands and fires,
@@ -3324,6 +3391,12 @@ What this changes for you:
   renamed by giving it the new name and revoking the old, in either order.
   `@name _` takes every effect on the trigger with all its names, as
   `:name _` did.
+- One exception: two replicas that each revoke one of an effect's two names,
+  neither having heard of the other, leave it with none once merged, and it
+  fires on, on both. `@name _` or its entity takes it, and `(select (?r
+  :rule/trigger* ?t) (unless (?r :rule/name* _)))` lists the effects with no
+  name, with `(claim (:rule/trigger* any) :dialog.rule/trigger)` and `(claim
+  (:rule/name* any) :dialog.meta/name)`.
 - Several effects on one trigger may go by one name, as before: each fires,
   and a revoke by the name takes it of them all.
 - An effect defined, revoked and defined again in one document stands, by the
