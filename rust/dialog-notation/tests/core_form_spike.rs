@@ -23,6 +23,8 @@
 mod constructs;
 #[path = "core_form_spike/label.rs"]
 mod label;
+#[path = "core_form_spike/number.rs"]
+mod number;
 #[path = "core_form_spike/pairs.rs"]
 mod pairs;
 #[path = "core_form_spike/read.rs"]

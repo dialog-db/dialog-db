@@ -1689,6 +1689,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base58",
+ "blake3",
  "dialog-capability",
  "dialog-common",
  "dialog-corpus",

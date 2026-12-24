@@ -56,6 +56,9 @@ dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
 anyhow = { workspace = true }
+# The numbering of a core form's variables hashes as the engine's does
+# (`tests/core_form_spike/number.rs`).
+blake3 = { workspace = true }
 futures-util = { workspace = true }
 # A rule's body restamped in an earlier format, as a release before
 # this one stored it (`tests/retract_rule.rs`).

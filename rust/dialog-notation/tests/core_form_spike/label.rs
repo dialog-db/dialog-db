@@ -15,13 +15,13 @@ use super::value::{Form, Layout, bytes, call, form, list, map, set, sym, tuple, 
 /// `?this`, the entity every write of a rule is about, and `?#2`, a
 /// layer slot of a concept premise, which is named by its place among
 /// the concept's fields.
-fn variable(value: &Value) -> Option<&str> {
+pub fn variable(value: &Value) -> Option<&str> {
     word(value).filter(|word| {
         word.len() > 1 && word.starts_with('?') && *word != "?this" && !word.starts_with("?#")
     })
 }
 
-fn quoted(parts: &[Value]) -> bool {
+pub fn quoted(parts: &[Value]) -> bool {
     matches!(parts, [operator, _] if word(operator) == Some("quote"))
 }
 
@@ -99,7 +99,7 @@ fn places(
 
 /// The atoms of a core form: each member of each set its struct holds
 /// (a premise, a write), and each other entry whole.
-fn atoms(layout: Layout, value: &Value) -> Result<(Vec<String>, Vec<Atom>)> {
+pub fn atoms(layout: Layout, value: &Value) -> Result<(Vec<String>, Vec<Atom>)> {
     let Form::Call(parts) = form(layout, value) else {
         bail!("a rule is a call");
     };

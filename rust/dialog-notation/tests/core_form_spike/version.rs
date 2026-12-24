@@ -230,7 +230,7 @@ fn ties_a_number(layout: Layout, premise: &Value) -> bool {
 
 /// The values of the corpus under the decided layout, each with the
 /// kind of its rule.
-fn values() -> Result<Vec<(String, Value)>> {
+pub fn values() -> Result<Vec<(String, Value)>> {
     let layout = Layout::TwoKinds;
     Ok(corpus()?
         .iter()
