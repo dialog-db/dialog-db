@@ -434,8 +434,8 @@ member. As the lowering writes the first:
 ```
 
 - The rest `... ?premise` and the `each` are in the stored body, under
-  the wire keys `...` and `each` (`rust/dialog-query/src/pattern.rs:223`,
-  `:242`). So the engine's pattern values do hold a rest and a template
+  the wire keys `...` and `each` (`rust/dialog-query/src/pattern.rs:1088`,
+  `:1096`). So the engine's pattern values do hold a rest and a template
   for each member today.
 - *Identity*: two entities for one authored rule. Retracting the rule is
   retracting both, and nothing stored says they belong together.
@@ -913,7 +913,7 @@ From stage A, each with its issue:
   with a rest").
 - The engine's pattern values stable on the wire: `after`, `each`
   (`dialog-query/src/pattern.rs:1092`, `:1096`) and `collection/apart`
-  (`formula/collection.rs:69`) reviewed as features of rules (handover,
+  (`formula/collection.rs:68-69`, `Apart`) reviewed as features of rules (handover,
   "For the maintainer to decide").
 - The gaps left, filled as features of rules: a key that may be left out
   (6), a gathered set as parts in order (7), what named members leave
