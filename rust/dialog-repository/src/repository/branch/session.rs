@@ -3473,6 +3473,11 @@ fn collection_name(reach: &Reach) -> Option<String> {
     derived_relation(&on).map(str::to_string)
 }
 
+/// How many `derives` claims a question about one key looks through where
+/// this replica holds them all and not the key's own path: about a leaf of
+/// them, far cheaper to look through than a round trip.
+const FEW_DERIVES: u64 = 256;
+
 impl QueryEnv<'_> {
     /// Whether a rule on these layers, or a built-in one, concludes a
     /// fact inside `reach`: what every read, analysis and commit asks
@@ -3534,7 +3539,7 @@ impl QueryEnv<'_> {
                 return Ok(());
             };
             let selector = derives_selector(&on);
-            if self.held_in_memory(&selector) {
+            if self.held_in_memory(&selector) || self.derives_here(0, source, &on).await.is_some() {
                 return Ok(());
             }
             selectors.push(selector);
@@ -3623,6 +3628,11 @@ impl QueryEnv<'_> {
             EvaluationError::Store(format!("derives index lookup: {error:?}"))
         };
         for (line, source) in self.sources.iter().enumerate() {
+            match self.derives_here(line, source, &on).await {
+                Some(true) => return Ok(true),
+                Some(false) => continue,
+                None => {}
+            }
             // A verdict judges a read that fails (`rule_rows`), which takes
             // the rows whole; any other reader stops at the first rule that stands.
             let mut rows = match self.verdict {
@@ -3647,6 +3657,54 @@ impl QueryEnv<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether the committed tree of the line at `line` files a rule that
+    /// stands there under the `derives` key `on`, where blocks this replica
+    /// holds say so: `None` where they do not, and the caller asks
+    /// for what is missing. A verdict judges the reads that fail, and asks
+    /// nothing here.
+    ///
+    /// The key's own path is looked at first. It lies in the index by value,
+    /// where nothing else a query reads need lie, so a replica that has just
+    /// adopted a head seldom holds it. The `derives` claims lie together in
+    /// the index by attribute, beside the relations a query scans. A leaf
+    /// read for one of those often holds them all, or shows that there are
+    /// none.
+    async fn derives_here(&self, line: usize, source: &Source, on: &Entity) -> Option<bool> {
+        if self.verdict.is_some() {
+            return None;
+        }
+        let local = Local(self.env);
+        let held: &dyn TreeEnv = &local;
+        let stands = |rows: Vec<FactView>| {
+            rows.iter().any(|row| match row.to_owned() {
+                Ok(claim) => {
+                    matches!(&claim.is, Value::Entity(key) if key == on)
+                        && self.stands(line, &claim.of)
+                }
+                // Reported where the row is read for its rule.
+                Err(_) => false,
+            })
+        };
+        let rows = async |selector| {
+            let select = crate::Select::from_view(source.as_view(), selector);
+            let rows = select.execute_boxed(held).await.ok()?;
+            rows.try_collect::<Vec<_>>().await.ok()
+        };
+        if let Some(rows) = rows(derives_selector(on)).await {
+            return Some(stands(rows));
+        }
+        let every = Selector::new().the(derives_attr());
+        let few = crate::Select::from_view(source.as_view(), every.clone())
+            .estimate(held)
+            .await
+            .ok()?
+            .is_none_or(|claims| claims <= FEW_DERIVES);
+        match few {
+            true => rows(every).await.map(stands),
+            false => None,
+        }
     }
 
     /// What `ask` returns once every key it asks about is answered by
