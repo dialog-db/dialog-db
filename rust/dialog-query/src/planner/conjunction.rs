@@ -233,15 +233,12 @@ impl Conjunction {
         // nested loop), so that choice is made per query inside
         // `evaluate_maybe_merge`. Any structurally ineligible conjunction
         // keeps the fold unchanged.
-        let Some(checks) = self.checks.as_deref() else {
-            return self.evaluate_steps(selection, env, descent);
-        };
-        let conclusion = checks.conclusion();
-        let rows = match checks.shared().cloned() {
-            None => self.evaluate_steps(selection, env, descent),
-            Some(shared) => self.evaluate_either(shared, Box::pin(selection), env, descent),
-        };
-        fitting(rows, conclusion)
+        let checks = self.checks.as_deref();
+        if let Some(shared) = checks.and_then(PlanChecks::shared).cloned() {
+            return self.evaluate_either(shared, Box::pin(selection), env, descent);
+        }
+        let conclusion = checks.and_then(PlanChecks::conclusion);
+        fitting(self.evaluate_steps(selection, env, descent), conclusion)
     }
 
     /// The rows of `shared`, this plan's own for rows that leave a layer
@@ -257,7 +254,8 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        Box::pin(crate::try_stream! {
+        let conclusion = self.checks.as_deref().and_then(PlanChecks::conclusion);
+        let rows = Box::pin(crate::try_stream! {
             let opens = shared.checks.as_deref().map_or(&[][..], PlanChecks::opens).to_vec();
             let rows = match leaves(&shared.steps, &opens, env).await? {
                 true => shared.evaluate_open(selection, env, &opens, descent),
@@ -266,7 +264,8 @@ impl Conjunction {
             for await row in rows {
                 yield row?;
             }
-        })
+        });
+        fitting(rows, conclusion)
     }
 
     /// The rows of the steps, merged or folded. Part of each evaluation, so
