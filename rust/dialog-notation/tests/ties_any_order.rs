@@ -724,10 +724,9 @@ const TWO: [&str; 2] = [
     "(claim (:d/x natural) :two.d/x)",
 ];
 
-/// A tie is refused only where every claim of the name disagrees, as a
-/// write is taken where any one claim takes it, and the verdict is the
-/// same whichever claim came first (#1288). Of a name with two claims the
-/// author writes the type of the one meant, and is refused by that one.
+/// Of a name with two claims a tie is checked by the one the read means,
+/// `(?c :d/x (natural ?a))`, whichever claim came first (#1288). A read
+/// that does not say which is refused as ambiguous, whatever it is tied to.
 #[dialog_common::test]
 fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
     let ties = [
