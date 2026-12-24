@@ -147,6 +147,8 @@ mod dormancy_tests;
 #[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
+mod elected_number_tests;
+#[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
 mod first_fact_tests;
@@ -168,6 +170,8 @@ mod laid_conclusion_tests;
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
+#[cfg(test)]
+mod long_rule_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
