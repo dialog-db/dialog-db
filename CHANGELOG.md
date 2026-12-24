@@ -5727,6 +5727,29 @@ ranks in the head, so it cannot express this.
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
 
+### A rule may have any number of premises
+
+[#1412](https://github.com/dialog-db/dialog-db/pull/1412), for
+[#1277](https://github.com/dialog-db/dialog-db/issues/1277).
+
+Each premise of a rule was read inside the next, and the stack a read took
+grew with the premises. Reading a rule with a few hundred overflowed it, which
+ends the process. The premises of a long rule are now run from a list, and the
+stack a read takes no longer grows with them.
+
+What this changes for you:
+
+- A rule of any number of premises answers a select, a subscription and a
+  commit. A chain of 200 relations, each derived by a rule of 30 premises, is
+  read with about 700 KiB of stack in an optimised native build.
+- Rules of up to 8 premises run as they did. A longer one gives the same rows
+  and reads the same facts when it did.
+- Planning still takes time that grows faster than the premises: 1,500
+  formulas that each read the one before take about a minute.
+
+Why: a rule arrives from a peer without the check its author met, and none a
+peer can write may end the process.
+
 ### Decimal rules require an explicit choice when precision could be lost
 
 [#1050](https://github.com/dialog-db/dialog-db/pull/1050) · [Design](design/decimal-arithmetic.md) · [Examples](guide/src/facts.md#decimal-amounts)
