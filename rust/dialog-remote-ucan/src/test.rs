@@ -787,6 +787,72 @@ async fn it_answers_a_request_the_service_never_answers_as_unavailable(
     Ok(())
 }
 
+/// `left` blobs of `size` bytes are opened and not read; then a cell is
+/// resolved and published and a block put, and the blobs are read. Says
+/// how each request went and how long it took.
+async fn beside_unread(
+    service: &UcanServiceAddress,
+    left: u8,
+    size: usize,
+) -> anyhow::Result<Vec<String>> {
+    let (signer, subject) = owner().await;
+    let contents: Vec<Vec<u8>> = (0..left).map(|at| vec![at; size]).collect();
+    for content in &contents {
+        let blob = subject.clone().writer().archive().blob();
+        let import = blob.import(Blake3Hash::hash(content), size as u64);
+        let mut sink = perform(service, &signer, import).await?;
+        sink.write_all(content).await?;
+        sink.finish().await?;
+    }
+    let mut unread = Vec::new();
+    for content in &contents {
+        let read = subject.clone().reader().archive().blob();
+        unread.push(perform(service, &signer, read.read(Blake3Hash::hash(content))).await?);
+    }
+    let cell = CellScope::new(subject.clone(), "local", "head");
+    let mut said = Vec::new();
+    macro_rules! timed {
+        ($name:expr, $work:expr) => {{
+            let begun = dialog_common::time::now();
+            let limit = std::time::Duration::from_secs(400);
+            let went = match crate::socket::within(limit, $work).await {
+                Some(Ok(_)) => "answered".to_string(),
+                Some(Err(error)) => format!("FAILED {error:?}"),
+                None => "NO ANSWER".to_string(),
+            };
+            let took = dialog_common::time::now().duration_since(begun).unwrap_or_default();
+            said.push(format!("{}: {went} after {} ms", $name, took.as_millis()));
+        }};
+    }
+    timed!("resolve", perform(service, &signer, cell.clone().resolve()));
+    timed!("publish", perform(service, &signer, cell.publish(b"head".to_vec(), None)));
+    let block = subject.clone().writer().archive().catalog("index");
+    timed!("put", perform(service, &signer, block.put(Buffer::from(b"block".to_vec()))));
+    for (at, reader) in unread.into_iter().enumerate() {
+        timed!(format!("blob {at}"), async {
+            let (bytes, _) = drain(reader).await?;
+            anyhow::ensure!(bytes == contents[at], "{} bytes", bytes.len());
+            Ok(())
+        });
+    }
+    timed!("resolve once they are read", perform(service, &signer, cell.resolve()));
+    Ok(said)
+}
+
+macro_rules! unread_probe {
+    ($name:ident, $left:expr, $size:expr) => {
+        #[dialog_common::test]
+        async fn $name(service: UcanServiceAddress) -> anyhow::Result<()> {
+            let said = beside_unread(&service, $left, $size).await?;
+            panic!("SAID {} of {}\n{}", $left, $size, said.join("\n"));
+        }
+    };
+}
+unread_probe!(probe_five_of_5_mb, 5, 5_000_000);
+unread_probe!(probe_six_of_1_mb, 6, 1_000_000);
+unread_probe!(probe_six_of_2_5_mb, 6, 2_500_000);
+unread_probe!(probe_six_of_5_mb, 6, 5_000_000);
+
 /// A block read the service never answers, as one sent on a pooled
 /// connection a NAT forgot, is sent again on another connection and
 /// answered, long before the deadline the first copy waits out. Runs on
