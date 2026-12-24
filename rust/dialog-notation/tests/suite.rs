@@ -198,6 +198,8 @@ mod pages;
 mod phases;
 #[path = "places.rs"]
 mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
 #[path = "policy.rs"]
 mod policy;
 #[path = "positional.rs"]

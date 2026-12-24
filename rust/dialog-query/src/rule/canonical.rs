@@ -48,6 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
+use std::slice::from_ref;
 
 use crate::Entity;
 use crate::attribute::The;
@@ -1210,6 +1211,79 @@ pub(crate) fn once_used(
 /// the body binds: a variable of the rule like any other.
 fn head_layer(field: &ConceptFieldDescriptor) -> Option<&str> {
     field.descriptor().layer().and_then(Term::name)
+}
+
+/// The variables `premise` holds, each by the slot it fills, in the order
+/// of the slots.
+pub(crate) fn held(premise: &Premise) -> Vec<(String, String)> {
+    let parameters = premise.parameters();
+    let named = |(key, term): (&String, &Term<Any>)| Some((key.clone(), term.name()?.to_string()));
+    let mut held: Vec<(String, String)> = if parameters.has_shapes() {
+        let addressed = parameters.addressed();
+        addressed
+            .iter()
+            .filter_map(|(key, term)| named((key, *term)))
+            .collect()
+    } else {
+        parameters.iter().filter_map(named).collect()
+    };
+    held.sort();
+    held
+}
+
+/// `premise` with every variable a hole, encoded: what it is, whatever its
+/// variables are called and whichever of them it holds twice. A premise
+/// with no wire form is written out instead.
+pub(crate) fn shape(premise: &Premise) -> Vec<u8> {
+    let holes: Rename = held(premise)
+        .into_iter()
+        .map(|(_, name)| (name, HOLE.to_string()))
+        .collect();
+    let renamed = rename_premises(from_ref(premise), &holes).unwrap_or_default();
+    let holed = renamed.first().unwrap_or(premise);
+    premise_key(holed).unwrap_or_else(|| format!("{holed:?}").into_bytes())
+}
+
+/// What each of `premises`, of these `shapes`, is among the others,
+/// whatever its variables are called and in whatever order the premises are
+/// listed: the colour of its [`shape`] and of the variables it holds, each
+/// told apart by where else it occurs. Two that swap under some renaming
+/// always have one colour. Two of one colour are alike as far as refining
+/// tells, which for bodies as regular as two triangles beside a hexagon is
+/// not all of it. It names nothing and searches nothing, so it costs a hash
+/// or two for each place a variable occurs, each round it refines.
+pub(crate) fn structure(premises: &[Premise], shapes: Vec<Vec<u8>>) -> Vec<[u8; 32]> {
+    let atoms: Vec<Atom> = premises
+        .iter()
+        .zip(shapes)
+        .map(|(premise, shape)| Atom {
+            shape,
+            slots: held(premise),
+        })
+        .collect();
+    let locals: Vec<String> = atoms
+        .iter()
+        .flat_map(|atom| &atom.slots)
+        .map(|(_, name)| name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let occurrences = Occurrences::new(&locals, &atoms);
+    let colours = refine(initial(&occurrences), &occurrences, false);
+    atoms
+        .iter()
+        .zip(&occurrences.places)
+        .map(|(atom, places)| {
+            let mut hasher = begin(&[&atom.shape]);
+            for ((key, _), place) in atom.slots.iter().zip(places) {
+                absorb(&mut hasher, key.as_bytes());
+                if let Some(place) = place {
+                    absorb(&mut hasher, &colours[*place]);
+                }
+            }
+            *hasher.finalize().as_bytes()
+        })
+        .collect()
 }
 
 /// The names a labeling assigns the variables: the spelling with the

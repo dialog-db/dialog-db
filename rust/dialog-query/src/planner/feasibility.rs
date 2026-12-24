@@ -156,6 +156,21 @@ impl Needs {
         }
     }
 
+    /// Whether `is` holds of some variable of the premise.
+    pub(crate) fn any(&self, mut is: impl FnMut(&str) -> bool) -> bool {
+        let mut named = |term: &Term<Any>| term.name().is_some_and(&mut is);
+        if self.parameters.has_shapes() {
+            self.parameters.leaves().any(named)
+        } else {
+            self.parameters.iter().any(|(_, term)| named(term))
+        }
+    }
+
+    /// Whether the premise holds a variable `environment` binds.
+    pub(crate) fn holds(&self, environment: &Environment) -> bool {
+        self.any(|name| environment.contains(name))
+    }
+
     /// The premise's [`feasible`](Premise::feasible).
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
         let (binds, requires) = categorize(
