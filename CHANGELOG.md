@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
 
-For [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
+[#1604](https://github.com/dialog-db/dialog-db/pull/1604), for [#1511](https://github.com/dialog-db/dialog-db/issues/1511) and
 [#1546](https://github.com/dialog-db/dialog-db/issues/1546).
 
 `(?x :k/r (max ?v))` elects among the values a subject holds, and a
