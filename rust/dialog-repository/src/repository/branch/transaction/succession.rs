@@ -2004,24 +2004,15 @@ mod tests {
         Ok(())
     }
 
-    /// A rule installed in the transaction that writes counts: the
-    /// derived 50 it brings is newer than the stored 100, so writing the
-    /// 100 again is a change, and it is what a read returns after, where a
-    /// settlement over the line alone would have found nothing to write.
+    /// A rule installed in the transaction that writes counts: what it
+    /// derives stands at the commit, newer than the value stored, so
+    /// writing that value again is a change. Both then stand at the commit
+    /// and the tie falls to the values, whichever of the two is the one
+    /// written. A settlement over the line alone would find nothing to
+    /// write, and the derived one would be read either way.
     #[dialog_common::test]
     async fn it_sees_a_rule_the_same_transaction_installs() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let branch = repo.branch("main").open().perform(&operator).await?;
-        let alice = Entity::new()?;
-        branch
-            .transaction()
-            .assert(salary(&alice, 100))
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
-
         let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": {
                 "salary": { "the": "org/salary", "as": "natural:" }
@@ -2037,21 +2028,38 @@ mod tests {
             }]
         }))?;
         let rule: DeductiveRule = descriptor.compile()?;
-        branch
-            .transaction()
-            .assert(&rule)
-            .assert(dialog_query::the!("org/bonus").of(alice.clone()).is(50u32))
-            .assert(salary(&alice, 100))
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
-        assert_eq!(stored(&branch, &operator, &alice).await?, vec![100]);
-        assert_eq!(
-            read_last(&branch, &operator, &alice).await?,
-            vec![100],
-            "the write stands at the commit, as the derived 50 does, and the tie falls to it"
-        );
+        let mut read = Vec::new();
+        for (written, derived) in [(100u32, 50u32), (50, 100)] {
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let alice = Entity::new()?;
+            branch
+                .transaction()
+                .assert(salary(&alice, written))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            branch
+                .transaction()
+                .assert(&rule)
+                .assert(
+                    dialog_query::the!("org/bonus")
+                        .of(alice.clone())
+                        .is(derived),
+                )
+                .assert(salary(&alice, written))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            assert_eq!(
+                stored(&branch, &operator, &alice).await?,
+                vec![u64::from(written)]
+            );
+            read.push(read_last(&branch, &operator, &alice).await?);
+        }
+        assert_eq!(read[0], read[1], "the write is not lost");
         Ok(())
     }
 
