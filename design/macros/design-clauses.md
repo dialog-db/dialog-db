@@ -1383,6 +1383,11 @@ The delimiter and a scan by version, his question (2026-12-24, 21:45Z). His word
 - A scan is of one kind: finding the rules of a version takes one scan of `deduce:` and one of `induce:`.
 - Not shown: the same in a store. The spike is asked to run the three scans in the index and to say whether the engine offers a range over an entity today.
 
+The version's alphabet, decided (2026-12-24, 21:55Z). On letters alone he first said: "no I a-z is not great because after z we can' increment anymore so my suggestion was flawed"; told that `z` is never a version and says another follows, he answered: "we should also include digits not just letters to have a higher range so `0-9a-z`".
+- So: an identifier is the kind, the version and the reference, `deduce:1:` and the reference; the version is written in `0` to `9` and `a` to `y`, in the order of their bytes, and `z` says that another follows. `y` is followed by `z0`. Thirty-five to a character, no ceiling.
+- Checked by a script over the text for versions up to 200: the identifiers sort by bytes in the order of their versions, and one version, every version from one up, and every version below one are each one range. Not run in a store.
+- The session's call, to confirm: the first version is `1`, and `0` is kept unused below it.
+
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
