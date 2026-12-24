@@ -1535,7 +1535,7 @@ impl Relations {
             .any(|known| same(known) && known.the == claim.the);
         claims
             .iter()
-            .find(|known| match (known.concept, claim.concept) {
+            .filter(|known| match (known.concept, claim.concept) {
                 (true, false) => {
                     let concept = (known.name.clone(), known.the.clone());
                     match self.defined.get(&concept) {
@@ -1545,6 +1545,8 @@ impl Relations {
                 }
                 _ => !again && same(known),
             })
+            // Of several, the same whichever was told first.
+            .min_by_key(|known| known.form.to_string())
     }
 
     /// The refusal of `claim`, written as `form`, where it would take the
@@ -2092,6 +2094,13 @@ impl Relations {
         }
         let written = format!("({subject} :{name} {value})");
         let misfit = |claim: &Claim| claim.value.misfit(value);
+        // Claims are held in the order they were told, which is no part of
+        // what is said of them: they are listed sorted.
+        let listed = |claims: &[&Claim], say: &dyn Fn(&Claim) -> String| {
+            let mut listed: Vec<String> = claims.iter().map(|claim| say(claim)).collect();
+            listed.sort();
+            listed
+        };
         let fits: Vec<&Claim> = claims
             .iter()
             .copied()
@@ -2106,10 +2115,7 @@ impl Relations {
             }
             ([], several) => Err((
                 None,
-                Error::Unfitting(
-                    written,
-                    several.iter().map(|claim| claim.signature()).collect(),
-                ),
+                Error::Unfitting(written, listed(several, &Claim::signature)),
             )),
             (several, _) => {
                 // A type written is the claim's of exactly that type:
@@ -2132,7 +2138,7 @@ impl Relations {
                         None,
                         Error::Several(
                             written,
-                            meant.iter().map(|claim| claim.form.to_string()).collect(),
+                            listed(meant, &|claim| claim.form.to_string()),
                             "claim the attribute meant under a name of its own, and use that name"
                                 .into(),
                         ),
@@ -2142,7 +2148,7 @@ impl Relations {
                     None,
                     Error::Several(
                         written,
-                        several.iter().map(|claim| claim.signature()).collect(),
+                        listed(several, &Claim::signature),
                         "type its value, `(text ?x)`, or write a constant of one type".into(),
                     ),
                 ))
