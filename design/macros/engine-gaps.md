@@ -613,7 +613,8 @@ again on it is said there):
 | `cargo test -p dialog-notation`, lib, doctests and its 128 test targets in batches of 16 (they do not fit on this machine's disk at once) | 1550 passed, 1 failed: `syntax_identity::it_names_and_encodes_every_fixture_form_as_recorded`, the recorded entity of a fixture's form, which fails on the base (see below) |
 | `SYNTAX_EVAL=engine`, `--test syntax_rule_told --test syntax_differential --test core_form --test syntax_keyed --test syntax_rules_engine` (on `ec41ce41`) | 6, 1, 5, 2 passed; `syntax_rules_engine` 49 passed, 3 failed, the three of the base (see below) |
 | `cargo clippy -p dialog-query -p dialog-notation -p dialog-repository --all-targets --all-features -- -D warnings` | clean |
-| `cargo fmt --all` | clean |
+| `cargo clippy --all --all-targets --all-features -- -D warnings` (on `b2209301`) | clean |
+| `cargo fmt --all --check` | clean |
 
 The Perf gate, run here as CI runs it and writing under `target/` only
 (`perf sweep --out-dir target/perf-current`, then `perf compare
@@ -653,22 +654,33 @@ the tests of the slot in the three crates and the driver's tests were run
 again and pass; the whole sweep was not repeated, only these nine
 scenarios.
 
+A read that asks under `unless` was tested after that
+(`it_excludes_what_a_rule_deduced_under_unless`): naming a rule it
+excludes the entities that rule deduced a fact of and nothing a write
+stored; a variable no other premise binds is refused as the premises are
+planned (`TypeError::RequiredBindings`), as any variable under `unless`
+is, so "no fact of any rule" is said with `deduced: true`.
+
 Not verified:
 
-- The wasm targets were not built or run. The new tests carry the wasm
-  configure line and the filesystem scenarios are native only, as their
-  models are, but none ran in a browser.
-- `cargo clippy --all` over the whole workspace was not run; the three
-  crates touched were, and `cargo check --workspace --all-targets` passed
-  on `bf3fc955`.
+- No test ran on wasm. The three crates' tests compile for it (`cargo
+  check --target wasm32-unknown-unknown -p dialog-query -p dialog-notation
+  -p dialog-repository --tests`), and the new tests carry the wasm
+  configure line, but none ran in a browser; the filesystem scenarios are
+  native only, as their models are.
+- The cross-target integration job was not run.
 - The replication gate was not run. Nothing under `perf/baseline`,
   `soak/baseline`, `rust/dialog-perf`, `rust/dialog-soak` or the workflow
   was touched.
 - No older release was run against a rule that asks `by`; that it sets
   such a rule aside follows from its strict reading of a stored body
   (`rule::strict_tests`), not from a run.
-- A `by` read under `unless`, and one over a keyed collection's entries,
-  have no test.
+- A `by` read of a keyed collection's entries has no test. One by a text
+  key is a read of the entry's relation and reads as any other; one by a
+  variable key is a read whose relation is a variable, a scan, which
+  reads written facts and so answers nothing where it asks. Whether that
+  should be refused where the read is made is the maintainer's (a
+  `deduced` read there was not looked at either).
 - The times above are three repetitions on a machine whose unchanged
   expander moved by half between runs; the instruction counts are what to
   read.

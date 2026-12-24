@@ -8,7 +8,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::attribute::AttributeStatement;
-use crate::error::EvaluationError;
+use crate::error::{EvaluationError, TypeError};
 use crate::query::Output as _;
 use crate::rule::{DeduceDescriptor, DeductiveRule};
 use crate::session::RuleRegistry;
@@ -585,6 +585,96 @@ async fn it_answers_no_written_fact() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(answered, ["id:ada - -", "id:grace - -"]);
+    Ok(())
+}
+
+/// Under `unless`, a read that asks excludes what a rule deduced and
+/// nothing a write stored: naming a rule, the entities that rule deduced
+/// a fact of, and binding none, the entities any rule did.
+#[dialog_common::test]
+async fn it_excludes_what_a_rule_deduced_under_unless() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    people(&branch, &operator).await?;
+    let (title, manager) = (by_title(LABEL, "many"), by_manager());
+    let labelled = |by: Term<Entity>| {
+        AttributeQuery::new(
+            Term::from(relation(LABEL)),
+            Term::<Entity>::var("who"),
+            Term::blank(),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+        .with_by(by)
+    };
+    let unless = |query: AttributeQuery| match Premise::from(query) {
+        Premise::Assert(proposition) => proposition.not(),
+        negated => negated,
+    };
+
+    let mut registry = RuleRegistry::new();
+    registry.register(title.clone())?;
+    registry.register(manager.clone())?;
+    let source = TestEnv::new(&branch, &operator, registry);
+    // Ada and Grace both have a label through their title; Ada has one
+    // through her manager as well.
+    let answered = rows(
+        &source,
+        vec![
+            read(LABEL, Cardinality::Many, Term::from(title.this())).into(),
+            unless(labelled(Term::from(manager.this()))),
+        ],
+        &["who", "label"],
+    )
+    .await?;
+    assert_eq!(answered, ["id:grace admiral"], "no fact of the rule named");
+
+    // With the one rule, Grace's only label is the one that was written,
+    // which a read that asks does not read.
+    let mut registry = RuleRegistry::new();
+    registry.register(manager.clone())?;
+    let source = TestEnv::new(&branch, &operator, registry);
+    let named = AttributeQuery::new(
+        Term::from(relation(NAME)),
+        Term::<Entity>::var("who"),
+        Term::blank(),
+        Term::blank(),
+        Some(Cardinality::One),
+    );
+    // A variable under `unless` binds nothing, so one no other premise
+    // binds is refused as the premises are planned, as any other is; no
+    // fact of any rule is said by whether a fact was deduced.
+    let unbound = Planner::from(vec![
+        named.clone().into(),
+        unless(labelled(Term::var("rule"))),
+    ])
+    .plan(&Environment::new());
+    assert!(
+        matches!(&unbound, Err(TypeError::RequiredBindings { required }) if required.contains("rule")),
+        "{:?}",
+        unbound.err()
+    );
+    let answered = rows(
+        &source,
+        vec![
+            named.clone().into(),
+            unless(labelled(Term::blank()).with_deduced(Term::from(true))),
+        ],
+        &["who"],
+    )
+    .await?;
+    assert_eq!(answered, ["id:grace"], "no fact of any rule");
+    let answered = rows(
+        &source,
+        vec![named.into(), unless(labelled(Term::blank()))],
+        &["who"],
+    )
+    .await?;
+    assert!(
+        answered.is_empty(),
+        "a read that does not ask excludes the written label too: {answered:?}"
+    );
     Ok(())
 }
 
