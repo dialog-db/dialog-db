@@ -69,7 +69,10 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .chars()
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
-            if id.len() >= 32 {
+            // A rule is retracted by its identity, `(retract rule:…)`, and by
+            // nothing else, so a message may say that form.
+            let retracted = marker == "rule:" && rest[..at].ends_with("(retract ");
+            if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }
             rest = &tail[id.len()..];
@@ -189,12 +192,28 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         submitted
     }
 
+    /// Read the branch with a new analyzer, told of `documents`, which the
+    /// branch holds, in their order.
+    #[allow(dead_code)]
+    pub fn reopen(&mut self, documents: &[&str]) -> Result<()> {
+        self.analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        for document in documents {
+            let checked = check(&self.analyzer, document);
+            if let Some(refused) = checked.refusals().next() {
+                anyhow::bail!("{document}: {}", refused.message);
+            }
+            self.analyzer.applied(&checked);
+        }
+        Ok(())
+    }
+
     /// [`submit`](Self::submit), with no check of what it is told: the
     /// document checked and applied by the crate's own driver,
     /// [`apply`], and the answers said as text.
     pub async fn submitted(&mut self, text: &str) -> Result<(Vec<String>, Vec<Diagnostic>)> {
-        let checked = check(&mut self.analyzer, text);
-        let applied = match apply(&self.branch, &checked, &self.operator).await {
+        let checked = check(&self.analyzer, text);
+        let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
+        {
             Ok(applied) => applied,
             Err(ApplyError::Refused(refused)) => {
                 // The first refusal is the error, said with where it is.
@@ -231,7 +250,7 @@ impl Notebook {
     /// keeps standing or asks once.
     #[allow(dead_code)]
     pub fn select(&mut self, text: &str) -> Result<dialog_notation::Query> {
-        let checked = check(&mut self.analyzer.clone(), text);
+        let checked = check(&self.analyzer.clone(), text);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
@@ -274,7 +293,7 @@ impl Notebook {
     /// holding nothing until its first [`frame`](Self::frame).
     #[allow(dead_code)]
     pub async fn page<H: dialog_html::HtmlHost>(&mut self, text: &str, host: H) -> Result<Page<H>> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         let subscription = checked
             .steps()
             .iter()

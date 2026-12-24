@@ -867,6 +867,23 @@ pub trait CorpusExt {
             + ConditionalSend
             + ConditionalSync
             + Clone;
+
+    /// Read the nodes that a scan of `one` and a scan of `other` both begin
+    /// with, so that the two can then run at once and find them in the node
+    /// cache (see `PersistentTree::read_shared_route`).
+    async fn read_shared_route<S>(
+        self,
+        store: S,
+        one: Selector<Constrained>,
+        other: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1100,6 +1117,28 @@ impl CorpusExt for Corpus {
         let mut upper = range.end().as_ref().to_vec();
         upper.push(0);
         Ok(tree.range_estimate(lower, &upper, &storage).await?)
+    }
+
+    async fn read_shared_route<S>(
+        self,
+        store: S,
+        one: Selector<Constrained>,
+        other: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        // The ranges must be built under the manifest the facts were written
+        // with, the same requirement `scan` has.
+        let manifest = self.manifest(&store).await?;
+        let one = selector_range(&one.for_manifest(&manifest), &manifest);
+        let other = selector_range(&other.for_manifest(&manifest), &manifest);
+        let (one, other) = (one.start().as_ref(), other.start().as_ref());
+        Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
     }
 
     fn scan<'s, S>(
@@ -1735,17 +1774,27 @@ pub fn is_attribute_storage(the: &str) -> bool {
     ATTRIBUTE_STORAGE.contains(&the)
 }
 
+/// The domain of what is said of a definition, a rule, a concept or an
+/// attribute, by its author: its name, `dialog.meta/name`. The engine
+/// writes each as its own when the definition is installed, so no
+/// transaction or rule names one; a peer's arrives already written, and
+/// a reader trusts none of them for what a rule is.
+pub const META: &str = "dialog.meta/";
+
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]) or one of
-/// [`ENGINE_WRITTEN`]. An attribute's
+/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), what is said of
+/// a definition ([`META`]) or one of [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
 /// its attribute is reserved: a mark does not carry a durable layer's
 /// pointer, or any other name, past the gate.
 pub fn is_engine_written(the: &str) -> bool {
-    is_rule_storage(the) || is_source_storage(the) || ENGINE_WRITTEN.contains(&the)
+    is_rule_storage(the)
+        || is_source_storage(the)
+        || the.starts_with(META)
+        || ENGINE_WRITTEN.contains(&the)
 }
 
 /// The names under `dialog.` an application still writes, each a
