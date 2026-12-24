@@ -27,12 +27,12 @@ fn premise(the: String, of: &str, is: serde_json::Value) -> serde_json::Value {
 #[tokio::test(start_paused = true)]
 async fn zz_page() -> Result<()> {
     let at = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
-    let (entities, connections) = (at("ZZ_N", 3000), at("ZZ_C", 2));
+    let (entities, connections) = (at("COST_N", 3000), at("COST_C", 2));
     let shares = [("third", 3), ("16th", 16), ("64th", 64), ("250th", 250), ("single", usize::MAX)];
     let root = std::env::temp_dir().join(unique_name("stall"));
     std::fs::create_dir_all(&root)?;
     simulation::configure(None);
-    let seed = Seed::new(at("ZZ_S", 21) as u64);
+    let seed = Seed::new(at("COST_S", 21) as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
     let server = profile.space(seed.name("server")).create().with_credential(seed.signer("server").await?).perform(&operator).await?;
@@ -69,7 +69,9 @@ async fn zz_page() -> Result<()> {
     branch.transaction().integrate(first).commit().publish().perform(&operator).await?;
     branch.push().perform(&operator).await?.context("push")?;
 
-    for way in [1usize, 10, 100, 400, 1000, 2000] { for kind in ["t", "n"] { for (share, _) in shares { for ahead in [false, true] {
+    for _ in 0..at("COST_REP", 1) { for way in [1usize, 10, 100, 400, 1000, 2000] { for kind in ["t", "n"] { for (share, _) in shares { for ahead in [false, true] {
+        let cell = format!("{way}|{kind}|{share}|{}", if ahead { "ahead" } else { "demand" });
+        if std::env::var("COST_ONLY").is_ok_and(|only| !only.split(',').any(|one| one == cell)) { continue; }
         let (operator, profile) = seed.session_with_peer().await;
         profile.access().save(chain.clone()).perform(&operator).await?;
         if !ahead { Provider::<Speculation>::execute(&operator, ()).await.set_budget(FetchBudget::ZERO); }
@@ -98,7 +100,7 @@ async fn zz_page() -> Result<()> {
         simulation::configure(None);
         let said = match ended { Ok(rows) => format!("rows {}", rows?), Err(_) => "STALLED".into() };
         println!("P|{way}|{kind}|{share}|{}|trips {trips} requests {sent} {}ms {said}", if ahead { "ahead" } else { "demand" }, clock.elapsed().as_millis());
-    } } } }
+    } } } } }
     std::fs::remove_dir_all(&root)?;
     Ok(())
 }
