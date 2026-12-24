@@ -571,9 +571,10 @@ impl Made {
     /// The key of `row` without what grows of it.
     pub(super) fn place(&self, concept: &Entity, row: &Row) -> Vec<u8> {
         let growing = self.counting.growing.get(concept);
-        key_of(row.iter().filter(|(operand, _)| {
-            !growing.is_some_and(|growing| growing.contains(operand.as_str()))
-        }))
+        key_of(
+            row.iter()
+                .filter(|(operand, _)| !growing.is_some_and(|growing| growing.contains(*operand))),
+        )
     }
 
     /// The recursion holds `row`, which it did not: `given` where it is there

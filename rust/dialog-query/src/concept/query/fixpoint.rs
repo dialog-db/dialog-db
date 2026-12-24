@@ -83,7 +83,45 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
-pub type Row = BTreeMap<String, Value>;
+///
+/// A recursion may hold a million of these, so a row is one allocation of its
+/// few values, and its copies share it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row(Arc<[(Arc<str>, Value)]>);
+
+impl Row {
+    /// The value of `operand`, if the row holds one.
+    pub fn get(&self, operand: &str) -> Option<&Value> {
+        let held = self.0.iter().find(|(name, _)| &**name == operand);
+        held.map(|(_, value)| value)
+    }
+
+    /// The value of `operand` to change, of this row and none that shared it.
+    pub(crate) fn get_mut(&mut self, operand: &str) -> Option<&mut Value> {
+        let mut held = Arc::make_mut(&mut self.0).iter_mut();
+        held.find(|(name, _)| &**name == operand)
+            .map(|(_, value)| value)
+    }
+
+    /// Each operand and its value, by the name of the operand.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter().map(|(name, value)| (&**name, value))
+    }
+}
+
+impl<N: Into<Arc<str>>> FromIterator<(N, Value)> for Row {
+    /// A row of `values`, the last of each operand.
+    fn from_iter<I: IntoIterator<Item = (N, Value)>>(values: I) -> Self {
+        let mut values: Vec<(Arc<str>, Value)> = values
+            .into_iter()
+            .map(|(name, value)| (name.into(), value))
+            .collect();
+        values.reverse();
+        values.sort_by(|(one, _), (other, _)| one.cmp(other));
+        values.dedup_by(|(later, _), (kept, _)| later == kept);
+        Row(values.into())
+    }
+}
 
 /// A derived row and the standing it holds: the newest fact any of its
 /// derivations consumed, as a row a rule derives outside a cycle stands
@@ -311,7 +349,7 @@ fn row_key(row: &Row) -> Vec<u8> {
 }
 
 /// [`row_key`] of some operands of a row.
-pub(super) fn key_of<'r>(row: impl Iterator<Item = (&'r String, &'r Value)>) -> Vec<u8> {
+pub(super) fn key_of<'r>(row: impl Iterator<Item = (&'r str, &'r Value)>) -> Vec<u8> {
     let mut key = Vec::new();
     for (operand, value) in row {
         key.extend_from_slice(&(operand.len() as u32).to_be_bytes());
@@ -799,6 +837,8 @@ impl SplitRule {
 /// attribute concept over a keyed collection.
 struct Member {
     descriptor: ConceptDescriptor,
+    /// Its operands, by the names its rows share.
+    operands: Vec<Arc<str>>,
     rules: Vec<SplitRule>,
     key_operand: String,
 }
@@ -914,7 +954,7 @@ pub(crate) fn cite(matched: &mut Match, terms: &Parameters, answer: &Answer) {
         let Some(name) = term.shared_name() else {
             continue;
         };
-        if !row.contains_key(param) {
+        if row.get(param).is_none() {
             continue;
         }
         matched.cite_variable_standing(name, standing.clone());
@@ -930,21 +970,45 @@ fn add_terms(scope: &mut Environment, reading: &ConceptQuery) {
     }
 }
 
+/// `operand` as the rows hold it: the two names nearly every row has are held
+/// once.
+pub(crate) fn operand_name(operand: &str) -> Arc<str> {
+    static THIS: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("this"));
+    static VALUE: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(ConceptDescriptor::VALUE));
+    match operand {
+        "this" => THIS.clone(),
+        ConceptDescriptor::VALUE => VALUE.clone(),
+        _ => operand.into(),
+    }
+}
+
+/// The operands of `descriptor` as its rows hold them.
+pub(crate) fn operand_names(descriptor: &ConceptDescriptor) -> Vec<Arc<str>> {
+    descriptor
+        .operands()
+        .map(|operand| operand_name(&operand))
+        .collect()
+}
+
 /// Project a rule's result match into a conclusion [`Row`]: one
 /// entry per conclusion operand bound to a present value; operands
 /// resolved to `Absent` (or never bound) are omitted. `None` for a match
 /// no fact can be concluded from: one about what is no entity, or into a
 /// keyed collection under a key that is no text.
-pub(crate) fn project(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
-    let mut row = Row::new();
-    let mut about = false;
-    for operand in descriptor.operands() {
-        if let Ok(Binding::Present(value)) = matched.lookup(&Term::<Any>::var(&operand)) {
-            about = about || (operand == "this" && matches!(value, Value::Entity(_)));
-            row.insert(operand, value);
-        }
-    }
-    if !about {
+pub(crate) fn project(
+    descriptor: &ConceptDescriptor,
+    operands: &[Arc<str>],
+    matched: &Match,
+) -> Option<Row> {
+    let present =
+        operands.iter().filter_map(
+            |operand| match matched.lookup(&Term::<Any>::var(&**operand)) {
+                Ok(Binding::Present(value)) => Some((operand.clone(), value)),
+                _ => None,
+            },
+        );
+    let row: Row = present.collect();
+    if !matches!(row.get("this"), Some(Value::Entity(_))) {
         return None;
     }
     let keyed = descriptor
@@ -1074,6 +1138,7 @@ where
         members.insert(
             entity,
             Member {
+                operands: operand_names(&descriptor),
                 descriptor,
                 rules,
                 key_operand,
@@ -1334,18 +1399,22 @@ impl<'t> Siblings<'t> {
 
 /// [`project`], yielding nothing when a required operand is missing:
 /// a fold that bound a required head field `Absent` derived no row.
-pub(crate) fn project_complete(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Row> {
-    let row = project(descriptor, matched)?;
+pub(crate) fn project_complete(
+    descriptor: &ConceptDescriptor,
+    operands: &[Arc<str>],
+    matched: &Match,
+) -> Option<Row> {
+    let row = project(descriptor, operands, matched)?;
     descriptor
         .required_operands()
-        .all(|operand| row.contains_key(&operand))
+        .all(|operand| row.get(&operand).is_some())
         .then_some(row)
 }
 
 /// [`project_complete`] with the standing the projected row holds and
 /// the values of its cell it displaces, for a row `split` derived.
 fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Option<Answer> {
-    project_complete(&member.descriptor, matched).map(|row| Answer {
+    project_complete(&member.descriptor, &member.operands, matched).map(|row| Answer {
         row,
         standing: standing_of(&member.descriptor, matched),
         layers: matched.layers(),
@@ -1727,7 +1796,7 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
-                let Some(row) = project(&member.descriptor, &matched) else {
+                let Some(row) = project(&member.descriptor, &member.operands, &matched) else {
                     continue;
                 };
                 let mut answer = Answer::new(row, standing_of(&member.descriptor, &matched));
@@ -2628,7 +2697,7 @@ where
         let mut seed = Match::eager();
         let mut seed_scope = Environment::new();
         let mut consistent = true;
-        for (operand, value) in row {
+        for (operand, value) in row.iter() {
             if seed
                 .bind(&Term::<Any>::var(operand), value.clone())
                 .is_err()

@@ -2836,29 +2836,33 @@ fn merge_candidate(
     reads: Option<&Reads>,
     unseeded: &[String],
 ) -> Result<Option<Match>, EvaluationError> {
-    let mut row = fixpoint::Row::new();
-    row.insert("this".to_string(), candidate.this);
-    row.insert(ConceptDescriptor::VALUE.to_string(), candidate.value);
+    let mut row = Vec::with_capacity(4);
+    row.push((fixpoint::operand_name("this"), candidate.this));
+    row.push((
+        fixpoint::operand_name(ConceptDescriptor::VALUE),
+        candidate.value,
+    ));
     if let Some(key) = candidate.key {
-        row.insert(key_operand.to_string(), key);
+        row.push((key_operand.into(), key));
     }
     // The layer a candidate lies in binds the field's layer, stored and
     // deduced alike; whether it was deduced, and the cause it stands on,
     // bind what an attribute read asks of them.
     if let Some(reads) = reads {
         if let Some(slot) = &reads.slot {
-            row.insert(
-                slot.clone(),
+            row.push((
+                slot.as_str().into(),
                 Value::Entity(candidate.layer.map_or_else(memory_layer, LayerId::entity)),
-            );
+            ));
         }
         if reads.deduced.is_some() {
-            row.insert(DEDUCED.to_string(), Value::Boolean(candidate.deduced));
+            row.push((DEDUCED.into(), Value::Boolean(candidate.deduced)));
         }
     }
     if reads.is_some_and(|reads| reads.cause) {
-        row.insert(CAUSE.to_string(), Value::Bytes(vec![0; 32]));
+        row.push((CAUSE.into(), Value::Bytes(vec![0; 32])));
     }
+    let row = row.into_iter().collect();
     let Some(mut merged) = exact_join(input, terms, &row, unseeded)? else {
         return Ok(None);
     };
@@ -3826,10 +3830,11 @@ where
             .filter_map(|entry| matched.standing_of(&entry.field))
             .max()
     };
+    let operands = fixpoint::operand_names(rule.conclusion());
     Ok(folded
         .iter()
         .filter_map(|matched| {
-            let row = fixpoint::project_complete(rule.conclusion(), matched)?;
+            let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
             Some(Folded {
                 row,
                 standing: chosen(matched),
