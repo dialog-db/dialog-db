@@ -721,7 +721,7 @@ Decided (coordinator call A5, `track-legacy-spellings.md`; supervisor, 2026-12-1
 No release has been cut since v0.5.0 (2026-11-19): there is no 0.5.1 and no 0.6. Two things were planned ahead of the notation and are still open, so they gate its release:
 
 - A release from `release/0.5` carrying the format-level refusal (#948, merged there, untagged), so that a v0.5 replica refuses what it cannot read.
-- #959, by which `main` mints format level 1 (open, conflicting).
+- #959, by which `main` mints format level 1, brought onto the integration branch for #1446.
 
 The notation ships after both, as the following minor release.
 
