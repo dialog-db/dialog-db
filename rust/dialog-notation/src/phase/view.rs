@@ -508,9 +508,8 @@ pub(crate) fn commands(
             .unwrap_or_default();
         return Err((at, error));
     }
-    let types = types_read(premises, relations);
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
-        posted(markup, relations, &optional, &types).map_err(|(inside, error)| {
+        posted(markup, relations, &optional, premises).map_err(|(inside, error)| {
             let mut path = place.clone();
             path.extend(inside);
             (path, error)
@@ -2187,7 +2186,14 @@ pub(crate) fn bound_types(premises: &[Syntax], relations: &Relations) -> BTreeMa
     types_by(premises, relations, Claim::value)
 }
 
-/// [`bound_types`] for the check of a write, with a value read of a
+/// [`bound_types`] for the check of a write, by what is written of a
+/// relation alone ([`Claim::written`]): a concept's definitions come in any
+/// order, and more may come later, so no refusal rests on them.
+pub(crate) fn types_written(premises: &[Syntax], relations: &Relations) -> BTreeMap<String, Bound> {
+    types_by(premises, relations, Claim::written)
+}
+
+/// [`bound_types`] for the warning on a write, with a value read of a
 /// concept typed by what the concept's body binds it to, as far as its
 /// definitions are known here ([`Claim::reads`]). Nothing a read answers,
 /// and nothing a rule compiles to, may rest on it: a concept can gain a
@@ -2383,7 +2389,7 @@ fn filled_holes(premises: &[Syntax], types: &mut BTreeMap<String, Bound>) {
 /// `premise`, a fact whose value, or a record member of it, elects,
 /// `(max ?n)` or `(min ?n)`, with the variable in the election's place;
 /// any other premise as it is.
-fn unelected(premise: &Syntax) -> Syntax {
+pub(crate) fn unelected(premise: &Syntax) -> Syntax {
     fn bare(value: &Syntax) -> Syntax {
         if let Some(inner) = super::elected_variable(value) {
             return inner.clone();
@@ -2525,9 +2531,8 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let types = types_read(&premises, relations);
     for markup in found {
-        posted(markup, relations, &BTreeSet::new(), &types)?;
+        posted(markup, relations, &BTreeSet::new(), &premises)?;
     }
     Ok(())
 }
@@ -2622,8 +2627,9 @@ fn posted(
     markup: &Syntax,
     relations: &Relations,
     optional: &BTreeSet<String>,
-    types: &BTreeMap<String, Bound>,
+    premises: &[Syntax],
 ) -> Result<(), (Vec<Segment>, Error)> {
+    let types = types_written(premises, relations);
     let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
         .map_err(|error| (Vec::new(), error))?;
     for event in crate::view::events(&node) {
@@ -2704,14 +2710,22 @@ fn posted(
                         continue;
                     }
                     crate::view::Input::Variable(name) => {
+                        let write = format!(":on{} (:{command} {{:{label} ?{name}}})", event.kind);
+                        if let Some(error) = super::resolve::unsaid(
+                            &write,
+                            name,
+                            &field.kind,
+                            &types,
+                            premises,
+                            relations,
+                        ) {
+                            return Err(at(error));
+                        }
                         if let Some(bound) = types.get(name)
                             && let Some(unfit) = unfit(&field.kind, bound)
                         {
                             return Err(at(Error::Mistyped(Box::new(crate::Mistyped {
-                                write: format!(
-                                    ":on{} (:{command} {{:{label} ?{name}}})",
-                                    event.kind
-                                ),
+                                write,
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,
@@ -2840,23 +2854,40 @@ fn number(kind: &Type) -> Option<&str> {
     }
 }
 
-/// Whether a field of type `field` holds a value of type `bound`, the
-/// type a view's premises read the variable it is filled with as: one is
-/// any, a number is one of a kind and size the field holds
-/// ([`super::claim::number_holds`]), or one says no less than the other.
 /// The one of `kinds`, the types a variable read by several claims holds
 /// a value of each of ([`super::resolve::held`]), that holds every other:
 /// what one type, a concept's member, says of it, so a write of it is
 /// checked as a write of the variable is ([`Bound::All`]). `None` where no
-/// one holds the rest.
+/// one holds the rest. The kinds are met before they are asked of
+/// ([`super::resolve::met_types`]), so several listings are here only where
+/// they have no case in common, and then neither is the one.
 pub(crate) fn holding(kinds: &[Type]) -> Option<Type> {
     kinds
         .iter()
-        .find(|wide| kinds.iter().all(|kind| holds(wide, kind)))
+        .find(|wide| kinds.iter().all(|kind| says_of(wide, kind)))
         .cloned()
 }
 
+/// Whether a field of type `field` holds a value of type `bound`, the
+/// type a view's premises read the variable it is filled with as: a
+/// listing where the field lists each of its cases, whatever order either
+/// lists them in; a `keyword` where it is a case of one, as every case is a
+/// keyword; an `entity` where it is either, as a keyword is the entity it
+/// names; and any other where one says of it what the other does
+/// ([`says_of`]).
 fn holds(field: &Type, bound: &Type) -> bool {
+    match (field, bound) {
+        (Type::Enum(listed), Type::Enum(cases)) => cases.iter().all(|case| listed.contains(case)),
+        (Type::Keyword, Type::Enum(_)) => true,
+        (Type::Word(word), Type::Enum(_) | Type::Keyword) if word == "entity" => true,
+        (field, bound) => says_of(field, bound),
+    }
+}
+
+/// Whether one of `field` and `bound` is any, a number is one of a kind
+/// and size the field holds ([`super::claim::number_holds`]), or one says
+/// no less than the other ([`super::claim::refines`]).
+fn says_of(field: &Type, bound: &Type) -> bool {
     if let (Some(field), Some(bound)) = (number(field), number(bound)) {
         return super::claim::number_holds(field, bound);
     }

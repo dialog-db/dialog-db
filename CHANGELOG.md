@@ -14,6 +14,177 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
+
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
+
+A concept with no written claim says only the shape of its value to the
+rules that read it. The types its body gives stay on what its own body
+reads. Before, a reader took the types of whichever definition was read
+first, so one rule had several identities, and lost rows, depending on the
+order the definitions arrived in.
+
+What this changes for you:
+
+- Two definitions of one concept may bind a member to different types.
+  Both are held and both answer; the second was refused, `Error::Unlike`.
+  Heads with different members are refused as before.
+- **Write the type** where a rule computes from what a concept binds:
+  `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
+  refused. A type written on a value nothing else types counts now.
+- A constant is asked as it is spelled: `{:m "t"}` of a concept of naturals
+  answers nothing, where it was refused, and `{:m 0.1}` of one that reads
+  a `float32` is not found; read it with `(float32 ?v)`. A number asked
+  of a member that its definition reads as two number types was refused,
+  `Error::Unsupported`, and is compared as it is spelled too.
+- `(option ?v)` of a concept's member with no type is a value or absent.
+- A concept whose claim is written takes the claim's type for a value its
+  body leaves open, as a `deduce` does. Where several claims of the name
+  would fit, it is refused: write the type.
+- A member that is always there fits a written claim that lets it be
+  missing, `{:s (option text)}`. It was refused, "no claim of … with its
+  record is declared".
+- A member read by several premises is typed alike in any order of them,
+  and is optional only where every one of them reads it as optional.
+- **A write is judged by written claims only.** A concept with no written
+  claim is read as `any` by a rule that writes what it binds, and by a
+  view's handler that sends it. What its definitions bind refuses nothing.
+  Where the ones known can never give the type written, the rule is taken
+  with a warning that names the type they give. A number of a wider type is
+  read as one of the type written, as from a claim of `any`: a `float` 0.1
+  into a `float32` is stored as the nearest `float32`, with that warning.
+- **A concept with no written claim cannot be written into a listing.** A
+  write of its value into `[:open :done]` is refused, `Error::Unlisted`,
+  even where every definition reads a listing: `any` need not be a case. It
+  is refused alike where it is asserted, retracted, written under a key or
+  sent by a view. For example:
+
+  ```clj
+  (claim (:todo/state [:open :done]) :xyz.todo/state)
+  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
+  ```
+
+  The refusal says the claim to write before the concept,
+  `(claim (:todo/item {:state [:open :done]}) :domain.name/item)`, with a
+  domain of your own; `Unlisted::claim` holds it. A session that has read
+  the concept already refuses that claim, `Error::Supplants`
+  ([#1355](https://github.com/dialog-db/dialog-db/issues/1355)).
+- A definition that reads some of the cases a written claim lists derives
+  into that claim. It was refused, "no claim of … with its record is
+  declared".
+- A claim can be written for a concept of a plain value, `(claim (:k/w*
+  text) :app.k/w)` beside `(concept (?x :k/w* ?v) …)`. It was refused,
+  "no claim of … with its record is declared".
+- A type written on a member read out of a value typed `any`,
+  `(?t :c/any {:m (natural ?v)})`, is held against the claim the member is
+  written into: into a `text` it is refused, `Error::Mistyped`, where it
+  was taken.
+- A definition that reads its own concept says by its own text whether a
+  member may be missing. Beside a definition that always gives the member,
+  one that reads it through `(option …)` is refused, `Error::Unlike`,
+  whichever is written first.
+- A member read out of a value typed `any`, `(?t :c/any {:m ?v})`, and
+  written into a listing is refused, `Error::Unlisted`, as the value is.
+- A value computed by `coalesce` and written into a type is stored only
+  where its source is of the type. A case that a listing does not list is
+  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
+
+Why: what a definition binds is a fact about that definition, and a peer
+may add another at any time. A type taken from it made a reader's identity
+and its answers depend on what had arrived.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. No release
+  stores a rule this changes. A branch written by an unreleased build may
+  hold the earlier form of a reader beside the new one: both answer, and
+  the earlier one keeps to the type it was given. Retract it by its
+  identity if it is not wanted.
+
+### A premise that reads a member of a record holds only where the record has it
+
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+
+A premise such as `(?t :todo/raw {:y ?y})` read a record without `:y` as well
+where another premise read the same variable as one that may be missing,
+`(?t :todo/flag (option ?y))`, and `:y` was written with no type. The rule
+then answered for a subject whose record does not hold what the premise asks.
+Now only a record a rule builds leaves out a member that is missing; one it
+reads has to hold the member, in whichever order the premises stand.
+
+What this changes for you:
+
+- **Results differ**: a rule with such a pair of premises no longer answers
+  for a subject whose record lacks the member. With `(text ?y)` in the record
+  it left the subject out before as well.
+- A record that is built, the head's or one a variable is set equal to, still
+  leaves out a member that is missing. For a rule that means "the record, with
+  or without the member", read the member as one that may be missing:
+  `{:y (option ?y)}`.
+
+Why: the two spellings of the member, with a type and without, answered
+differently, and the one without dropped a condition the author wrote.
+
+### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
+
+[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
+[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
+
+A short name may be claimed over several attributes, each of a type, and a
+read of it says which it means by the type of its value, `(?t :c/v*
+(text ?v))`. A claim of `keyword` or `any` could not be named so, as
+neither word was taken around a variable.
+
+What this changes for you:
+
+- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
+  member of its record, in a select, a rule, a concept and an effect.
+  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
+  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
+  and no `:is` of the core form, where it would say nothing, and a member of
+  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
+  is.
+- Of several claims a typed read fits, the one whose type is exactly the
+  one written is read: `(text ?v)` reads the claim of `text` beside one of
+  `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
+  Each was refused, `Error::Several`, and nothing told the two apart. A
+  read that writes no type is refused as before.
+- A claim added later can change what the same text means. With a claim of
+  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
+  name too, it reads that one. A rule installed before keeps the claim it was
+  written with, and the same `deduce` written again is another rule beside
+  it, so both answer until the first is retracted.
+- The rule is the one that reads the same claim by a name of its own, so
+  no identity is new and none moves.
+
+Why: what a claim may declare, a read has to be able to name, or the claim
+cannot be read once its name is shared.
+
+### A merge on a replica that holds part of the tree fetches what the two sides changed
+
+[#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
+
+A pull that merges compares both heads with the base they share, and loads a
+level of the trees at a time. It opened one root and loaded its children
+before it opened the other, so it fetched children both trees hold, which
+cancel once both roots are open. A merge of one fact a side could fetch most
+of a small tree. It now opens both sides before it loads.
+
+What this changes for you:
+
+- A merging pull on a partial replica fetches fewer blocks. With one fact
+  written on each side over 20,000 facts, it fetches 5 blocks (0.4 MB) where
+  it fetched 621 (27.8 MB).
+- A merge of large changes fetches less as well, in no more round trips: with
+  2,400 facts changed on each side of 20,000, 409 blocks where it fetched
+  658, in 41 round trips where it took 57.
+- The merged tree is the same.
+
+Why: a pull with a small change on each side is the common one, and what it
+fetched followed the shape of the tree and not the change.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
@@ -77,6 +248,14 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
+- **Session layers** (#1381): nothing that is stored or synced changes. A
+  backup of a stack keeps its format; it now lists the values of one cell oldest
+  first, and a restore takes them in that order. A backup an older release
+  made lists them in the order of their keys, so the last of those is taken for
+  the newest until the cell is written again. A backup does not hold which of
+  two layers was written later, so after a restore a read across two session
+  layers takes the newest value of each and decides between those by the hash,
+  until one is written again.
 - Nothing a replica stores or syncs changes, and nothing is rewritten. A
   rule keeps what must not hold as it did, and every rule keeps its
   identity: the rule each written form of the prelude compiles to is
@@ -277,6 +456,28 @@ own; until then it is refused.
 
 #### Compatibility and migration
 
+- These stored rules have another identity in this release, so a document
+  submitted again stores a new rule and the old one stays beside it,
+  answering as it was stored, until it is retracted: a deductive rule
+  with a member written `:in _`; one with a many-valued or an `unless`
+  member naming a layer variable nothing else reads, `:in ?layer`; a rule
+  of either kind with a one-valued read of a record by its members or a
+  one-valued keyed read naming such a variable; and a definition with a
+  member that folds in a layer it names. Two inductive rules left side by
+  side both fire. Retract the old one by its entity, `(retract rule:…)`:
+  the entities a submission reports as installed, `Did::Installed`, are
+  the document's rules, and `(claim (:rule/source any)
+  :dialog.rule/source) (select (?r :rule/source _ :in _))` lists every
+  rule the branch stores. `Branch::upgrade_rules` does not do it.
+- A rule whose member reads every layer, `:in _`, stores the member's
+  `in` as `{"?": {}}`; one naming no layer stores no `in`, as every rule
+  body stored before does, so no stored rule changes its identity or its
+  meaning and nothing is rewritten. A body holds this spelling only in
+  rule body format 6, which no release before this one reads: such a
+  replica sets the rule aside as it does any body of that format. A
+  replica on a build of `main` between the two releases reads the
+  spelling as no layer named, so the body is not the one its identity
+  names, and holds it without running it. Nothing else to run.
 - Nothing a replica stores changes, and nothing is rewritten. Claims
   are the checking session's; a stored rule keeps deriving into the
   attribute it names. A document of the refused kind that an earlier
@@ -773,13 +974,8 @@ What this changes for you:
   every layer as a bare read did.
 - A definition read in another's body reads in the layer the outer read
   names, to any depth; a member naming a layer keeps it at every depth.
-- A member written `:in _` inside a definition is still stored as a
-  blank, and so is read in the layer the definition is read in (#1139,
-  kept for v0.6). With a read naming no layer reading the primary, such a
-  member no longer elects across every layer on the default read path: a
-  concept `(?t :todo/title ?x :in _)` selected naming no layer answers
-  the primary's title. Read the definition itself `:in _` for the
-  election across every layer.
+- A member written `:in _` inside a definition reads every layer
+  wherever the definition is read.
 - A fold read directly, `(count …)` or `(distinct …)` in a select or in
   a map-form `induce`'s premise, naming no layer folds what the primary
   holds, as the read does; the fold's relation, named by a hash of what
@@ -803,9 +999,8 @@ What this changes for you:
   member in the layer it names, and its deduction lies in the layer read.
   It answered only where its deduction's topmost cited layer was the one
   read, so an unmarked read answered nothing; a body citing two layers
-  no stack orders no longer fails such a read with
-  `EvaluationError::UnorderedLayers` (read `:in ?layer` with the layer
-  free, or `:in _`, it still does). This is a change to `dialog-query`
+  no stack orders no longer fails such a read (read `:in ?layer` with the
+  layer free, it is left out and reported). This is a change to `dialog-query`
   (`DeductiveRule::within_layer`). The named-layer and the free-layer
   reads disagree: `:todo/pinned`, whose one member reads `:in :memory`,
   read `:in :session` answers the primary's title in the session, while
@@ -908,6 +1103,261 @@ R48 agreed claims lose `:in`).
   several relations takes no `:in`: split it into one fact a relation.
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
+
+### Breaking: a tie between two values read from different layers is broken by the values alone
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
+
+Where one value is kept of a subject and two candidates stand level, two
+values one commit wrote, the hash of the value decides. Two candidates
+read from different layers were not compared so: neither won, and the one
+read first was answered. A relation two rules derive could so answer one
+value in a read `:in _` and another in a read naming no layer.
+
+What this changes for you:
+
+- Every read of such a relation answers the same value. Between values
+  that stand level it is the one answered where all the facts lie in one
+  layer. Any read of it, one naming no layer too, can answer another of
+  those values than before.
+- `Cardinality::newer` and `Cardinality::elect` never consider
+  `Standing::layer`, as the order of `Standing` does not.
+
+Why: an answer that depends on which rule was read first is no answer.
+
+### Breaking: a deduction that lies in no one layer is left out of a read asking for its layer, and reported
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139; taken
+by agents 2026-12-22, to confirm).
+
+A definition whose every positive member names a layer of its own, or
+reads every layer, `:in _`, is not evaluated within a layer when it is
+read `:in ?layer` with the layer free: each deduction lies in the topmost
+layer it cites. One citing two layers with no order, `session:` and a
+`memory:<name>` the stack holds beside it, say, lies in neither. A single
+such entity failed the whole read with
+`EvaluationError::UnorderedLayers`, for every other row too. That
+deduction now gives no row to such a read, every other row answers, and
+the read reports what it left out.
+
+A row is placed by the layers it was read from. A layer a member names counts whether or not it held a fact:
+a member `(?t :h/f {:x ?x} :in :session)` of a concept that holds in
+`memory:draft` alone reads both, so the row is left out, and one of the
+primary alone lies in the session. It lies in every layer that some choice
+of facts places it in: with a title in `memory:draft` and one tag in both
+`memory:draft` and `session:`, a body reading both `:in _` answers in
+`memory:draft`.
+
+A member beside it reading a relation derived on a cycle of rules reads
+every layer too, so such a body is placed in the same way. A name in the
+primary, `:in _`, beside an edge in the session lies in the session, and
+a name in `memory:draft` beside that edge is left out and reported. Both
+were answered in the name's layer. A row the recursion gives is placed by
+every hop it took. A concept picking a value of a relation that rules
+derive is placed by the row it picked; it was answered in the primary,
+whatever layers it was read from. A value that two members
+bind stands as the newer of their two facts; it stood as the one joined
+last. With `(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/v* ?x :in _))`
+and the `:n/v*` written last, the row stood as the older `:n/w*`, and could
+lose an election to a value deduced between the two. For the same reason a relation
+of one value that a rule derives could answer an older value, where the rule
+also reads an unrelated concept; it answers the newest (#1302). Two writes of one
+edition in different layers are told apart by the hash of their versions,
+so which of them is the newer is not yours to foresee. Where such a row
+lies in no one layer, the report names every layer its derivations of that
+kind read. A subscription to a recursion is carried on from what changed,
+however many layers its rows are deduced from, and a retraction no longer
+reads the whole relation: on a chain of 990 it takes 6.6 ms, from 37.7.
+A session's fact now stands past every commit, those after it too, where it
+stood one past the newest when it was read. A subscription from Rust to one
+value elected of a recursion could keep the wrong value once commits followed
+a session's fact. Notation refuses that shape.
+
+A rule or a concept that reads such a definition `:in _` is placed by
+every layer the row it reads was read from, however many rules are
+between.
+
+Where a value is deduced in several ways, or a fact stands in several
+layers, a read `:in ?layer` answers it in each layer it lies in, through
+however many definitions (#1298):
+
+```clojure
+(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _))
+(deduce (?t :h/i* ?x) (?t :n/w* ?x :in _))
+(deduce (?t :h/j* ?x) (?t :h/i* ?x :in _))
+!(assert (n:1 :n/u* 7 :in memory:a))
+!(assert (n:1 :n/w* 7 :in memory:b))
+? (select (?t :h/i* ?x :in ?l))
+? (select (?t :h/j* ?x :in ?l))
+```
+
+Both answer `7` in both layers. A read that names no layer, or is written
+`:in _`, answers it once, and a fold counts it once. A definition of many
+members costs a row for each layer, not one for each choice of layers. What
+a value stands by is the newest of its derivations. A deduction that lies in
+no one layer is reported only where its value is answered in none. One
+entry can name the layers of several deductions of a value together, more
+than any one of them read, and the report of a live query can keep entries of
+earlier evaluations.
+
+A definition that reads a relation derived on a cycle of rules is still
+placed by one derivation of each row: the newest, then the one read from
+the fewest layers, then by the names of the layers. It can answer a value in
+one layer where the value could be deduced in another too: with `:n/u* 7`
+in `memory:a` and `memory:b` beneath a recursion, one of the two. The order
+of rules and members never decides which, but where the two facts are of
+one edition the hashes of their versions do. A version is stored with its
+fact, so replicas that synced the same layers answer alike. #1148 has what
+is left.
+
+A value a fold computes, `(count ?x)` say, is none of the facts it was
+computed from. Read `:in ?layer` it is answered in the primary, whatever
+layers it counted, as before.
+
+What this changes for you:
+
+- A read `:in ?layer` answers the rows that lie in a layer. What it left
+  out is in the read's report as `Entry::Unplaced`, once for each rule,
+  relation and set of layers, naming the rule and the layers; a document's
+  read says it as a warning. Rows are not listed one by one.
+- A read naming no layer, naming one, or `:in _` is not affected: it
+  answers such a deduction and reports nothing.
+- Such a definition holds within every layer, so where one value is kept
+  of a subject, a head folding by `min` or `max` or an unstarred
+  relation, `:in ?layer` keeps the one a read naming a layer keeps, and
+  answers it once in each layer it lies in. Where that one lies in no
+  layer it is left out and reported, and no other value answers in its
+  place.
+- Where one rule of a relation of one value reads every layer and another
+  does not, a value that `:in :memory` answers can be missing from
+  `:in ?layer` with no report: the row lies in the session, say, and
+  another value is kept there.
+- The warning says that the read "may answer differently": a row left out
+  under `unless` gives more rows, and one left out of a fold another
+  value.
+- An inductive rule whose premise is such a read fires for the rows that
+  lie in a layer. It was set aside. What was left out is under
+  `dialog.rule/set-aside` in `session:`, of the rule that deduced it.
+- What a commit's own write succeeds is elected through the same read, so
+  the write lands. That election does not report what it left out; a query
+  reading the same deduction does.
+- `EvaluationError::UnorderedLayers` is removed: nothing raises it.
+  `dialog_query::source::{LeaveOut, Unplaced}` are new, and a `Scope`, an
+  environment queries run in, provides `LeaveOut`. One with nowhere to
+  report does nothing with it.
+- `dialog_query::Conjunction` has a new public field, `placed`, which code
+  that builds one by hand has to give.
+
+Why: which layers a deduction cites is data, and one entity's facts,
+which a peer may have written, must not stop a read from answering the
+rest.
+
+### Breaking: a fold in a named layer folds that layer wherever its definition is read
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
+
+A member of a definition that folds and names its layer, `(?t :todo/tag*
+(count ?n) :in _)`, `:in :memory` or `:in :session`, answered a count of
+`0` when the definition was read `:in :session`. The relation the fold
+is computed into was read in the layer the definition was read in, where
+it holds nothing. It is now read across every layer, since the member's
+own layer has already said what is folded.
+
+So too a member `:in _` reading a concept whose head folds by `count` or
+`distinct`, `(?t :h/f {:x ?x :n ?n} :in _)` of `(concept (?t :h/f {:x ?x
+:n (count ?n)}) …)`: the concept's members were read in the layer the
+other definition was read in, and are now read across every layer.
+
+What this changes for you:
+
+- Such a member answers the same count or set whatever layer its
+  definition is read in, under `unless` too.
+- A definition holding a member that folds has another identity (see
+  compatibility below). One reading a concept whose head folds is kept as
+  a shape, which no branch stores, so nothing stored changes with it.
+- A folding member that names no layer still answers `0` in a definition
+  read in a layer other than the primary (#1261).
+
+Why: a wrong answer nothing reports.
+
+### Breaking: a member written `:in _` reads every layer wherever its definition is read
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
+the spelling is taken by agents 2026-12-22, to confirm).
+
+A definition read `:in` a layer reads each member that names no layer in
+that layer. A member written `:in _` said it reads every layer, but it
+was stored as one naming none, so the layer read filled it too: the
+concept `(concept (?t :todo/any* {:title ?x}) (?t :todo/title ?x :in _))`
+read in the primary answered the primary's title, not the title elected
+across every layer. The two are now stored apart, and it answers the
+elected one.
+
+What this changes for you:
+
+- A positive, an optional or a negated member `:in _` of a concept, a
+  view or a `deduce` reads every layer whatever layer the definition is
+  read in. One naming no layer is filled by the layer read, as before.
+  The exception is a relation derived on a cycle of rules: it is not
+  evaluated within a layer, so a member reading one reads every layer,
+  whichever way it is written, as it did before (#1148). Where a member
+  is written `:in _`, that one or another, the definition answers the
+  same rows in every read that names a layer or none.
+- A deductive rule holding such a member has another identity than the
+  same rule naming no layer. So has one whose many-valued or negated
+  member names a layer variable nothing else reads, `:in ?layer`: that
+  member reads every layer too, and was filled before.
+- A one-valued read of a record by its members, `(?t :rec/one {:a ?x}
+  :in ?layer)`, and a one-valued keyed read, `(?t :rec/keyed {"k" ?x} :in
+  ?layer)`, answer each layer's value where nothing else reads `?layer`,
+  as a read of the whole value does. They elected one across every layer,
+  since the variable was stored as a blank; a rule holding one has
+  another identity.
+- An `induce` or `effect` whose premise is one of those two reads has
+  another identity too, and fires for each layer's value: it writes one
+  fact a layer, where it wrote the elected one. Every other inductive
+  rule keeps its identity: no read is evaluated within a layer of one, so
+  its premises spell `:in _` and a layer nothing else reads as they did.
+- Read `:in ?layer`, the layer free, a definition whose every positive
+  member is `:in _` binds no layer by a member, as one whose every
+  positive member names a layer does (#1149): it answers its one
+  election, in the layer elected.
+- `dialog_query::attribute::every_layer()` is the layer of such a read,
+  for a rule built in Rust: `query.with_layer(every_layer())`.
+  `Term::blank()` stays the layer of a read that names none.
+- In the primitive form a rule is shown in, such a member is
+  `(* claim/one {…})`, and one naming no layer stays `(_ claim/one {…})`.
+
+Why: a rule stored under 0.6 cannot be told what its author meant after
+the fact, so the stored form has to say it before the release.
+
+### Breaking: a read of a concept is not refused for what one of its clauses binds
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1046;
+taken by agents 2026-12-22, to confirm).
+
+A read of a concept whose clause would make a list hold itself, `(?p
+:x/pair {:a ?h :b ?h})` of a clause binding `(?a = [:w ?b])`, was
+refused, `Error::Circular`, while the session that defined the clause
+was open, and accepted and answered after the branch was opened again. It
+is accepted in both, and answers what the facts and the other clauses
+hold; the clause itself answers nothing for it.
+
+What this changes for you:
+
+- A `select`, a `deduce`, a view or another form reading a concept is no
+  longer refused `Error::Circular` or `Error::BoundTwice` for the
+  concept's own bindings, in the document that defines the concept or a
+  later one.
+- A list or a record among a form's own premises that holds itself, and
+  a variable bound to two values, are refused as before.
+
+Why: a concept's relation holds more than one clause's rows: facts
+written into it, other clauses, and a peer's rules. A read one clause
+cannot answer is not a read nothing can answer, and a refusal that
+rested on what this session had seen gave one document two verdicts.
+Restoring the clauses from the branch instead would let a rule a peer
+wrote refuse a local read that has an answer.
 
 ### Breaking: a branch stores its attributes, each an identifier, a type and a cardinality
 
@@ -1292,8 +1742,7 @@ the primary, since a layer is written inside the fact. It is now refused
 at the check. Retracting a rule the branch does not hold failed when the
 document was applied; it now takes nothing and says so. A rule that
 writes a value read of a concept, `(concept (?x :k/w ?v) …)`, was refused
-as mistyped, the value taken for a record, `{}`; it is now checked by the
-type the concept's body gives the value.
+as mistyped, the value taken for a record, `{}`; it is now taken.
 
 What this changes for you:
 
@@ -1312,9 +1761,9 @@ What this changes for you:
 - A rule may write, and a view's handler may send, what a concept's read
   binds, whole or as a record's member, whatever binds it in the
   concept's body: a claim, a fold, a formula or another concept. A value
-  the claim takes none of is refused as before, `Error::Mistyped`, which
-  now names the value's type. So is a value computed from a concept's,
-  `({:source ?u :fallback "none"} coalesce ?v)`.
+  the concept's written claim types as what the claim written into takes
+  none of is refused, `Error::Mistyped`; with no written claim it is
+  warned of (#1344).
 - Such a rule matches only the values of the type it writes, as one that
   reads a claim of `any` does, whichever definition gave them and whether
   it came before the rule, after it or from a peer: no value of another
@@ -1322,22 +1771,9 @@ What this changes for you:
   but an entity under a listing. A claim of a record is not among them: a
   write of a concept's plain value into one is accepted, as before, and
   puts the value there (#1280).
-- Such a write is checked by the concept's definitions held when it is
-  checked, whatever order they came in; one retracted has no part. A
-  document that retracts a definition, does not give it again, and holds
-  such a write is refused, as before. Where the definitions give the
-  value several types it is not refused, and each value is concluded
-  where it fits. Where they read it as cases of listings it is
-  a case of any of them, and is refused, `Error::Unlisted`, by a listing
-  without one of those cases. A definition that comes later, from a
-  document or a peer, is not checked against the writes already
-  installed, so a listing can come to hold a case it does not list, or
-  another entity (#1257).
-- Such a check knows a type of up to 1,000 members, those of records
+- The warning knows a type of up to 1,000 members, those of records
   within records counted. Of a larger one it knows the outer levels that
-  come to no more, and always the outermost: a record below them is
-  told as `{}`. A claim of text or a listing refuses it, as it would the
-  record, and a claim of a record takes it.
+  come to no more; a record below them is told as `{}`.
 
 Why: what a check accepts must run, and mean what it says. A layer
 written in the wrong place wrote a fact into a history it was kept out
@@ -1394,16 +1830,14 @@ What this changes for you:
 - Such a read of a body naming no layer no longer fails with
   `EvaluationError::UnorderedLayers` where the facts lie in two layers
   with no order: it answers in neither. A body whose premises each name
-  their own layer is not evaluated within the read's layer, and still
-  raises it.
+  their own layer is not evaluated within the read's layer: such a
+  deduction is left out of the read and reported.
 - A member negated with `unless` and naming no layer, read in a layer,
   tests that layer alone: a block written in the session no longer hides
   the deduction read `:in :memory`. A bare read tests every layer as
   before.
-- A body member written `:in _` cannot be told from one naming no
-  layer, as both are stored as a blank: read in a layer, the outer layer
-  fills it. Telling them apart needs a change to what is stored, and is
-  open.
+- A body member written `:in _` reads every layer in whatever layer the
+  concept is read.
 - A concept that reads a member in a named layer, `(?t :todo/flag ?f :in
   :session)`, read `:in :memory` answers the primary's other members
   beside the session's flag; it answered nothing, since its one
@@ -1490,12 +1924,7 @@ What this changes for you:
   failed its reads for it, where the slot is `this` of a concept, the
   parameter naming a field's layer, the `the`, `of`, `in` or `cause` of a
   direct read of cardinality one, or the `of` of a direct read of a derived
-  relation. Two faults
-  like it remain: some values that reach a slot through a variable under
-  `when` ([#1265](https://github.com/dialog-db/dialog-db/issues/1265)), and a
-  deduction writing about a value that is no entity
-  ([#1264](https://github.com/dialog-db/dialog-db/issues/1264)), still fail
-  the reads.
+  relation.
 - A `type` constraint of integers counts a natural among them. A rule
   demanding `{int} >= 5` derives the 7 it derived nothing for, stored as
   an integer or as a natural, and so does one demanding `{int}` beside a
@@ -1591,6 +2020,63 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### Breaking: a value a slot does not take matches nothing, and a rule concludes nothing about what is no entity
+
+[#1301](https://github.com/dialog-db/dialog-db/pull/1301), which fixes
+[#1264](https://github.com/dialog-db/dialog-db/issues/1264),
+[#1265](https://github.com/dialog-db/dialog-db/issues/1265) and
+[#1303](https://github.com/dialog-db/dialog-db/issues/1303).
+
+A premise is read by an entity, by the entity a layer is, by a symbol, by
+whether a fact was deduced and by a claim's cause. A variable in such a
+slot could hold another value, given by the fallback of a `coalesce`, a
+member of a map or a fact of any type, and reading by it failed the read.
+A rule concluding about `?v`, where a fact holds 7 for it, failed every
+read of what it concluded. No check could refuse either rule, as each is
+sound for the rows that fit. Such a row now matches nothing, or concludes
+nothing, and every other row is as it was.
+
+What this changes for you:
+
+- Under `when`, a row holding a value a slot does not take matches nothing.
+  A deduction failed the reads of what it concludes for it, the rows of
+  every other rule and stored fact among them, and answers the other rows
+  now. An induction's firing on such a row was set aside and reported under
+  `dialog.rule/set-aside`, and is no match now.
+- A deduction concludes nothing about a value that is no entity, and
+  nothing into a keyed collection under a key that is no text. Another
+  head of the same rule still concludes from the row. Nothing reports the
+  rows left out.
+- Every claim's `cause` is 32 zero bytes, and a constant or a variable in
+  that slot matches it when it is equal to it, as in any other. The empty
+  byte string, and a longer one whose first 32 bytes are zero, matched it
+  in some reads and in some orders of the premises. A constant that is not
+  the cause was ignored by most reads, and matches nothing in all.
+- An optional read whose `cause` or `deduced` a row already binds is a
+  mismatch where it finds no fact, as one whose value is bound is. It
+  failed the read.
+- A read giving an optional field over a derived relation a constant of a
+  type none of its facts holds, where the field declares another type,
+  answers no row, as it does over a stored one. It failed.
+- `Conjunction` and `Header` in `dialog_query` have a new field, `checks`,
+  the variables a plan has to check. It is `None` for a join through
+  fields of a declared type.
+
+Why: what a check accepts must run, and one row, a peer's among them, must
+not fail the rows beside it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no rule's identity changes. A stored rule
+  that failed the reads of what it concludes answers for the rows that fit.
+- A stored rule holding a constant `cause` other than 32 zero bytes
+  answers nothing by that premise now, where most reads ignored the
+  constant. The notation and the derive macros write no such constant; a
+  rule written as JSON or built from `AttributeQuery` can hold one. There
+  is nothing to run.
+- An older release reads what this one writes, and fails the reads this one
+  answers.
 
 ### `command` is gone: a command is a claim, sent by its `!` name
 
@@ -1951,6 +2437,97 @@ name a rule what it is not.
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
 
+### In a browser, a read of a large object goes on when nobody waits for it
+
+For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
+
+### A write takes a listing within the claim's, whatever order its cases are written in
+
+[#1306](https://github.com/dialog-db/dialog-db/pull/1306), fixing
+[#1253](https://github.com/dialog-db/dialog-db/issues/1253).
+
+A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, took
+a value only from a claim whose listing was written the same. It now
+takes one from any claim whose cases it all lists.
+
+What this changes for you:
+
+- A rule that writes a value read as `[:done]`, or as `[:todo :done]`,
+  into a claim of `[:done :todo]` is accepted and concludes, directly
+  and through a concept. It was refused, `Error::Mistyped`. The same
+  holds of what an effect asserts or retracts and of what a view's
+  handler sends.
+- A listing with a case the claim does not list is refused as before:
+  `Error::Unlisted` where a rule or an effect asserts it,
+  `Error::Mistyped` where an effect retracts it or a handler sends it.
+- A value read as a listing is taken by a claim of `keyword` or of
+  `entity`, and one read as `keyword` by a claim of `entity`: every case
+  is a keyword, and a keyword is the entity it names. Each was refused,
+  `Error::Mistyped`. The other way round is refused as before.
+- A value several premises read is of the cases each of them lists, in a
+  rule and in a concept's member, whatever order the premises and the
+  cases are in: read by `[:done :todo]` and by `[:done]` it is `:done`.
+  A concept of such a member was refused. The same holds of a listing
+  beside a `keyword` or an `entity`: it is a case of the listing. The
+  member may be missing only where every read of it may be. Written on, it
+  is taken by a claim that lists the case, and by one of `keyword` or
+  `entity`.
+- Two definitions of a concept whose members list the same cases in
+  other orders are one record, where the second was refused,
+  `Error::Unlike`. A concept derives into a claim declared for it that
+  lists the same cases in another order.
+- A concept whose member is read by listings with no case in common is
+  refused, `Error::Disjoint`, as it would hold nothing.
+- A concept of a plain value, `(concept (?x :k/w* ?v) …)`, whose premises
+  read `?v` as a `keyword` and as a listing or an `entity`, is of the
+  narrower type, where it was of none: that is the type of the claim to
+  write for it ([#1344](https://github.com/dialog-db/dialog-db/pull/1344)).
+- Writes from such a concept that were accepted are refused: a retraction,
+  an assertion under a key and a view's send into a listing without one of
+  the cases. The retraction did work for a case the claim lists,
+  `(retract (?x :out/v* ?v))` of a `[:done :todo]` from a `[:done]` for
+  `:done`. To keep that, claim the narrower listing over the attribute that
+  is read, `(claim (:c/done [:done]) :xyz.c/a)`, and add `(?x :c/done ?v)`
+  to the effect; or add it to the concept, and write the concept's claim,
+  `(claim (:k/w* [:done]) :app.k/w)`.
+- The message of `Error::Mistyped` no longer says that a rule would
+  conclude nothing where some values it reads are of the claim's type: it
+  names the cases the claim does not list, and says how to read the others.
+- Every other rule accepted before is accepted still, with the same
+  identity.
+
+Why: the order cases are written in says nothing about them, and each
+value of the narrower listing is one the claim takes.
+
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
 Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
@@ -2068,6 +2645,86 @@ relation form, any other at most a prelude macro.
   writes into the channel under an entity no premise binds (what the
   older pipeline made of a send in a rule), refused as an unbound head
   variable.
+
+### A session layer answers what was written last, and a write there replaces a value of its own type alone
+
+[#1381](https://github.com/dialog-db/dialog-db/pull/1381), for [#1321](https://github.com/dialog-db/dialog-db/issues/1321) and [#1291](https://github.com/dialog-db/dialog-db/issues/1291).
+
+A relation may hold a text beside a number, each written through a claim of
+its own. In the primary and in a durable layer a single-valued write replaces
+a value of the type it writes and leaves the other. In a session layer, the
+stack's `session:`, one named `session:<name>` and a branch's overlay, it
+removed whatever the cell held. Its rows had no order either, so a read of one
+value among several answered by the value's hash, and a write of a value the
+layer already held changed nothing. Each row of a session layer now has the
+number of the commit that wrote it, counted over the process, and the layer
+answers what the primary would.
+
+What this changes for you:
+
+- **Results differ.** A number written through one claim no longer removes the
+  text written through another. A read that names no type answers the later
+  commit's value.
+- A cell written twice under cardinality many, `associate` or a claim of many,
+  answers a single-valued read with the later commit's value; it was the one
+  whose hash is greater. Two values that one commit writes have one number, and
+  the hash decides between them, as it does in the primary: no order of the
+  writes matters.
+- A value written again under cardinality one is what the next read answers,
+  by a commit or by an effect.
+- **A read across two session layers answers the later commit's value**, also
+  where the layers are the overlays of two branches a query joins. It was
+  decided by the hash.
+- A value a session layer holds and that is written again under cardinality
+  many is written again, as in the primary. `Ephemeral::assert` and `apply` of
+  it, a branch's overlay included, mint an instant where they minted none, and
+  a subscription is asked again. What the layer's `dialog.layer/revision` row
+  says does not move where the layer reads as before. A single-valued write of
+  what the layer reads already writes nothing, as before.
+- An inductive rule that writes one value into a session layer removes only the
+  value of that type.
+
+Why: a program meant one thing in `:memory` and another in the session, and
+lost a value without a word there.
+
+### A read of one layer finds a subject by what that layer holds
+
+[#1304](https://github.com/dialog-db/dialog-db/pull/1304), fixes #1260.
+
+A read of a one-valued claim that names a layer, or names none and so
+reads the primary, and that finds its subject by the value, `(?t
+:todo/title "Milk")`, by a range of it, `(?t :todo/rank ?r) (?r < 5)`, or
+by an entry of a keyed relation, `(?t :rec/keyed {"k" ?x})`, left out
+every subject whose value another layer overruled. The read found the
+claim in the layer it names, and then elected its cell again across every
+layer: a title written in the session, or carried by a command in the
+channel, hid the primary's from a read of the primary, and nothing was
+reported. The cell is now elected in the
+layer the read names.
+
+What this changes for you:
+
+- Such a read answers the subjects it left out, in a `select`, a view, a
+  subscription and a rule's premise. The same read with the subject
+  written out or bound by another premise answered them already.
+- In Rust, so does an attribute query of cardinality one whose layer is a
+  constant. 0.5.0 leaves them out too.
+- It reads less: the claims of one layer are read to elect the cell,
+  where every layer's were. A value read of 1,500 subjects in the primary,
+  each held by three other layers too, reads 23 blocks cold, from 52.
+- A read `:in _`, and one `:in ?layer`, answer as before.
+
+Why: a read of one layer answers what that layer holds, and which premise
+binds the subject is the planner's choice, which may not change an answer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity changes, and an older release
+  reads what this one writes. An inductive rule or an `effect` with such a
+  premise did not fire for the subjects left out, so what it would have
+  written is missing, and this release does not fire it again for a
+  command already sent: send the command again. A deduction is computed as
+  it is read, and answers at once.
 
 ### A read `:in ?layer` with the layer free reads one value a layer; `:in _` elects across every layer
 
@@ -2566,6 +3223,53 @@ What this changes for you:
 - Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value under cardinality many is one
+entry that holds both writes. A merge took an entry the other side had
+changed as one it had removed, and passed on only the writes the receiver
+had not seen. A write both sides held was dropped that way, and a later merge
+could drop the fact, on every replica and for good. Two replicas and one
+remote were enough. Saving a record writes its many-valued fields again,
+changed or not, and installing a rule again writes all of its facts, so either
+could be lost whole. A cardinality one value was lost the same way when two
+replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of
+a fact, each covering some of its writes, the second was worked out from the
+entry as it stood before the first, and the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- One way to lose a fact is left,
+  [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
+  commit writes two values of one attribute of an entity and one of them is
+  retracted, a merge can take the other away too. Written in two commits,
+  both are safe.
+- Nothing is repaired. A fact already lost is not brought back by the
+  upgrade: assert it again. A retracted fact that stayed is there until it is
+  retracted again.
+- A fact that lost only one of its writes still answers, but which revision
+  wrote it last can read wrong.
+- A group is safe only once every replica in it is upgraded. An older one can
+  still lose a fact, or bring a retracted one back, and the others take that
+  over.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  An older release reads what this one writes, and there is nothing to run.
+- Facts already lost do not return with the upgrade, and a group is safe only
+  once every replica is upgraded, since an older one passes its losses on.
 
 ### A value read through a fact-level `(option …)` keeps its type
 
@@ -3385,6 +4089,32 @@ Why: data a replica did not write must not stop it committing, and what is accep
 #### Compatibility and migration
 
 - Nothing stored changes, and nothing is rewritten. A rule already stored whose head writes a reserved attribute stays stored; its firings are set aside and reported. Such a rule can no longer be written again by this release, which refuses it at the commit.
+
+### The rows a body builds no longer double with each member read with a blank
+
+[#1414](https://github.com/dialog-db/dialog-db/pull/1414), the first part of
+[#1390](https://github.com/dialog-db/dialog-db/issues/1390).
+
+A body reading many relations with a blank value or a blank entity,
+`(?t :n/a* _) (_ :n/b _)` and so on, built a row for each choice of what the
+blanks meet: `2^n` equal rows for `n` members of two values each, a cost
+another replica could cause by writing a second value. After each such member the rows that bind the same
+are now made one for each layer they were read from, as for members read
+`:in _`.
+
+What this changes for you:
+
+- Answers and counts are as before: equal rows were counted once already.
+- Two kinds of blank still multiply the rows with each member: a concept read
+  by a pattern, `(?t :c/k* {:v _})`, and an entry read with a blank key,
+  `(?t :n/e {_ _})`.
+- Two blank members of many values each still build a row for each pair of
+  their values: only the growth with the number of members is gone.
+- `Match::standing()` of such a row is the newest over all choices of the
+  blanks, where it was that of one of them.
+- `dialog_query::Conjunction::placed` is set for such a body too.
+
+Why: what another replica writes may not stop a working one.
 
 ### A read does not bind its own layer, and an optional value binds none
 
@@ -5264,6 +5994,33 @@ call on his behalf the same day, so that no phase keeps the old prefix.
   data: applied again, it is refused as naming no concept, and is fixed
   by writing `syntax/read`.
 
+### A read of one value that names one variable twice answers where the two agree
+
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), which fixes
+[#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+
+A premise of cardinality one whose terms name one variable twice, such as
+`p/b` of `?this` is `?this`, failed on the first fact whose terms differ.
+One such fact, a peer's included, failed every read of the rule. Now it is
+no row, as it is for a premise of cardinality many.
+
+What this changes for you:
+
+- Such a read answers the rows whose terms agree, where it failed with
+  `Cannot assign variable`. This holds for the subject, the value, the layer
+  and the cause, in a select, a rule, under a subscription and in each layer.
+- The value elected is the one compared: a subject whose agreeing value was
+  superseded answers nothing.
+- An effect with such a premise concludes of the subjects that agree. Where
+  one differed, the effect was set aside for the whole commit, and reported.
+
+Why: data must not break a working replica.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An effect that concluded nothing in an earlier
+  commit is not run again for it.
+
 ### A deduced field of no declared type that may be missing is read back where it is absent
 
 [#993](https://github.com/dialog-db/dialog-db/pull/993)
@@ -7092,9 +7849,8 @@ What this changes for you:
   under `unless` and a formula cite no layer, and a premise that is
   itself deduced cites the layer inferred for it. Two layers above the
   primary (two session layers, a session layer and a channel) have no
-  order: a read that binds or narrows the layer of a deduction citing
-  both fails with the new `EvaluationError::UnorderedLayers`; a read
-  that asks no layer reads it.
+  order: a read that binds or narrows the layer leaves a deduction citing
+  both out and reports it; a read that asks no layer reads it.
 - A relation derived on a cycle of rules is read by its fixpoint, whose
   rows keep no layer or deduction: an attribute read of one that names a
   layer, a cause, a pick or `deduced` is refused with an evaluation
@@ -11320,6 +12076,7 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule that writes a narrower listing, or one in another order, into a claim's is stored as any rule is. Nothing is rewritten, an older release reads and runs such a rule, and there is nothing to run.
 - A replica may hold facts under the names now refused: an application's
   `dialog.concept/transient`, `dialog.layer/revision`, `dialog.command/*`
   rows or a rule's storage written by hand under an earlier release, or a

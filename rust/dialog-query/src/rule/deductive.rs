@@ -26,6 +26,7 @@ use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::pattern;
 pub use crate::planner::Plan;
+use crate::planner::fit::Given;
 pub use crate::planner::{Conjunction, Planner};
 pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
@@ -467,18 +468,38 @@ impl DeductiveRule {
     /// execution plan ([`Conjunction`]) ordered for the given bindings.
     /// Reuses the analysis-inferred types; planning never re-infers.
     pub fn plan(&self, scope: &Environment) -> Conjunction {
+        self.planned(self.planner(), scope)
+    }
+
+    /// The planner of this rule's body.
+    fn planner(&self) -> Planner {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+    }
+
+    /// Plan this rule's body with `planner`, in a scope that binds the
+    /// entity asked about, if any. A rule with one entity concludes about
+    /// it as `this`. The heads of any other share the body, each about an
+    /// entity of its own, so a row is left out for a head where that head
+    /// is read ([`Recall`](crate::recall::Recall)).
+    fn planned(&self, planner: Planner, scope: &Environment) -> Conjunction {
+        let planned = match self.writes().filter(|_| !self.is_shaped()) {
+            Some(writes) => {
+                let subjects: Vec<&str> = writes
+                    .assert
+                    .iter()
+                    .filter_map(|write| write.of.name())
+                    .collect();
+                planner.plan_about(scope, Given::Entities(&subjects), false)
+            }
+            None => planner.plan_about(scope, Given::Entities(&["this"]), true),
+        };
+        planned.expect("an analyzed rule is plannable by construction")
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
     /// `ranged` by a range. See [`Planner::with_ranged`].
     pub fn plan_ranged(&self, scope: &Environment, ranged: &Environment) -> Conjunction {
-        Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .with_ranged(Some(ranged.clone()))
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+        self.planned(self.planner().with_ranged(Some(ranged.clone())), scope)
     }
 
     /// Returns an iterator over the required operand names of this
@@ -703,6 +724,15 @@ impl DeductiveRule {
             Some(identity) => Some((identity, self.spelling())),
             None => self.analysis.plan_key.as_deref().cloned(),
         }
+    }
+
+    /// The identity of the stored rule this one runs for: its own, or,
+    /// for a head split from a rule concluding several, or a rule
+    /// rewritten within a layer, that rule's. `None` for a concept's own
+    /// rule, which the engine builds.
+    pub(crate) fn source_identity(&self) -> Option<Entity> {
+        let source = self.origin().map_or(self, |origin| &origin.rule);
+        source.plan_key().map(|(identity, _)| identity)
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
@@ -986,10 +1016,12 @@ fn spell(
     reduce: &[ReduceEntry],
 ) -> Result<Canonical, TypeError> {
     match writes {
-        Some(writes) => canonicalize_writes(writes, premises),
-        None if reduce.is_empty() => {
-            canonicalize_writes(&Writes::of_concept(conclusion, Polarity::Assert), premises)
-        }
+        Some(writes) => canonicalize_writes(RuleKind::Deductive, writes, premises),
+        None if reduce.is_empty() => canonicalize_writes(
+            RuleKind::Deductive,
+            &Writes::of_concept(conclusion, Polarity::Assert),
+            premises,
+        ),
         None => {
             let reduce: Vec<(String, ReduceSpec)> = reduce
                 .iter()

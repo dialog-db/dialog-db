@@ -129,11 +129,15 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_merge_tests;
+#[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
 mod derives_lookup_tests;
+#[cfg(test)]
+mod derived_standing_tests;
 #[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
@@ -146,6 +150,8 @@ mod entity_column_tests;
 mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod kept_plan_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
@@ -161,7 +167,11 @@ mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
 #[cfg(test)]
+mod named_layer_tests;
+#[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -177,6 +187,8 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod read_deduced_tests;
+#[cfg(test)]
+mod repeated_term_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
@@ -197,6 +209,8 @@ mod review_port_a_6_tests;
 mod review_port_a_7_tests;
 #[cfg(test)]
 mod review_port_a_tests;
+#[cfg(test)]
+pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
@@ -233,6 +247,8 @@ mod supplied_tests;
 mod typed_read_tests;
 #[cfg(test)]
 mod undecodable_tests;
+#[cfg(test)]
+mod unfit_value_tests;
 #[cfg(test)]
 mod unlike_tests;
 #[cfg(test)]

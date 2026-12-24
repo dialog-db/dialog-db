@@ -1,3 +1,6 @@
+use super::fit::Check;
+use crate::attribute::Cardinality;
+use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -311,16 +314,53 @@ impl Plan {
         }
     }
 
-    /// The variables of this step that stand in a slot taking values of
-    /// one type, with that type (see [`slots`](crate::proposition::slots)).
-    fn typed_variables(&self) -> Vec<(String, ValueType)> {
+    /// The checks of every variable of this step that stands in a slot
+    /// taking values of one type (see [`slots`](crate::proposition::slots)).
+    fn slot_checks(&self) -> Vec<Check> {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
             self.as_premise();
-        proposition
-            .slots()
-            .into_iter()
-            .filter_map(|slot| Some((slot.variable?.to_string(), slot.needs)))
-            .collect()
+        proposition.slots().iter().filter_map(Check::of).collect()
+    }
+
+    /// Whether this step answers what it keeps once for each place it lies
+    /// in ([`by_place`]).
+    pub(crate) fn by_place(&self) -> bool {
+        match self {
+            Plan::Scan(_, query) => by_place(query.layer()),
+            Plan::OptionalScan(_, query) => by_place(query.query().layer()),
+            Plan::Concept(_, query) => query
+                .predicate
+                .with()
+                .iter()
+                .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
+            _ => false,
+        }
+    }
+
+    /// Whether this step can answer one binding with several rows: once for
+    /// each place it lies in ([`by_place`](Self::by_place)), or once for
+    /// each value, entity or key a blank of its meets. Each such step
+    /// multiplies the rows of the others.
+    pub(crate) fn repeats(&self) -> bool {
+        // Several entities and several keys can hold one value, however many
+        // values each of them holds.
+        let blank = |query: &DynamicAttributeQuery| {
+            query.of().is_blank()
+                || query.the().is_blank()
+                || (query.cardinality() == Cardinality::Many && query.is().is_blank())
+        };
+        self.by_place()
+            || match self {
+                Plan::Scan(_, query) => blank(query),
+                Plan::OptionalScan(_, query) => blank(query.query()),
+                // A rule can conclude several rows of one entity, whatever
+                // the concept's fields say of themselves.
+                Plan::Concept(_, query) => {
+                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
+                }
+                _ => false,
+            }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a
@@ -472,7 +512,7 @@ where
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
         // nothing, so it reads by no candidate's value.)
-        let typed = inner.typed_variables();
+        let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
         // Box both streams: `Plan::Negate` calls back into
@@ -482,9 +522,7 @@ where
         let seeds: Pin<Box<dyn Selection + 'a>> =
             Box::pin(stream::iter(candidates.into_iter().filter_map(move |mut candidate| {
                 candidate.share();
-                let readable = typed.iter().all(|(name, needs)| {
-                    !matches!(candidate.view(name), Some(Some(held)) if held.data_type() != *needs)
-                });
+                let readable = checks.iter().all(|check| check.admits(&candidate));
                 let seed = readable.then(|| candidate.clone());
                 let caller = Arc::new(candidate);
                 kept.lock().expect("negation lock").push(caller.clone());

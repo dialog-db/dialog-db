@@ -25,12 +25,14 @@
 use crate::FormulaQuery;
 use crate::Premise;
 use crate::Proposition;
+use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::pattern::Pattern;
+use crate::planner::fit::{self, Typed};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
@@ -99,6 +101,9 @@ pub struct TypeEnv {
     by_name: HashMap<String, Kind>,
     narrowings: Vec<Narrowing>,
     dead_optionality: Vec<DeadOptionality>,
+    /// The slots that hold values of their type whatever the body binds,
+    /// where the body is one that is known of.
+    typed_slots: Typed,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -196,6 +201,10 @@ impl TypeEnv {
         // optionality, and introduces none of its own.
         // Worked out once, where a pattern first needs it.
         let mut optional: Option<HashSet<String>> = None;
+        // The variables that have a value apart from the records built into
+        // them (see [`Self::given`]), worked out where a pattern stands in an
+        // equality and a premise declares a variable optional.
+        let mut given: Option<HashSet<String>> = None;
         // The variables a read whose whole value may be missing binds: each
         // read of them meets the others in one number type only, whichever
         // comes first. Dialog-DB reads such a read through the type of the
@@ -237,6 +246,14 @@ impl TypeEnv {
                 if let Some(pattern) = shape {
                     let optional =
                         optional.get_or_insert_with(|| Self::declared_optional(premises));
+                    // Only a record that is built is without a member that
+                    // is absent. One that is read holds the member, or the
+                    // premise does not hold.
+                    let built = !optional.is_empty()
+                        && Self::builds(proposition, slot_name, || {
+                            given.get_or_insert_with(|| Self::given(premises))
+                        });
+                    let optional = if built { &*optional } else { &HashSet::new() };
                     Self::infer_shape(
                         &mut ctx,
                         pattern,
@@ -408,6 +425,7 @@ impl TypeEnv {
         }
 
         Ok(Self {
+            typed_slots: fit::typed(premises, &by_name),
             by_name,
             narrowings,
             dead_optionality,
@@ -586,6 +604,75 @@ impl TypeEnv {
         optional
     }
 
+    /// Whether the pattern in the slot `slot` of `proposition` builds a
+    /// record rather than reads one: a side of an equality whose other side
+    /// has no value but the record, or is a pattern itself. A pattern in any
+    /// other premise reads what the premise finds.
+    fn builds<'a>(
+        proposition: &Proposition,
+        slot: &str,
+        given: impl FnOnce() -> &'a mut HashSet<String>,
+    ) -> bool {
+        let Proposition::Constraint(Constraint::Equality(equality)) = proposition else {
+            return false;
+        };
+        let other = if slot == "this" {
+            &equality.is
+        } else {
+            &equality.this
+        };
+        match other {
+            Pattern::Term(Term::Constant(_)) => false,
+            Pattern::Term(term) => term.name().is_none_or(|name| !given().contains(name)),
+            _ => true,
+        }
+    }
+
+    /// The variables of `premises` that have a value other than a record an
+    /// equality builds: each a premise finds or computes, each equal to one of
+    /// those or to a constant, and each inside a record that one of those
+    /// holds. The premises may stand in any order.
+    fn given(premises: &[Premise]) -> HashSet<String> {
+        let mut given: HashSet<String> = HashSet::new();
+        let mut equalities = Vec::new();
+        for premise in premises {
+            let Premise::Assert(proposition) = premise else {
+                continue;
+            };
+            if let Proposition::Constraint(Constraint::Equality(equality)) = proposition {
+                equalities.push((&equality.this, &equality.is));
+                equalities.push((&equality.is, &equality.this));
+                continue;
+            }
+            let params = premise.parameters();
+            for (slot, field) in premise.schema().iter() {
+                if field.requirement == Requirement::Required(None) {
+                    continue;
+                }
+                match params.slot(slot) {
+                    Some((_, Some(pattern))) => {
+                        given.extend(pattern.variables().into_iter().map(String::from));
+                    }
+                    Some((param, None)) => given.extend(param.name().map(String::from)),
+                    None => {}
+                }
+            }
+        }
+        loop {
+            let before = given.len();
+            for (from, into) in &equalities {
+                if let Pattern::Term(term) = from
+                    && (term.is_constant() || term.name().is_some_and(|name| given.contains(name)))
+                {
+                    given.extend(into.variables().into_iter().map(String::from));
+                }
+            }
+            if given.len() == before {
+                return given;
+            }
+        }
+    }
+
     /// Contribute a map or a list of terms standing in a slot
     /// of kind `slot`. The pattern's type follows from its shape and
     /// its leaves:
@@ -595,8 +682,8 @@ impl TypeEnv {
     /// - a leaf keeps the descriptor a term has: a variable written as
     ///   text is text wherever else the rule mentions it, and one
     ///   written with no type is any present value, or, as a member of
-    ///   a map whose variable a premise declares `optional`, any value
-    ///   or none;
+    ///   a map that is built, whose variable a premise declares
+    ///   `optional`, any value or none;
     /// - a rest is a map and a run is a list, so each is checked against
     ///   its corresponding composite shape.
     fn infer_shape(
@@ -875,6 +962,12 @@ impl TypeEnv {
     /// particular) see them through the same environment.
     pub fn insert(&mut self, name: impl Into<String>, kind: Kind) {
         self.by_name.insert(name.into(), kind);
+    }
+
+    /// The slots of the body that hold values of their type whatever it
+    /// binds ([`fit`]).
+    pub(crate) fn typed_slots(&self) -> &Typed {
+        &self.typed_slots
     }
 
     /// The narrowing steps recorded during inference, in premise

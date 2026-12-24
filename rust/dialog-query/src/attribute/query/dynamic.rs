@@ -1,6 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
+use crate::attribute::layer::by_place;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
@@ -64,10 +65,10 @@ pub enum DynamicAttributeQuery {
 impl DynamicAttributeQuery {
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
-    pub(crate) fn slots(&self) -> Vec<Slot<'_>> {
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
         match self {
-            DynamicAttributeQuery::All(query) => query.slots(),
-            DynamicAttributeQuery::Only(query) => query.slots(),
+            DynamicAttributeQuery::All(query) => query.each_slot(visit),
+            DynamicAttributeQuery::Only(query) => query.each_slot(visit),
         }
     }
 
@@ -634,6 +635,7 @@ impl DynamicAttributeQuery {
                 descriptor = descriptor.in_layer(Term::var(LAYER));
                 terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
             }
+            layer if by_place(layer) => descriptor = descriptor.in_layer(layer.clone()),
             _ => {}
         }
         if !self.deduced().is_blank() {
