@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### Two reads joined on what they share answer every row, whatever order each answers in
+
+For [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
+
+Two reads whose ranges are of like size are merged: each is read once, in
+the order of the variable they share. Some reads do not answer in that
+order, and were merged as if they did, which lost rows. The merge now sorts
+the rows of such a read. The choice of which reads are merged is as before.
+
+What this changes for you:
+
+- A rule or a select that joins one of these with another read may answer
+  rows it left out, and an optional premise after one no longer says
+  "absent" of a fact that is there:
+  - a relation some rule derives, a recursion's among them, where facts of
+    it are written too;
+  - a read `:in ?l` of one value, joined on its value, where a layer holds
+    a claim that its winner beats;
+  - every entry of a keyed collection, joined on the entity;
+  - a read joined on values too long to stand in a key (over 4 KiB);
+  - a read of an entity it does not name, `(_ :app/on ?e)`, of a text by
+    its beginning, of the attributes of a domain, and of a value an
+    earlier premise binds under an attribute that varies.
+- Such a read is held in memory while it is sorted. It takes no more round
+  trips than before.
+
+Why: whether two reads are merged depends on the sizes of their ranges, so
+facts that had nothing to do with a query changed its answer, and nothing
+was reported.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).

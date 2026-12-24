@@ -373,7 +373,8 @@ impl Conjunction {
                 // An attribute concept read with its entity free yields
                 // its rows sorted on the entity, stored and derived alike
                 // (see `ConceptQuery::evaluate`), so it merges on that
-                // variable like a scan of the attribute would.
+                // variable like a scan of the attribute would. The merge
+                // sorts the few that do not (`relation_unsorted`).
                 Plan::Concept(_, query) => {
                     required = true;
                     MergeInput::relation_variable(query)?
@@ -626,6 +627,10 @@ impl Conjunction {
 
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
+            // Which inputs, and which optional sides, the merge has to sort.
+            // Asked once, of the first row that merges: the rules are the
+            // same for every row, and so is which variables a row binds.
+            let mut unsorted: Option<(Vec<bool>, Vec<bool>)> = None;
             while let Some(first) = selection.next().await {
                 let first = first?;
                 let shape = fingerprint(&first);
@@ -699,6 +704,28 @@ impl Conjunction {
                     continue;
                 }
 
+                if unsorted.is_none() && let Some(first) = run.first() {
+                    let mut inputs = Vec::with_capacity(scans.len());
+                    for scan in &scans {
+                        inputs.push(match scan {
+                            MergeInput::Scan(scan) => {
+                                scan.answers_unsorted(env, &variable, first).await?
+                            }
+                            MergeInput::Relation(query, narrowing) => {
+                                MergeInput::relation_unsorted(query, narrowing.as_deref())
+                            }
+                        });
+                    }
+                    let mut sides = Vec::with_capacity(optional.len());
+                    for optional in &optional {
+                        sides.push(optional.query().answers_unsorted(env, &variable, first).await?);
+                    }
+                    unsorted = Some((inputs, sides));
+                }
+                let Some((unsorted, unsorted_sides)) = &unsorted else {
+                    continue;
+                };
+
                 for base in run {
                     // The merge will read every input range in full, so each
                     // range is committed work: hint it Likely, and a driven
@@ -737,24 +764,38 @@ impl Conjunction {
                     // drives the merge.
                     let mut inputs: Vec<Pin<Box<dyn Selection + 'a>>> =
                         Vec::with_capacity(scans.len());
-                    for scan in &scans {
+                    for (scan, unsorted) in scans.iter().zip(unsorted) {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                                let rows =
+                                    (**scan).clone().evaluate_within(env, seeded, descent.clone());
+                                if *unsorted {
+                                    sorted_on(rows, variable.clone())
+                                } else {
+                                    rows
+                                }
                             }
-                            MergeInput::Relation(query, narrowing) => Box::pin(
-                                query.clone().evaluate_proved(
-                                    seeded,
-                                    env,
-                                    None,
-                                    narrowing.clone(),
-                                    descent.clone(),
-                                ),
-                            ),
+                            MergeInput::Relation(query, narrowing) => {
+                                let rows: Pin<Box<dyn Selection + 'a>> = Box::pin(
+                                    query.clone().evaluate_proved(
+                                        seeded,
+                                        env,
+                                        None,
+                                        narrowing.clone(),
+                                        descent.clone(),
+                                    ),
+                                );
+                                if *unsorted {
+                                    sorted_on(rows, variable.clone())
+                                } else {
+                                    rows
+                                }
+                            }
                         });
                     }
 
+                    let on = variable.clone();
                     let variable = variable.clone();
                     // The key reads a scanned entity in place: ordering rows
                     // by an encoding of a materialized entity built one, and
@@ -770,7 +811,8 @@ impl Conjunction {
                     } else {
                         let sides = optional
                             .iter()
-                            .map(|optional| {
+                            .zip(unsorted_sides)
+                            .map(|(optional, unsorted)| {
                                 let query = optional.query();
                                 // The terms the probe's fallback binds
                                 // Absent, the value first (see
@@ -783,6 +825,11 @@ impl Conjunction {
                                 let side: Pin<Box<dyn Selection + 'a>> = query
                                     .clone()
                                     .evaluate_within(env, base.clone().seed(), descent.clone());
+                                let side = if *unsorted {
+                                    sorted_on(side, on.clone())
+                                } else {
+                                    side
+                                };
                                 (side, absent)
                             })
                             .collect();
@@ -807,6 +854,22 @@ impl Conjunction {
             }
         })
     }
+}
+
+/// `rows` once they are all read, in the order of what each binds `variable`
+/// to: that a merge join steps through its inputs in. Rows that bind it
+/// alike keep their order.
+fn sorted_on<'a>(
+    rows: Pin<Box<dyn Selection + 'a>>,
+    variable: String,
+) -> Pin<Box<dyn Selection + 'a>> {
+    Box::pin(crate::try_stream! {
+        let mut rows: Vec<Match> = rows.try_collect().await?;
+        rows.sort_by_cached_key(|row| row.join_key(&variable));
+        for row in rows {
+            yield row;
+        }
+    })
 }
 
 /// `rows` once they are all read, one for each binding and place
@@ -867,6 +930,29 @@ impl MergeInput {
             .map(str::to_string)
     }
 
+    /// Whether an attribute concept read may answer out of the order of its
+    /// entity. It sorts what rules derive, and reads what is stored by a
+    /// scan, which walks the entities in order unless something else
+    /// leads its index: the entry, for a read of a keyed collection at more
+    /// than one key, or the value, where a kind bounds it.
+    fn relation_unsorted(query: &ConceptQuery, narrowing: Option<&ConceptNarrowing>) -> bool {
+        let Some((name, field)) = query.predicate.attribute_field() else {
+            return true;
+        };
+        let bounds = |kind: Option<&Kind>| kind.is_some_and(|kind| kind.refinement().is_some());
+        let one_relation = matches!(field.the(), The::Relation(_))
+            || query
+                .terms
+                .get(&The::key_operand(name))
+                .is_some_and(Term::is_constant);
+        !one_relation
+            || bounds(query.terms.get(name).and_then(Term::kind).as_ref())
+            || bounds(field.content_type().map(Kind::from).as_ref())
+            || narrowing.is_some_and(|narrowing| {
+                narrowing.fields.iter().any(|(_, kind)| bounds(Some(kind)))
+            })
+    }
+
     /// Whether `row` pins what an attribute concept read reads: its value,
     /// or a collection's key, is a constant or a variable the row binds.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
@@ -888,6 +974,9 @@ impl MergeInput {
         }
     }
 }
+
+#[cfg(test)]
+mod input_order_tests;
 
 /// End-to-end regression tests for the optionality bug family: each
 /// test asserts the *agreed* observable semantics of set-widening
