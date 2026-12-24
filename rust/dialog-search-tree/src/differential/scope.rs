@@ -1,6 +1,7 @@
 //! The key ranges a scoped difference is confined to, sorted and disjoint.
 
 use std::borrow::Cow;
+use std::mem::take;
 use std::ops::RangeInclusive;
 
 use crate::Key;
@@ -174,6 +175,43 @@ impl<K: Key> KeyRanges<K> {
         true
     }
 
+    /// Add every range of `other`, as [`insert`](Self::insert)ing each does,
+    /// in one pass over both sets: for many at once, where a shift of the
+    /// ranges after each would add up. Returns whether the set changed; one
+    /// that holds them all already is only searched.
+    pub fn merge(&mut self, other: &Self) -> bool
+    where
+        K: Clone,
+    {
+        if other.ranges.iter().all(|range| self.contains_range(range)) {
+            return false;
+        }
+        let mut held = take(&mut self.ranges).into_iter().peekable();
+        let mut added = other.ranges.iter().cloned().peekable();
+        let mut merged: Vec<RangeInclusive<K>> = Vec::with_capacity(held.len() + added.len());
+        loop {
+            let from_held = match (held.peek(), added.peek()) {
+                (Some(held), Some(added)) => held.start().as_ref() <= added.start().as_ref(),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            let next = if from_held { held.next() } else { added.next() };
+            let Some(next) = next else {
+                break;
+            };
+            match merged.last_mut() {
+                Some(last) if next.start().as_ref() <= last.end().as_ref() => {
+                    if next.end().as_ref() > last.end().as_ref() {
+                        *last = last.start().clone()..=next.into_inner().1;
+                    }
+                }
+                _ => merged.push(next),
+            }
+        }
+        self.ranges = merged;
+        true
+    }
+
     /// Whether a range held contains every key of `range`: whether
     /// [`insert`](Self::insert)ing it would change nothing. A range that
     /// holds no key is contained.
@@ -340,6 +378,37 @@ mod tests {
                     "span {lower}..{upper}"
                 );
             }
+        }
+    }
+
+    /// Merging a set adds what inserting each of its ranges does, whichever
+    /// of the two the ranges are in, and says whether it changed anything.
+    #[dialog_common::test]
+    fn it_merges_a_set_as_inserting_each_of_its_ranges() {
+        let mut state = 7u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % n
+        };
+        for _ in 0..200 {
+            let mut set = || {
+                let mut set = KeyRanges::new();
+                for _ in 0..below(12) {
+                    let start = below(100);
+                    set.insert(key(start)..=key(start + below(8)));
+                }
+                set
+            };
+            let (one, other) = (set(), set());
+            let mut inserted = one.clone();
+            for (start, end) in other.iter() {
+                inserted.insert(*start..=*end);
+            }
+            let mut merged = one.clone();
+            let changed = merged.merge(&other);
+            assert_eq!(merged.ranges, inserted.ranges, "{one:?} and {other:?}");
+            assert_eq!(changed, merged.ranges != one.ranges);
+            assert!(!merged.merge(&other), "all of it is held already");
         }
     }
 

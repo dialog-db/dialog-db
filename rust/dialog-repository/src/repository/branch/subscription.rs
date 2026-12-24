@@ -76,7 +76,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::mem::take;
+use std::mem::{replace, take};
 use std::ops::RangeInclusive;
 use std::pin::Pin;
 #[cfg(test)]
@@ -197,6 +197,47 @@ pub struct Demand {
     meter: Option<Arc<Meter>>,
 }
 
+/// How many ranges a [`Passed`] gathers before it drops those it gathered
+/// before them. A window over a list reads a few of its own for each entity
+/// it shows, so this is some thousands of entities.
+const WATCHED: usize = 4_096;
+
+/// What a subscription read where it stood before, and watches still.
+///
+/// A poll fetches the leaves that changed inside the cover all at once, as
+/// it compares the trees. An evaluation that then reads them finds them
+/// there. Were the cover only what the last evaluation read, a window that
+/// comes back to where it was would find what a peer changed there in the
+/// meantime missing, and fetch it a level later. So what the evaluations
+/// before it read is watched too, as a join, which only adds to its cover,
+/// watches it. Not without end, as a join does: once the evaluations since
+/// the last time read [`WATCHED`] ranges, what was read before them is
+/// dropped.
+#[derive(Default)]
+struct Passed {
+    /// The ranges of the evaluations since the last were dropped.
+    recent: Ranges,
+}
+
+impl Passed {
+    /// Let `next`, the cover of a whole evaluation, watch what `last`
+    /// watched, or, once enough was read since, only that.
+    fn keep(&mut self, next: &Demand, last: Demand) {
+        // Keys of two formats do not compare.
+        if next.manifest() != last.manifest() {
+            *self = Self::default();
+            return;
+        }
+        let read = next.all.lock().expect("demand lock").clone();
+        if self.recent.len() >= WATCHED {
+            next.watch(take(&mut self.recent));
+        } else {
+            next.watch(last.into_ranges());
+        }
+        self.recent.merge(&read);
+    }
+}
+
 /// The overlay-injected attributes whose values change whenever the
 /// branch head moves. `dialog.branch/name` and `dialog.branch/replica`
 /// are deliberately NOT here: they are stable per branch, so a query
@@ -300,6 +341,20 @@ impl Demand {
             meter: Some(meter.clone()),
             ..Self::default()
         }
+    }
+
+    /// The ranges watched, to be watched by another cover: this one is not
+    /// used again.
+    fn into_ranges(self) -> Ranges {
+        Arc::unwrap_or_clone(take(&mut *self.all.lock().expect("demand lock")))
+    }
+
+    /// Watch `more` too, for changes of facts alone: what decided a read,
+    /// and what it depends on beside its ranges, stay this cover's own.
+    fn watch(&self, mut more: Ranges) {
+        let mut own = self.all.lock().expect("demand lock");
+        more.merge(&own);
+        *own = Arc::new(more);
     }
 
     /// Record a fact scan's demanded range. The range covers
@@ -558,8 +613,11 @@ pub struct Subscription<Q: Application> {
     /// another evaluates afresh, as for a change among what decided the
     /// read. None without a stack.
     generation: u64,
-    /// The demand cover recorded during the last evaluation.
+    /// The demand cover recorded during the last evaluation, and what the
+    /// evaluations of [`Passed`] read before it.
     demand: Demand,
+    /// What was read before, and is watched still.
+    passed: Passed,
     /// The last evaluation's full result, retained to compute the
     /// next delta, indexed by the entity each row is about.
     results: Kept<Q::Conclusion>,
@@ -647,6 +705,7 @@ impl<Q: Application> Subscription<Q> {
             memory_sequences: Vec::new(),
             generation: 0,
             demand: Demand::metered(&meter),
+            passed: Passed::default(),
             results: Kept::default(),
             fixpoint: Arc::new(Mutex::new(None)),
             initialized: false,
@@ -1258,7 +1317,11 @@ where
         self.costs
             .answered(Way::Whole, rows, self.results.entities());
         let delta = self.results.replace(results);
-        self.demand = demand;
+        let last = replace(&mut self.demand, demand);
+        match most {
+            Some(_) => self.passed.keep(&self.demand, last),
+            None => self.passed = Passed::default(),
+        }
         Ok(Some(delta))
     }
 
