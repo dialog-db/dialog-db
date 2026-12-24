@@ -1256,7 +1256,7 @@ fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
 }
 
 /// What a value written into a claim may be that the claim does not hold.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Misfit {
     /// [`Fit::Open`] of what is read as `any` and may turn out to fit, and
     /// [`Fit::Not`] of the rest.
@@ -1305,7 +1305,7 @@ impl Ord for Misfit {
 pub(crate) type Misfits = std::collections::BTreeSet<Misfit>;
 
 /// Which part of a `coalesce` a value is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Part<'a> {
     /// `source` or `fallback`.
     word: &'static str,
@@ -1316,6 +1316,47 @@ struct Part<'a> {
     unused: Option<&'a str>,
     /// Whether the notation wrote the `coalesce`, for a count.
     made: bool,
+    /// Whether it is written out in the `coalesce` itself, which takes no
+    /// record so: it is to be tied to a variable.
+    direct: bool,
+}
+
+/// Where a value stands that a claim is asked to hold.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Place<'a> {
+    /// The part of a `coalesce` it is, or `None` where none gives it.
+    part: Option<Part<'a>>,
+    /// Whether a variable gives it.
+    given: bool,
+    /// Whether it is held by a record a variable is tied to, not by one
+    /// written out in the head.
+    whole: bool,
+    /// Whether it is held by a record.
+    inside: bool,
+}
+
+/// A variable asked of in a place, against a type by its text.
+type Asked<'a> = (&'a str, String, Place<'a>);
+
+/// What is known of a value so far.
+#[derive(Clone, Default)]
+struct Known {
+    /// Whether the claim is proved to hold all it may be.
+    held: bool,
+    /// Where it is not, what it may be that the claim does not hold.
+    found: Misfits,
+}
+
+/// What a walk of [`Giving`] looks for. Variables may give each other in a
+/// ring, so each is walked until nothing more is known.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// What is held. A variable that rests on itself is not proved by that.
+    Prove,
+    /// What else there is, but for a variable nothing but itself gives.
+    Collect,
+    /// Such a variable is what it is read as.
+    Settle,
 }
 
 /// Whether a claim holds what a rule writes into it: the one question every
@@ -1329,11 +1370,14 @@ pub(crate) struct Giving<'a> {
     /// What each is.
     types: &'a std::collections::BTreeMap<String, super::view::Bound>,
     premises: &'a [Syntax],
-    /// The variables being asked of: one given by itself adds nothing.
-    open: Vec<&'a str>,
-    /// Whether what is asked of is held by a record a variable is tied to,
-    /// not by one written out in the head.
-    whole: bool,
+    step: Step,
+    known: std::collections::BTreeMap<Asked<'a>, Known>,
+    /// Asked in this walk.
+    seen: std::collections::BTreeSet<Asked<'a>>,
+    /// The variables only they themselves give.
+    rings: std::collections::BTreeSet<Asked<'a>>,
+    /// Whether this walk came to know more.
+    moved: bool,
 }
 
 impl<'a> Giving<'a> {
@@ -1352,8 +1396,11 @@ impl<'a> Giving<'a> {
             read: super::view::types_checked(&others, relations, Claim::written),
             types,
             premises,
-            open: Vec::new(),
-            whole: false,
+            step: Step::Prove,
+            known: Default::default(),
+            seen: Default::default(),
+            rings: Default::default(),
+            moved: false,
         }
     }
 
@@ -1361,72 +1408,123 @@ impl<'a> Giving<'a> {
     /// `declared` does not hold; empty where it holds every value of it, or
     /// the check cannot tell.
     pub(crate) fn misfits(&mut self, value: &'a Syntax, declared: &Type) -> Misfits {
-        self.found(value, declared, None)
+        self.known.clear();
+        self.rings.clear();
+        let mut answer = Known::default();
+        for step in [Step::Prove, Step::Collect, Step::Settle] {
+            self.step = step;
+            if step == Step::Settle {
+                self.rings = self
+                    .known
+                    .iter()
+                    .filter(|(_, known)| !known.held && known.found.is_empty())
+                    .map(|(asked, _)| asked.clone())
+                    .collect();
+                if self.rings.is_empty() {
+                    break;
+                }
+            }
+            loop {
+                self.seen.clear();
+                self.moved = false;
+                answer = self.found(value, declared, Place::default());
+                if !self.moved {
+                    break;
+                }
+            }
+            if answer.held {
+                break;
+            }
+        }
+        answer.found
     }
 
-    /// [`misfits`](Self::misfits) of `value`, which is `part` of a
-    /// `coalesce`, or `None` where none gives it.
-    fn found(&mut self, value: &'a Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfits {
+    fn found(&mut self, value: &'a Syntax, declared: &Type, mut at: Place<'a>) -> Known {
         let value = option(value).unwrap_or(value);
-        let whole = self.whole;
-        self.whole |= matches!(value, Syntax::Map(_)) && !self.open.is_empty();
-        let found = self.within(value, declared, part);
-        self.whole = whole;
-        found
-    }
-
-    fn within(&mut self, value: &'a Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfits {
+        if matches!(value, Syntax::Map(_)) {
+            at.whole |= at.given;
+        }
+        let refused = |this: &Self| Known {
+            held: false,
+            found: Misfits::from([this.misfit(value, declared, at)]),
+        };
+        let held = Known {
+            held: true,
+            found: Misfits::new(),
+        };
+        let within = Place { inside: true, ..at };
         match (value, declared) {
-            (Syntax::Variable(name), _) => self.of_variable(name, declared, part),
+            (Syntax::Variable(name), _) => self.of_variable(name, declared, at),
             (Syntax::Map(entries), Type::Record(members)) => {
-                let mut found = Misfits::new();
+                let mut all = held;
                 for (name, field) in members {
                     let given = entries
                         .iter()
                         .find(|(key, _)| member(key) == Some(name.as_str()));
                     match given {
-                        Some((_, given)) => {
-                            found.extend(self.found(given, &field.kind, part));
-                        }
-                        None if !field.optional => {
-                            found.insert(self.misfit(value, declared, part));
-                        }
+                        Some((_, given)) => all.and(self.found(given, &field.kind, within)),
+                        None if !field.optional => all.and(refused(self)),
                         None => {}
                     }
                 }
+                // A key that names no member, `"k"` or a set's, is one more.
                 if entries.iter().any(|(key, _)| {
-                    member(key).is_some_and(|name| !members.iter().any(|(known, _)| known == name))
+                    !matches!(key, Syntax::Reference(rest) if rest == crate::pattern::REST)
+                        && !member(key)
+                            .is_some_and(|name| members.iter().any(|(known, _)| known == name))
                 }) {
-                    found.insert(self.misfit(value, declared, part));
+                    all.and(refused(self));
                 }
-                found
+                all
             }
-            (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => entries
-                .iter()
-                .flat_map(|(_, entry)| self.found(entry, kind, part))
-                .collect(),
-            _ if declared.misfit(value).is_some() => {
-                Misfits::from([self.misfit(value, declared, part)])
+            (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => {
+                let mut all = held;
+                for (_, entry) in entries {
+                    all.and(self.found(entry, kind, within));
+                }
+                all
             }
-            _ => Misfits::new(),
+            _ if declared.misfit(value).is_some() => refused(self),
+            _ => held,
         }
     }
 
-    fn of_variable(&mut self, name: &'a str, declared: &Type, part: Option<Part<'a>>) -> Misfits {
-        if self.open.contains(&name)
-            || self
-                .read
-                .get(name)
-                .is_some_and(|bound| fit(declared, bound) == Fit::Held)
-        {
-            return Misfits::new();
+    fn of_variable(&mut self, name: &'a str, declared: &Type, at: Place<'a>) -> Known {
+        let asked = (name, declared.form().to_string(), at);
+        let known = self.known.get(&asked).cloned().unwrap_or_default();
+        if known.held || !self.seen.insert(asked.clone()) {
+            return known;
         }
-        self.open.push(name);
+        let answer = self.asked(name, declared, at, self.rings.contains(&asked));
+        let known = self.known.entry(asked).or_default();
+        let before = (known.held, known.found.len());
+        known.held = answer.held;
+        if self.step != Step::Prove {
+            known.found.extend(answer.found);
+        }
+        self.moved |= before != (known.held, known.found.len());
+        known.clone()
+    }
+
+    /// What the premises say `name` is, held to `declared`; `ring` where
+    /// nothing but itself gives it.
+    fn asked(&mut self, name: &'a str, declared: &Type, at: Place<'a>, ring: bool) -> Known {
+        let held = Known {
+            held: true,
+            found: Misfits::new(),
+        };
+        if self
+            .read
+            .get(name)
+            .is_some_and(|bound| fit(declared, bound) == Fit::Held)
+        {
+            return held;
+        }
         let tied = tied_to(name, self.premises);
         let mut found = Misfits::new();
         let mut given = false;
         for premise in self.premises {
-            let misfits = if let Some((source, fallback, result)) = coalesced(premise)
+            let answer = if let Some((source, fallback, result)) = coalesced(premise)
                 && tied.contains(result)
             {
                 let unused = match source {
@@ -1436,17 +1534,21 @@ impl<'a> Giving<'a> {
                 // A count's own `coalesce` reads a variable no author can
                 // write.
                 let made = matches!(source, Syntax::Variable(source) if source.ends_with("fold]"));
-                let part = |word, unused| {
-                    Some(Part {
+                let place = |word, operand: &Syntax, unused| Place {
+                    part: Some(Part {
                         word,
                         result,
                         unused,
                         made,
-                    })
+                        direct: !matches!(operand, Syntax::Variable(_)),
+                    }),
+                    given: true,
+                    inside: false,
+                    ..at
                 };
-                let mut misfits = self.found(source, declared, part("source", None));
-                misfits.extend(self.found(fallback, declared, part("fallback", unused)));
-                misfits
+                let mut answer = self.found(source, declared, place("source", source, None));
+                answer.and(self.found(fallback, declared, place("fallback", fallback, unused)));
+                answer
             } else if let Some((left, "=", right)) = formula_parts(premise)
                 && let Some(value) = [(left, right), (right, left)]
                     .into_iter()
@@ -1456,41 +1558,56 @@ impl<'a> Giving<'a> {
                     })
                     .filter(|value| !matches!(value, Syntax::Variable(_)))
             {
-                self.found(value, declared, part)
+                let part = at.part.map(|part| Part {
+                    direct: false,
+                    ..part
+                });
+                let at = Place {
+                    part,
+                    given: true,
+                    ..at
+                };
+                self.found(value, declared, at)
             } else {
                 continue;
             };
             // It is what each of them gives, so one that is held holds it.
-            if misfits.is_empty() {
-                self.open.pop();
-                return misfits;
+            if answer.held {
+                return held;
             }
             given = true;
-            found.extend(misfits);
+            found.extend(answer.found);
         }
-        self.open.pop();
-        if given {
-            return found;
+        if given && !ring {
+            return Known { held: false, found };
         }
+        // What a ring is given by itself says nothing of it.
+        let types = if ring { &self.read } else { self.types };
+        let part = at.part;
         // One no premise says the type of may be anything.
         let anything = super::view::Bound::Typed(Type::Any);
-        let bound = self.types.get(name).unwrap_or(&anything);
+        let bound = types.get(name).unwrap_or(&anything);
         let fit = fit(declared, bound);
         let said = match (declared, fit) {
             (_, Fit::Held) => None,
             (Type::Enum(_) | Type::Record(_), _) => Some(bound.said()),
             // The engine narrows what is written by its name to the type
             // asked, and not what a record written whole holds.
-            (_, Fit::Open) => self.whole.then(|| bound.said()),
+            (_, Fit::Open) => at.whole.then(|| bound.said()),
             (declared, Fit::Not) => super::view::unfit(declared, bound),
         };
+        let narrowed = narrows(declared, bound);
         if let Some(bound) = said {
             let what = format!("?{name}, read as {bound}");
             let how = match declared {
+                _ if !narrowed => format!(
+                    "no read of ?{name} is a value of {}, so give another variable",
+                    declared.form()
+                ),
                 Type::Enum(_) => {
                     crate::read_listed(&format!("?{name}"), &declared.form().to_string())
                 }
-                Type::Record(members) if fit == Fit::Open => format!(
+                Type::Record(members) => format!(
                     "read ?{name} by its members and the type of each, `{}`, and tie a record of \
                      them to it by `=`",
                     by_member(members)
@@ -1510,12 +1627,15 @@ impl<'a> Giving<'a> {
                 unclaimed: Some(name.to_string()),
             });
         }
-        found
+        Known {
+            held: found.is_empty() && !ring,
+            found,
+        }
     }
 
-    /// `value`, written out, which `declared` does not hold, as `part` of a
-    /// `coalesce`.
-    fn misfit(&self, value: &Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfit {
+    /// `value`, written out in `at`, which `declared` does not hold.
+    fn misfit(&self, value: &Syntax, declared: &Type, at: Place<'a>) -> Misfit {
+        let part = at.part;
         let kind = super::view::Bound::Written(value.clone()).said();
         // A case is said as written, and of any other value its type.
         let bound = match declared {
@@ -1529,6 +1649,14 @@ impl<'a> Giving<'a> {
         let how = match declared {
             Type::Enum(_) => "write one of the cases in its place".to_string(),
             _ => format!("write a value of {} in its place", declared.form()),
+        };
+        let record = at.inside || matches!(declared, Type::Record(_) | Type::Keyed { .. });
+        let how = match part {
+            Some(part) if part.direct && record => format!(
+                "{how}, and tie the whole to a variable by `=`, `(?f = {{...}})`, which the \
+                 `coalesce` takes"
+            ),
+            _ => how,
         };
         Misfit {
             fit: Fit::Not,
@@ -1563,6 +1691,37 @@ impl<'a> Giving<'a> {
                     || reads(&value, name)
             })
         })
+    }
+}
+
+impl Known {
+    /// What holds this and `other` holds both.
+    fn and(&mut self, other: Known) {
+        self.held &= other.held;
+        self.found.extend(other.found);
+    }
+}
+
+/// Whether a read of `bound` can be typed as `declared` where it is read, so
+/// that it takes what fits and leaves the rest.
+fn narrows(declared: &Type, bound: &super::view::Bound) -> bool {
+    use super::view::Bound;
+    let narrowed = |kind: &Type| match (declared, kind) {
+        (_, Type::Any) => true,
+        (Type::Enum(_), Type::Keyword) => true,
+        (Type::Enum(_), Type::Word(word)) => word == "entity",
+        // Each member is to be read, as its type.
+        (Type::Record(members), Type::Record(read)) => members.iter().all(|(name, field)| {
+            let read = read.iter().find(|(known, _)| known == name);
+            read.is_some_and(|(_, read)| narrows(&field.kind, &Bound::Typed(read.kind.clone())))
+        }),
+        (declared, kind) => super::claim::meets(declared, kind),
+    };
+    match bound {
+        Bound::Typed(kind) => narrowed(kind),
+        Bound::All(kinds) => kinds.iter().all(narrowed),
+        Bound::Tied(each) => each.iter().all(|bound| narrows(declared, bound)),
+        _ => false,
     }
 }
 

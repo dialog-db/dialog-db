@@ -151,7 +151,8 @@ What this changes for you:
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
   where its source is of the type. A case that a listing does not list is
-  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
+  refused by a change of its own
+  ([#1564](https://github.com/dialog-db/dialog-db/pull/1564)).
 
 Why: what a definition binds is a fact about that definition, and a peer
 may add another at any time. A type taken from it made a reader's identity
@@ -3751,6 +3752,7 @@ Why: what the check accepts must run (`.claude/rules/design-principles.md`). Fou
 
 ### Breaking: what a `coalesce` gives is held to the claim it is written into
 
+[#1564](https://github.com/dialog-db/dialog-db/pull/1564), for
 [#1316](https://github.com/dialog-db/dialog-db/issues/1316).
 
 A `coalesce` gives its source or its fallback. The check of a write looked at
@@ -3768,8 +3770,14 @@ What this changes for you:
 - A record given whole is held to the members its claim declares: `"none"` or
   `{:b 2}` as the fallback of a `{:a text}` is refused with `Error::Mistyped`.
   So is a record with a member read as `any`, and a value read as `any`: the
-  engine narrows a member written by its name to the claim's type, and not one
-  within a record given whole. Read the members by name, with their types.
+  engine does not narrow a record given whole to the claim's members. Read the
+  members by name, with their types. A member written by its name is taken and
+  narrowed, but for one a pattern takes out of a plain `any`
+  ([#1580](https://github.com/dialog-db/dialog-db/issues/1580)).
+- A key that names no member of the record, `{:a "s" "k" 1}`, and a set are
+  refused there too.
+- Where `coalesce`s give each other in a ring, what else gives any of them is
+  held to the claim.
 - A source read as `any` or `keyword` is refused there too, as it is when it is
   written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
   ?u))`.

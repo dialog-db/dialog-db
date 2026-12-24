@@ -346,6 +346,223 @@ fn it_takes_what_two_give_where_one_of_them_fits() -> Result<()> {
     Ok(())
 }
 
+/// A `coalesce` that gives what it reads, by itself or through others, says
+/// nothing of the value: what else gives it is held to the claim.
+#[dialog_common::test]
+fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
+    let listed = ["(?t :c/z _)", "(?t :c/r {:m (option ?u) :n _})"];
+    let records = ["(?t :c/z _)", "(?t :rec/a* (option ?u))"];
+    let rings: [&[&str]; 6] = [
+        &["({:source ?v :fallback @} coalesce ?v)"],
+        &["({:source ?v :fallback ?v} coalesce ?v)"],
+        &["({:source ?v :fallback @} coalesce ?w)", "(?w = ?v)"],
+        &[
+            "({:source ?v :fallback @} coalesce ?w)",
+            "({:source ?w :fallback @} coalesce ?v)",
+        ],
+        &[
+            "({:source ?w :fallback ?w} coalesce ?v)",
+            "({:source ?v :fallback ?v} coalesce ?w)",
+        ],
+        &[
+            "({:source ?v :fallback @} coalesce ?w)",
+            "({:source ?w :fallback @} coalesce ?x)",
+            "({:source ?x :fallback @} coalesce ?v)",
+        ],
+    ];
+    for ring in rings {
+        for (head, reads, given, good, fits) in [
+            ("(?t :out/v* ?v)", listed, ":huge", ":done", false),
+            ("(?t :out/v* ?v)", listed, ":todo", ":done", true),
+            ("(?t :out/a* ?v)", records, "?f", "?g", false),
+            ("(?t :out/a* ?v)", records, "?g", "?g", true),
+        ] {
+            let mut premises: Vec<String> = reads.iter().map(ToString::to_string).collect();
+            if head.contains("out/a") {
+                premises.push("(?f = {:a 2})".into());
+                premises.push("(?g = {:a \"none\"})".into());
+            }
+            premises.push(format!("({{:source ?u :fallback {given}}} coalesce ?v)"));
+            premises.extend(ring.iter().map(|premise| premise.replace('@', good)));
+            let turned: Vec<String> = premises.iter().rev().cloned().collect();
+            for premises in [&premises, &turned] {
+                let text = format!("(deduce {head} {})", premises.join(" "));
+                let error = refused(&format!("{RECORDS} {text}"))?;
+                match (fits, head.contains("out/a")) {
+                    (true, _) => assert_eq!(error, None, "{text}"),
+                    (false, true) => {
+                        assert!(
+                            matches!(&error, Some(Error::Mistyped(_))),
+                            "{text}: {error:?}"
+                        );
+                    }
+                    (false, false) => assert!(
+                        matches!(&error, Some(Error::Unlisted(unlisted))
+                            if unlisted.bound == ":huge"),
+                        "{text}: {error:?}"
+                    ),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A key that names no member is one the record does not have, in a record
+/// a variable gives as in one written in place. A set has no members.
+#[dialog_common::test]
+fn it_refuses_a_key_that_names_no_member() -> Result<()> {
+    let claims = format!(
+        "{RECORDS} (claim (:rec/option* {{:a (option text)}}) :xyz.rec/option)
+         (claim (:out/option* {{:a (option text)}}) :xyz.out/option)"
+    );
+    for (name, fallback, fits) in [
+        ("a", "{:a \"s\" \"k\" 1}", false),
+        ("a", "{:a \"s\"}", true),
+        ("option", "#{1}", false),
+        ("option", "#{}", false),
+        ("option", "{\"k\" 1}", false),
+        ("option", "{:a \"s\"}", true),
+    ] {
+        let given = [
+            "(?t :c/z _)".to_string(),
+            format!("(?t :rec/{name}* (option ?u))"),
+            format!("(?f = {fallback})"),
+            "({:source ?u :fallback ?f} coalesce ?v)".to_string(),
+        ];
+        let turned: Vec<String> = given.iter().rev().cloned().collect();
+        for premises in [&given[..], &turned] {
+            let text = format!("(deduce (?t :out/{name}* ?v) {})", premises.join(" "));
+            let error = refused(&format!("{claims} {text}"))?;
+            match fits {
+                true => assert_eq!(error, None, "{text}"),
+                false => assert!(
+                    matches!(&error, Some(Error::Mistyped(_))),
+                    "{text}: {error:?}"
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each variable of a chain is asked of once, however often it is named: a
+/// chain whose every step names the one before twice is no more work than
+/// its length.
+#[dialog_common::test]
+fn it_checks_a_long_chain_of_coalesces() -> Result<()> {
+    for (last, fits) in [(":huge", false), (":done", true)] {
+        let steps: String = (0..60)
+            .map(|at| {
+                let next = at + 1;
+                format!("({{:source ?v{next} :fallback ?v{next}}} coalesce ?v{at})")
+            })
+            .collect();
+        let text = format!(
+            "(deduce (?t :out/v* ?v0) (?t :c/z _) (?t :c/r {{:m (option ?u) :n _}}) {steps}
+               ({{:source ?u :fallback {last}}} coalesce ?v60))"
+        );
+        let error = refused(&format!("{RECORDS} {text}"))?;
+        assert_eq!(error.is_none(), fits, "{error:?}");
+        assert!(fits || matches!(error, Some(Error::Unlisted(_))));
+    }
+    Ok(())
+}
+
+/// What a refusal says to write is taken, runs, and stores only what the
+/// claim holds.
+#[dialog_common::test]
+async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
+    let record = |given: &str| {
+        format!("(deduce (?t :out/a* ?v) (?t :c/z _) (?t :rec/a* (option ?u)) {given})")
+    };
+    for (refusal, said, followed, answers) in [
+        (
+            record("({:source ?u :fallback {:a 1}} coalesce ?v)"),
+            "tie the whole to a variable by `=`",
+            record("(?f = {:a \"fb\"}) ({:source ?u :fallback ?f} coalesce ?v)"),
+            vec!["{:a \"fb\"}", "{:a \"kept\"}"],
+        ),
+        (
+            record("({:source ?u :fallback 7} coalesce ?v)"),
+            "write a value of {:a text} in its place, and tie the whole to a variable by `=`",
+            record("(?f = {:a \"fb\"}) ({:source ?u :fallback ?f} coalesce ?v)"),
+            vec!["{:a \"fb\"}", "{:a \"kept\"}"],
+        ),
+        // As a source and as a fallback.
+        (
+            record("(?t :rec/any* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
+            "read ?f by its members and the type of each, `{:a (text ?a)}`, and tie a record of \
+             them to it by `=`",
+            record(
+                "(?t :rec/any* {:a (text ?a)}) (?f = {:a ?a}) \
+                 ({:source ?u :fallback ?f} coalesce ?v)",
+            ),
+            vec!["{:a \"word\"}"],
+        ),
+        (
+            record("(?t :rec/any* ?s) ({:source ?s :fallback ?u} coalesce ?v)"),
+            "read ?s by its members",
+            record(
+                "(?t :rec/any* {:a (text ?a)}) (?s = {:a ?a}) (?f = {:a \"fb\"}) \
+                 ({:source ?s :fallback ?f} coalesce ?v)",
+            ),
+            vec!["{:a \"word\"}"],
+        ),
+        // No read of a text is a case, nor is one of `{:b natural}` a record
+        // of `:a`.
+        (
+            "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/text (option ?u)) \
+             ({:source ?u :fallback :done} coalesce ?v))"
+                .into(),
+            "no read of ?u is a value of [:done :todo], so give another variable",
+            "(deduce (?t :out/v* ?v) (?t :c/z _) (?t :c/one (option ?u)) \
+             ({:source ?u :fallback :done} coalesce ?v))"
+                .into(),
+            vec![":done"],
+        ),
+        (
+            record("(?t :rec/b* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
+            "no read of ?f is a value of {:a text}, so give another variable",
+            record("(?t :rec/a* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
+            vec!["{:a \"kept\"}"],
+        ),
+    ] {
+        let error = refused(&format!("{RECORDS} {refusal}"))?;
+        let shown = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(shown.contains(said), "{refusal}: {shown}");
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(RECORDS).await?;
+        notebook.submit(&followed).await?;
+        notebook
+            .submit(
+                "(assert (t:1 :c/z 1)) (assert (t:1 :rec/a* {:a \"kept\"}))
+                 (assert (t:2 :c/z 1)) (assert (t:2 :rec/any* {:a \"word\"}))
+                 (assert (t:3 :c/z 1)) (assert (t:3 :rec/any* {:a 1}))",
+            )
+            .await?;
+        let head = if followed.contains(":out/a*") {
+            ":out/a*"
+        } else {
+            ":out/v*"
+        };
+        let mut held: Vec<String> = notebook
+            .submit(&format!("(select (?t {head} ?v))"))
+            .await?
+            .0
+            .iter()
+            .filter_map(|row| row.split_once(&format!("{head} ")))
+            .map(|(_, value)| value.trim_end_matches(')').to_string())
+            .collect();
+        held.sort();
+        held.dedup();
+        assert_eq!(held, answers, "{followed}");
+    }
+    Ok(())
+}
+
 /// The refusal says which of the two does not fit, and what to write.
 #[dialog_common::test]
 fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
