@@ -1,0 +1,36 @@
+diff --git a/rust/dialog-query/src/lib.rs b/rust/dialog-query/src/lib.rs
+index cacc06381..368813c66 100644
+--- a/rust/dialog-query/src/lib.rs
++++ b/rust/dialog-query/src/lib.rs
+@@ -250,3 +250,7 @@ pub use dialog_capability::Provider;
+ pub use dialog_common::ConditionalSync;
+ pub use dialog_effects::archive;
+ pub use dialog_macros::{Attribute, Concept, Formula};
++
++pub static NO_BULK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++pub static BULKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++pub static FELL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+diff --git a/rust/dialog-query/src/planner/plan.rs b/rust/dialog-query/src/planner/plan.rs
+index c15ec2f48..7da3425f4 100644
+--- a/rust/dialog-query/src/planner/plan.rs
++++ b/rust/dialog-query/src/planner/plan.rs
+@@ -495,8 +495,8 @@ where
+         if candidates.is_empty() {
+             return;
+         }
+-        let bulk = if candidates.len() >= BULK_NEGATION {
+-            negate_in_bulk(&inner, &candidates, env, &descent).await?
++        let bulk = if candidates.len() >= BULK_NEGATION && !crate::NO_BULK.load(std::sync::atomic::Ordering::SeqCst) {
++            let b = negate_in_bulk(&inner, &candidates, env, &descent).await?; if b.is_some() { &crate::BULKS } else { &crate::FELL }.fetch_add(1, std::sync::atomic::Ordering::SeqCst); b
+         } else {
+             None
+         };
+@@ -599,7 +599,7 @@ where
+     // layers in theirs, where the same read asked in a candidate's layer
+     // answers there too.
+     let mut layers = premise.layers();
+-    layers.retain(|name| shared.contains(name));
++    layers.retain(|name| shared.contains(name)); if std::env::var("OLD").is_ok() { layers.clear(); }
+     let mut bound = Environment::new();
+     for name in &layers {
+         bound.add(name.clone());
