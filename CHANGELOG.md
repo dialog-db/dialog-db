@@ -3945,6 +3945,32 @@ Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole th
 
 - Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
 
+### Breaking: an `induce` with a key its listing cannot hold is refused at the check
+
+[#1574](https://github.com/dialog-db/dialog-db/pull/1574), for [#1485](https://github.com/dialog-db/dialog-db/issues/1485).
+
+An `induce` whose own text gives an entry a key the listing cannot hold is
+refused where it is written, as an `assert` of that entry is. It was accepted,
+and every match of it was set aside.
+
+What this changes for you:
+
+- With `(claim (:l/i* {position entity}) :xyz.l.i)`, an `induce` writing
+  `{?k ?t}` with `(?k = "zzz")` is refused, `Error::Unpositioned`. Written in
+  place, `{"zzz" ?t}`, it was refused already.
+- With `{text entity}`, a key that is no name, `"a b"`, is refused in place and
+  tied by `=`, naming the key.
+- A fallback that is no key, `({:source ?u :fallback "zzz"} coalesce ?k)`, is
+  refused as well, also beside a constant that is one: every match without a
+  source was set aside.
+- Each refusal says the write as it is written, in its place, and names the
+  same key whatever order the premises are in.
+- A key only the data gives is as it was: the match is set aside whole, the
+  commit lands, and `dialog.rule/set-aside` in `:session` names the key.
+- Rules already stored are not checked again and keep their identity.
+
+Why: what a check accepts has to run.
+
 ### Opening a stack reads its durable layers together
 
 For [#1349](https://github.com/dialog-db/dialog-db/issues/1349).
@@ -4393,32 +4419,6 @@ What this changes for you:
 - A select of two premises or more whose first read holds a record pattern, `{:v ?v}`, `{:v 0.1}` or `{:v _}`, answers: before, it was refused as "its premises do not bind what its head concludes under c0:", whatever the other premises read, unless the pattern named its rest (`{:v ?v ... ?r}`), since the report built the record again from the pattern and nothing binds the members a pattern does not name. A row reports the record as stored, the members the pattern does not name included.
 
 Why: what the check accepts must run, and what it refuses it refuses where the author can act, in the author's terms (`.claude/rules/design-principles.md`). The maintainer ruled on 2026-12-18 that #1074 is fixed before milestone 1.
-
-### Breaking: an `induce` with a key its listing cannot hold is refused at the check
-
-[#1574](https://github.com/dialog-db/dialog-db/pull/1574), for [#1485](https://github.com/dialog-db/dialog-db/issues/1485).
-
-An `induce` whose own text gives an entry a key the listing cannot hold is
-refused where it is written, as an `assert` of that entry is. It was accepted,
-and every match of it was set aside.
-
-What this changes for you:
-
-- With `(claim (:l/i* {position entity}) :xyz.l.i)`, an `induce` writing
-  `{?k ?t}` with `(?k = "zzz")` is refused, `Error::Unpositioned`. Written in
-  place, `{"zzz" ?t}`, it was refused already.
-- With `{text entity}`, a key that is no name, `"a b"`, is refused in place and
-  tied by `=`, naming the key.
-- A fallback that is no key, `({:source ?u :fallback "zzz"} coalesce ?k)`, is
-  refused as well, also beside a constant that is one: every match without a
-  source was set aside.
-- Each refusal says the write as it is written, in its place, and names the
-  same key whatever order the premises are in.
-- A key only the data gives is as it was: the match is set aside whole, the
-  commit lands, and `dialog.rule/set-aside` in `:session` names the key.
-- Rules already stored are not checked again and keep their identity.
-
-Why: what a check accepts has to run.
 
 ### Joins of an undeclared relation and positive variable equalities answer by inferred type, not premise order
 
