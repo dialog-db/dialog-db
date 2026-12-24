@@ -1058,20 +1058,6 @@ impl<P> Failing<P> {
     }
 }
 
-/// Lets the work polled beside this one go on once.
-async fn yield_once() {
-    let mut yielded = false;
-    poll_fn(|context| {
-        if yielded {
-            return Poll::Ready(());
-        }
-        yielded = true;
-        context.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await
-}
-
 impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
     fn held(&self, key: &str) -> Option<dialog_common::Held> {
         self.inner.held(key)
