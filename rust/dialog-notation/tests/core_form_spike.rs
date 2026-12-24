@@ -878,7 +878,7 @@ fn rules_only_the_harvest_named_read_back_as_another_rule() -> Result<()> {
         "SPIKE harvested: {same} read back as themselves, {moved} as another rule \
          ({renumbered} of them the same value once named from the value alone; {moved_traced} \
          traced, each built by the engine for itself and never named by it), {unread} not read; \
-         {compiled_traced} traced compiled rules read back as themselves; {unread_traced} of \
+         {compiled_traced} traced rules hold their spelling from their compiling, {compiled_moved} of them read back as another; {unread_traced} of \
          those not read are traced, none ever named by the engine"
     );
     assert_eq!((same, moved, unread), (23438, 1412, 30));
