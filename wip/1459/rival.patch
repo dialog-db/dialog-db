@@ -1,0 +1,40 @@
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index 3d03877a1..785900114 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -1696,21 +1696,26 @@ async fn rival_merges(
+     (upstream, theirs): (&Revision, &Context),
+ ) -> Result<bool, PullError> {
+     let (local_version, upstream_version) = (local.version(), upstream.version());
+-    let one_apart = ours.divergence(theirs) == 1
+-        && theirs.divergence(ours) == 1
+-        && !theirs.observes(&local_version)
+-        && !ours.observes(&upstream_version);
+-    if !one_apart {
++    if theirs.observes(&local_version) || ours.observes(&upstream_version) {
+         return Ok(false);
+     }
+-    for (revision, version) in [(local, local_version), (upstream, upstream_version)] {
+-        let record = TreeHistory::from_root(subject.clone(), revision.tree.hash(), store)
+-            .revision_record(&version)
+-            .await?;
++    let mine = TreeHistory::from_root(subject.clone(), local.tree.hash(), store);
++    let held = TreeHistory::from_root(subject.clone(), upstream.tree.hash(), store);
++    // The heads first: a commit ends it at one read.
++    for (history, version) in [(&mine, &local_version), (&held, &upstream_version)] {
++        let record = history.revision_record(version).await?;
+         if record.is_none_or(|record| record.parents.len() <= 1) {
+             return Ok(false);
+         }
+     }
++    for (version, a, b) in [(&local_version, &mine, &held), (&upstream_version, &held, &mine)] {
++        for (version, _) in novelty(version, a, b).await? {
++            let record = a.revision_record(&version).await?;
++            if record.is_none_or(|record| record.parents.len() <= 1) {
++                return Ok(false);
++            }
++        }
++    }
+     Ok(true)
+ }
+ 
