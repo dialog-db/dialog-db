@@ -206,8 +206,12 @@ where the engine does five things the test does not meet:
   order" (its test
   `it_fetches_every_rule_body_by_hint_when_one_rule_is_read`). So "no
   body is fetched" is true only with hints off. With the default, the
-  first derived read of any session fetches the body of every rule
-  about syntax on the branch.
+  first derived read of a session queues the body of every rule about
+  syntax on the branch to be fetched ahead, and a walk left unfinished
+  is taken up by the next evaluation ("A hint outlives the driver that
+  took it", `rust/dialog-repository/src/repository/fetch.rs:25-29`).
+  The spike saw every body of 1,024 rules fetched. It was not run here
+  at 4,000.
 - *It reads the whole `derives` index* (`gather_derivations`,
   `session.rs:3179`). The design names this one.
 - *A commit scans all of `dialog.rule/on` and `dialog.rule/reads`* once
@@ -244,14 +248,16 @@ used should not be replicated", and "we need to ensure that design
 works with partial replication because it's fundamental". A replica
 that only reads data, opens a session and asks one derived relation,
 pays for 4,000 rules about syntax it will never run: their `derives`
-facts for certain, and with hints on their 1.87 MB of bodies.
+facts for certain, and with hints on, as far as the walk gets, their
+1.87 MB of bodies.
 
 **What would resolve it.** One of two. Keep rules about syntax under
 attributes of their own, as the spike recommended, and say how that
 squares with "one shape for every definition". Or keep `dialog.rule/*`
-and make the four engine changes a stated part of step 1 (the hint by
+and make the engine's changes a stated part of step 1 (the hint by
 closure, `derives` read by key, the commit's scan by key, the rules
-root split), not a note about #1410. Either way, measure again: real
+root split, a report of what is set aside that does not read every
+rule), not a note about #1410. Either way, measure again: real
 names, the real install, the real compile, hints on, a word whose rules
 read another relation, and a session that reads one derived relation
 and compiles nothing.

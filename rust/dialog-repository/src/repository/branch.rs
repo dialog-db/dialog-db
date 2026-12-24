@@ -212,6 +212,8 @@ mod rule_writes_migration_tests;
 #[cfg(test)]
 mod rule_writes_tests;
 #[cfg(test)]
+mod second_body_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
@@ -229,8 +231,6 @@ mod subscribe_rule_tests;
 mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
-#[cfg(test)]
-mod second_body_tests;
 #[cfg(test)]
 mod undecodable_tests;
 #[cfg(test)]
