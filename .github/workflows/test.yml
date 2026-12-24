@@ -326,11 +326,13 @@ jobs:
     # A newer merge into feat/notation-integration holds what the older ones
     # brought, so its tests replace theirs, one configuration at a time. The
     # gates are not in this group: each merge records the sweep that pull
-    # requests are compared with (scripts/ci/base-sweep.sh). Every other run
-    # has a group of its own here, so nothing changes for it.
+    # requests are compared with (scripts/ci/base-sweep.sh). Every other run,
+    # one started by hand too, has a group of its own here. GitHub does not
+    # promise the order: an older merge whose tests start later cancels a
+    # newer one's, which then have to be run again.
     concurrency:
-      group: tests-${{ matrix.configuration }}-${{ github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
-      cancel-in-progress: ${{ github.ref == 'refs/heads/feat/notation-integration' }}
+      group: tests-${{ matrix.configuration }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/notation-integration' }}
     strategy:
       matrix:
         configuration:
