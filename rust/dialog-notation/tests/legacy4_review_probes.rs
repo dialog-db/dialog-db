@@ -755,7 +755,8 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         wrong.push(format!("{document}: {refused:?}"));
     }
     let concept = refusals(
-        "(concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/f ?x)) \
+        "(claim (:c/v {:x float}) :app.c/v) \
+         (concept (?p :c/v {:x ?x}) (?p :a/any ?x) (?p :a/f ?x)) \
          (deduce (?q :dst/f32 ?v) (?q :c/v {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "float") {
@@ -764,7 +765,7 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         ));
     }
     let concept = refusals(
-        "(concept (?p :c/w {:x ?x}) (?p :a/f ?x)) \
+        "(claim (:c/w {:x float}) :app.c/w) (concept (?p :c/w {:x ?x}) (?p :a/f ?x)) \
          (deduce (?q :dst/f32 ?v) (?q :c/w {:x ?v}))",
     );
     if !matches!(concept.as_slice(), [Error::Mistyped(m)] if m.bound == "float") {

@@ -371,7 +371,8 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 /// A concept's field carries every type the clauses reading it give it:
 /// one read as `any` and `float32` reaches a `float32` field, one read as
 /// `any` and `natural` reaches a natural field, and one read as `any` and
-/// `text` is `Error::Mistyped` into a natural field, naming the text,
+/// `text`, as its claim says, is `Error::Mistyped` into a natural field,
+/// naming the text,
 /// whichever clause is written first. The refused rule writes nothing.
 #[dialog_common::test]
 async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> {
@@ -390,9 +391,9 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
         }
     }
     for document in [
-        "(concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+        "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
-        "(concept (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
+        "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
     ] {
         let refused = refusals(document);
@@ -416,7 +417,7 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
     .await?;
     let submitted = notebook
         .submit(
-            "(concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+            "(claim (:c/t {:x text}) :app.c/t) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
              (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
         )
         .await;

@@ -70,9 +70,9 @@ fn record(members: &[(&str, Type)]) -> Type {
     )
 }
 
-/// A concept no claim declares infers its claim: its record's members
-/// typed by the claims its premises fit, an enum the enum, kept under
-/// its short name in the domain `concept`, one a subject: an unstarred
+/// A concept no claim declares infers its claim: its record's members,
+/// each of any type, as another definition may bind another (#1295), kept
+/// under its short name in the domain `concept`, one a subject: an unstarred
 /// relation elects one whole candidate (`design/notation-integration.md`,
 /// A1).
 #[dialog_common::test]
@@ -80,10 +80,7 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     let claim = the_claim(MODEL, "todo/model")?;
     assert_eq!(
         claim.value,
-        record(&[
-            ("status", Type::Enum(vec!["done".into(), "todo".into()])),
-            ("title", Type::Word("text".into())),
-        ])
+        record(&[("status", Type::Any), ("title", Type::Any)])
     );
     assert_eq!(claim.the, "concept.todo/model");
     assert_eq!(claim.cardinality, Cardinality::One);
@@ -103,8 +100,8 @@ fn it_infers_a_concepts_claim_from_its_premises() -> Result<()> {
     Ok(())
 }
 
-/// A chain of concepts is typed in any order: each reads the one after
-/// it, and they are written last first.
+/// A chain of concepts infers its claims in any order: each reads the one
+/// after it, and they are written last first.
 #[dialog_common::test]
 fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
     let chain = "(claim (:todo/title text) :app.todo/title)
@@ -112,10 +109,7 @@ fn it_infers_a_chain_of_concepts_written_in_reverse() -> Result<()> {
        (concept (?t :todo/third {:status ?s :title ?x}) (?t :todo/second {:status ?s :title ?x}))
        (concept (?t :todo/second {:status ?s :title ?x}) (?t :todo/first {:status ?s :title ?x}))
        (concept (?t :todo/first {:status ?s :title ?x}) (?t :todo/title ?x) (?t :todo/status ?s))";
-    let expected = record(&[
-        ("status", Type::Enum(vec!["done".into(), "todo".into()])),
-        ("title", Type::Word("text".into())),
-    ]);
+    let expected = record(&[("status", Type::Any), ("title", Type::Any)]);
     for name in ["todo/first", "todo/second", "todo/third"] {
         assert_eq!(the_claim(chain, name)?.value, expected, "{name}");
     }
