@@ -98,7 +98,7 @@ Words used:
 What it costs, in one line: one authored rule is one stored rule of 301
 to 703 bytes of body (measured), where lowered rules are 876 to 6,420;
 a load that evaluates on the engine alone pays the lowering then, 2.5 to
-23 ms a rule on this machine (measured), which a stored lowered rule
+25 ms a rule on this machine (measured), which a stored lowered rule
 would not pay.
 
 ## 2. The stored form, exactly
@@ -386,7 +386,7 @@ measured:
 
 How the search grows (`many_members_alike`): with n members alike that
 nothing tells apart, it spells n + 1 bodies, not n factorial. At 64
-members it spells 65 bodies in 72 ms and labels the rule. Where the
+members it spells 65 bodies in 72 to 82 ms and labels the rule. Where the
 template tells the members apart it spells none (2.4 ms at 64). The
 labelling refuses a rule past 1,024 spellings (`SEARCH_BOUND`,
 `canonical.rs:73`), alike in every spelling of it; no rule tried here
@@ -1214,20 +1214,20 @@ five claims and reading the text):
 
 | rule | read, lower and compile on the engine alone | read for the match before the engine | decode its lowered bodies |
 |---|---|---|---|
-| (a) | 6.1 ms | 3.7 ms | 0.7 ms (1 body) |
-| (b) | 13.7 ms | 3.8 ms | 2.6 ms (2) |
-| `app.do/induce` | 21.3 ms | 8.8 ms | 3.9 ms (4) |
-| (c) | 27.2 ms | 4.1 ms | 5.8 ms (4) |
+| (a) | 6.1 to 7.6 ms | 3.7 to 4.2 ms | 0.7 to 1.1 ms (1 body) |
+| (b) | 13.7 to 15.0 ms | 3.8 to 4.0 ms | 2.6 to 2.7 ms (2) |
+| `app.do/induce` | 21.3 to 22.2 ms | 8.8 to 9.7 ms | 3.9 to 4.5 ms (4) |
+| (c) | 27.2 to 30.8 ms | 4.1 to 5.6 ms | 5.8 to 7.7 ms (4) |
 
-These are the run kept in the measurements file. An earlier run gave
-7.6, 15.0, 21.6 and 30.8 ms in the first column and 1.1, 2.6, 4.4 and
-7.7 ms in the third: wall time, which moves by a quarter between runs.
+Each cell is the least and the most of three runs of the test. It is
+wall time, and it moves by a quarter between runs. The measurements file
+holds the last run.
 
 Read as: lowering and compiling the lowered rules costs about the
-difference of the first two columns, 2.5 to 23 ms a rule. A replica that
+difference of the first two columns, 2.5 to 25 ms a rule. A replica that
 loads a stored rule about syntax and evaluates it on the engine alone
 pays that at load under this design. Under stored lowered rules it would
-pay the third column, 0.7 to 5.8 ms. So on that path this design costs
+pay the third column, 0.7 to 7.7 ms. So on that path this design costs
 three to four times as much to load. On the path that matches before the
 engine there is nothing to lower, and this design pays a decode of one
 body of 301 to 703 bytes, which was not timed and is less than the third
@@ -1567,7 +1567,7 @@ to prevent.
 cheapest to evaluate". This design stores a pattern nothing can evaluate
 as stored, and every replica translates it at every load. Measured here,
 that is three to four times the load cost of the lowered rules on the
-engine alone, 23 ms for one rule with keyword pairs. A library of two hundred
+engine alone, 25 ms for one rule with keyword pairs. A library of two hundred
 such rules is seconds of lowering on a cold start, on a phone. The
 answer given, a local cache of what was lowered, is a second copy of
 every rule that this design then does not count.
