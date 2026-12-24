@@ -4820,10 +4820,12 @@ mod tests {
             .is(format!("title {}", LINKS - 1));
         let middle = documents[LINKS / 2].clone();
         let hidden = the!("doc/hidden").of(middle).is("yes".to_string());
-        for (lost, transaction) in [
-            (LINKS, branch.transaction().retract(title)),
-            (LINKS / 2 + 1, branch.transaction().assert(hidden)),
-        ] {
+        for lost in [LINKS, LINKS / 2 + 1] {
+            let transaction = branch.transaction();
+            let transaction = match lost {
+                LINKS => transaction.retract(title.clone()),
+                _ => transaction.assert(hidden.clone()),
+            };
             transaction.commit().publish().perform(&operator).await?;
             let before = kept.rows_read().expect("it counts");
             let delta = kept.poll(&operator).await?.expect("rows are lost");
