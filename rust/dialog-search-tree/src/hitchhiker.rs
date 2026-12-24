@@ -1762,16 +1762,15 @@ mod tests {
     #[dialog_common::test]
     async fn it_reads_the_children_a_full_buffer_sheds_to_together() -> Result<()> {
         let storage = ObservingBlocks::new();
-        let manifest = Manifest {
-            fanout_n: 3,
-            max_segment: 200,
-            ..Manifest::default()
-        };
         let mut edit = TransientTree::<[u8; 4], Vec<u8>>::empty_with_manifest(
             crate::helpers::test_subject(),
-            manifest,
+            Manifest {
+                max_segment: 200,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
         );
-        for key in 0..3000u32 {
+        for key in 0..8000u32 {
             edit = edit.insert(key.to_be_bytes(), vec![1; 4], &storage).await?;
         }
         let mut delta = Delta::zero();
@@ -1780,23 +1779,38 @@ mod tests {
             let block = node.buffer().expect("a node built from its block has one");
             storage.store(block.clone());
         }
+        let reading = crate::Reading::new(crate::helpers::test_subject());
+        let root: PersistentNode<[u8; 4], Vec<u8>> = reading.node(&storage, tree.root()).await?;
+        let root = TransientNode::open(&root, Vec::new())?;
+        let edges: Vec<u32> = super::link_bounds(&root.as_index()?.children)?
+            .into_iter()
+            .map(|bound| {
+                let mut key = [0; 4];
+                key[..bound.len()].copy_from_slice(bound);
+                u32::from_be_bytes(key)
+            })
+            .collect();
 
-        let mut live = HitchhikerTree::open(&tree).with_op_buf_size(40);
-        for key in (0..3000u32).step_by(60) {
-            live = live
-                .insert_deferred(key.to_be_bytes(), vec![2; 4], &storage)
-                .await?;
-        }
-        storage.reset();
-        let live = live.settle(&storage).await?;
-
-        let reads = storage.read_log().len();
-        let together = storage.peak_reads_in_flight();
-        assert!(together > 2, "{reads} reads, at most {together} together");
-        assert_eq!(storage.longest_solo_run(), 0, "no read waits alone");
-        for key in (0..3000u32).step_by(60) {
-            let found = live.get(&key.to_be_bytes(), &storage).await?;
-            assert_eq!(found, Some(vec![2; 4]));
+        for children in [2, 4, 8] {
+            // Two writes a child fill its buffer and overflow the root's.
+            let writes: Vec<u32> = edges[..children]
+                .iter()
+                .flat_map(|edge| [*edge, edge + 1])
+                .collect();
+            let mut live = HitchhikerTree::open(&tree).with_op_buf_size(2);
+            for key in &writes {
+                live = live
+                    .insert_deferred(key.to_be_bytes(), vec![2; 4], &storage)
+                    .await?;
+            }
+            storage.reset();
+            let live = live.settle(&storage).await?;
+            assert_eq!(storage.read_log().len(), children);
+            assert_eq!(storage.peak_reads_in_flight(), children);
+            for key in &writes {
+                let found = live.get(&key.to_be_bytes(), &storage).await?;
+                assert_eq!(found, Some(vec![2; 4]));
+            }
         }
         Ok(())
     }
