@@ -685,6 +685,38 @@ read in, and a reader asking where a claim is held was not told.
   layer elsewhere, answers by layer from the upgrade on. One that uses
   the layer variable nowhere else answers as before.
 
+### Breaking: one fact of several relations under `unless` leaves out what holds all of them
+
+[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
+
+`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
+both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
+leaves out a `?t` that holds either.
+
+What this changes for you:
+
+- A select, a rule, a concept, an effect and an `induce` with such an `unless`
+  answer more: what holds one of its relations and not all is kept. For the
+  former answer write an `unless` for each.
+- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
+  as each says something of one relation. The error says to conclude the fact
+  in a rule of its own and to read that under `unless`.
+- Each relation of such a fact is asked for by itself, all at once, so it takes
+  no more round trips than an `unless` for each. A rule built in Rust that
+  negates a concept of several required fields is read so too, and answers what
+  it did.
+- A relation of one value written twice in it with two values is refused,
+  `Error::Refused`, as it could never leave anything out.
+
+Why: a fact means the same wherever it is written, and outside `unless` its
+relations are all to hold.
+
+Compatibility: an `unless` of one relation, and several of them, keep their
+stored form and their identity. A rule of this spelling gets another identity
+when it is written again. No release takes the spelling, but a branch written by
+a pre-release may hold such a rule: it goes on answering as two `unless` until
+it is retracted, so retract it before writing it again.
+
 ### Breaking: a claim that stands in several layers is elected at its newest version
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246).
