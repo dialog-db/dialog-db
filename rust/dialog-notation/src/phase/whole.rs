@@ -449,7 +449,11 @@ impl<'a> Read<'a> {
                     .filter(|premise| !coalesced(premise))
                     .cloned()
                     .collect();
-                Cow::Owned(super::view::types_written(&others, relations))
+                Cow::Owned(super::view::types_checked(
+                    &others,
+                    relations,
+                    Claim::written,
+                ))
             }
         };
         Read {

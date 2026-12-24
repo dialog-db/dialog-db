@@ -266,12 +266,16 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "tied_number_types.rs"]
+mod tied_number_types;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "type_hole.rs"]
 mod type_hole;
+#[path = "typed_blanks.rs"]
+mod typed_blanks;
 #[path = "typed_constants.rs"]
 mod typed_constants;
 #[path = "typed_listings.rs"]
