@@ -20,7 +20,7 @@
 use dialog_capability::history::Origin;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, region_entry};
-use dialog_corpus::{Changes, Instruction, Selector};
+use dialog_corpus::{Changes, Entity, Instruction, Selector};
 use dialog_query::rule::statement::Reach;
 use futures_util::{StreamExt as _, join, stream};
 use std::collections::BTreeSet;
@@ -151,6 +151,8 @@ pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads
     let written = Changes::new();
     let overlay = OverlayTriggers::default();
     let moved = Reach::Relation(branch_revision_attr());
+    // Whatever is stored, since the commit that writes the pointer looks it
+    // up to find a layer that does not read.
     let pointer = async {
         let _ = watching(&dispatch, BTreeSet::from([moved.clone()]), &overlay, env).await;
     };
@@ -168,13 +170,16 @@ pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads
                 arrived.insert(&fact.of);
             }
         }
-        for rule in arrived {
-            if let Ok(Some(body)) = dispatch.deductive(rule, &overlay, env).await {
-                let concluded = body.conclusion().with().iter();
-                touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
+        let looking = async {
+            for rule in arrived {
+                if let Ok(Some(body)) = dispatch.deductive(rule, &overlay, env).await {
+                    let concluded = body.conclusion().with().iter();
+                    touched.extend(concluded.map(|(_, field)| Reach::of(field.descriptor().the())));
+                }
             }
-        }
-        let _ = watching(&dispatch, touched, &overlay, env).await;
+            watching(&dispatch, touched, &overlay, env).await
+        };
+        let _ = dispatch.where_watched(looking, env).await;
     };
     join!(pointer, entered);
 }
@@ -185,11 +190,10 @@ async fn watching<Env: RuleEnv>(
     mut touched: BTreeSet<Reach>,
     overlay: &OverlayTriggers,
     env: &Env,
-) -> Result<(), Halted> {
+) -> Result<Vec<Entity>, Halted> {
     let mut derived = BTreeSet::new();
     let keys = dispatch
         .expand_through_deduction(&mut touched, &mut derived, overlay, env)
         .await?;
-    dispatch.filed(Watch::On, &keys, overlay, env).await?;
-    Ok(())
+    dispatch.filed(Watch::On, &keys, overlay, env).await
 }

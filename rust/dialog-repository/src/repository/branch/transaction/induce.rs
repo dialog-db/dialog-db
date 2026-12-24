@@ -101,7 +101,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
 };
-use futures_util::future::{join_all, try_join_all};
+use futures_util::future::{Either, join_all, select as either, try_join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{StreamExt as _, TryStreamExt, join, stream};
 
@@ -524,25 +524,6 @@ where
         // not a row of the round also writes it (see
         // [`expand_through_deduction`](Dispatch::expand_through_deduction)).
         let mut derived: BTreeSet<Reach> = BTreeSet::new();
-        let mut bodies = Vec::new();
-        for entity in &installed_deductive {
-            bodies.extend(dispatch.deductive(entity, &overlay, env).await?);
-        }
-        // The body a retraction names is in the retraction.
-        for (entity, bytes) in withdrawn {
-            if let Ok(Hydrated::Deductive(body)) = dispatch.view.rule_cache().stored(entity, bytes)
-            {
-                bodies.push(body);
-            }
-        }
-        for body in bodies {
-            for (_, field) in body.conclusion().with().iter() {
-                let reach = Reach::of(field.descriptor().the());
-                derived.insert(reach.clone());
-                touched.insert(reach);
-            }
-        }
-
         // The frozen round view: branch ⊕ durable changes ⊕ this
         // round's transients, through the same layered QueryEnv a
         // transaction query uses, so rule bodies read exactly what a
@@ -584,18 +565,52 @@ where
         #[cfg(test)]
         let view = view.with_demand(crate::Demand::counting_into(oracle::rows_counter()));
 
-        // Close the touched set over derivation: a base-fact write
-        // reaches inductive rules premised on the derived concepts it
-        // (transitively) supports through deductive rules.
-        let keys = dispatch
-            .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
-            .await?;
+        let looking = async {
+            let mut bodies = Vec::new();
+            for entity in &installed_deductive {
+                bodies.extend(dispatch.deductive(entity, &overlay, env).await?);
+            }
+            // The body a retraction names is in the retraction.
+            for (entity, bytes) in withdrawn {
+                if let Ok(Hydrated::Deductive(body)) =
+                    dispatch.view.rule_cache().stored(entity, bytes)
+                {
+                    bodies.push(body);
+                }
+            }
+            for body in bodies {
+                for (_, field) in body.conclusion().with().iter() {
+                    let reach = Reach::of(field.descriptor().the());
+                    derived.insert(reach.clone());
+                    touched.insert(reach);
+                }
+            }
 
-        // Trigger-indexed discovery: one `dialog.rule/on` lookup per
-        // touched attribute, kept across commits. Nothing ever
-        // enumerates all rules.
+            // Close the touched set over derivation: a base-fact write
+            // reaches inductive rules premised on the derived concepts it
+            // (transitively) supports through deductive rules.
+            let keys = dispatch
+                .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
+                .await?;
+
+            // Trigger-indexed discovery: one `dialog.rule/on` lookup per
+            // touched attribute, kept across commits. Nothing ever
+            // enumerates all rules.
+            dispatch.filed(Watch::On, &keys, &overlay, env).await
+        };
+        // What a pull brought can fire nothing where no effect is held, and
+        // what it brought is much to look up: whether one is, which the
+        // arrivals of a stack asked already, is asked beside it.
+        let woken = round == 1
+            && !arrived.is_empty()
+            && !dispatch.layers.is_empty()
+            && installed.is_empty()
+            && overlay.on.is_empty();
         let mut candidates: BTreeSet<Entity> = BTreeSet::new();
-        candidates.extend(dispatch.filed(Watch::On, &keys, &overlay, env).await?);
+        match woken {
+            true => candidates.extend(dispatch.where_watched(looking, env).await?),
+            false => candidates.extend(looking.await?),
+        }
         candidates.extend(installed.iter().cloned());
 
         // Attributes that changed derivedly: a candidate premised on
@@ -1468,6 +1483,27 @@ impl<'a> Dispatch<'a> {
             }
         }
         false
+    }
+
+    /// What `looking` finds, or nothing where no inductive rule is stored
+    /// in a layer rules run from ([`watches`](Self::watches)): both are asked
+    /// at once, and `looking` is dropped, whatever it would have failed with,
+    /// as soon as nothing could fire on what it finds.
+    pub(super) async fn where_watched<Env: RuleEnv>(
+        &self,
+        looking: impl Future<Output = Result<Vec<Entity>, Halted>>,
+        env: &Env,
+    ) -> Result<Vec<Entity>, Halted> {
+        let watches = Box::pin(self.watches(env));
+        match either(watches, Box::pin(looking)).await {
+            Either::Left((false, _)) => Ok(Vec::new()),
+            Either::Left((true, looking)) => looking.await,
+            Either::Right((Ok(found), _)) => Ok(found),
+            Either::Right((failed, watches)) => match watches.await {
+                true => failed,
+                false => Ok(Vec::new()),
+            },
+        }
     }
 
     /// Whether this line's committed tree files an inductive rule, or does
