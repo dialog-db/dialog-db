@@ -22,11 +22,13 @@
   Lines that start `STORED` are the laid-out document's measurements
   (`tests/stored_definitions.rs`,
   [`stored-definitions/measurements.txt`](stored-definitions/measurements.txt)).
-- The body this document proposes is not built. The tests build its bytes
-  from the rules' text, with the engine's own labelling, and change no
-  crate. Sizes of bodies and what the labelling does are measured.
-  Entities of the proposed bodies are not computed and are written
-  `rule:<h>`.
+- The body this document proposes is not built in the engine. The tests
+  build its bytes from the rules' text, with the engine's own labelling,
+  and change no crate. Sizes of bodies and what the labelling does are
+  measured. A prototype in the test reads a rule back from its body
+  alone, and carries one from a replica to a second that held no block,
+  which compiles a form with it (part 10). Entities of the proposed
+  bodies are not computed and are written `rule:<h>`.
 
 Words used:
 
@@ -74,7 +76,8 @@ Words used:
    order of their bytes. Names, the source map, the order things were
    written in and the format number are not in identity. Measured: every
    pair of spellings tried gives one body, byte for byte, including two
-   set members alike but for their variables.
+   set members alike but for their variables, and so does each of 400
+   generated rules written twice.
 7. **The format number of the body is the version of the pattern
    language.** A body is written in the lowest format that can say it. A
    release evaluates everything of every format it reads. What a release
@@ -98,7 +101,7 @@ Words used:
 What it costs, in one line: one authored rule is one stored rule of 301
 to 703 bytes of body (measured), where lowered rules are 876 to 6,420;
 a load that evaluates on the engine alone pays the lowering then, 2.5 to
-23 ms a rule on this machine (measured), which a stored lowered rule
+25 ms a rule on this machine (measured), which a stored lowered rule
 would not pay.
 
 ## 2. The stored form, exactly
@@ -233,10 +236,14 @@ The envelope is today's (`rust/dialog-query/src/rule/body.rs:1-6`):
 { "format": 7, "rule": { "deduce": writes, "when": [premise, …] } }
 ```
 
-in dag-cbor, as one bytes value. "A body is written in the lowest format
-that can say it" (`body.rs:32-33`). So a rule with no form pattern is
-written in format 6 as today, byte for byte, and only a rule that holds
-a form pattern is in format 7.
+in dag-cbor, as one bytes value. Today every body is written in format 6
+(`WRITES_FORMAT`, `body.rs:118`). Formats 4 and 5 lived side by side:
+"A body is written in the lowest format that can say it, so a rule that
+holds a pattern is written in format 5 and every other rule in format 4
+… byte for byte as the release before wrote it" (`body.rs:32-36`).
+**Proposed**: formats 6 and 7 live side by side the same way. A rule
+with no form pattern is written in format 6 as today, byte for byte, and
+only a rule that holds a form pattern is in format 7.
 
 **What format 7 adds.** Where format 5 and 6 allow a pattern under
 `match` (a premise's `is`, a write's `is`, a formula's cell;
@@ -301,10 +308,12 @@ premises' references, `unless`, `needs`, and for an effect `name` and
 read as a structure, a constant by its own reference.
 
 **Proposed**: a form pattern is referenced the same way, node by node. A
-`set`'s members are referenced as a set, and a `struct`'s entries as a
-set of pairs, so the order of members is not in the identity even in
-principle. An application's items and a tuple's items are a list: their
-order is meaning.
+`set`'s members are referenced as their references in sorted order, and
+a `struct`'s entries likewise, so the order of members is not in the
+identity even in principle. A member that stands twice counts twice:
+they are not referenced as a set of references, which would make two
+members one (part 2.5, rule 4). An application's items and a tuple's
+items are a list: their order is meaning.
 
 | in the identity | not in the identity |
 |---|---|
@@ -345,8 +354,12 @@ The rules, in the order they are applied when a rule is stored:
    (`canonical.rs`, `search`). It skips a naming that a symmetry already
    found makes the same as one tried.
 4. **The members of a set and the entries of a struct are sorted by
-   their bytes** under the names chosen. A set with two equal members is
-   refused by the reader today.
+   their bytes** under the names chosen. The reader refuses a set
+   written with two equal members. Two members can still come out equal
+   after rule 1: in `#{(item ?a) (item ?b)}` with neither variable named
+   again, both are `(item _)`. Both are kept, since the pattern asks for
+   two members, and the rule is not the rule that asks for one
+   (measured, `two-blank-members`: 330 bytes against 301).
 5. **Premises are sorted by their bytes, one of each**, as today.
 
 The function is public and was written to be given such things: "Anything
@@ -366,6 +379,28 @@ Measured, each pair one body byte for byte (asserted by
 | (c) with other names and its struct's entries in another order | one body, 485 bytes |
 | `#{(first ?a) (second ?b)}` and `#{(second ?y) (first ?x)}` | one body (`set-order`). Under the lowered rules these are two entities (#1480) |
 | `{:when ?w :effect ?e}` and `{:effect ?effect :when ?when}` | one body (`key-order`) |
+| a template's own variables under other names | one body, 381 bytes (`own`, below) |
+
+**Over generated rules.** The pairs above were chosen by hand. Measured
+over 400 generated rules (`generated_rules_in_two_spellings_are_one_body`):
+patterns of calls and tuples with and without a rest at their end, sets
+with and without a rest, and structs with and without a rest and an
+entry whose key is a variable, two levels deep, with sets whose members
+are alike but for their variables, and templates that name some of the
+pattern's variables in places with an order and in sets, and a variable
+of their own. Each rule written twice, the second time with
+other names for every variable and with every set's members and every
+struct's entries in another order. Every pair is one body, byte for
+byte. The 400 rules hold 397 rests and give 370 different bodies (the
+other 30 are small rules the generator made twice), 7 needed a search,
+the most bodies the search spelled for one rule was 3, and none was
+refused (`DESIGN generated`; under another seed, 16 needed a search and
+every pair was again one body). The generator does not keep its rules meaningful:
+the property is of the labelling and the spelling. The other direction,
+that two rules that differ never share a body, needs no search for a
+counterexample: the body is a spelling from which the rule is read back,
+whole but for the names of its variables and the order of parts that
+have none. Two rules that share a body are read back as one rule.
 
 **Two members alike but for their variables.** Three cases, all
 measured:
@@ -385,11 +420,49 @@ measured:
 
 How the search grows (`many_members_alike`): with n members alike that
 nothing tells apart, it spells n + 1 bodies, not n factorial. At 64
-members it spells 65 bodies in 72 ms and labels the rule. Where the
+members it spells 65 bodies in 72 to 82 ms and labels the rule. Where the
 template tells the members apart it spells none (2.4 ms at 64). The
 labelling refuses a rule past 1,024 spellings (`SEARCH_BOUND`,
 `canonical.rs:73`), alike in every spelling of it; no rule tried here
 came near. A refused rule is refused at the check (R1).
+
+**A template's own variables.** Specification 001, "Variables an
+expansion introduces": "A variable in an expansion that the pattern
+binds is replaced by what it bound. Any other variable in an expansion
+is the expansion's own." Both are stored as variables of the body, and
+nothing marks which is which: a reader tells them apart as the
+specification does, by whether a premise binds it. They are named by the
+same labelling. Measured (`a_templates_own_variables`): the
+specification's rule
+
+```clj
+(deduce
+  (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax/form `(app/memo-kind ?name)))
+```
+
+written with `?todo ?kind ?text`, and written with its own `?t` and `?x`
+exchanged throughout, is one body of 381 bytes, in which `?t` is `~3`
+and `?x` is `~0` (`DESIGN own`). With `?t` and `?x` exchanged in the
+second part only, it is another rule and another body.
+
+A blank in a template is the blank its author wrote, "a part where any
+value will do". The specification refuses a template's own variable that
+is named once, so rule 1 above never makes a blank of one in a rule a
+check accepted.
+
+The specification derives the name each use gives such a variable from
+"the entity of the form being expanded, the path of that form in the
+top-level form, and the name that the rule gives the variable", and
+leaves open: "renaming a variable in a rule changes the name that each
+use derives, and so the identity of every rule that the expansion gave."
+**Proposed**: the name the rule gives is the stored name, `~3`, and not
+the written one. It is the same in every spelling of the rule, so
+renaming a variable in a rule about syntax changes nothing that a use
+derives. It changes only when the rule is another rule, or when a format
+labels otherwise, which part 2.3 makes a new format. The alternative
+keeps the written name, from the map, and then what a compile gives
+depends on the map, which part 3 forbids.
 
 ### 2.6 Data, not strings, and reading into a definition
 
@@ -411,8 +484,15 @@ apart. `dialog.rule/invalid` and `dialog.rule/error` are answered so
 today and "never stored". This is where his words of 2026-12-23 land, "I
 want to be able to show with a queries and formulas parsing, analyzing
 and compiling as query producing compiled form kind of like eval in
-lisps". It is the last step of part 10 and nothing before it waits on
-it.
+lisps". It is step 9 of part 10 and nothing before it waits on it.
+
+What "data, not strings" buys is not time. Measured (`DESIGN decode`):
+taking the proposed body apart as dag-cbor takes 8 to 21 µs for the four
+rules, and reading the same rules' text into nodes takes 15 to 46 µs.
+Both are small beside the milliseconds a rule costs to check and plan
+(part 9). What it buys is that a stored rule does not depend on which
+release's reader reads it, and that its identity is taken over what it
+says and not over how it was written.
 
 The alternative is the body as a composite value, readable as stored
 (vocabulary 3's encoding). What it costs is in part 2.1. What would make
@@ -491,6 +571,16 @@ Printed back from the body alone:
 Printed back with the name fact and the map, which hold `f`, `t`, the
 name and where each part stood: the text as written, in the printer's
 layout.
+
+Measured (`a_rule_read_back_from_its_body_expands_alike`): the test
+prints (a), (b) and (c) from their bodies alone, with a printer of about
+ninety lines, naming a variable `?v1` where the body has `~1`. Each text
+read back and stored again is the same body, byte for byte (part 11,
+case 26, on the prototype). The driver that exists, given the rule read
+back, expands a form as it does with the rule as written:
+`(app/overdue :thing/one)` to `(:thing/one :todo/overdue true)`, and a
+call of `app/assert-each` with and without keyword pairs to the same
+`app/do` form (`DESIGN read back`).
 
 #### (b) A rest, and a template written once for each member
 
@@ -623,10 +713,29 @@ notation's `claim` through the same API, with one name fact
 (`dialog.attribute/name`, `todo/text`) and a map. It has no body fact:
 its content is three to five values with no variable and no order in
 them, so there is nothing to spell canonically, and each is already a
-value a query reads. Its identity is the reference of the declaration,
-as today. Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from
+value a query reads. A rule about syntax that has to ask for a claim
+("Macros as data", criterion 4: "a macro refuses a payload whose type
+does not fit the command's declared claim, by asking for that claim")
+can then ask with ordinary premises over these facts, beside its
+pattern; how it is written is that milestone's open decision. Its
+identity is the reference of the declaration, as today. Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from
 the three facts and the name. The alternative, a body
 `{"format": N, "claim": {…}}` in the envelope of a rule, is in part 12.
+
+**Where this is thin.** It is measured for a claim of one value of text.
+A claim can say more: a record, `(claim (:chat/say {:text text}) …)`; a
+list, `(list text)`; an option; listed values, `[:draft :published]`; a
+collection keyed by a value, `{text entity}`; a cardinality and a layer.
+The notation keeps all of that for a claim (`Claim`,
+`rust/dialog-notation/src/phase/claim.rs:509`) and compiles a read of it
+to the engine's descriptors (`rust/dialog-notation/src/declare.rs`),
+which for a record may be several. Whether the declarations the engine
+stores say everything a claim says, so that every claim prints back from
+them and is one entity in every spelling, was not checked here. If they
+do not, a claim needs a content of its own: the body of the alternative.
+That would be one more reason to read his words of 2026-12-23, "I don't
+think we should try and shape claims into attributes", as he wrote them
+(part 12, choice 7 and reading 2).
 
 #### A concept
 
@@ -696,10 +805,13 @@ holds a whole form for each rule applied.
 **Where it is.** On the definition's own entity, one fact a spelling.
 Two spellings of one definition are one entity with two map facts
 (criterion 3). The same spelling in two documents is one fact. Not a
-separate `source:` entity: #1185 measured that at `rule-install` +27.5%,
-against +14.5% for one fact on the rule's own entity and +9.3% when it
-is written only where it adds something
-(`design/notation-requirements.md:1847-1859`).
+separate `source:` entity: #1185's first build, two more facts for each
+rule on a `source:` entity, cost `rule-install` +27.5%. One fact on the
+rule's own entity cost +14.5%, then +9.3% with the smaller map, for a
+rule that carries one, and nothing for a rule that writes none
+(`design/notation-requirements.md:1847-1859`). Where several maps are on
+one entity, #1185 shows the smallest valid one. Retracting a rule
+retracts its maps.
 
 **It is synced** (**proposed**; the milestone lists this as open). A map
 kept by each replica cannot meet criterion 4, "a peer's rule set aside
@@ -710,16 +822,44 @@ sets it aside is not the one that wrote it.
 from the start of a file nobody else has. **Proposed**: `line` counts
 from the first line of the definition's own form as its author wrote it,
 and the columns count characters from the start of that line. Which
-document the form stood in, and where, is not in the map: a path on the
-author's disk means nothing to a peer and tells it something the author
-did not choose to share. The author's own replica adds the document and
-the form's first line from the check that is running. A peer reports
-"line 1, columns 2 to 38 of the rule as written" beside the form printed
-back. The alternative is spans that count in the text the printer gives
-back. That needs no stored line, and it loses "the location in the
-source where it was written" for the author's own next session. What
-would make the proposal wrong: if he wants a refusal on a peer to point
-into a document, the document needs an identity of its own, which no
+document the form stood in, and at which of its lines, is not in the
+map. Two reasons:
+
+- A map that held the form's line in its document would change whenever
+  anything above the definition was edited. Every check of an edited
+  document would then retract and assert a map fact for every definition
+  below the edit, at about 148 thousand instructions each (part 9), and
+  "the same spelling is one fact" would hold only for definitions that
+  never move.
+- A path on the author's disk means nothing to a peer, and tells it
+  something the author did not choose to share.
+
+So a map is a function of the definition's own text and of nothing
+around it. A refusal raised while a document is being checked has the
+document at hand, and adds the document and the form's first line from
+the check that is running: criterion 1, and the first step of the
+milestone's demo ("the refusal names `?layer` and the line and column
+where it was written"). A refusal of a rule that came from the branch,
+on a peer or in the author's own later session, reports "line 1, columns
+2 to 38 of the rule as written" beside the form printed back.
+
+**This reads the milestone's demo more narrowly than it is written.** Its
+second step: "Sync the rule to a second replica and ask why it was set
+aside. Expect: the same names and location." Here the second replica
+gives the same names and the same place within the definition, and no
+line of a document. Criterion 7 says a diagnostic in an expansion
+"points back to the macro call as written (the file, line and form)":
+here the form is stored (`expands`), and the file and line are known
+only while the document that holds the call is being checked, which is
+when such a diagnostic is raised.
+
+The alternatives: store the form's line and column in its document, in
+the map or in a fact of its own, and pay the rewrites above; or spans
+that count in the text the printer gives back, which needs no stored
+line at all. What would make the proposal wrong: if he wants a refusal
+on a peer, or in a later session, to name a line of a document. Then the
+position has to be stored and rewritten when it moves, and to point
+*into* a document the document needs an identity of its own, which no
 requirement gives it yet.
 
 **A map that does not decode** is set aside and reported under
@@ -755,8 +895,8 @@ one name mean is R14 and is not changed here.
 the lowering wraps what a rule concludes as `{:rule "name" :is value}`
 (`lower/whole.rs:24-27`), so that two rules' conclusions about one form
 can be told apart, and the name is inside the lowered body and its
-identity. Measured in the laid-out document: an unnamed rule renamed is
-two entities. **Proposed**: the stored body concludes the value alone.
+identity. Measured in the laid-out document: one rule written under two
+names is two entities. **Proposed**: the stored body concludes the value alone.
 Where an evaluation needs to tell conclusions apart, it tags each with
 the rule's entity when it plans the rule. The entity is known by then,
 and the tag is not stored.
@@ -771,7 +911,10 @@ R67 says of every name. Then two effects of one body under two names are
 one rule with two names, and it goes when its last name does. The
 alternative is to leave an effect as it is. What would make the proposal
 wrong: if anything runs an effect once for each name it has, the name is
-meaning and belongs in the identity. This was a call accepted by a
+meaning and belongs in the identity. As read here, the engine does not:
+the name and the trigger are "what a writer finds it by to revoke it"
+(`canonical.rs:128-131`), which a fact serves. What a host does with an
+effect's name was not read. This was a call accepted by a
 coordinator and not by him, so it is his (part 12, choice 6).
 
 **What holds a definition.** R67: "a definition goes when its last name
@@ -825,6 +968,36 @@ used and is reported. A body with no index fact is found on the branch
 by no compile on any replica, so all replicas agree. (A source text's
 own rules are in force for that text whatever the branch holds, as
 specification 001 says.)
+
+Where it is reported: with the other reasons a rule is set aside, under
+`dialog.rule/invalid` and `dialog.rule/error`, which are answered when
+asked and never stored. Today's reasons are `older`, `newer`, `forged`,
+`undecodable`, `ill-typed`, `reserved`, `channel-conclusion`, `placed`,
+`needs`, `cycle`, `reads-itself` and `unlike`
+(`rust/dialog-repository/src/rules/error.rs:145-160`). **Proposed**: two
+more, `misfiled` for an index fact that its entity's body does not bear
+out or that has no body, and `unfiled` for a rule with a form pattern in
+a premise and no index fact for its word. Neither sets the rule's body
+aside for what else reads it: they say that the index and the body
+disagree, and which word a compile will not find it by.
+
+**What else a compile needs.** Specification 001: "A replica fetches the
+rules of the operators that a source text applies, and the rules of the
+relations those rules read." The second half is a premise beside a
+pattern that reads a derived relation. Those rules are found as any
+rule's are, by `derives` for the relation (below). A claim in force is
+found by the short name a form writes: `dialog.attribute/name` read by
+its value is one range, as a rule's word is.
+
+**A range is read whole or the compile fails.** The specification leaves
+open "a compile on a replica that cannot reach the rules it has not
+fetched", and proposes: "the compile fails, and never goes on with the
+rules that the replica happens to hold". This design needs that and gets
+it from how the index is read: the facts of one word are one range of
+keys, and a block of that range that is neither held nor reachable is an
+error of the read, never a shorter answer. A compile that cannot read
+the whole range of a word, or a body the range names, is refused and
+names the word. Not tested here (part 11, case 41).
 
 **What ordinary queries pay for stored rules about syntax.** A rule
 about syntax has `derives` and `reads` facts like any rule, so that the
@@ -910,7 +1083,7 @@ happens:
 | 1 | Two replicas of one release store the same rule in two spellings | one entity, one body, two maps | the same |
 | 2 | Two releases store the same rule, and both read the text as the same form | one entity, one body: the body is a function of the form and not of the release | the same |
 | 3 | Two releases whose readers read one text as two forms (a change such as #1464, part 8) | two entities, each a valid rule that means what its body says | both rules are in force on both replicas. A form both match is #1235's case. The migration of part 7 brings them to one |
-| 4 | Two releases lower or match a pattern differently | nothing differs | **they can compile one form two ways from one stored rule.** That is a fault in one of them, found by the conformance cases of part 11, which every release runs. A change of meaning made on purpose is a new format, never a new reading of an old one |
+| 4 | Two releases lower or match a pattern differently | nothing differs | **they can compile one form two ways from one stored rule.** That is a fault in one of them, found by the conformance cases of part 11 and the file of stored bodies of part 7, which every release runs. A change of meaning made on purpose is a new format, never a new reading of an old one |
 | 5 | A peer stores a body that is not spelled canonically: other variable names, members unsorted, a variable written once kept | the peer's bytes, under the entity | a reader takes the rule from the decoded body and computes its identity from that (`stored_as`), never from the bytes. If the identity is the entity, it is that rule and means the same everywhere. Measured for format 6: an ordinary rule's body with `~0` written `x0` decodes, its identity is the entity, and it encodes again to the canonical bytes (`DESIGN respelled body`). `Branch::upgrade_rules` rewrites it in the canonical bytes. If the identity is not the entity it is `forged` |
 | 6 | A body that does not hash to its entity | the bytes | `forged`: set aside and reported, on every replica of every release alike |
 | 7 | A body that is not the envelope, or does not decode in a format the release reads | the bytes | `undecodable`: set aside and reported. Every release that reads that format agrees |
@@ -919,7 +1092,21 @@ happens:
 | 10 | A forged index fact: `takes` on a rule whose body has no such word, or on an entity with no body | the fact | not used, reported. Every replica reads the same facts and decides the same. It costs each cold compile of that word one wasted read |
 | 11 | A real rule with no index fact | the body | found by no compile on any replica; reported when the rule is read some other way |
 | 12 | A map that does not decode, or one of two replicas does not hold the map yet | the map | the definition means the same. It prints with stored names where the map is not used |
-| 13 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
+| 13 | A replica that cannot reach the rules of a word it has not fetched | nothing differs | the compile is refused and names the word (part 5). It never goes on with the rules it happens to hold |
+| 14 | Two replicas each move one name from a rule to another, to two different rules | the name on both new rules, and on the old one no longer | the same on both, whichever arrived first: a name is a fact with many values and nothing reads the order. What two rules under one name mean is R14 |
+| 15 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
+
+One more case is not about what is stored: **a rule whose expansion
+does not end** ("Macros as data", criterion 3: "A peer's macro that does
+not parse, or that expands forever, is set aside and reported"). Whether
+an expansion ends depends on the rule, the form and the other rules, so
+it is found by a compile and not by a reader of the body. For replicas
+to agree, the bound has to be counted in steps and never in time
+(#1466), and it has to be the same number in every release that reads a
+format: a bound is part of what a format means. A release that raises it
+compiles a form another refuses, and writes nothing the other would have
+written otherwise. Which rule is then reported as set aside is #1466's
+to say. This design adds that it is named by entity.
 
 **Where "replicas converge" and "data never stops a replica" pull
 apart: cases 8 and 9.** A release that cannot read a rule of the word
@@ -931,7 +1118,10 @@ stopped it compiling that form.
 **Proposed: the rule is set aside and reported, and forms of that one
 word are refused at the check, naming the rule.** The index fact is
 outside the body, so the replica knows the word without reading the
-body. Every other word compiles as before, the replica opens, reads,
+body. It cannot check that fact against a body it cannot read, so it
+takes the fact at its word. That can only make it refuse a word a newer
+release compiles, never compile a form otherwise than the newer release
+does. Every other word compiles as before, the replica opens, reads,
 commits and syncs, and the refusal says what to do: upgrade, or retract
 the rule. So for the one word, convergence wins. For cases 6, 7, 10 and
 11 nothing is refused: every release agrees that the rule is not one, so
@@ -950,7 +1140,10 @@ index fact for `app/do` stops every older replica compiling `app/do`
 until it is retracted. His words, 2026-12-23: "I don't think there is
 real defense available besides not giving write access to untrusted
 peers". The report names the rule, and the commit that wrote it names
-who did. A word with no namespace is the core's alone (R40), so no
+who did. Such a peer can also write many index facts for one word on
+entities that hold no body. Each costs a cold compile of that word one
+read that finds nothing, and a line in the report. It stops no one, and
+it costs no more than what the peer wrote. A word with no namespace is the core's alone (R40), so no
 stored rule can take `deduce` or `claim`: an index fact for such a word
 is not used and is reported.
 
@@ -996,7 +1189,13 @@ old fact as a map of names alone. That is cheap and not owed.
    and refuses forms of that word (part 6).
 4. A feature never changes what an existing spelling means. If a meaning
    must change, the new meaning gets a new spelling in a new format and
-   the old spelling keeps the old meaning.
+   the old spelling keeps the old meaning. **Proposed**, so that this is
+   checked and not only said: a file of stored bodies in the repository,
+   each with forms and what the form compiles to under it, which every
+   release's tests run byte for byte. A change that alters a line of
+   that file for a format a release has written is refused in review; it
+   is a new format. Specification 001's conformance cases are the first
+   entries. This is what stands against case 4 of part 6.
 5. A release may stop evaluating an old format only by shipping its
    migration in `upgrade_rules`: decode the old body, build the rule in
    the current format, retract the old body, assert the new, and where
@@ -1026,43 +1225,83 @@ old fact as a map of names alone. That is cheap and not owed.
 
 **Keyword pairs (#1464).** The issue's three ways: pairs are parts in
 order (the reader today: `(app/call 1 :k 3)` is three parts), named
-parts, or facts about the form.
+parts, or facts about the form. It is not decided. His words of
+2026-12-24, as the lead of this design relayed them: "I did imagine that
+when you define some form unqualified keywords could be metadata on that
+form kind of like how ^{:name :x} works in clojure." "I'm not convinced
+it should be read level thing handled before syntax rules get to chime
+in or if it should be something that syntax rules themselves do." "It
+also seems to conflict I think with `(?entity :foo/bar ?value :in
+:session)` as in does `in` here represents metadata on the election form
+there or is it a parameter." "Specifically in `(app/do #{(assert ?f)}
+:name :x (p))` seems very ambiguous, is `:name :x` a pair or is it a
+`:name` and `:x` as operands of the `app/do` operator ?"
 
-The stored body of (c) is the 485 bytes of part 2.7 **under all three**.
-Its pattern writes no pair. It writes `... {?key ?value}`, a rest over a
-struct of one entry, and that is the same tree whichever way a pair is
-found in a form. What differs between the three is how the engine
-evaluates that node against a form: two parts at a time, the named
-parts, or facts. That is planning. Under stored lowered rules, (c) is
-four rules of 8,610 bytes that read `syntax.form/keyed` (`STORED c`),
-and is something else under each of the other two.
-
-**It is not independent in one case, and (a) is that case.** A pattern
-or a template that itself *writes* a pair outside braces is stored as
-the reader read it. (a)'s template is `(?t :todo/overdue true)`. Today
-that is an application with two items, and is stored so:
-
-```json
-{"apply": {"?": {"name": "~1"}}, "items": [{"entity:": "todo/overdue:"}, {"boolean:": true}]}
-```
-
-If #1464 makes a pair a named part wherever it is written, the same
-text reads as a form with one named part, and would be stored so:
+**What a stored node holds.** The parts of an application in the order
+they were written, a keyword as the constant it is. It does not say
+whether a keyword and the part after it are a pair. Measured
+(`pairs_written_outside_braces`), his two examples as templates:
 
 ```json
-{"apply": {"?": {"name": "~1"}}, "terms": {"todo/overdue": {"boolean:": true}}}
+{"apply": {"word": "app/do"}, "items": [{"set": [{"apply": {"word": "assert"}, "items": [{"?": {"name": "~0"}}]}]}, {"entity:": "name:"}, {"entity:": "x:"}, {"apply": {"word": "p"}}]}
 ```
 
-Another body and another entity for the same text. No stored form can
-be independent of this, since #1464 decides what form a text *is*. What
-this design gives is that the dependence is on the reader alone and is
-mechanical to migrate: the stored node holds its items in the order
-written with the keywords as constants, so `upgrade_rules` applies
-#1464's rule to each stored application and needs no text (part 7).
+```json
+{"apply": {"?": {"name": "~1"}}, "items": [{"entity:": "foo/bar:"}, {"?": {"name": "~0"}}, {"entity:": "in:"}, {"entity:": "session:"}]}
+```
 
-**Proposed**: decide #1464 before a rule that writes a pair outside
-braces is stored by a release. On a branch, before release, such rules
-may be stored and stored again (R3).
+Four items each (`DESIGN pair-in-call`, `pair-in-fact`). So the question
+he asks of `:name :x` is not answered by what is stored, and does not
+have to be answered before it is stored. It is answered by whatever
+reads the form the template gives.
+
+**What is stored under each way the question may go.** Three stored
+things: (c), whose pattern asks for pairs with `... {?key ?value}`; (a),
+whose template writes a fact, `(?t :todo/overdue true)`; and his
+`(app/do #{(assert ?x)} :name :x (p))` as a template.
+
+| the way | who pairs a keyword with the part after it | (c) | (a) | `(app/do … :name :x (p))` |
+|---|---|---|---|---|
+| Parts in order (today) | the pattern, where it is matched | 485 bytes, part 2.7 | 301 bytes, part 2.7 | four items, above |
+| Something rules about syntax do: the rule of the word reads its own pairs, and the reader changes nothing (put to him 2026-12-24, open) | the rule's pattern | the same | the same | the same |
+| Facts about the form, beside it | the reader, into facts; the form is unchanged | the same | the same | the same |
+| Read level, unqualified keywords only ("like ^{:name :x}") | the reader, into the form | the same, while a pattern asks as it does | the same: `:todo/overdue` has a namespace | **another body**: two items, and `name` where the node carries what is attached |
+| Read level, every keyword and the part after it | the reader, into the form | the same, while a pattern asks as it does | **another body**: no items, one named part | **another body** |
+
+His `(?entity :foo/bar ?value :in :session)` moves in the same two rows
+as his `app/do`, which is the conflict he names: under a read-level way
+the reader has to say whether `:in` is attached to the fact or is a part
+of it, and what is stored follows its answer.
+
+So this design depends on #1464 in exactly the ways in which the reader
+comes to read one text as another form. No stored form can be
+independent of those, since they decide what form a text *is*. In the
+first three ways nothing stored depends on pairs at all: what differs is
+how a pattern's `... {?key ?value}` is evaluated against a form, and
+that is planning. Under stored lowered rules, (c) is four rules of 8,610
+bytes that read `syntax.form/keyed` (`STORED c`), and is something else
+under each way.
+
+The last way is the one specification 001 already rules out for the
+reader: it "cannot be the reader's as it is, since it pairs the
+attribute and value of every fact, `(?e :name ?n)`". (a) is such a fact.
+So (a) moves only under a way the specification has set aside.
+
+Under either read-level way, the application node needs a place for
+what is attached. `terms` is that place if what is attached is the
+form's named parts, and a new key if it is kept apart from them. A new
+key is a change to format 7, which costs nothing before a release has
+written format 7.
+
+Where the reader does change, the change is mechanical to migrate: the
+stored node holds its items in the order written with the keywords as
+constants, so `upgrade_rules` applies the reader's new rule to each
+stored application and needs no text (part 7).
+
+**Proposed**: decide #1464 before a release stores a rule whose pattern
+or template writes a keyword and a part after it outside braces. On a
+branch, before release, such rules may be stored and stored again (R3).
+If he takes the second way, this dependency is gone.
 
 **`...` as one node (#1408).** Independent. The stored rest is
 `{"...": NODE}` and holds nothing of the node the reader gives for
@@ -1083,6 +1322,15 @@ named members is in a stored body. They decide which patterns a release
 can evaluate, and so which it writes (part 2.3), not how any is
 written.
 
+For #1465 this has a consequence he may want. Specification 001 lists
+the three as "features added to rules to get there, each open until
+Irakli confirms it as a feature of rules". Under this design no stored
+rule about syntax holds any of them, so they can stay how the engine
+evaluates a form pattern, and none has to be confirmed as something a
+rule may write for rules about syntax to be stored and run. Whether a
+rule may write them over lists and collections of data is then a
+question about data alone.
+
 ## 9. What it costs
 
 **Bytes.** Entity, attribute and value counted once. Bodies under "this
@@ -1102,10 +1350,10 @@ A name fact is about 76 bytes where a definition is named. A map fact is
 66 bytes and the map: 234 to 498 for the three rules, as the laid-out
 document built them.
 
-**Facts.** One more fact cost `rule-install` 9.3% where it was written
-only when it added something, about 148 thousand instructions a rule,
-"almost all of that cost … the tree write of the extra fact"
-(`notation-requirements.md:1847-1859`). Against a rule as stored today:
+**Facts.** One more fact cost `rule-install` 9.3% for each rule that
+carries it, about 148 thousand instructions a rule; "Almost all of that
+cost is the tree write of the extra fact, which no smaller encoding
+avoids" (`notation-requirements.md:1847-1859`). Against a rule as stored today:
 
 | definition | facts today | this design | more |
 |---|---|---|---|
@@ -1129,24 +1377,26 @@ five claims and reading the text):
 
 | rule | read, lower and compile on the engine alone | read for the match before the engine | decode its lowered bodies |
 |---|---|---|---|
-| (a) | 6.1 ms | 3.7 ms | 0.7 ms (1 body) |
-| (b) | 13.7 ms | 3.8 ms | 2.6 ms (2) |
-| `app.do/induce` | 21.3 ms | 8.8 ms | 3.9 ms (4) |
-| (c) | 27.2 ms | 4.1 ms | 5.8 ms (4) |
+| (a) | 6.1 to 7.6 ms | 3.7 to 4.2 ms | 0.7 to 1.1 ms (1 body) |
+| (b) | 13.7 to 15.0 ms | 3.8 to 4.0 ms | 2.6 to 2.7 ms (2) |
+| `app.do/induce` | 21.3 to 22.2 ms | 8.8 to 9.7 ms | 3.9 to 4.5 ms (4) |
+| (c) | 27.2 to 30.8 ms | 4.1 to 5.6 ms | 5.8 to 7.7 ms (4) |
 
-These are the run kept in the measurements file. An earlier run gave
-7.6, 15.0, 21.6 and 30.8 ms in the first column and 1.1, 2.6, 4.4 and
-7.7 ms in the third: wall time, which moves by a quarter between runs.
+Each cell is the least and the most of three runs of the test. It is
+wall time, and it moves by a quarter between runs. The measurements file
+holds the last run.
 
 Read as: lowering and compiling the lowered rules costs about the
-difference of the first two columns, 2.5 to 23 ms a rule. A replica that
+difference of the first two columns, 2.5 to 25 ms a rule. A replica that
 loads a stored rule about syntax and evaluates it on the engine alone
 pays that at load under this design. Under stored lowered rules it would
-pay the third column, 0.7 to 5.8 ms. So on that path this design costs
+pay the third column, 0.7 to 7.7 ms. So on that path this design costs
 three to four times as much to load. On the path that matches before the
-engine there is nothing to lower, and this design pays a decode of one
-body of 301 to 703 bytes, which was not timed and is less than the third
-column by the size of the bodies. A replica may keep what it lowered,
+engine there is nothing to lower. This design then pays for taking one
+body apart, 8 to 21 µs for the four bodies (`DESIGN decode`), and for
+checking it against its entity, which is a labelling: 0.1 to 0.4 ms for
+rules of this size (`DESIGN alike … 2 members`). Building the matcher
+from the nodes is not built and not timed. A replica may keep what it lowered,
 under the rule's entity, as it keeps a plan: derived, never synced.
 These are times and not instruction counts. The gate's instrument was
 not run.
@@ -1176,7 +1426,7 @@ stored before a release is owed a migration (R3).
 | # | the step | ends in | depends on | before he answers |
 |---|---|---|---|---|
 | 1 | **Rule (a), stored and synced.** In `dialog-query`: the form pattern (variable, blank, constant, word, application, tuple), its wire form under `match`, format 7 as the lowest format of a body that holds one, its reference and its atoms for the labelling. In `dialog-notation`: a checked rule about syntax installs as that rule with `takes` and `name`; a compile finds the rules of a form's word by the index, checks each against its body, and gives them to the driver that exists | a test with a local S3 server and two replicas (`#[dialog_common::test]`, as `tests/retract_rule.rs`): A checks a document that defines `app/overdue` and pushes; B, holding no block, compiles `(app/overdue todo:1)` to `(todo:1 :todo/overdue true)`; the entity is the same from two spellings; an index fact with no body is set aside and other words compile | nothing open. Rule (a) has no set, no rest, no pair written in its pattern. Uses the spike's reads (#1410) | yes |
-| 2 | **Sets, structs and rests.** The other three nodes; a member as an atom of its own; members and entries in the order of their bytes | the assertions of `stored_definitions_design.rs` as tests of the engine's own body: every pair of part 2.5 one entity. Rules (b), (c) and the port's twenty stored and synced. Closes #1480 | #1408's calls confirmed, for what the reader gives. #1464 for a rule that writes a pair outside braces; until then such a rule is refused at the check | yes |
+| 2 | **Sets, structs and rests.** The other three nodes; a member as an atom of its own; members and entries in the order of their bytes | the assertions of `stored_definitions_design.rs` as tests of the engine's own body: every pair of part 2.5 one entity. Rules (b), (c) and the port's twenty stored and synced. Closes #1480 | #1408's calls confirmed, for what the reader gives. #1464 before a release stores a rule that writes a keyword and a part after it outside braces (part 8) | yes |
 | 3 | **Names.** `dialog.rule/name` for every named rule; the name out of what a rule about syntax concludes; a conflict named by entity | an unnamed rule and a named one of one body are one entity; a rename moves a fact and no entity. Closes #1481 | choice 6 for effects. #1235 for what a conflict gives | the part that is not effects |
 | 4 | **What a replica cannot read.** `newer` and `older` refuse forms of the word; the rest is set aside only | peer tests on the volatile and the filesystem provider, each asserting the variant with `matches!`, that nothing was written, and that another word compiles | choice 5 | no |
 | 5 | **The source map grown.** `order`, `refers`, `spans`, `expands`; printing back from the body and the map | milestone criteria 1 to 5 and 7 as tests; a test that deletes every map and compiles the same | #1185's code, which is on `feat/notation-integration`; #1198; choice 8 | `order` and `refers`, yes |
@@ -1190,7 +1440,8 @@ Where each open issue lands:
 
 - #1189 is this whole table. #1410 is step 1's finding and the read of
   `derives` (part 5). #1480 closes at step 2 and #1481 at step 3.
-- #1464 gates the rules of step 2 that write a pair outside braces.
+- #1464 gates the release, not the build, of rules that write a keyword
+  and a part after it outside braces (part 8).
   #1408 gates what the reader gives step 2, not what is stored.
 - #1407, #1465, #1466 and #1421 gate step 6 and nothing before it.
 - #1461, the expander's tests on the driver and the expander removed, is
@@ -1206,25 +1457,44 @@ Where each open issue lands:
 - #1235 decides what step 3's conflict gives. #1198 and #1185 are step
   5's. #1167 is step 7's.
 
+**Step 1 was run as a prototype outside the engine** (`synced`, in
+`stored_definitions_design.rs`, with `integration-tests`). One replica
+stores rules (a), (b), (c) and the `app/memo-kind` rule as their
+proposed bodies, each with an index fact for its word, and two index
+facts for `app/overdue` that no body bears out (one on an entity with no
+body, one on the entity of a rule that takes another word), and pushes
+to a local S3 server. A second replica pulls the head, holding no block.
+It reads the index for `app/overdue` and finds three facts, sets aside
+the two that no body bears out, reads the one body back, and compiles
+`(app/overdue :thing/one)` to `(:thing/one :todo/overdue true)`, in 2
+requests (`DESIGN synced`). What the prototype does not do is what step
+1 has to build: the facts are under `design.` names, the entity is not
+the body's reference, the body is not checked against its entity, and
+nothing is installed through the engine.
+
 **Step 1 is the first thing to build, and is a day or two.** It is small
 because the engine does not have to evaluate a form pattern yet: the
 notation's driver evaluates the rule, as it evaluates every rule about
 syntax today, and the engine stores it, hashes it, checks it and syncs
 it. Until step 6 a rule that holds a form pattern is run by a compile
-and by nothing else: where the engine loads rules for a query it passes
-over such a rule and reports that it did (which report is step 1's to
-name; a silent pass is not acceptable, R2). An ordinary query cannot read what it derives,
+and by nothing else. The engine decodes it, checks its identity and
+types a form pattern's cell as a form's value. A query outside a compile
+that reads a relation such a rule derives is refused when it is planned,
+with a specific error that names the relation, and is not answered as if
+the rule were not there. An ordinary query cannot read what it derives,
 since the relations of syntax are reserved and "Only the reader writes
 `:syntax/form`, into the layer that is dropped when compilation ends"
-(specification 001, "The relations of syntax are reserved"). A rule
-that holds a form pattern over any other relation is refused at the
-check until step 6 (R1). So what step 1 accepts runs every way it can be
-used. This order is his words of 2026-12-24, "It can be two stages but I
+(specification 001, "The relations of syntax are reserved"), so such a
+query has nothing to read today either. A rule that holds a form pattern
+over any other relation is refused at the check until step 6 (R1). So
+what step 1 accepts runs every way it can be used, and the one use it
+cannot serve is refused where its author can act. This order is his words of 2026-12-24, "It can be two stages but I
 don't care about syntax rules if users can't define them and sync them":
 defining and syncing come first.
 
-The prototype of step 1's labelling is `stored_definitions_design.rs`
-(about 300 lines for the nodes, the atoms and the spelling). The
+The prototype of step 1's labelling, of reading a body back and of the
+path between two replicas is `stored_definitions_design.rs` (about 300
+lines for the nodes, the atoms and the spelling, 90 for the printer). The
 prototype of its finding and loading is the spike's
 `syntax_rules/store.rs` on `spike/syntax-rules-partial-replica`, whose
 stored text is replaced by the body.
@@ -1293,33 +1563,52 @@ The source map:
     entity.
 27. A definition that a rule about syntax expanded to prints back as the
     form before expansion.
+28. A document edited above a definition, and checked again, writes no
+    map fact for that definition.
 
 What a replica cannot read, each written as a peer writes it and not
 through the checked API, on the volatile and the filesystem provider:
 
-28. A body that does not hash to its entity is `forged`; forms of its
+29. A body that does not hash to its entity is `forged`; forms of its
     word compile as without it.
-29. A body in a format the release does not read is `newer`; a form of
+30. A body in a format the release does not read is `newer`; a form of
     its word is refused at the check, naming the rule; a form of another
     word compiles.
-30. An index fact with no body, and one whose body has no such word, is
-    not used and is reported; the word compiles as without it.
-31. A body with no index fact is used by no compile.
-32. A body spelled otherwise than canonically, whose identity is its
+31. An index fact with no body, and one whose body has no such word, is
+    not used and is reported as `misfiled`; the word compiles as without
+    it.
+32. A body with no index fact is used by no compile, and is reported as
+    `unfiled`.
+33. A body spelled otherwise than canonically, whose identity is its
     entity, means what the canonical body means.
-33. An index fact for a word with no namespace is not used and is
+34. An index fact for a word with no namespace is not used and is
     reported.
-34. With any of these on the branch, the replica opens, reads, commits
+35. With any of these on the branch, the replica opens, reads, commits
     and syncs.
 
 Versions and migration:
 
-35. A store written by v0.5.0 upgrades with one run of `upgrade_rules`,
+36. A store written by v0.5.0 upgrades with one run of `upgrade_rules`,
     and every rule answers as it did.
-36. A body in an earlier format than the release evaluates is `older`
+37. A body in an earlier format than the release evaluates is `older`
     until the upgrade runs, and is then the rule it was.
-37. The stored body of rule (c) is the same bytes under each reading of
-    keyword pairs (#1464).
+38. The stored body of rule (c) is the same bytes under each reading of
+    keyword pairs (#1464), and a template that writes `:name :x` after a
+    part is stored as its parts in the order written.
+39. Until the engine evaluates form patterns: a query outside a compile
+    that reads a relation a format 7 rule derives is refused when
+    planned, with a specific variant; a rule with a form pattern over a
+    relation that is not one of syntax is refused at the check.
+40. A rule whose template has variables of its own is one entity under
+    other names for them, and the name a use derives for each is the
+    same from every spelling of the rule.
+41. A compile of a word on a replica that holds part of that word's
+    index range and cannot reach the rest is refused, names the word,
+    and writes nothing.
+42. A claim defined on one replica is found on a second by the short
+    name a form writes, with no other claim fetched from another block.
+43. The file of stored bodies: each body of a format a release has
+    written compiles each of its forms to the bytes the file holds.
 
 ## 12. For the maintainer
 
@@ -1369,20 +1658,30 @@ Versions and migration:
    alternative for a claim: a body `{"format": N, "claim": {…}}` in the
    envelope of a rule. What changes: one loader and one quarantine path
    for every definition, against three to five facts a query already
-   reads and a migration from 0.5 that exists.
+   reads and a migration from 0.5 that exists. This is the choice this
+   document is least sure of: it is checked for a claim of one value,
+   and not for a claim of a record, a list or a keyed collection (part
+   2.7).
 8. **The source map.** Chosen: synced; one fact a spelling on the
    definition's entity; a span counts lines from the first line of the
    definition's own form and names no document (part 3). The
-   alternatives: kept by each replica; spans that count in the text
-   printed back. What changes: whether a peer can report where a rule
-   was written, and whether a map says anything of the author's files.
+   alternatives: kept by each replica; the form's line in its document
+   stored too; spans that count in the text printed back. What changes:
+   whether a peer can report where a rule was written, whether an edit
+   above a definition rewrites its map, and whether a map says anything
+   of the author's files.
 9. **Where a body lies.** Chosen: on its entity, as today, with a copy
    under the word not built in the first steps. Measured: 18 requests
    against 2 to read the 16 rules of a word among 4,000 (part 5). The
    alternative: the copy from the start. What changes: one more fact and
    the body again for each rule about syntax.
 10. **Keyword pairs (#1464)** before a release stores a rule that writes
-    a pair outside braces (part 8). Rule (a) is such a rule.
+    a keyword and a part after it outside braces (part 8). The stored
+    form depends on it only if the reader comes to read such a text as
+    another form. If pairs are something the rule of a word reads, and
+    the reader does not change, nothing stored depends on it. Rule (a)
+    moves only if the reader pairs every keyword, which specification
+    001 has set aside.
 11. **The names of the relations of syntax**, once and for all, before a
     release stores a body: specification 001 puts them in `dialog.syntax`
     and leaves open whether the short spelling stands for the full name.
@@ -1392,6 +1691,16 @@ Versions and migration:
     compiled under** (specification 001, open). This design makes it
     cheap: a set of entities. It matters most if choice 5 goes to "set
     aside only".
+13. **A compile that cannot reach the rules of a word.** Chosen: it is
+    refused and names the word, as specification 001 proposes (part 5).
+    The alternative: go on with the rules held. What changes: whether a
+    replica that is offline can compile a word whose rules it has only in
+    part, and give something another replica would not.
+14. **The name a use derives for a template's own variable.** Chosen:
+    from the variable's stored name, the same in every spelling of the
+    rule (part 2.5). The alternative: from the written name, as the
+    specification says today. What changes: whether renaming a variable
+    in a rule about syntax changes what each use of the rule gives.
 
 ### Where this departs from what he has said, or reads it in a way he may not have meant
 
@@ -1443,7 +1752,13 @@ Versions and migration:
    stored form can be taken back.
 7. **An effect's name in its identity** was a call accepted by a
    coordinator. Choice 6 reverses it.
-8. **Specification 001, "Rules about syntax are stored"**, was written
+8. **The source-map milestone's demo, step 2**: "Sync the rule to a
+   second replica and ask why it was set aside. Expect: the same names
+   and location." This design gives the second replica the same names
+   and the same place within the definition, and no line of a document
+   (part 3). If the location must be a line of the author's document,
+   choice 8's alternative is the one to take.
+9. **Specification 001, "Rules about syntax are stored"**, was written
    before this and should be read against part 2 once he decides.
 
 ## 13. The strongest case against this design
@@ -1461,11 +1776,18 @@ number. The engine, which knew values, now knows syntax. That is the
 coupling the split between `dialog-query` and `dialog-notation` exists
 to prevent.
 
+**It gives the engine two pattern languages.** One over values, which
+has maps and lists and, if #1465 is confirmed, a rest. One over forms,
+which has applications, sets, structs and a rest of its own. His words
+were that a need found in a syntax rule is probably a need of regular
+rules. The honest reading of that is one pattern language that grows,
+not a second one beside it for the one kind of value that is a form.
+
 **It does not store the compiled form.** R66 is plain: "the form
 cheapest to evaluate". This design stores a pattern nothing can evaluate
 as stored, and every replica translates it at every load. Measured here,
 that is three to four times the load cost of the lowered rules on the
-engine alone, 23 ms for one rule with keyword pairs. A library of two hundred
+engine alone, 25 ms for one rule with keyword pairs. A library of two hundred
 such rules is seconds of lowering on a cold start, on a phone. The
 answer given, a local cache of what was lowered, is a second copy of
 every rule that this design then does not count.
@@ -1479,7 +1801,7 @@ suite finds the differences someone thought to test.
 
 **"Regular rule" is a courtesy.** No ordinary rule needs a form pattern.
 The one use offered for it outside a compile is a relation that does not
-exist yet (`dialog.rule/form`), at the last step. Until step 6 the
+exist yet (`dialog.rule/form`), at step 9. Until step 6 the
 engine cannot run the rules it stores. For those weeks a rule about
 syntax is exactly "something made to look like" a regular rule. And if
 step 6 slips, that is what ships.
@@ -1508,7 +1830,9 @@ that is never synced.
 
 **What this document says back, briefly.** The second spelling exists
 because a pattern is not a value (part 2.1), and its nine kinds are the
-reader's own tree and no more. The load cost is real and is the price of
+reader's own tree and no more. Two pattern languages are what the
+notation has today, one for data and the backtick for forms; this design
+stores the second as it is written and does not add one. The load cost is real and is the price of
 storing what is specified, not what one translator produced; the path
 that matches before the engine does not pay it. Case 4 exists under
 every design in which two releases run different code. The partition by
@@ -1518,10 +1842,18 @@ may be right, and readings 1 and 2 of part 12 say so.
 
 ## What was not verified
 
-- **Nothing of the proposed body is built.** Its bytes and its labelling
-  are measured by a test that builds them from text. Its reference, and
-  so any entity, is not computed. No install, no load and no sync of it
-  was run.
+- **Nothing of the proposed body is built in the engine.** Its bytes and
+  its labelling are measured by a test that builds them from text, for
+  the rules of part 2 and for 400 generated ones. The generator does not
+  cover premises beside the pattern, several conclusions, or a rest over
+  anything but a variable. The body's reference, and so any entity, is
+  not computed. The prototype that reads a body back and syncs one (part
+  10) is test code beside the crates: it shows that the body is enough
+  to rebuild a rule that works and that it is found by its word on a
+  second replica, not that the engine stores, checks or installs one.
+- **A claim that says more than one value's type** (a record, a list, an
+  option, listed values, a keyed collection) was not stored or printed
+  back. Only a claim of text was (part 2.7).
 - **The premises beside a pattern are spelled approximately** in the
   measured body of `app.do/induce` (703 bytes): format 6's own spelling
   of `distinct` and of typed variables was not reproduced. The bodies of
@@ -1552,7 +1884,8 @@ may be right, and readings 1 and 2 of part 12 say so.
    format this branch writes.
 2. The index fact keeps the spike's name, `dialog.rule/takes`. The
    alternative is `dialog.rule/guards`, if #1410 gives ordinary rules
-   the same index under one name.
+   the same index under one name. The two reasons an index and a body
+   disagree are called `misfiled` and `unfiled`.
 3. The map is renamed `dialog.source/map`. The alternative is to keep
    `dialog.source/names` and let it hold more than names.
 4. A variable written once is stored as a blank, as the engine spells a

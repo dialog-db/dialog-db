@@ -11,7 +11,12 @@
 //! - that two spellings of a rule (other names, premises, set members or
 //!   keys in another order) are one body, byte for byte;
 //! - what the labelling does with members that are alike but for their
-//!   variables.
+//!   variables, and over generated rules;
+//! - that a rule read back from its body alone is stored again as the
+//!   same body and expands a form as the rule as written does;
+//! - with `integration-tests`, that such a body pushed by one replica is
+//!   found by its word on a second that held no block, and compiles a
+//!   form there (`synced`).
 //!
 //! The body built here is the proposed one, not one the engine reads:
 //! nothing in the crates is changed. The labelling is the engine's own
@@ -19,15 +24,18 @@
 //!
 //! Every test prints lines that start `DESIGN`; the document cites them.
 //!
-//! Run: `cargo test -p dialog-notation --test stored_definitions_design -- --nocapture --test-threads=1`.
+//! Run: `cargo test -p dialog-notation --test stored_definitions_design -- --nocapture --test-threads=1`,
+//! and with `--features integration-tests` for `synced`.
 //!
 //! Native only: the measurements are of bytes, which do not differ in
-//! the browser.
+//! the browser, and the S3 server `synced` uses is provisioned natively.
+//! No test here covers the browser: these are experiments for a design,
+//! not tests of what the crates do.
 #![cfg(not(target_arch = "wasm32"))]
 // One test commits to a branch nothing else writes.
 #![allow(deprecated)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow, bail};
@@ -870,6 +878,49 @@ fn members_and_keys_in_either_order_are_one_body() -> Result<()> {
     Ok(())
 }
 
+const OWN: &str = r#"(deduce (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax/form `(app/memo-kind ?name)))"#;
+const OWN_RENAMED: &str = r#"(deduce (?form :syntax/expansion* `(concept (?todo ?kind ?text) (?todo :memo/text ?text)))
+  (?form :syntax/form `(app/memo-kind ?kind)))"#;
+const OWN_SWAPPED: &str = r#"(deduce (?f :syntax/expansion* `(concept (?x ?name ?t) (?x :memo/text ?t)))
+  (?f :syntax/form `(app/memo-kind ?name)))"#;
+const OWN_OTHER: &str = r#"(deduce (?f :syntax/expansion* `(concept (?t ?name ?x) (?x :memo/text ?t)))
+  (?f :syntax/form `(app/memo-kind ?name)))"#;
+
+/// A template's own variables, which no pattern binds (specification
+/// 001, "Variables an expansion introduces"): they are named by the
+/// labelling like any other, so a rule written with other names for
+/// them is one body, and the stored name of each is the same in every
+/// spelling.
+#[test]
+fn a_templates_own_variables() -> Result<()> {
+    let own = report("own", OWN)?;
+    assert_eq!(own, report("own-renamed", OWN_RENAMED)?);
+    assert_eq!(own, report("own-swapped", OWN_SWAPPED)?);
+    assert_ne!(
+        own,
+        report("own-other", OWN_OTHER)?,
+        "own variables that stand elsewhere are another rule"
+    );
+    Ok(())
+}
+
+const PAIR_IN_CALL: &str = r#"(deduce (?f :syntax/expansion `(app/do #{(assert ?x)} :name :x (p)))
+  (?f :syntax/form `(app/named ?x)))"#;
+const PAIR_IN_FACT: &str = r#"(deduce (?f :syntax/expansion `(?e :foo/bar ?v :in :session))
+  (?f :syntax/form `(app/in-session ?e ?v)))"#;
+
+/// Two templates that write a keyword and a part after it outside
+/// braces, as the reader reads them today: a call's `:name :x`, and a
+/// fact's `:in :session`. Reported, so the document can say what each
+/// is stored as and what a change of the reader would move.
+#[test]
+fn pairs_written_outside_braces() -> Result<()> {
+    report("pair-in-call", PAIR_IN_CALL)?;
+    report("pair-in-fact", PAIR_IN_FACT)?;
+    Ok(())
+}
+
 /// A pattern of `count` members alike but for their variables, and a
 /// template that is a set of them, written in the order `order` gives.
 fn alike(count: usize, order: impl Fn(usize) -> usize) -> String {
@@ -1067,6 +1118,629 @@ fn what_lowering_at_load_costs() -> Result<()> {
             "DESIGN load {label}: read, lower and compile on the engine alone {lowered:?}; read for \
              the inverted match {inverted:?}; decode its {} lowered bodies {decoded:?}",
             bodies.len()
+        );
+    }
+    Ok(())
+}
+
+const TWO_BLANK_MEMBERS: &str = r#"(deduce (?f :syntax/expansion `(app/two true))
+  (?f :syntax/form `(app/count #{(item ?a) (item ?b)})))"#;
+const ONE_BLANK_MEMBER: &str = r#"(deduce (?f :syntax/expansion `(app/two true))
+  (?f :syntax/form `(app/count #{(item ?a)})))"#;
+
+/// Two members of a set that come out equal once their variables,
+/// written once, are blanks: both are kept, since the pattern asks for
+/// two members, and the rule is not the rule that asks for one.
+#[test]
+fn members_equal_once_blanked_are_both_kept() -> Result<()> {
+    assert_ne!(
+        report("two-blank-members", TWO_BLANK_MEMBERS)?,
+        report("one-blank-member", ONE_BLANK_MEMBER)?
+    );
+    Ok(())
+}
+
+/// A source of numbers for the generator below: the same rules on every
+/// run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+
+    fn shuffled<T>(&mut self, mut items: Vec<T>) -> Vec<T> {
+        for at in (1..items.len()).rev() {
+            items.swap(at, self.roll(at + 1));
+        }
+        items
+    }
+}
+
+/// A part of a generated pattern or template.
+enum Shape {
+    Variable(usize),
+    Keyword(usize),
+    Call(usize, Vec<Shape>),
+    Tuple(Vec<Shape>),
+    Set(Vec<Shape>, Option<Box<Shape>>),
+    /// Entries under keyword keys, an entry whose key is a variable, and
+    /// a rest.
+    Struct(
+        Vec<(usize, Shape)>,
+        Option<(usize, Box<Shape>)>,
+        Option<Box<Shape>>,
+    ),
+    /// `... part`, as the last item of a call or a tuple.
+    Rest(Box<Shape>),
+}
+
+/// How one spelling writes a generated rule: the name of each variable,
+/// and whether the parts that have no order are written in another one.
+struct Spelling<'a> {
+    names: &'a [String],
+    shuffle: Option<Dice>,
+}
+
+impl Spelling<'_> {
+    fn write(&mut self, shape: &Shape) -> String {
+        match shape {
+            Shape::Variable(at) => format!("?{}", self.names[*at]),
+            Shape::Keyword(at) => format!(":k/c{at}"),
+            Shape::Call(operator, items) => {
+                let items: Vec<String> = items.iter().map(|item| self.write(item)).collect();
+                format!("(w{operator} {})", items.join(" "))
+            }
+            Shape::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|item| self.write(item)).collect();
+                format!("[{}]", items.join(" "))
+            }
+            Shape::Set(members, rest) => {
+                let mut members: Vec<String> =
+                    members.iter().map(|member| self.write(member)).collect();
+                if let Some(rest) = rest {
+                    members.push(format!("... {}", self.write(rest)));
+                }
+                if let Some(dice) = &mut self.shuffle {
+                    members = dice.shuffled(members);
+                }
+                format!("#{{{}}}", members.join(" "))
+            }
+            Shape::Struct(entries, keyed, rest) => {
+                let mut entries: Vec<String> = entries
+                    .iter()
+                    .map(|(key, value)| format!(":f{key} {}", self.write(value)))
+                    .collect();
+                if let Some((key, value)) = keyed {
+                    entries.push(format!("?{} {}", self.names[*key], self.write(value)));
+                }
+                if let Some(rest) = rest {
+                    entries.push(format!("... {}", self.write(rest)));
+                }
+                if let Some(dice) = &mut self.shuffle {
+                    entries = dice.shuffled(entries);
+                }
+                format!("{{{}}}", entries.join(" "))
+            }
+            Shape::Rest(rest) => format!("... {}", self.write(rest)),
+        }
+    }
+}
+
+/// A generated part of a pattern, each variable in it a new one. A set's
+/// members are calls of one of two words over a variable, so members
+/// alike but for their variables are common. A call and a tuple may end
+/// in a rest; a struct may hold an entry whose key is a variable, and a
+/// rest.
+fn part(dice: &mut Dice, depth: usize, variables: &mut usize) -> Shape {
+    let variable = |variables: &mut usize| {
+        *variables += 1;
+        Shape::Variable(*variables - 1)
+    };
+    match dice.roll(if depth == 0 { 2 } else { 7 }) {
+        0 => variable(variables),
+        1 => Shape::Keyword(dice.roll(3)),
+        2 | 3 => {
+            let mut items: Vec<Shape> = (0..1 + dice.roll(3))
+                .map(|_| part(dice, depth - 1, variables))
+                .collect();
+            if dice.roll(3) == 0 {
+                items.push(Shape::Rest(Box::new(variable(variables))));
+            }
+            if dice.roll(2) == 0 {
+                Shape::Call(dice.roll(3), items)
+            } else {
+                Shape::Tuple(items)
+            }
+        }
+        4 | 5 => {
+            let members = (0..1 + dice.roll(4))
+                .map(|_| {
+                    let mut items = vec![variable(variables)];
+                    if dice.roll(3) == 0 {
+                        items.push(part(dice, depth - 1, variables));
+                    }
+                    Shape::Call(dice.roll(2), items)
+                })
+                .collect();
+            let rest = (dice.roll(3) == 0).then(|| Box::new(variable(variables)));
+            Shape::Set(members, rest)
+        }
+        _ => {
+            let keys = dice.shuffled(vec![0, 1, 2, 3]);
+            let entries = keys
+                .into_iter()
+                .take(1 + dice.roll(3))
+                .map(|key| (key, part(dice, depth - 1, variables)))
+                .collect();
+            let keyed = (dice.roll(4) == 0).then(|| {
+                *variables += 2;
+                (*variables - 2, Box::new(Shape::Variable(*variables - 1)))
+            });
+            let rest = (dice.roll(4) == 0).then(|| Box::new(variable(variables)));
+            Shape::Struct(entries, keyed, rest)
+        }
+    }
+}
+
+/// A generated rule: a pattern, and a template that names some of the
+/// pattern's variables once each, in places with an order and in sets,
+/// and one variable of its own twice. The rules are not kept meaningful
+/// (a variable bound under a rest may stand outside one): the property
+/// is of the labelling and the spelling.
+fn generated(dice: &mut Dice) -> (Shape, Shape, usize) {
+    let mut variables = 0;
+    let items = (0..1 + dice.roll(3))
+        .map(|_| part(dice, 2, &mut variables))
+        .collect();
+    let pattern = Shape::Call(9, items);
+    let named: Vec<usize> = (0..variables).filter(|_| dice.roll(3) != 0).collect();
+    let mut named = dice.shuffled(named).into_iter().peekable();
+    let mut filled = Vec::new();
+    while named.peek().is_some() {
+        let group: Vec<Shape> = named
+            .by_ref()
+            .take(1 + dice.roll(3))
+            .map(Shape::Variable)
+            .collect();
+        filled.push(match dice.roll(3) {
+            0 => Shape::Set(group, None),
+            1 => Shape::Tuple(group),
+            _ => Shape::Call(dice.roll(3), group),
+        });
+    }
+    let own = variables;
+    filled.push(Shape::Call(
+        7,
+        vec![Shape::Variable(own), Shape::Variable(own)],
+    ));
+    (pattern, Shape::Call(8, filled), variables + 1)
+}
+
+/// The property the canonical spelling has to have, over generated
+/// rules: a rule written with other names for its variables, and with
+/// its sets' members and its structs' entries in another order, is the
+/// same body byte for byte.
+#[test]
+fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
+    const RULES: usize = 400;
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut searched, mut most, mut refused, mut distinct) = (0, 0, 0, BTreeSet::new());
+    let mut rests = 0;
+    for at in 0..RULES {
+        let (pattern, template, variables) = generated(&mut dice);
+        let plain: Vec<String> = (0..variables).map(|name| format!("v{name}")).collect();
+        let other: Vec<String> = dice
+            .shuffled((0..variables).collect::<Vec<_>>())
+            .into_iter()
+            .map(|name| format!("n{name}"))
+            .collect();
+        let mut texts = Vec::new();
+        for (names, shuffle) in [(&plain, None), (&other, Some(Dice(at as u64 + 1)))] {
+            let mut spelling = Spelling { names, shuffle };
+            texts.push(format!(
+                "(deduce (?{form} :syntax/expansion `{}) (?{form} :syntax/form `{}))",
+                spelling.write(&template),
+                spelling.write(&pattern),
+                form = if names == &plain { "f" } else { "form" },
+            ));
+        }
+        if at < 3 {
+            println!("DESIGN generated example: {}", texts[1]);
+        }
+        rests += texts[0].matches("...").count();
+        let one = labelled(&texts[0])?;
+        let two = labelled(&texts[1])?;
+        assert_eq!(
+            one.body, two.body,
+            "two spellings of one rule:\n{}\n{}",
+            texts[0], texts[1]
+        );
+        match one.body {
+            Some(body) => {
+                distinct.insert(body);
+            }
+            None => refused += 1,
+        }
+        if one.spelled > 0 {
+            searched += 1;
+        }
+        most = most.max(one.spelled).max(two.spelled);
+    }
+    println!(
+        "DESIGN generated: {RULES} rules, each in two spellings (other names, sets and structs in \
+         another order): every pair one body; {} bodies in all; {rests} rests among them; \
+         {searched} needed a search, the most bodies spelled for one {most}; {refused} refused by \
+         the labelling",
+        distinct.len()
+    );
+    Ok(())
+}
+
+/// A part of a decoded body, by its key.
+fn held<'a>(ipld: &'a Ipld, key: &str) -> Result<&'a Ipld> {
+    match ipld {
+        Ipld::Map(map) => map
+            .get(key)
+            .ok_or_else(|| anyhow!("no `{key}` in a body's map")),
+        _ => bail!("not a map where `{key}` was looked for"),
+    }
+}
+
+/// The form a stored node says, in the notation: variables by the
+/// number of their stored names, since no map is read.
+fn said(node: &Ipld) -> Result<String> {
+    let Ipld::Map(map) = node else {
+        bail!("a node that is not a map");
+    };
+    let list = |items: &Ipld| -> Result<Vec<String>> {
+        match items {
+            Ipld::List(items) => items.iter().map(said).collect(),
+            _ => bail!("not a list"),
+        }
+    };
+    if let Some(variable) = map.get("?") {
+        return Ok(match held(variable, "name") {
+            Ok(Ipld::String(name)) => format!("?v{}", name.trim_start_matches('~')),
+            _ => "_".to_string(),
+        });
+    }
+    if let Some(Ipld::String(word)) = map.get("word") {
+        return Ok(word.clone());
+    }
+    if let Some(operator) = map.get("apply") {
+        let mut parts = vec![said(operator)?];
+        if let Some(items) = map.get("items") {
+            parts.extend(list(items)?);
+        }
+        if let Some(Ipld::Map(terms)) = map.get("terms") {
+            let terms: Vec<String> = terms
+                .iter()
+                .map(|(key, term)| Ok(format!(":{key} {}", said(term)?)))
+                .collect::<Result<_>>()?;
+            parts.push(format!("{{{}}}", terms.join(" ")));
+        }
+        return Ok(format!("({})", parts.join(" ")));
+    }
+    if let Some(items) = map.get("tuple") {
+        return Ok(format!("[{}]", list(items)?.join(" ")));
+    }
+    if let Some(members) = map.get("set") {
+        return Ok(format!("#{{{}}}", list(members)?.join(" ")));
+    }
+    if let Some(Ipld::List(entries)) = map.get("struct") {
+        let mut parts = Vec::new();
+        for entry in entries {
+            let Ipld::List(pair) = entry else {
+                bail!("a struct's entry that is not a pair");
+            };
+            let key = match &pair[0] {
+                Ipld::Map(key) => match key.get("word") {
+                    Some(Ipld::String(word)) => format!(":{word}"),
+                    _ => said(&pair[0])?,
+                },
+                _ => bail!("a struct's key that is not a node"),
+            };
+            parts.push(format!("{key} {}", said(&pair[1])?));
+        }
+        if let Some(rest) = map.get("...") {
+            parts.push(format!("... {}", said(rest)?));
+        }
+        return Ok(format!("{{{}}}", parts.join(" ")));
+    }
+    if let Some(rest) = map.get("...") {
+        return Ok(format!("... {}", said(rest)?));
+    }
+    if let Some(Ipld::String(entity)) = map.get("entity:") {
+        return Ok(format!(":{}", entity.trim_end_matches(':')));
+    }
+    if let Some(Ipld::Bool(flag)) = map.get("boolean:") {
+        return Ok(flag.to_string());
+    }
+    bail!("a node this printer does not know: {node:?}")
+}
+
+/// The rule a proposed body says, printed from the body alone: one
+/// conclusion and one premise, each over a form pattern.
+fn printed(body: &[u8]) -> Result<String> {
+    let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    let rule = held(&ipld, "rule")?;
+    let (Ipld::List(writes), Ipld::List(premises)) = (held(rule, "deduce")?, held(rule, "when")?)
+    else {
+        bail!("a body whose writes or premises are not lists");
+    };
+    let ([write], [premise]) = (writes.as_slice(), premises.as_slice()) else {
+        bail!("this printer reads one conclusion and one premise");
+    };
+    let form = |holder: &Ipld| said(held(held(held(holder, "is")?, "match")?, "form")?);
+    let (Ipld::String(concluded), Ipld::String(read)) = (
+        held(held(write, "attribute")?, "the")?,
+        held(held(held(premise, "assert")?, "the")?, "symbol:")?,
+    ) else {
+        bail!("a relation that is not text");
+    };
+    let within = held(premise, "where")?;
+    Ok(format!(
+        "(deduce ({} :{concluded} `{}) ({} :{read} `{}))",
+        said(held(write, "of")?)?,
+        form(write)?,
+        said(held(within, "of")?)?,
+        form(within)?
+    ))
+}
+
+/// What the rules `text` writes make of `form`, printed.
+async fn made(text: &str, form: &str) -> Result<Vec<String>> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let rules = Rules::read(text).map_err(|error| anyhow!("{error}"))?;
+    let forms = read(form)?;
+    let form = Syntax::try_from(forms.first().ok_or_else(|| anyhow!("a form"))?)?;
+    let mut expanded = rules
+        .expand(&[form], &operator)
+        .await
+        .map_err(|error| anyhow!("{error}"))?;
+    let expanded = expanded.remove(0).map_err(|error| anyhow!("{error}"))?;
+    Ok(expanded.forms.iter().map(Syntax::to_string).collect())
+}
+
+/// A rule read back from its proposed body alone, with no map and no
+/// text: stored again it is the same body, and the driver that exists
+/// expands a form with it as it does with the rule as written.
+#[tokio::test]
+async fn a_rule_read_back_from_its_body_expands_alike() -> Result<()> {
+    for (label, text, form) in [
+        ("a", SMALLEST, "(app/overdue :thing/one)"),
+        (
+            "b",
+            EACH,
+            "(app/assert-each #{(?t :todo/done true)} (?t :todo/text ?x))",
+        ),
+        (
+            "c",
+            PAIRS,
+            "(app/assert-each #{(?t :todo/done true)} :name :app/x (?t :todo/text ?x))",
+        ),
+    ] {
+        let body = labelled(text)?
+            .body
+            .ok_or_else(|| anyhow!("{label}: the labelling refused the rule"))?;
+        let back = printed(&body)?;
+        let again = labelled(&back)?.body;
+        assert_eq!(
+            again.as_deref(),
+            Some(body.as_slice()),
+            "{label}: read back and stored again"
+        );
+        let written = made(text, form).await?;
+        let read_back = made(&back, form).await?;
+        assert_eq!(written, read_back, "{label}: {form}");
+        println!("DESIGN read back {label}: {back}");
+        println!(
+            "DESIGN read back {label}: stored again it is the same {} bytes; it expands {form} to {written:?}, as the rule as written does",
+            body.len()
+        );
+    }
+    Ok(())
+}
+
+/// The first step of the design's build, as a prototype outside the
+/// engine: a rule about syntax written on one replica is stored as its
+/// proposed body with an index fact for its word, pushed, and found by
+/// that word on a second replica that held no block, which reads the
+/// body back and compiles a form with it.
+///
+/// What it does not do: the facts are under `design.` names, since a
+/// test cannot write under `dialog.`; the entity is not the body's
+/// reference, which is not built; and the reader checks the index fact
+/// against the body by its word, not the body against its entity.
+#[cfg(feature = "integration-tests")]
+mod support {
+    pub mod s3;
+}
+
+#[cfg(feature = "integration-tests")]
+mod synced {
+    use super::*;
+    use base58::ToBase58 as _;
+    use dialog_corpus::selector::Constrained;
+    use dialog_corpus::{Entity, Relation, Statement, Update};
+    use dialog_remote_s3::helpers::S3Address;
+    use dialog_repository::helpers::Counting;
+    use dialog_repository::{Branch, Download};
+
+    const SOURCE: &str = "design.rule/source";
+    const TAKES: &str = "design.rule/takes";
+
+    struct Stored(&'static str, Entity, Value);
+
+    impl Statement for Stored {
+        fn assert(self, update: &mut impl Update) {
+            let the: Relation = self.0.parse().expect("an attribute");
+            update.associate(the, self.1, self.2, Cardinality::Many);
+        }
+
+        fn retract(self, update: &mut impl Update) {
+            let the: Relation = self.0.parse().expect("an attribute");
+            update.dissociate(the, self.1, self.2);
+        }
+    }
+
+    fn entity(text: &str) -> Entity {
+        text.parse().expect("an entity")
+    }
+
+    type Env = Counting<
+        dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>,
+    >;
+
+    async fn select(
+        branch: &Branch,
+        env: &Env,
+        selector: Selector<Constrained>,
+    ) -> Result<Vec<Fact>> {
+        Ok(branch
+            .claims()
+            .select(selector)
+            .to_owned()
+            .perform(env)
+            .await?
+            .try_collect()
+            .await?)
+    }
+
+    /// The word a proposed body's premise takes: the operator of its
+    /// form pattern.
+    fn word_of(body: &[u8]) -> Result<String> {
+        let ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+        let Ipld::List(premises) = held(held(&ipld, "rule")?, "when")? else {
+            bail!("premises that are not a list");
+        };
+        let form = held(
+            held(held(held(&premises[0], "where")?, "is")?, "match")?,
+            "form",
+        )?;
+        match held(held(form, "apply")?, "word")? {
+            Ipld::String(word) => Ok(word.clone()),
+            _ => bail!("an operator that is not a word"),
+        }
+    }
+
+    #[dialog_common::test]
+    async fn it_syncs_a_rule_about_syntax_and_compiles_with_it(s3: S3Address) -> Result<()> {
+        let (writer, here, subject) = support::s3::joined(&s3, None).await?;
+        let mut transaction = here.transaction();
+        let mut stored = 0;
+        for (at, text) in [SMALLEST, EACH, PAIRS, OWN].into_iter().enumerate() {
+            let body = labelled(text)?
+                .body
+                .ok_or_else(|| anyhow!("the labelling refused a rule"))?;
+            let this = entity(&format!("rule:{}", [at as u8 + 1; 32].to_base58()));
+            let word = entity(&format!("word:{}", word_of(&body)?));
+            transaction = transaction
+                .assert(Stored(SOURCE, this.clone(), Value::Bytes(body)))
+                .assert(Stored(TAKES, this, Value::Entity(word)));
+            stored += 1;
+        }
+        // An index fact a peer could write: the word of rule (a) on an
+        // entity that holds no body, and on one whose body takes
+        // another word.
+        transaction = transaction
+            .assert(Stored(
+                TAKES,
+                entity(&format!("rule:{}", [9u8; 32].to_base58())),
+                Value::Entity(entity("word:app/overdue")),
+            ))
+            .assert(Stored(
+                TAKES,
+                entity(&format!("rule:{}", [4u8; 32].to_base58())),
+                Value::Entity(entity("word:app/overdue")),
+            ));
+        transaction.commit().publish().perform(&writer).await?;
+        here.push().perform(&writer).await?;
+
+        let (peer, branch, _) = support::s3::joined(&s3, Some(subject)).await?;
+        branch.pull(Download::MinimalRanges).perform(&peer).await?;
+        let env = Counting::new(peer);
+        let the = |name: &str| -> Relation { name.parse().expect("an attribute") };
+        let indexed = select(
+            &branch,
+            &env,
+            Selector::new()
+                .the(the(TAKES))
+                .is(Value::Entity(entity("word:app/overdue"))),
+        )
+        .await?;
+        let (mut rules, mut set_aside) = (Vec::new(), 0);
+        for fact in &indexed {
+            let bodies = select(
+                &branch,
+                &env,
+                Selector::new().the(the(SOURCE)).of(fact.of.clone()),
+            )
+            .await?;
+            let borne_out = bodies.iter().find_map(|body| match &body.is {
+                Value::Bytes(bytes) if word_of(bytes).ok().as_deref() == Some("app/overdue") => {
+                    Some(bytes.clone())
+                }
+                _ => None,
+            });
+            match borne_out {
+                Some(body) => rules.push(printed(&body)?),
+                None => set_aside += 1,
+            }
+        }
+        let fetched = env.count("hydrate::Hydrate");
+        assert_eq!(
+            (rules.len(), set_aside),
+            (1, 2),
+            "one rule of the word, and two index facts no body bears out"
+        );
+        let compiled = made(&rules.join("\n"), "(app/overdue :thing/one)").await?;
+        assert_eq!(compiled, ["(:thing/one :todo/overdue true)"]);
+        println!(
+            "DESIGN synced: {stored} rules about syntax stored on one replica as their proposed \
+             bodies with an index fact each; a second replica that held no block found {} index \
+             facts for `app/overdue`, set aside {set_aside} that no body bears out, read 1 body \
+             back in {fetched} requests and compiled (app/overdue :thing/one) to {compiled:?}",
+            indexed.len()
+        );
+        Ok(())
+    }
+}
+
+/// The part of a load this design adds on the path that matches before
+/// the engine: taking the proposed body apart as dag-cbor, beside
+/// reading the same rule's text. It is a floor: building the engine's
+/// rule from the data is not built, so it is not in the time.
+#[test]
+fn what_decoding_a_proposed_body_costs() -> Result<()> {
+    const ROUNDS: u32 = 2000;
+    for (label, text) in [
+        ("a", SMALLEST),
+        ("b", EACH),
+        ("b-induce", INDUCE),
+        ("c", PAIRS),
+    ] {
+        let body = labelled(text)?
+            .body
+            .ok_or_else(|| anyhow!("{label}: the labelling refused the rule"))?;
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            let _: Ipld = serde_ipld_dagcbor::from_slice(&body)?;
+        }
+        let decoded = started.elapsed() / ROUNDS;
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            rule(text)?;
+        }
+        let read = started.elapsed() / ROUNDS;
+        println!(
+            "DESIGN decode {label}: the proposed body, {} bytes of dag-cbor, into data {decoded:?}; \
+             reading the rule's text into its nodes {read:?}",
+            body.len()
         );
     }
     Ok(())
