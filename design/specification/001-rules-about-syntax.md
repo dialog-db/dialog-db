@@ -628,8 +628,13 @@ same day and not built: a set pattern parts a set by shape. A run in it,
 `... PATTERN`, holds every member that fits PATTERN, whatever the order of the
 set or of the pattern's parts, so `#{... (assert ?a) ... (retract ?r)}` gives
 two sets from one in one match. Irakli: "order or algorithm does not matter
-you just get multiple sets from the one source set". Open: a member that fits
-two runs, and a part that takes one member.
+you just get multiple sets from the one source set". A member is in one run only: where two runs
+fit it, the more specific takes it, so in `#{... (assert ?a) ... (?op ?x)}`
+`?op` holds no `assert`, in whichever order the two are written (his
+expectation and leaning of the same day; "more specific" is the reading to
+confirm). A set pattern is closed: a member that fits no part means no match,
+and `...` alone or `... ?other` lets the others through. Open: two runs where
+neither is more specific, and a part that takes one member.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
