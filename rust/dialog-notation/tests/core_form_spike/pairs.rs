@@ -3,6 +3,7 @@
 //! on which spellings are one rule.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 use anyhow::{Result, anyhow, bail};
 use dialog_notation::syntax_rules::{Eval, Rules};
@@ -341,7 +342,10 @@ fn only(document: &str) -> Result<(Stored, String)> {
         layout: Layout::Proposed,
     }
     .rule(&rule.body)?;
-    assert_eq!(names(&[rule.clone()])?.proposed, vec![entity_of(&value)]);
+    assert_eq!(
+        names(slice::from_ref(&rule))?.proposed,
+        vec![entity_of(&value)]
+    );
     Ok((rule, shown(&value)))
 }
 

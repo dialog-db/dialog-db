@@ -48,6 +48,14 @@ use read::Reader;
 use value::{Layout, bytes, shown};
 use write::Writer;
 
+/// The entities of the corpus the engine gives several bodies: 3 for a
+/// number written as two kinds, 1 for a conformed concept's layer.
+const SEVERAL_BODIES: usize = 4;
+
+/// The bodies read back as another rule that are the same value as the
+/// body encoded, once both are named from their values alone.
+const RENUMBERED: usize = 1323;
+
 /// One rule of the corpus: what kind it is, the entity the engine names
 /// it by today, and its stored body.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,6 +88,9 @@ fn harvested() -> Result<BTreeSet<Stored>> {
             else {
                 bail!("{}: a line that is no rule", path.display());
             };
+            // A later harvest marks the kind with where the rule was
+            // recorded, `deduce@this@compiled`: see `traced`.
+            let kind = kind.split('@').next().unwrap_or(kind);
             rules.insert(Stored {
                 kind: kind.to_string(),
                 entity: entity.to_string(),
@@ -88,6 +99,28 @@ fn harvested() -> Result<BTreeSet<Stored>> {
         }
     }
     Ok(rules)
+}
+
+/// Where the engine was when each rule of nine of the notation's test
+/// files was recorded (`chat`, `concept_layer`, `default_layer`,
+/// `determined`, `election`, `gaps`, `keyed_chain_probes`, `levels`,
+/// `shared_reads`), from a harvest that marks it: the entity, and each
+/// `site@spelled` it was recorded at. `from_analysis` is where a rule is
+/// built; `this` and `encode` are the engine asking for its entity or
+/// its body. `deferred` is a rule the engine wrote for itself, which
+/// holds no canonical spelling until asked.
+fn traced() -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut traced = BTreeMap::new();
+    for line in fs::read_to_string(fixtures().join("core-form-traced.txt"))?.lines() {
+        let Some((entity, sites)) = line.split_once(' ') else {
+            bail!("a line that is no trace");
+        };
+        traced.insert(
+            entity.to_string(),
+            sites.split(',').map(str::to_string).collect(),
+        );
+    }
+    Ok(traced)
 }
 
 /// The rules the notation's fixtures compile to.
@@ -265,7 +298,13 @@ fn outcome(rule: &Stored, layout: Layout) -> Outcome {
         return Outcome::Lost(format!("read as `{}`", read.kind));
     }
     match named(&read.kind, &read.body) {
+        // Where the body that comes back is another body of the entity,
+        // it is the same value: nothing the value holds was lost where
+        // today's entity would not show it.
         Ok((entity, body)) if entity == rule.entity => {
+            if body != rule.body && (Writer { layout }).rule(&body).ok().as_ref() != Some(&value) {
+                return Outcome::Lost(format!("another value: {}", cut(&shown(&value))));
+            }
             Outcome::Kept(entity_of(&value), value, body == rule.body)
         }
         Ok(_) => Outcome::Lost(format!("another rule: {}", cut(&shown(&value)))),
@@ -327,20 +366,55 @@ fn every_rule_round_trips() -> Result<()> {
     Ok(())
 }
 
+/// Whether bodies differ only in the layer a concept reads in, where a
+/// field `conforms` to that concept. Today's reference leaves that
+/// layer out (a concept enters a rule by its own reference, which holds
+/// no layer), so such rules are one entity today and as many values as
+/// there are layers.
+fn differ_in_a_conformed_layer(bodies: &BTreeSet<Vec<u8>>) -> bool {
+    let blanked: BTreeSet<String> = bodies
+        .iter()
+        .map(|body| {
+            let text = json(body);
+            let mut out = String::new();
+            let mut rest = text.as_str();
+            let mark = r#""in":{"entity:":""#;
+            while let Some(at) = rest.find(mark) {
+                out.push_str(&rest[..at + mark.len()]);
+                rest = &rest[at + mark.len()..];
+                rest = &rest[rest.find('"').unwrap_or(0)..];
+            }
+            out.push_str(rest);
+            out
+        })
+        .collect();
+    blanked.len() == 1
+        && bodies
+            .iter()
+            .all(|body| json(body).contains(r#""conforms""#))
+}
+
 /// Two rules have one entity by their core form exactly when the engine
-/// names them one rule today.
+/// names them one rule today, with one exception the corpus holds: the
+/// rules [`differ_in_a_conformed_layer`] tells of, which are several
+/// values and one entity today.
 #[test]
 fn one_value_exactly_where_one_rule() -> Result<()> {
     let corpus = corpus()?;
     for layout in [Layout::Proposed, Layout::CallIsList] {
         let mut by_today: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_value: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut bodies: BTreeMap<String, BTreeSet<Vec<u8>>> = BTreeMap::new();
         let mut rules = 0;
         for rule in &corpus {
             let Outcome::Kept(entity, _, _) = outcome(rule, layout) else {
                 continue;
             };
             rules += 1;
+            bodies
+                .entry(rule.entity.clone())
+                .or_default()
+                .insert(rule.body.clone());
             by_today
                 .entry(rule.entity.clone())
                 .or_default()
@@ -376,7 +450,16 @@ fn one_value_exactly_where_one_rule() -> Result<()> {
             );
         }
         assert!(merged.is_empty(), "two rules of one value");
-        assert!(split.is_empty(), "one rule of two values");
+        let several = bodies.values().filter(|bodies| bodies.len() > 1).count();
+        println!(
+            "SPIKE   {several} of today's entities have several bodies; {} of them several values",
+            split.len()
+        );
+        assert_eq!((several, split.len()), (SEVERAL_BODIES, 1), "{layout:?}");
+        for (entity, values) in &split {
+            assert_eq!(values.len(), 5, "{entity}");
+            assert!(differ_in_a_conformed_layer(&bodies[*entity]), "{entity}");
+        }
     }
     Ok(())
 }
@@ -656,35 +739,80 @@ fn named_from_the_value_alone_the_corpus_parts_as_it_does_today() -> Result<()> 
              not placed: {unplaced:?}",
             started.elapsed().as_millis()
         );
-        assert_eq!((split, merged), (0, 0), "{layout:?}");
+        // The one entity of several values is the one of
+        // `one_value_exactly_where_one_rule`.
+        assert_eq!((split, merged), (1, 0), "{layout:?}");
         assert_eq!(refused, 0, "{layout:?}");
         assert!(unplaced.is_empty(), "{layout:?}: {unplaced:?}");
     }
     Ok(())
 }
 
-/// Found on the way, and not the core form's: the engine does not read
-/// every body it encodes back as the rule it encoded. Of the harvested
-/// rules, each an entity and the body `encode` gave with it, some decode
-/// to a rule of another entity, and some do not decode. Read back once,
-/// every one of the first kind is stable: it decodes to the same entity
-/// and encodes to the same body again.
+/// What the harvest's own asking shows, which is not a fault in what
+/// the engine stores. The hook records a rule where it is built and asks
+/// it there for its entity and its body, whether or not the engine ever
+/// does. Of the harvested rules some read back from that body as a rule
+/// of another entity, and some do not read back. Every one of the first
+/// kind that is traced ([`traced`]) is a rule the engine wrote for
+/// itself (`deferred`) and never asked for an entity or a body: it was
+/// recorded where it was built and nowhere else. No traced rule that
+/// holds its spelling from its compiling reads back as another.
+///
+/// So the corpus takes each rule as the engine reads its body back
+/// ([`settled`]), which is the way a stored body is named, and read back
+/// once every rule is stable. What is left is narrower: `this` and
+/// `encode`, asked of a rule the engine wrote for itself, give an entity
+/// its own body does not read back to, and the two bodies are one rule
+/// with its variables numbered two ways.
 #[test]
-fn bodies_the_engine_reads_back_as_another_rule() -> Result<()> {
-    let (mut same, mut moved, mut unread, mut constant) = (0, 0, 0, 0);
+fn rules_only_the_harvest_named_read_back_as_another_rule() -> Result<()> {
+    let traced = traced()?;
+    let (mut same, mut moved, mut unread, mut renumbered) = (0, 0, 0, 0);
+    let (mut moved_traced, mut compiled_traced) = (0, 0);
     for rule in harvested()? {
+        let sites = traced.get(&rule.entity);
+        let compiled =
+            sites.is_some_and(|sites| sites.iter().any(|site| site.ends_with("@compiled")));
         let Ok((entity, body)) = named(&rule.kind, &rule.body) else {
             unread += 1;
             continue;
         };
+        if compiled {
+            compiled_traced += 1;
+            assert_eq!(entity, rule.entity, "a compiled rule reads back as itself");
+        }
         if entity == rule.entity {
             assert_eq!(body, rule.body, "one entity, one body read back");
             same += 1;
             continue;
         }
         moved += 1;
-        if json(&rule.body).contains(r#"{"assert":"==","where":{"is":{"entity:":"#) {
-            constant += 1;
+        if let Some(sites) = sites {
+            moved_traced += 1;
+            assert_eq!(
+                sites.iter().map(String::as_str).collect::<Vec<_>>(),
+                ["from_analysis@deferred"],
+                "{}",
+                rule.entity
+            );
+        }
+        if moved <= 2 && std::env::var("SPIKE_FULL").is_ok() {
+            println!(
+                "SPIKE   encoded: {}\nSPIKE   read back: {}",
+                json(&rule.body),
+                json(&body)
+            );
+        }
+        // Named again from their values alone, the body encoded and the
+        // body read back are one value: the two are one rule under two
+        // numberings of its variables.
+        let layout = Layout::Proposed;
+        let named_alone = |body: &[u8]| -> Result<Option<Value>> {
+            label::canonical(layout, &Writer { layout }.rule(body)?)
+        };
+        match (named_alone(&rule.body), named_alone(&body)) {
+            (Ok(Some(encoded)), Ok(Some(read))) if encoded == read => renumbered += 1,
+            _ => {}
         }
         assert_eq!(
             named(&rule.kind, &body)?,
@@ -694,8 +822,127 @@ fn bodies_the_engine_reads_back_as_another_rule() -> Result<()> {
     }
     println!(
         "SPIKE harvested: {same} read back as themselves, {moved} as another rule \
-         ({constant} of them hold an equality with an entity), {unread} not read"
+         ({renumbered} of them the same value once named from the value alone; {moved_traced} \
+         traced, each built by the engine for itself and never named by it), {unread} not read; \
+         {compiled_traced} traced compiled rules read back as themselves"
     );
-    assert_eq!((same, moved, unread), (19326, 1227, 11));
+    assert_eq!((same, moved, unread), (23438, 1412, 30));
+    assert_eq!(renumbered, RENUMBERED);
+    assert_eq!((moved_traced, compiled_traced), (1267, 4580));
+    Ok(())
+}
+
+/// The same without the harvest: every rule the fixtures compile to in
+/// this process, asked for its entity and its body, reads back from that
+/// body as itself.
+#[test]
+fn a_rule_compiled_here_reads_back_as_itself() -> Result<()> {
+    let (mut same, mut moved) = (0, 0);
+    for rule in compiled()? {
+        let (entity, _) = named(&rule.kind, &rule.body)?;
+        if entity == rule.entity {
+            same += 1;
+        } else {
+            moved += 1;
+        }
+    }
+    println!("SPIKE compiled here: {same} read back as themselves, {moved} as another rule");
+    assert_eq!((same, moved), (92, 0));
+    Ok(())
+}
+
+/// The one entity of [`one_value_exactly_where_one_rule`] that is
+/// several values, without the harvest: an inductive rule whose premise
+/// takes a target that conforms to a concept, as `dialog-repository`'s
+/// `conformed_rules` writes it, once for each of five layers that
+/// concept reads in. The engine gives the five one entity and five
+/// bodies, and reads each body back as that entity; the five are five
+/// values.
+#[test]
+fn a_conformed_concepts_layer_is_in_the_value_and_not_in_todays_entity() -> Result<()> {
+    let layout = Layout::Proposed;
+    let (mut entities, mut bodies, mut values) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for layer in [
+        "memory:",
+        "control:",
+        "mail:box",
+        "session:tab",
+        "channel:mail",
+    ] {
+        let titled = serde_json::json!({
+            "with": { "title": { "the": "doc/title", "as": "Text", "in": layer } }
+        });
+        let rule: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "titled": { "the": "log/titled", "as": "Entity" } } },
+            "when": [{
+                "assert": { "with": { "target": {
+                    "the": "cmd.ping/target", "as": "Entity", "conforms": titled
+                } } },
+                "where": { "this": { "?": { "name": "this" } }, "target": { "?": { "name": "titled" } } }
+            }]
+        }))?;
+        let body = rule.encode();
+        let (entity, read) = named("induce", &body)?;
+        assert_eq!((&entity, &read), (&rule.this().to_string(), &body));
+        let value = Writer { layout }.rule(&body)?;
+        let back = Reader::new(layout).rule(&value)?;
+        assert_eq!(named(&back.kind, &back.body)?.1, body);
+        entities.insert(entity);
+        bodies.insert(body);
+        values.insert(entity_of(&value));
+    }
+    assert_eq!((entities.len(), bodies.len(), values.len()), (1, 5, 5));
+    assert!(differ_in_a_conformed_layer(&bodies));
+    Ok(())
+}
+
+/// A rule's name is in its entity today and so in the value. Decided on
+/// 2026-12-24 ("Outside identity"): a name is a fact about a rule and
+/// no part of what identifies it. Here is what that moves: a named rule
+/// and the same rule with no name are two entities today, and their
+/// values differ by the entry `"name"` and by nothing else, so leaving
+/// the entry out of the value is the whole of the change to it.
+#[test]
+fn a_name_is_one_entry_of_the_value_and_all_that_parts_the_two_rules() -> Result<()> {
+    let mut named_rules = 0;
+    for rule in corpus()? {
+        let mut ipld: Ipld = serde_ipld_dagcbor::from_slice(&rule.body)?;
+        let Ipld::Map(envelope) = &mut ipld else {
+            bail!("a body that is no map");
+        };
+        let Some(Ipld::Map(held)) = envelope.get_mut("rule") else {
+            bail!("a body with no rule");
+        };
+        if held.remove("name").is_none() {
+            continue;
+        }
+        named_rules += 1;
+        let (unnamed_entity, unnamed_body) =
+            named(&rule.kind, &serde_ipld_dagcbor::to_vec(&ipld)?)?;
+        assert_ne!(unnamed_entity, rule.entity, "two rules today");
+        for layout in [Layout::Proposed, Layout::CallIsList] {
+            let with = Writer { layout }.rule(&rule.body)?;
+            let without = Writer { layout }.rule(&unnamed_body)?;
+            let value::Form::Call(parts) = value::form(layout, &with) else {
+                bail!("a rule is a call");
+            };
+            let [word, held] = parts.as_slice() else {
+                bail!("a rule is a word and a struct");
+            };
+            let value::Form::Map(entries) = value::form(layout, held) else {
+                bail!("a rule holds a struct");
+            };
+            let kept: Vec<(Value, Value)> = entries
+                .into_iter()
+                .filter(|(key, _)| *key != value::text("name"))
+                .collect();
+            let stripped = value::call(layout, vec![word.clone(), value::map(kept)?])?;
+            assert_ne!(with, without);
+            assert_eq!(stripped, without, "{layout:?}");
+        }
+    }
+    println!("SPIKE rules with a name: {named_rules}");
+    assert!(named_rules > 0);
     Ok(())
 }
