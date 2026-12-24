@@ -1123,6 +1123,9 @@ pub enum Fault {
     /// No store holds the block: the local archive and the remote both
     /// answer that they do not have it.
     Absent,
+    /// The local archive does not hold the block, and a read that may fetch
+    /// it is answered as the wrapped env answers it.
+    Unheld,
     /// The local archive does not hold the block and the remote does not
     /// answer.
     Away,
@@ -1244,7 +1247,8 @@ where
                     .lock()
                     .get(&read.name)
                     .map(|fault| (*fault, read.local))
-            });
+            })
+            .filter(|(fault, local)| *local || *fault != Fault::Unheld);
         if let Some((fault, local)) = hit {
             use dialog_storage::DialogStorageError;
             let storage = |error| Err(DialogSearchTreeError::Storage(error));
@@ -1256,7 +1260,9 @@ where
             let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
-                (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Absent | Fault::Unheld, _) | (Fault::Away | Fault::Tampered, true) => {
+                    Ok(None)
+                }
                 (Fault::Away, false) => storage(DialogStorageError::Storage(
                     "the remote did not answer".into(),
                 )),

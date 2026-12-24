@@ -1,0 +1,373 @@
+//! A merge of two revisions of a durable layer reads what the two sides do
+//! not share, and leaves the tree and the context that reading the whole of
+//! the other side leaves.
+//!
+//! The merges compared are those of [`integrate`], which a layer's merge
+//! and a branch's pull both go through. The sides are branches of one
+//! repository, whose commits and merges are those of a layer.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use dialog_capability::Subject;
+use dialog_common::Blake3Hash;
+use dialog_corpus::history::{Context, ContextCache};
+use dialog_corpus::merge::unacquainted;
+use dialog_corpus::{Cardinality, Changes, Fact, Index, Instruction, Selector, Value};
+use dialog_effects::archive::prelude::ArchiveScope;
+use dialog_peer::helpers::Seed;
+use dialog_peer::{Peer, PeerSpace, Session};
+use futures_util::TryStreamExt as _;
+
+use super::merge_history_tests::Choices;
+#[cfg(not(target_arch = "wasm32"))]
+use super::merge_history_tests::seeded_on_the_filesystem;
+use crate::helpers::{Failing, Fault, reachable_blocks};
+use crate::stack::durable::context_of;
+use crate::{Branch, CommitError, Download, Integrated, RepositoryExt as _, TreeEnv, erased};
+use crate::{integrate, persist};
+
+/// How many facts the sides hold in common before they part: enough for a
+/// tree of several levels.
+const SHARED: usize = 400;
+
+/// How many steps a run takes.
+const STEPS: usize = 24;
+
+/// How many entities the facts written are of: few, so that sides that do
+/// not know of each other write the same fact, and values for one another's.
+const WRITTEN: usize = 12;
+
+/// A tree with the causal context of the revision it is of.
+#[derive(Clone)]
+struct Side {
+    tree: Index,
+    context: Arc<Context>,
+}
+
+fn fact(of: usize, is: &str) -> Result<Fact> {
+    Ok(Fact {
+        the: "plain/name".parse()?,
+        of: format!("id:{of}").parse()?,
+        is: Value::String(format!("{is:0>120}")),
+    })
+}
+
+/// `theirs` merged into `ours`: from the empty tree, which reads the whole
+/// of `theirs`, or as a layer is merged.
+async fn merged<Env: TreeEnv>(
+    subject: &Subject,
+    ours: &Side,
+    theirs: &Side,
+    whole: bool,
+    env: &Env,
+) -> Result<Integrated> {
+    let nothing = whole.then(|| Index::empty_in(subject.clone()));
+    Ok(integrate::<CommitError>(
+        (nothing.as_ref(), &theirs.tree, ours.tree.clone()),
+        ours.context.clone(),
+        false,
+        ArchiveScope::new(subject.clone()),
+        erased(env),
+    )
+    .await?)
+}
+
+/// What a run compared, so that it fails if it stops comparing the merges
+/// it is for.
+#[derive(Debug, Default)]
+struct Census {
+    merges: usize,
+    /// Those where the other side holds a fact this one held and does not
+    /// any more.
+    withdrawn: usize,
+    /// Those where both sides hold a fact each of them wrote.
+    twice: usize,
+    /// Those that read a block whole reading reads and this one does not.
+    spared: usize,
+}
+
+/// The sides of one run and what is known of each.
+struct Sides<'a, S: PeerSpace> {
+    branches: Vec<Branch>,
+    /// The facts each side ever held, by the entity and the value.
+    held: Vec<BTreeSet<(String, String)>>,
+    /// The facts each side wrote itself.
+    wrote: Vec<BTreeSet<(String, String)>>,
+    subject: Subject,
+    operator: &'a Peer<S, Session>,
+}
+
+impl<S: PeerSpace> Sides<'_, S> {
+    /// The facts the side numbered `at` holds.
+    async fn facts(&self, at: usize) -> Result<BTreeSet<(String, String)>> {
+        let facts = self.branches[at]
+            .claims()
+            .select(Selector::new().the("plain/name".parse()?))
+            .to_owned()
+            .perform(self.operator)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(facts
+            .iter()
+            .map(|fact| (fact.of.to_string(), format!("{:?}", fact.is)))
+            .collect())
+    }
+
+    /// The side numbered `at` as a merge takes it.
+    async fn side(&self, at: usize) -> Result<Side> {
+        let revision = self.branches[at].revision().context("a head")?;
+        let contexts = ContextCache::default();
+        let store = erased(self.operator);
+        Ok(Side {
+            tree: Index::at(
+                self.subject.clone(),
+                Blake3Hash::from(*revision.tree.hash()),
+            ),
+            context: context_of(&revision, &contexts, &self.subject, store).await?,
+        })
+    }
+
+    async fn commit(&mut self, at: usize, write: Instruction) -> Result<()> {
+        let written = matches!(write, Instruction::Assert(..));
+        self.branches[at]
+            .transaction()
+            .integrate(Changes::from_iter([write]))
+            .commit()
+            .publish()
+            .perform(self.operator)
+            .await?;
+        self.branches[at].refresh(self.operator).await?;
+        let facts = self.facts(at).await?;
+        if written {
+            let new = facts.difference(&self.held[at]).cloned();
+            self.wrote[at].extend(new);
+        }
+        self.held[at].extend(facts);
+        Ok(())
+    }
+
+    async fn pull(&mut self, at: usize, from: usize) -> Result<()> {
+        self.branches[at]
+            .pull(Download::MinimalRanges)
+            .from(&self.branches[from])
+            .perform(self.operator)
+            .await?;
+        self.branches[at].refresh(self.operator).await?;
+        let facts = self.facts(at).await?;
+        self.held[at].extend(facts);
+        Ok(())
+    }
+
+    /// Merge the side `from` into the side `at` in every way, where neither
+    /// has seen the other, and expect one tree and one context: reading the
+    /// whole of `from`; reading what the sides do not share; and the same
+    /// where half of the blocks of `at`, as `choices` has it, are not held.
+    async fn compare(
+        &self,
+        (at, from): (usize, usize),
+        choices: &mut Choices,
+        census: &mut Census,
+    ) -> Result<()> {
+        let (ours, theirs) = (self.side(at).await?, self.side(from).await?);
+        let heads = [at, from].map(|side| self.branches[side].revision());
+        let [Some(own), Some(other)] = heads else {
+            return Ok(());
+        };
+        if ours.context.observes(&other.version())
+            || theirs.context.observes(&own.version())
+            || unacquainted(&ours.context, &theirs.context)
+        {
+            return Ok(());
+        }
+        let env = Failing::new(self.operator.clone());
+        let whole = merged(&self.subject, &ours, &theirs, true, &env).await?;
+        let read = env.asked();
+
+        let env = Failing::new(self.operator.clone());
+        let blocks = reachable_blocks(
+            self.operator,
+            self.subject.did(),
+            [ours.tree.root().clone()],
+        )
+        .await?;
+        let mut unheld: Vec<_> = blocks.into_iter().collect();
+        unheld.sort();
+        unheld.retain(|_| choices.below(2) == 0);
+        for hold in ["whole", "by half"] {
+            let layer = merged(&self.subject, &ours, &theirs, false, &env).await?;
+            assert_eq!(
+                layer.merged.root(),
+                whole.merged.root(),
+                "{from} into {at}, held {hold}: the tree"
+            );
+            assert_eq!(
+                layer.context, whole.context,
+                "{from} into {at}, held {hold}: the context"
+            );
+            if hold == "whole" {
+                census.spared += usize::from(!read.is_subset(&env.asked()));
+                for block in &unheld {
+                    env.fault(block.clone(), Fault::Unheld);
+                }
+            }
+        }
+
+        let (mine, others) = (self.facts(at).await?, self.facts(from).await?);
+        let withdrawn = |fact| self.held[at].contains(fact) && !mine.contains(fact);
+        let twice = |fact| {
+            mine.contains(fact) && self.wrote[at].contains(fact) && self.wrote[from].contains(fact)
+        };
+        census.merges += 1;
+        census.withdrawn += usize::from(others.iter().any(withdrawn));
+        census.twice += usize::from(others.iter().any(twice));
+        Ok(())
+    }
+
+    /// Merge all the sides one into the next, in every order, both ways.
+    async fn every_order(&self) -> Result<()> {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut roots = Vec::new();
+            for whole in [true, false] {
+                let mut into = self.side(order[0]).await?;
+                for from in &order[1..] {
+                    let from = self.side(*from).await?;
+                    let mut next =
+                        merged(&self.subject, &into, &from, whole, self.operator).await?;
+                    persist(&self.subject, &mut next.delta, self.operator).await?;
+                    into = Side {
+                        tree: next.merged,
+                        context: Arc::new(next.context),
+                    };
+                }
+                roots.push((into.tree.root().clone(), into.context));
+            }
+            assert_eq!(roots[0], roots[1], "merged in the order {order:?}");
+        }
+        Ok(())
+    }
+}
+
+/// One run: three sides part from [`SHARED`] facts and then, as `seed`
+/// chooses, write, write over, retract and pull. After each step the side
+/// that moved is compared with each other one, merged either way.
+async fn run<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+    census: &mut Census,
+) -> Result<()> {
+    let mut choices = Choices(seed.value());
+    let repository = profile
+        .space(seed.name("layer-merge-reads"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(operator)
+        .await?;
+    let mut branches = Vec::new();
+    for name in ["a", "b", "c"] {
+        branches.push(repository.branch(name).open().perform(operator).await?);
+    }
+    let mut sides = Sides {
+        branches,
+        held: vec![BTreeSet::new(); 3],
+        wrote: vec![BTreeSet::new(); 3],
+        subject: Subject::from(repository.did()),
+        operator,
+    };
+    let shared = (0..SHARED)
+        .map(|at| Ok(Instruction::Assert(fact(at, "shared")?, Cardinality::One)))
+        .collect::<Result<Changes>>()?;
+    sides.branches[0]
+        .transaction()
+        .integrate(shared)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    sides.branches[0].refresh(operator).await?;
+    sides.held[0] = sides.facts(0).await?;
+    for at in [1, 2] {
+        sides.pull(at, 0).await?;
+    }
+
+    for _ in 0..STEPS {
+        let at = choices.below(3);
+        // Among the facts all hold, or beside them.
+        let of = choices.below(WRITTEN) * (SHARED / 6);
+        let is = ["shared", "one", "two"][choices.below(3)];
+        match choices.below(8) {
+            0..=3 => {
+                let cardinality = [Cardinality::One, Cardinality::Many][choices.below(2)];
+                let write = Instruction::Assert(fact(of, is)?, cardinality);
+                sides.commit(at, write).await?;
+            }
+            4..=5 => {
+                sides
+                    .commit(at, Instruction::Retract(fact(of, is)?))
+                    .await?
+            }
+            _ => {
+                let from = (at + 1 + choices.below(2)) % 3;
+                sides.pull(at, from).await?;
+            }
+        }
+        for other in (0..3).filter(|other| *other != at) {
+            sides.compare((at, other), &mut choices, census).await?;
+            sides.compare((other, at), &mut choices, census).await?;
+        }
+    }
+    sides.every_order().await
+}
+
+impl Census {
+    /// Fail unless each kind of merge was compared.
+    fn holds(&self) {
+        assert!(
+            self.merges > 0 && self.withdrawn > 0 && self.twice > 0 && self.spared > 0,
+            "the runs compare every kind of merge: {self:?}"
+        );
+    }
+}
+
+#[dialog_common::test]
+async fn it_merges_to_the_tree_that_reading_the_whole_side_gives() -> Result<()> {
+    let mut census = Census::default();
+    for value in 0..4 {
+        let seed = Seed::new(1578 + value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        run(&seed, &operator, &profile, &mut census).await?;
+    }
+    census.holds();
+    Ok(())
+}
+
+/// Native only: the filesystem provider is the native one. In the browser
+/// `it_merges_to_the_tree_that_reading_the_whole_side_gives` pins the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_merges_to_the_tree_that_reading_the_whole_side_gives_on_the_filesystem() -> Result<()> {
+    let mut census = Census::default();
+    for value in 0..2 {
+        let seed = Seed::new(1578 + value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        run(&seed, &operator, &profile, &mut census).await?;
+    }
+    census.holds();
+    Ok(())
+}
