@@ -20,6 +20,18 @@
 //!   entity (`design.word/rule`), so the bodies of one word lie
 //!   together and are read as one range.
 //!
+//! A third layout is the one the design proposes once a rule about
+//! syntax is one definition:
+//!
+//! - *by definition*: the index gives the definitions of the word
+//!   (`design.rule/takes` on a `syntax:` entity), each definition's own
+//!   facts say its name and the rule it lists (`design.syntax/rule`,
+//!   `design.meta/name`), and each body is read on its rule's entity.
+//!   A definition's entity is a hash too, so definitions lie apart
+//!   from one another and from their bodies. It is measured a second
+//!   time with the definition's entity beginning with its word, so
+//!   that the definitions of one word lie together.
+//!
 //! A reader pulls with `Download::MinimalRanges` and reads. `Counting`
 //! counts its `hydrate::Hydrate` effects: requests for a block it did
 //! not hold.
@@ -59,6 +71,8 @@ const DERIVES: &str = "design.rule/derives";
 const READS: &str = "design.rule/reads";
 const TAKES: &str = "design.rule/takes";
 const UNDER: &str = "design.word/rule";
+const LISTS: &str = "design.syntax/rule";
+const NAME: &str = "design.meta/name";
 
 /// The rules of the word a compile asks for.
 const OF_THE_WORD: usize = 16;
@@ -157,6 +171,95 @@ async fn origin(s3: &S3Address, rules: &[Rule], under: bool) -> Result<Did> {
     transaction.commit().publish().perform(&writer).await?;
     here.push().perform(&writer).await?;
     Ok(subject)
+}
+
+/// The entity of the definition that lists the rule at `at`. Where
+/// `by_word`, the entity begins with the word the rule takes, so the
+/// definitions of one word lie together.
+fn definition(at: usize, rule: &Rule, by_word: bool) -> Entity {
+    let hash = noise(at as u64 + 100_003, 32).to_base58();
+    if by_word {
+        let word = rule.word.to_string();
+        let word = word.strip_prefix("word:").unwrap_or(&word);
+        entity(&format!("syntax:{word}/{hash}"))
+    } else {
+        entity(&format!("syntax:{hash}"))
+    }
+}
+
+/// A branch holding `rules`, each the one rule of a definition that
+/// holds the index fact, a name and the list of its rules, pushed: its
+/// subject.
+async fn origin_by_definition(s3: &S3Address, rules: &[Rule], by_word: bool) -> Result<Did> {
+    let (writer, here, subject) = support::s3::joined(s3, None).await?;
+    let mut transaction = here.transaction();
+    for (at, rule) in rules.iter().enumerate() {
+        let of = || definition(at, rule, by_word);
+        transaction = transaction
+            .assert(Stored(
+                SOURCE,
+                rule.this.clone(),
+                Value::Bytes(rule.body.clone()),
+            ))
+            .assert(Stored(LISTS, of(), Value::Entity(rule.this.clone())))
+            .assert(Stored(TAKES, of(), Value::Entity(rule.word.clone())))
+            .assert(Stored(
+                NAME,
+                of(),
+                Value::Entity(entity(&format!("name:app/n{at}"))),
+            ));
+    }
+    transaction.commit().publish().perform(&writer).await?;
+    here.push().perform(&writer).await?;
+    Ok(subject)
+}
+
+/// The bodies of the rules of `app/do`, found by the index of
+/// definitions: how many, and the requests after the index was read,
+/// after each definition's own facts were, and after the bodies were.
+async fn by_definition(branch: &Branch, env: &Env) -> Result<(usize, u64, u64, u64)> {
+    let found = select(
+        branch,
+        env,
+        Selector::new()
+            .the(relation(TAKES))
+            .is(Value::Entity(entity("word:app/do"))),
+    )
+    .await?;
+    let indexed = fetched(env);
+    let mut listed = Vec::new();
+    for fact in &found {
+        let named = select(
+            branch,
+            env,
+            Selector::new().of(fact.of.clone()).the(relation(NAME)),
+        )
+        .await?;
+        assert_eq!(named.len(), 1);
+        listed.extend(
+            select(
+                branch,
+                env,
+                Selector::new().of(fact.of.clone()).the(relation(LISTS)),
+            )
+            .await?,
+        );
+    }
+    let defined = fetched(env);
+    let mut bodies = 0;
+    for fact in &listed {
+        let Value::Entity(rule) = &fact.is else {
+            anyhow::bail!("a definition lists an entity");
+        };
+        let read = select(
+            branch,
+            env,
+            Selector::new().of(rule.clone()).the(relation(SOURCE)),
+        )
+        .await?;
+        bodies += read.len();
+    }
+    Ok((bodies, indexed, defined, fetched(env)))
 }
 
 /// A replica of `subject` that pulled its head and holds no block.
@@ -266,6 +369,22 @@ async fn measure(s3: &S3Address, count: usize) -> Result<()> {
                  requests for the {bodies} bodies"
             );
         }
+    }
+
+    for by_word in [false, true] {
+        let layout = if by_word {
+            "by definition, its entity beginning with its word"
+        } else {
+            "by definition"
+        };
+        let subject = origin_by_definition(s3, &rules, by_word).await?;
+        let (env, branch) = replica(s3, &subject).await?;
+        let (bodies, indexed, defined, read) = by_definition(&branch, &env).await?;
+        assert_eq!(bodies, OF_THE_WORD);
+        println!(
+            "DESIGN fetch {count} rules, stored {layout}: {indexed} requests for the index, \
+             {defined} with the {OF_THE_WORD} definitions' own facts, {read} with the {bodies} bodies"
+        );
     }
     Ok(())
 }

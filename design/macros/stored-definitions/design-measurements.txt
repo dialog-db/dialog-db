@@ -246,6 +246,10 @@ DESIGN formula #{... (assert ?fact) ... (retract ?gone)}: not compiled: #{... (a
 DESIGN fetch 400 rules (187400 bytes of bodies), stored by entity: read by entity: 2 requests for the index, 10 with the 16 bodies; every body cold 14; every body after 5 more
 DESIGN fetch 400 rules (187400 bytes of bodies), stored under the word: read by entity: 2 requests for the index, 10 with the 16 bodies; every body cold 14; every body after 5 more
 DESIGN fetch 400 rules, stored under the word: read under the word: 2 requests for the 16 bodies
+DESIGN fetch 400 rules, stored by definition: 2 requests for the index, 5 with the 16 definitions' own facts, 8 with the 16 bodies
+DESIGN fetch 400 rules, stored by definition, its entity beginning with its word: 2 requests for the index, 3 with the 16 definitions' own facts, 6 with the 16 bodies
 DESIGN fetch 4000 rules (1874000 bytes of bodies), stored by entity: read by entity: 3 requests for the index, 18 with the 16 bodies; every body cold 134; every body after 118 more
 DESIGN fetch 4000 rules (1874000 bytes of bodies), stored under the word: read by entity: 4 requests for the index, 19 with the 16 bodies; every body cold 135; every body after 118 more
 DESIGN fetch 4000 rules, stored under the word: read under the word: 3 requests for the 16 bodies
+DESIGN fetch 4000 rules, stored by definition: 2 requests for the index, 14 with the 16 definitions' own facts, 28 with the 16 bodies
+DESIGN fetch 4000 rules, stored by definition, its entity beginning with its word: 3 requests for the index, 6 with the 16 definitions' own facts, 20 with the 16 bodies
