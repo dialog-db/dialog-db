@@ -14,29 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a record written whole has the members its claim declares
+### Breaking: a concept or a view is not named by a `!` name
 
-[#1559](https://github.com/dialog-db/dialog-db/pull/1559), for [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
+[#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
 
-A rule that writes a record it read whole, `(deduce (?t :out/r* ?v) (?t :k/r* ?v))`,
-is refused at the check, `Error::Mistyped`, unless every such record is one
-the claim written into describes. Before, it was taken, and stored or
-concluded a record of other members, or a value that was no record.
+`(:x/y! …)` is the claim `:x/y` in the channel, and a deduction is in no
+channel. A definition of such a name is refused at the check, as a `deduce`
+into it already was.
 
 What this changes for you:
 
-- The record read has every member the claim requires and no member the
-  claim does not name, each of a type the claim's holds. A required member
-  may go into an optional one, not the other way round.
-- A record read whole through a concept with no written claim is refused,
-  as nothing says which members it has. Read its members by name and write
-  them so, or write a claim for the concept; the message shows both.
-- A member, or a value, claimed `any` goes into any type, as before.
-- `Mistyped` has a new field, `whole`.
-- Rules already stored are not checked again and keep their identity.
+- `(concept (?t :x/y! {…}) …)` and `(view/html (?t :x/y! …) …)` are refused,
+  `Error::Concluded`, also where no claim of `:x/y` is declared. They were
+  taken, and beside `(claim (:x/y …))` the command could then not be sent,
+  while an effect on `:x/y!` fired for what the concept answered. Give the
+  concept a name of its own.
 
-Why: what a check accepts has to mean what it says. A reader of the member
-`{:a ?v}` found nothing in what such a rule wrote, and nothing said so.
+Why: a definition that was taken stopped a command that worked.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+A concept of such a name that a replica already holds goes on deriving; a
+document that defines it is refused when it is read again. An effect stored
+while the concept was there goes on firing for what the concept answers, and
+storing it again under its name does not replace it.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -56,6 +56,29 @@ What this changes for you:
 
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
+
+### A fact written with no subject says its layer
+
+[#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
+
+`(assert (:x/y {…} :in :channel))` is `(assert (:x/y! {…}))`, written in
+full. A fact with no subject took no `:in`, so one could be sent into
+`:channel` alone, through `!`.
+
+What this changes for you:
+
+- `(:x/y {…} :in channel:outbox)` is taken at the top level in an `assert`,
+  in an effect's body, as an effect's trigger, and as a premise. It was
+  refused, `Error::Unknown` or `Error::Refused`.
+- The entity it gets is the one that its relation and value derive, in every
+  layer the same.
+- Refused as before: `:in` beside a `!` name, `:in _` on a write, a retract
+  with no subject, and a handler that names a layer.
+
+Why: a send into a named channel had to be given an entity by hand, which
+the `!` form derives.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
 
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
@@ -3253,6 +3276,30 @@ elements made where a page draws them.
   version; a host and the `applier.js` its pages load are deployed
   together. A version 5 applier reads an element with no `namespace` as
   HTML's.
+
+### Breaking: a record written whole has the members its claim declares
+
+[#1559](https://github.com/dialog-db/dialog-db/pull/1559), for [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
+
+A rule that writes a record it read whole, `(deduce (?t :out/r* ?v) (?t :k/r* ?v))`,
+is refused at the check, `Error::Mistyped`, unless every such record is one
+the claim written into describes. Before, it was taken, and stored or
+concluded a record of other members, or a value that was no record.
+
+What this changes for you:
+
+- The record read has every member the claim requires and no member the
+  claim does not name, each of a type the claim's holds. A required member
+  may go into an optional one, not the other way round.
+- A record read whole through a concept with no written claim is refused,
+  as nothing says which members it has. Read its members by name and write
+  them so, or write a claim for the concept; the message shows both.
+- A member, or a value, claimed `any` goes into any type, as before.
+- `Mistyped` has a new field, `whole`.
+- Rules already stored are not checked again and keep their identity.
+
+Why: what a check accepts has to mean what it says. A reader of the member
+`{:a ?v}` found nothing in what such a rule wrote, and nothing said so.
 
 ### Breaking: a rule about syntax that would burn past a bound of fuel is refused at the check
 
