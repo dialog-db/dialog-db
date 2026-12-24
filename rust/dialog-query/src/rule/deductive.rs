@@ -132,11 +132,14 @@ impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
 
     fn from_analysis(analysis: AnalyzedRule) -> Self {
-        DeductiveRule {
+        let rule = DeductiveRule {
             analysis: Arc::new(analysis),
             identity: Memo::default(),
             origin: None,
-        }
+        };
+        #[cfg(feature = "spike-corpus")]
+        rule.harvest();
+        rule
     }
 
     fn in_progress(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Self {
@@ -859,6 +862,8 @@ impl DeductiveRule {
     /// rule. Every rule that compiles has one: each premise it can hold,
     /// a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
+        #[cfg(feature = "spike-corpus")]
+        self.harvest();
         let spelling = self.canonical_spelling();
         if let Some(writes) = &spelling.writes {
             let body = Borrowed::new(
@@ -882,7 +887,23 @@ impl DeductiveRule {
     /// its facts are stored under, one plan cache entry, one body memo.
     /// Every rule that compiles has one.
     pub fn this(&self) -> Entity {
+        #[cfg(feature = "spike-corpus")]
+        self.harvest();
         self.identity()
+    }
+
+    /// Record this rule in the spike's corpus, from a copy that shares
+    /// no memo with it, so asking changes nothing of this rule.
+    #[cfg(feature = "spike-corpus")]
+    fn harvest(&self) {
+        crate::rule::harvest::record("deduce", || {
+            let copy = DeductiveRule {
+                analysis: self.analysis.clone(),
+                identity: Memo::default(),
+                origin: None,
+            };
+            (copy.this().to_string(), copy.encode())
+        });
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an

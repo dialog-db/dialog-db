@@ -43,6 +43,9 @@ pub mod body;
 pub mod canonical;
 /// Deductive rule definitions for deriving new facts.
 pub mod deductive;
+/// A measuring spike's corpus hook.
+#[cfg(feature = "spike-corpus")]
+pub(crate) mod harvest;
 /// Inductive rule definitions (a.k.a. effects).
 pub mod inductive;
 #[cfg(test)]

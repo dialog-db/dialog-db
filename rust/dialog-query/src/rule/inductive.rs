@@ -55,7 +55,10 @@ impl Compile for InductiveRule {
     const KIND: RuleKind = RuleKind::Inductive;
 
     fn from_analysis(analysis: AnalyzedRule) -> Self {
-        InductiveRule { analysis }
+        let rule = InductiveRule { analysis };
+        #[cfg(feature = "spike-corpus")]
+        rule.harvest();
+        rule
     }
 
     fn in_progress(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Self {
@@ -238,6 +241,8 @@ impl InductiveRule {
     /// a set of writes. Every rule that compiles has one: each premise
     /// it can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
+        #[cfg(feature = "spike-corpus")]
+        self.harvest();
         let spelling = self.spelling();
         let body = Borrowed::new(
             RuleKind::Inductive,
@@ -256,7 +261,15 @@ impl InductiveRule {
     /// keyed `induce`, so an inductive rule never collides with the
     /// deductive rule of the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
+        #[cfg(feature = "spike-corpus")]
+        self.harvest();
         self.identity()
+    }
+
+    /// Record this rule in the spike's corpus.
+    #[cfg(feature = "spike-corpus")]
+    fn harvest(&self) {
+        crate::rule::harvest::record("induce", || (self.this().to_string(), self.encode()));
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an

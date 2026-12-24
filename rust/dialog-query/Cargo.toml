@@ -93,6 +93,9 @@ browser-bench = []
 # that asked for it (`dialog_query::hydration`). Research tooling: it
 # puts `#[track_caller]` on the read paths, which costs a little.
 trace-hydration = []
+# A measuring spike's hook (`design/macros/core-form-spike.md`): writes
+# every rule a process names to the file `DIALOG_CORE_FORM_CORPUS` names.
+spike-corpus = []
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
