@@ -1,10 +1,12 @@
 # What the engine cannot say of a rule about syntax yet
 
-Status: result of the work on `feat/syntax-rules-engine-alone`. Three gaps
-are filled in the engine, one of them in part; 92 of 438 compared parts
-still differ, in 37 listed entries. The engine-alone way does not yet take
-the port of the core form: see "keyword pairs" below, which is the one gap
-that decides that, and is a question for the maintainer before it is work.
+Status: result of the work on `feat/syntax-rules-engine-alone`, second
+piece. The port of the core form now runs on the engine alone, in both
+orders, and gives what the inversion gives. 37 of 447 compared parts
+differ, in 23 listed entries. Keyword pairs are read by an interim that
+does not touch the reader or a form's identity; where it differs from the
+matcher is measured below, for the maintainer to decide between it and the
+reader.
 
 ## The decision this serves
 
@@ -23,9 +25,11 @@ as a special case for syntax.
 `dialog_notation::syntax_rules::Eval` chooses:
 
 - `Eval::Inverted` (the default): `lower.rs`, the driver as it was.
-- `Eval::Engine`: `lower/whole.rs`. A form is kept as three facts of its
-  entity (the word it applies, the value its tree is, the name of each
-  named part). The pattern premise is lowered to the engine's own patterns
+- `Eval::Engine`: `lower/whole.rs`. A form is kept as facts of its
+  entity: the word it applies, the value its tree is, the name of each
+  named part, and, read out once where it is kept, the form with its
+  keyword pairs as named parts and the parts after the pairs (see
+  "Keyword pairs" below). The pattern premise is lowered to the engine's own patterns
   over that value, with `collection/member` and `collection/apart` for the
   members of a set or the entries of a map. The engine builds every template. Nothing is matched and
   no template is filled outside the engine.
@@ -41,11 +45,11 @@ rule concluded back as a tree.
 
 ## The measure
 
-`rust/dialog-notation/tests/syntax_differential.rs` evaluates 190 cases
-both ways (438 parts: whether the rules are accepted, and what each form
+`rust/dialog-notation/tests/syntax_differential.rs` evaluates 193 cases
+both ways (447 parts: whether the rules are accepted, and what each form
 comes to, with the rules it came through, its warnings or its refusal word
 for word). 165 cases are what `tests/syntax_rules_engine.rs` gives the
-driver, written down by the driver (`SYNTAX_RECORD`); 25 are written in
+driver, written down by the driver (`SYNTAX_RECORD`); 28 are written in
 the test, the smallest rule and form for each gap below. Forms are compared
 by the reference of the value they are kept as.
 
@@ -87,23 +91,25 @@ of its 15 rules are (reason 1 is the first each meets; they also need 4 and
 
 ### The table at the end
 
-92 of 438 parts differ, in 37 entries. The test passes with exactly these
-listed (`GAPS` in `tests/syntax_differential.rs`).
+37 of 447 parts differ, in 23 entries. The test passes with exactly these
+listed (`GAPS` in `tests/syntax_differential.rs`). After the first piece
+of the work it was 92 of 438, in 37.
 
 | # | reason | entries | state |
 |---|---|---|---|
 | 1 | a part written after `... rest` | 0 (was 17) | filled |
 | 2 | members of one set | 2 (was 7) | filled for up to two named members; more are refused, see below |
-| 3 | the members a set pattern does not name, read | 2 (was 3) | filled where they are read as a set; left where they are written as parts in order |
-| 4 | keyword pairs written after the parts of a call | 16 | left. Not one of the twelve at the start: these 16 were under 1 and 4, and showed once those were filled |
-| 5 | a pattern, or a template, for each part | 0 (was 5) | filled |
+| 3 | the members a set pattern does not name, read | 1 (was 3) | filled where they are read as a set, and where every member is taken and written one at a time; left for what named members leave |
+| 4 | keyword pairs written after the parts of a call | 1 (was 16) | read by the interim; left: the keys or the values written apart |
+| 5 | a pattern, or a template, for each part | 0 (was 5) | filled, a set's members included |
 | 6 | a key a form may leave out | 3 | left |
-| 7 | a gathered set written as parts in order | 2 (was 1) | left; `own/ways/several` moved here from 2 |
-| 8 | one variable taking parts of two kinds | 1 | left |
+| 7 | a gathered set written as parts in order | 2 | left |
+| 8 | one variable taking parts of two kinds | 0 (was 1) | the one case was keyword pairs |
 | 9 | a map key that is a variable | 1 | left |
 | 10 | a quote inside a pattern | 1 | left |
 | 11 | a repeated variable compares by value | 1 | left, for the maintainer |
 | 12 | both refuse, in different words | 8 | left |
+| 13 | keyword pairs read from where the pattern says | 3 (new cases) | where the interim and the matcher differ, written to show it |
 
 ## Gaps filled
 
@@ -176,45 +182,122 @@ notation in the engine.
   give for one input, raised as an error naming the rule. An ordinary rule
   meets the same: `collection/apart` five deep over a large list.
 
+### Keyword pairs, as an interim (was 4)
+
+No change to the engine, the reader, the value a form is kept as or its
+identity, and none to the inversion.
+
+- What is kept: where the engine-alone way keeps a form, it reads the
+  form's keyword pairs out once (`keyed`,
+  `rust/dialog-notation/src/syntax_rules/lower/whole.rs`) and keeps two
+  more facts of the form's entity:
+  - `syntax-form/keyed` (attribute `syntax.form/keyed`): the value of the
+    form's word applied to the parts before the pairs, with each pair a
+    named part. `(app/do #{…} :name :x (p))` is kept there as
+    `(app/do #{…} name: :x)` is. This is the value the form would have if
+    the reader kept pairs as named parts, kept beside the form, not in
+    place of it.
+  - `syntax-form/after-keywords` (attribute `syntax.form/after-keywords`):
+    the list of the parts after the pairs.
+- The rule for which parts are pairs: from the first part that is a
+  keyword, two parts at a time while the first of the two is a keyword
+  and a part follows it. A form with no keyword has no pair, all its
+  parts before and none after. A form that says a keyword twice, or a
+  keyword that names a part it already names, is kept with no pairs read
+  out (a record holds a key once).
+- An ordinary rule can read them, by key, with nothing of syntax rules in
+  it but the relation's name:
+  `(?f :syntax-form/keyed {:operand {:terms {:name ?name}}})` finds each
+  form that says `:name` and what it says. That is R40's "the effect
+  entity will get a `:name` relation" as one record under one relation,
+  not one relation for each keyword: see the calls.
+- The lowering: `(word B… ... {?key ?value} A…)` in a pattern premise of
+  the form a rule reads becomes two rules. One reads the parts before and
+  the pairs from `syntax-form/keyed` and `A…` from
+  `syntax-form/after-keywords`. The other is for a form with more parts
+  before its pairs than the pattern names: the pattern takes no pair,
+  and `B… A…` are read from the form's value as before. The two variables
+  hold the pairs together, as a record; a template writes them back by
+  `... {?key ?value}` in a struct of named parts.
+- Tests: the port, both orders, and every case built on it, in the
+  differential test; `tests/syntax_keyed.rs` for the measure below.
+
+Where it differs from the matcher, measured (`tests/syntax_keyed.rs`,
+which asserts these numbers):
+
+- Over every pattern that says `... {?key ?value}` and every form of its
+  word that `tests/syntax_rules_engine.rs` gives the driver, the port
+  among them: 13 pairs of a pattern and a form. 9 read the same pairs;
+  in 4 the pattern takes no pair and the second rule says so; 0 differ.
+- Over the forms of `tests/fixtures/*.clj`: 379 forms, of which 9 have
+  keyword pairs under the rule. Counting the calls inside them too: 1,467
+  calls, 542 with pairs, and only 9 of the 542 apply a word. The other
+  533 are facts, `(?e :name ?n)`: a keyword and its value after a subject.
+  No form says a keyword twice.
+- The cases where the two read differently, written for it
+  (`own/keys/…` in the differential test, reason 13):
+  1. A pattern that names a keyword's place in order:
+     `(app/named ?x ?y ... {?key ?value})` on `(app/named :a 1 :b 2)`. The
+     matcher takes `?x` `:a`, `?y` `1` and the pair `:b 2`. The form's own
+     pairs are `:a 1` and `:b 2`, so no rule takes it on the engine alone.
+  2. A pattern that names parts after the pairs:
+     `(app/later ... {?key ?value} ?x ?y)` on `(app/later :a 1 :b 2)`. The
+     matcher leaves the last pair to `?x ?y`. The form has no part after
+     its pairs, so no rule takes it.
+  3. A keyword twice, `(app/again :a 1 :a 2)`: the inversion refuses the
+     form ("says the key a twice"); the engine alone has no rule for it
+     and says "nothing says what … is".
+  If the reader kept pairs as named parts by the same rule, I would
+  expect 1 and 2 to read as the engine alone reads them now and 3 to be
+  refused where the form is read; that was not built or run.
+
+What the measure says about the choice: the rule "from the first keyword"
+makes a pair of every fact's attribute and value. That is harmless here,
+since only the form a rule reads is kept this way and a rule names the
+word, but a reader that kept pairs as named parts by this rule would
+change every fact, `(?e :name ?n)` to `(?e name: ?n)`. The reader's rule
+would have to be narrower (a call that applies a word, or pairs after the
+first part), and the matcher's rule is not that either.
+
+### A set's members written one at a time
+
+- `#{... (assert ?fact)}` in a template, where `?fact` took every member
+  of a set, `#{... ?fact}`: the pattern reads each member by
+  `[... (each [_ ?fact])]` over the set's entries and the template writes
+  one for each. The empty set, kept as one blank member, is a rule of its
+  own in which `?fact` holds none. No engine change: it is the `each`
+  feature above.
+- It also takes `(app/list ... ?members)` where `?members` took every
+  member of a set (`own/keys/left-out`, which left the table).
+
 ## Gaps left
 
 "Ordinary rule" is a rule with nothing of syntax in it that meets the same
 gap.
 
-### 4. Keyword pairs written after the parts of a call (16 entries, the port)
+### 4. The keys or the values of keyword pairs, apart (1 entry)
 
-- Smallest: ``(?f :syntax/form `(app/call ?first ... {?key ?value}))`` with
-  `(app/call 1 :k 3)`. Inverted: `?key` is `:k`, `?value` is `3`. Engine:
-  the rule is refused. Four of the port's fifteen rules are written this
-  way, so the port, in both orders, and every case built on it are here.
-- What happens: the reader keeps `(app/call 1 :k 3)` as three parts in
-  order, `1`, `:k`, `3`. That `:k 3` is a pair is not in the tree; the
-  notation's matcher works it out each time it matches
-  (`rust/dialog-notation/src/pattern.rs:230`, `entries`), by reading the
-  parts two at a time from the first keyword.
-- What it would take in the engine: a run read two items at a time while
-  the first of the two is a keyword, with the pairs bound as a map, and a
-  map pattern whose key is a variable (gap 9). The first has no use I can
-  name outside this case.
-- Recommendation: do not build that. Have the reader keep keyword pairs as
-  the call's named parts, which it already has (`operand.terms`); then the
-  pattern is a record pattern, which the engine has. See "for the
-  maintainer".
-- Ordinary rule: no, which is the point: this one is the shape of the
-  stored form, not a missing feature of rules.
+- Smallest: a template that writes `[... ?key]`, the keys alone, in the
+  order written (one rule of `what_the_engine_could_not_say_is_said`). The
+  interim holds the pairs together as a record, which has no order.
+- Also here, with no case in the test: `... {?key ?value}` in a form
+  inside the form a rule reads, which is not kept with its pairs read out.
+- What it takes: the pairs kept as a list as well, or the reader's
+  decision.
 
-### 3. The members of a set written as parts in order (2 entries)
+### 13. Keyword pairs read from where the pattern says (3 entries)
+
+The three cases under "Keyword pairs, as an interim" above. They are not
+to be filled: they are the difference between the form's rule and the
+matcher's, for the maintainer.
+
+### 3. What named members of a set leave, written as parts in order (1 entry)
 
 - Smallest: ``(deduce (?f :syntax/expansion `(app/list ... ?others)) (?f :syntax/form `(app/pick #{(first ?m) ... ?others})))``.
-  Where the template writes them as a set, `#{... ?others}`, both ways now
-  agree.
-- Where: a set is kept as a list of `[key, member]` pairs and the empty
-  set as one pair of a blank; the run of a list pattern is built from a
-  list.
-- What it takes: the members of a set as a list, in the set's order; it
-  is one feature with 7. `[... (each [_ ?member])]` over the pairs nearly
-  says it and fails on the empty set's blank pair.
-- Ordinary rule: yes, any rule that concludes a list from a set.
+  Where every member is taken, `#{... ?others}`, both ways now agree.
+- What it takes: reading what `collection/apart` left by
+  `[... (each [_ ?member])]`, which is the lowering's work alone; not
+  done.
 
 ### 7. A gathered set written as parts in order (2 entries)
 
@@ -237,10 +320,8 @@ gap.
 - Ordinary rule: yes. `(?e :profile/record {:name ?n :nick ?nick})` where
   the nick may be left out is two rules today.
 
-### 8, 9, 10 (1 entry each)
+### 9, 10 (1 entry each)
 
-- 8, one variable taking parts of two kinds (`?r` after `...` among a
-  call's parts and among its named parts): not looked into.
 - 9, a map key that is a variable (``{?k ?v}``): `collection/member` over
   the entries binds a key, so this is probably the lowering's refusal
   alone. Not done.
@@ -277,36 +358,44 @@ being one part: not done, see the calls.
 ## What the engine-alone way costs
 
 `tests/syntax_rules_engine.rs`, `SLICE_COUNTS=1,10,100,1000`, one run of
-each way on this machine before the merge, medians. Not a gate run; the
-numbers say the order of the cost and no more.
+each way on this machine, medians. Not a gate run; the numbers say the
+order of the cost and no more. The inverted way's own numbers moved
+between two runs by more than a third at a thousand forms of the port
+(206 and 338, least 183), so read nothing finer than a factor from them.
+
+The port of the core form (fifteen rules), microseconds a form:
+
+| forms | today's expander | inversion | engine alone |
+|---|---|---|---|
+| 1 | 270 to 280 | 854 | 2312 |
+| 10 | 167 to 179 | 340 | 1221 |
+| 100 | 148 to 181 | 216 | 786 |
+| 1000 | 159 to 170 | 206 to 338 | 786 |
+
+Engine alone is 2.3 to 4 times the inversion and about 5 times today's
+expander at a thousand forms. Of 786 ms for a thousand forms, the first
+round's queries are 229 (inversion 34 to 65) and keeping the forms as
+facts 103 (inversion 16 to 29).
 
 The slice (three rules), microseconds a form:
 
 | forms | today's expander | inversion | engine alone |
 |---|---|---|---|
-| 1 | 179 to 248 | 450 | 1070 |
-| 10 | 160 to 190 | 197 | 574 |
-| 100 | 136 to 153 | 145 | 459 |
-| 1000 | 145 to 155 | 162 | 476 |
+| 1 | 180 to 210 | 444 | 1021 |
+| 10 | 139 to 143 | 230 | 581 |
+| 100 | 131 to 136 | 150 | 547 |
+| 1000 | 128 to 141 | 148 | 577 |
 
-Engine alone is about 3 times the inversion and today's expander at a
-thousand forms. The time is in the queries: 335 ms of 476 for a thousand
-forms, against 71 ms of 162 inverted. Keeping the forms as facts costs
-about twice what keeping the matches does (74 ms against 32, storing 22
-against 13).
+Before the keyword pairs were kept the slice was 476 at a thousand forms:
+the two more facts of each form cost about 67 ms a thousand forms in
+keeping (141 against 74), for every form, with or without pairs.
 
-Reading rules: 3 rules 26.6 ms against 8.9 inverted (1.3 for today's
-expander); 6 rules 54.6 against 30.5; 23 rules 108.4 against 34.7. A later
-form compiled alone with 23 rules read: 5.1 ms against 2.4.
+Reading rules: 3 rules 26.8 ms against 10.1 inverted; 6 rules 55.1 against
+19.0; 23 rules 90.5 against 30.6. A later form compiled alone with 23
+rules read: 4.3 ms against 1.9.
 
-The port of the core form (fifteen rules): inverted 206 microseconds a
-form at a thousand forms against today's 170. Engine alone: not measured,
-the rules are refused (keyword pairs).
-
-The inverted way and ordinary reads: no code on the path of either was
-changed but the list pattern itself, which gained two fields it checks
-once where a run is read. The perf gate and the replication gate were not
-run.
+The inverted way and ordinary reads: this piece changed nothing on the
+path of either. The perf gate and the replication gate were not run.
 
 ## What moved in the inversion
 
@@ -351,12 +440,13 @@ that the table reaching zero is not read as "nothing left":
 
 ## What was run, and what was not
 
-On the merged tree (`c6bc1c4`), each alone, `CARGO_INCREMENTAL=0`:
+On the head of the second piece, each alone, `CARGO_INCREMENTAL=0`:
 
 | command | result |
 |---|---|
 | `cargo test -p dialog-notation --lib` | 183 passed |
 | `--test syntax_rules_engine` | 52 passed |
+| `SYNTAX_EVAL=engine … --test syntax_rules_engine` | 49 passed, 3 failed (was 45 and 7): `a_form_matched_in_too_many_ways_is_refused_alone`, `a_form_that_costs_too_much_to_match_is_refused_alone` (no bound on cost, gap 2) and `what_the_engine_could_not_say_is_said` (the gaps left) |
 | `--test core_form` | 5 passed |
 | `--test inner_forms` | 18 passed |
 | `--test match_bound` | 30 passed |
@@ -364,44 +454,63 @@ On the merged tree (`c6bc1c4`), each alone, `CARGO_INCREMENTAL=0`:
 | `--test phases` | 36 passed |
 | `--test notation` | 92 passed, 1 ignored |
 | `--test answers` | 4 passed |
-| `--test syntax_differential` | 1 passed: 190 cases, 438 parts, 92 differ, 37 listed |
-| `--test syntax_identity` | fails, 1 of 2: the recorded identities of the fixture's forms. It failed before this work; the merged reader moves more identities by its own design. Not looked into |
-| `cargo test -p dialog-query` | lib 1484 passed, 3 ignored; the other targets 45, 13, 1, 1, 5, 22, 8 passed |
-| `cargo test -p dialog-repository --lib` | 1862 passed |
-| `cargo clippy -p dialog-query -p dialog-notation -p dialog-repository --all-targets --all-features -- -D warnings` | clean |
+| `--test syntax_differential` | 1 passed: 193 cases, 447 parts, 37 differ, 23 listed |
+| `--test syntax_keyed` | 2 passed |
+| `cargo clippy -p dialog-notation --all-targets --all-features -- -D warnings` | clean |
 | `cargo fmt --all --check` | clean |
+
+On the merged tree before the second piece (`c6bc1c4`), which changed
+nothing outside `dialog-notation` since: `cargo test -p dialog-query` lib
+1484 passed, 3 ignored, the other targets 45, 13, 1, 1, 5, 22, 8;
+`cargo test -p dialog-repository --lib` 1862 passed; clippy on the three
+crates clean.
 
 Not verified:
 
 - The perf gate and the replication gate were not run, and nothing under
   `rust/dialog-perf`, `rust/dialog-baseline`, `rust/dialog-soak` or the
   baselines was touched.
-- `SYNTAX_EVAL=engine` over `--test syntax_rules_engine` was last run in
-  the first hour (45 passed, 7 failed, the gaps); not rerun. The cost run
-  shows the port still refused that way.
+- `--test syntax_identity` fails, 1 of 2 (the recorded identities of the
+  fixture's forms; it failed before this work and the merged reader moves
+  more by its own design). Not rerun in the second piece, which does not
+  touch a form's value.
+- `dialog-query` and `dialog-repository` were not rerun in the second
+  piece; no file of theirs changed in it.
 - The wasm targets and `dialog-corpus` were not built or run.
 - `deduced_writes_tests::it_answers_a_fold_asked_again_as_it_did`
-  (`dialog-query`, lib) failed once in one full run and passed alone and
-  in every later full run, six of them. I did not find out why, nor
-  whether it does so on the base commit.
+  (`dialog-query`, lib) failed once in one full run and passed in six
+  later ones. It is known on the base and is being found elsewhere
+  (issue #1421); not chased here.
 - The cases of `inner_forms.rs`, `match_bound.rs` and `rule_relations.rs`
   and the fixtures `core-form.clj` and `core-form-keys.clj` as written are
   not in the differential test: they are tests and rules of today's
-  expander, not ported.
-- The costs are one run each, before the merge.
+  expander, not ported. Their forms are counted by `tests/syntax_keyed.rs`.
+- The costs are one run each.
+- What a reader that kept pairs as named parts would do with the three
+  cases of reason 13 was not built or run.
 
 ## For the maintainer
 
-1. **Keyword pairs are parsed out of a form's parts each time a pattern is
-   matched.** A call `(app/call 1 :k 3)` is kept as the parts `1`, `:k`,
-   `3`, and `... {?key ?value}` means "the parts from the first keyword
-   on, two at a time". The inversion does that in the matcher. The engine
-   could be taught to, with a feature only this needs. Recommendation: the
-   reader keeps them as named parts, as it does for `(f {:k 3})`, and the
-   pattern becomes a record pattern. That changes the value, and so the
-   identity, of every call written with keyword pairs, which is the kind
-   of change `feat/syntax-rest-one-node` just made for `...`. Until this
-   is decided the port does not run on the engine alone.
+1. **Keyword pairs: the interim, or the reader.** The port runs on the
+   engine alone with the interim: pairs read out once where a form is
+   kept, as two more facts, the form's value and identity untouched. What
+   it leaves different from the matcher is three written cases and none
+   among the tests' own (see "Keyword pairs, as an interim"). What the
+   choice turns on:
+   - The interim keeps the meaning of a pair with the form's facts, and
+     only for the form a rule reads; a form inside it has none. The
+     reader would give every call its pairs, at the price of every such
+     call's identity.
+   - "From the first keyword" makes a pair of every fact's attribute and
+     value (533 of the 542 calls with pairs in the fixtures). A reader's
+     rule has to be narrower than the one the interim uses, and it is not
+     the matcher's either, which starts where the pattern says.
+   - A pattern that names a keyword in order, or parts after the pairs,
+     reads differently under any rule that belongs to the form and not to
+     the pattern. No rule in the repository is written so; the decision
+     is whether such a pattern is meant to work.
+   - The interim costs two facts for each form kept, about 67 ms a
+     thousand forms here, whether or not the form has pairs.
 2. **Nothing limits what a match may cost on the engine.** The inversion
    refuses one form that fits in too many ways; the engine runs. I capped
    the lowering at two named members of a set so that what is accepted
@@ -453,3 +562,25 @@ Not verified:
     lowering first in engine mode; see 12 above for what that hides].
 12. `feat/syntax-rest-one-node` is merged into this branch at `adaee7f`
     by an ordinary merge commit.
+13. The pairs of a form are kept as one record under one relation,
+    `syntax-form/keyed`, in the shape of the form with named parts [one
+    relation for each keyword, `(?f :name ?value)`, which is R40's wording
+    read literally; that needs an attribute named by whatever keyword a
+    form says, and a claim for it, which nothing declares].
+14. A form that says a keyword twice is kept with no pairs read out
+    [keep the last, or the first; or refuse the form where it is kept, as
+    the inversion's template does when it writes them].
+15. The two more facts are kept for every form the engine-alone way
+    keeps [only for forms of a word some pattern reads pairs of, which
+    would save the keeping for the others].
+16. A set whose every member a variable takes is read as a list of
+    members only where a template writes them one at a time; elsewhere it
+    is read as the value keeps it, as before [always as a list, which is
+    two rules for every such pattern].
+17. Reason 13's three cases are listed as differences and left [make the
+    engine-alone way read pairs from where each pattern says, by keeping
+    a form's pairs once for each place a run of them could start; that
+    models the matcher in the facts and is not what a form says of
+    itself].
+18. No `CHANGELOG.md` entry for this piece: nothing a user of the crates
+    can observe outside `SYNTAX_EVAL=engine` changed [an entry].

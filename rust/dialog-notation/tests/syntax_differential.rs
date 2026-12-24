@@ -148,6 +148,24 @@ const OWN: &[(&str, &str, &[&str])] = &[
         &["(app/facts #{(a) (b)} :when #{(c)})", "(app/facts #{(a)})"],
     ),
     (
+        "keys/keyword-named-in-order",
+        "(deduce (?f :syntax/expansion `(app/do {:first ?x :second ?y ... {?key ?value}}))
+           (?f :syntax/form `(app/named ?x ?y ... {?key ?value})))",
+        &["(app/named :a 1 :b 2)", "(app/named 1 2 :b 2)"],
+    ),
+    (
+        "keys/pair-left-to-later-parts",
+        "(deduce (?f :syntax/expansion `(app/do {:first ?x :second ?y ... {?key ?value}}))
+           (?f :syntax/form `(app/later ... {?key ?value} ?x ?y)))",
+        &["(app/later :a 1 :b 2)", "(app/later :a 1 3 4)"],
+    ),
+    (
+        "keys/keyword-twice",
+        "(deduce (?f :syntax/expansion `(app/do {:first 1 ... {?key ?value}}))
+           (?f :syntax/form `(app/again ... {?key ?value})))",
+        &["(app/again :a 1 :a 2)", "(app/again :a 1 :b 2)"],
+    ),
+    (
         "keys/left-out",
         "(deduce (?f :syntax/expansion `(app/list ... ?premises))
            (?f :syntax/form `(app/opt {:when #{... ?premises} ... ?keys})))",
@@ -283,15 +301,14 @@ const KEY_LEFT_OUT: &str = "6. a key a form may leave out";
 /// list: nothing gives the members of a set as a list.
 const GATHERED_AS_PARTS: &str = "7. a gathered set written as parts in order";
 
-/// One variable taking the parts of a call with no name in one place
-/// and its named parts in another.
-const REST_TWO_KINDS: &str = "8. one variable taking parts of two kinds";
-
-/// `... {?key ?value}` among the parts of a call: the keyword pairs
-/// written after them. A form keeps them as parts in order, a keyword
-/// and then its value, and no pattern reads a list two items at a time,
-/// while the first is a keyword, into named parts.
-const KEYWORD_PAIRS: &str = "4. keyword pairs written after the parts of a call";
+/// The keys, or the values, of the keyword pairs of a form written
+/// apart from each other: `... {?key ?value}` among the parts of the
+/// form a rule reads is read from the form kept with its pairs as named
+/// parts, where the two variables hold the pairs together as a record,
+/// and a template that writes `[... ?key]` wants the keys alone, in the
+/// order written. The same inside a form inside the one read, which is
+/// not kept with its pairs read out.
+const KEYWORD_PAIRS: &str = "4. the keys or the values of keyword pairs, apart";
 
 /// A key of a map that is a variable.
 const MAP_KEY_VARIABLE: &str = "9. a map key that is a variable";
@@ -304,6 +321,15 @@ const QUOTE_IN_PATTERN: &str = "10. a quote inside a pattern";
 /// so two sets written in different orders are the same; the matcher
 /// compares the trees as written, and they are not.
 const SAME_BY_VALUE: &str = "11. a repeated variable compares by value";
+
+/// A form's keyword pairs are read out once where the form is kept,
+/// from its first keyword on, and the notation's matcher reads them
+/// from where the pattern says `... {?key ?value}`. The two differ for
+/// a pattern that names a keyword's place in order before the pairs, for
+/// one that names parts after them which the last pairs would fill, and
+/// for a form that says a keyword twice, which is kept with no pairs
+/// read out.
+const PAIRS_BY_PATTERN: &str = "13. keyword pairs read from where the pattern says";
 
 /// Both ways refuse the rule, in different words: the inversion says
 /// that no form could fit or nothing could be filled, the engine-alone
@@ -324,50 +350,13 @@ const GAPS: &[(&str, &str)] = &[
         "a_form_that_costs_too_much_to_match_is_refused_alone#1",
         SET_MANY_MEMBERS,
     ),
-    ("it_reports_what_the_port_costs#1", KEYWORD_PAIRS),
-    ("it_reports_what_the_port_costs#2", KEYWORD_PAIRS),
-    ("it_reports_what_the_port_costs#3", KEYWORD_PAIRS),
-    ("it_reports_what_the_port_costs#4", KEYWORD_PAIRS),
-    ("it_reports_what_the_port_costs#5", KEYWORD_PAIRS),
-    ("it_reports_what_the_port_costs#6", KEYWORD_PAIRS),
     ("own/formula/supplied-in-rule/rules", WORDING),
-    ("own/keys/left-out", SET_REST_READ),
-    ("own/keys/pairs-after-parts", KEYWORD_PAIRS),
+    ("own/keys/keyword-named-in-order/0", PAIRS_BY_PATTERN),
+    ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
+    ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),
     ("own/same/sets/0", SAME_BY_VALUE),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
     ("own/ways/several", GATHERED_AS_PARTS),
-    (
-        "the_keyword_pairs_after_the_effects_are_keys_of_the_do#1",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_keyword_pairs_after_the_effects_are_keys_of_the_do#2",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_port_of_the_core_form_gives_what_todays_expander_gives#1",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_port_of_the_core_form_gives_what_todays_expander_gives#2",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_port_of_the_core_form_lowers_a_rule_to_a_rule#10",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_port_of_the_core_form_lowers_a_rule_to_a_rule#11",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_port_of_the_core_form_lowers_a_rule_to_a_rule#12",
-        KEYWORD_PAIRS,
-    ),
-    (
-        "the_port_of_the_core_form_lowers_a_rule_to_a_rule#13",
-        KEYWORD_PAIRS,
-    ),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
         WORDING,
@@ -397,7 +386,6 @@ const GAPS: &[(&str, &str)] = &[
         WORDING,
     ),
     ("what_the_engine_could_not_say_is_said#1", KEYWORD_PAIRS),
-    ("what_the_engine_could_not_say_is_said#12", REST_TWO_KINDS),
     ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#3", SET_REST_READ),
     ("what_the_engine_could_not_say_is_said#6", MAP_KEY_VARIABLE),

@@ -12,7 +12,10 @@ use dialog_query::{AttributeDescriptor, ConceptQuery, DeductiveRule};
 use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
-use super::lower::whole::{FORM_CLAIMS, KEY_ATTRIBUTE, OPERATOR_ATTRIBUTE, VALUE_ATTRIBUTE};
+use super::lower::whole::{
+    AFTER_ATTRIBUTE, FORM_CLAIMS, KEY_ATTRIBUTE, KEYED_ATTRIBUTE, OPERATOR_ATTRIBUTE,
+    VALUE_ATTRIBUTE, keyed,
+};
 use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Takes};
 use super::{Eval, fit, record};
 use crate::live::Reader;
@@ -36,7 +39,7 @@ pub struct Rules {
     /// The attributes a form is kept under where the engine evaluates
     /// the rules whole ([`Eval::Engine`]): the word it applies, the
     /// value it is, and each name of its named parts.
-    form: [AttributeDescriptor; 3],
+    form: [AttributeDescriptor; 5],
     /// The text of the rules, kept only where what the driver is given
     /// is written down ([`record`]).
     source: Option<String>,
@@ -523,6 +526,8 @@ impl Rules {
                 kept(OPERATOR_ATTRIBUTE, "one")?,
                 kept(VALUE_ATTRIBUTE, "one")?,
                 kept(KEY_ATTRIBUTE, "many")?,
+                kept(KEYED_ATTRIBUTE, "one")?,
+                kept(AFTER_ATTRIBUTE, "one")?,
             ],
             lowered,
             words,
@@ -602,11 +607,16 @@ impl Rules {
             // Where the engine evaluates the rules whole the form is
             // kept as it is: nothing is matched here.
             if self.eval == Eval::Engine {
-                let [operator, value, key] = &self.form;
+                let [operator, value, key, pairs, after] = &self.form;
                 let mut with = vec![
                     resolved(operator, Value::String(word.to_string()))?,
                     resolved(value, form.value()?)?,
                 ];
+                // The keyword pairs among its parts, read out once.
+                if let Some((named, last)) = keyed(form) {
+                    with.push(resolved(pairs, named.value()?)?);
+                    with.push(resolved(after, last.value()?)?);
+                }
                 for name in form
                     .operand()
                     .into_iter()
