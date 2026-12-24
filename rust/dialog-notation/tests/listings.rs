@@ -815,7 +815,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     for effect in [
         program(None, narrower),
         // As the refusal says to read it.
-        "(effect (?x :c/a ([:done] ?v)) :name :app/e (retract (?x :o/v* ?v)))".to_string(),
+        "(effect (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
         program(Some(""), narrower),
         // The claim is the one a refusal without it says to write.
         format!(
