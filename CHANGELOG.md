@@ -11262,7 +11262,7 @@ with variables in it, one thing both ways.
 
 ### Breaking: a concept can be given other members, and is held as its definitions are, not as the first one was
 
-(#1355)
+[#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1355](https://github.com/dialog-db/dialog-db/issues/1355).
 
 A session refused a definition of a concept whose record has other members
 than an earlier one's, also after the earlier one was retracted, while a new
@@ -11290,7 +11290,7 @@ Compatibility: nothing stored is rewritten and no rule has another identity.
 
 ### A value read through a claim of `any` is refused into a listing however it is written
 
-(#1368)
+[#1434](https://github.com/dialog-db/dialog-db/pull/1434), for [#1368](https://github.com/dialog-db/dialog-db/issues/1368).
 
 A value read through a claim of `any` was refused where a rule or an effect
 asserted it into a listing, `[:done]`, and taken where one retracted it,
