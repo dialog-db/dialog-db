@@ -3611,7 +3611,8 @@ What this changes for you:
 - A fallback of another type, `"none"` where the claim is a `natural`, is
   refused with `Error::Mistyped`.
 - A fallback that does not fit is refused also where the source is always there,
-  so that it is never given. The error says to leave the `coalesce` out.
+  so that it is never given. Such a rule ran before. One that a peer stored
+  still does.
 - The error names the source or the fallback that does not fit, and what to
   write. It is in the new field `given` of `Unlisted` and `Mistyped`.
 

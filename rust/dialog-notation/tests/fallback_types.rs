@@ -254,6 +254,7 @@ async fn it_answers_a_listed_fallback() -> Result<()> {
 
 const RECORDS: &str = "(claim (:c/z natural) :xyz.c/z)
     (claim (:rec/a* {:a text}) :xyz.rec/a)
+    (claim (:rec/any* {:a any}) :xyz.rec/any)
     (claim (:rec/b* {:b natural}) :xyz.rec/b)
     (claim (:rec/more* {:a text :b (option natural)}) :xyz.rec/more)
     (claim (:out/a* {:a text}) :xyz.out/a)
@@ -296,6 +297,7 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
         ("(?f = {:a 2})", "?f", false),
         ("(?t :c/n ?n) (?f = {:a ?n})", "?f", false),
         ("(?t :rec/a* ?f)", "?f", true),
+        ("(?t :rec/any* ?f)", "?f", true),
         ("(?f = {:a \"none\"})", "?f", true),
         ("(?t :c/text ?x) (?f = {:a ?x})", "?f", true),
     ] {
@@ -363,8 +365,8 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
         ),
         (
             "(deduce (?t :out/v* ?v) (?t :c/one ?u) ({:source ?u :fallback :huge} coalesce ?v))",
-            "Its source ?u is always there, so the fallback is never given: write ?u and leave \
-             the `coalesce` out",
+            "its fallback is `:huge`: write one of the cases in its place. Its source ?u is \
+             always there, so the fallback is given only where ?u is read as `(option ?u)`",
         ),
     ] {
         let error = refused(&format!("{RECORDS} {text}"))?;

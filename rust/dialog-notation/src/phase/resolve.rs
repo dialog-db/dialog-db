@@ -1204,25 +1204,17 @@ pub(crate) fn unheld(
     if !premises.iter().any(|premise| coalesced(premise).is_some()) {
         return None;
     }
-    // What each variable is without what a `coalesce` gives it.
-    let others: Vec<Syntax> = premises
-        .iter()
-        .filter(|premise| !matches!(formula_parts(premise), Some((_, "coalesce", _))))
-        .cloned()
-        .collect();
-    let mut giving = Giving {
-        read: super::view::types_written(&others, relations),
-        types,
-        premises,
-        open: Vec::new(),
-    };
-    let misfit = giving.misfits(value, declared, None).pop_first()?;
+    let misfit = Giving::new(types, premises, relations)
+        .misfits(value, declared)
+        .into_iter()
+        .find(|misfit| misfit.coalesced)?;
     let Misfit {
         declared,
         bound,
         variable,
         given,
         unclaimed: through,
+        coalesced: _,
     } = misfit;
     let kind = declared.form().to_string();
     let variable = format!("?{variable}");
@@ -1262,25 +1254,30 @@ fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
     Some((part("source")?, part("fallback")?, result))
 }
 
-/// What a `coalesce` may give that a claim does not hold.
+/// What a value written into a claim may be that the claim does not hold.
 #[derive(PartialEq, Eq)]
-struct Misfit {
+pub(crate) struct Misfit {
     /// The type that does not hold it: the claim's, or its member's.
-    declared: Type,
+    pub(crate) declared: Type,
     /// What is given, as a refusal says it: its type, or the case written.
-    bound: String,
-    /// The variable the `coalesce` gives.
-    variable: String,
-    /// Which of the two it is and how to have it taken; `None` of a count,
-    /// whose fallback no author wrote.
-    given: Option<String>,
+    pub(crate) bound: String,
+    /// The variable written, or the one a `coalesce` gives; empty of a value
+    /// written out in the head.
+    pub(crate) variable: String,
+    /// Whether a `coalesce` gives it.
+    pub(crate) coalesced: bool,
+    /// Which part of the `coalesce` it is and how to have it taken; `None`
+    /// of a count, whose fallback no author wrote, and of what no `coalesce`
+    /// gives.
+    pub(crate) given: Option<String>,
     /// The variable a value that may be anything is read as.
-    unclaimed: Option<String>,
+    pub(crate) unclaimed: Option<String>,
 }
 
 impl Misfit {
-    fn said(&self) -> (String, &str, &str, Option<&str>) {
+    fn said(&self) -> (bool, String, &str, &str, Option<&str>) {
         (
+            self.coalesced,
             self.declared.form().to_string(),
             &self.bound,
             &self.variable,
@@ -1301,7 +1298,7 @@ impl Ord for Misfit {
     }
 }
 
-type Misfits = std::collections::BTreeSet<Misfit>;
+pub(crate) type Misfits = std::collections::BTreeSet<Misfit>;
 
 /// Which part of a `coalesce` a value is.
 #[derive(Clone, Copy)]
@@ -1317,8 +1314,12 @@ struct Part<'a> {
     made: bool,
 }
 
-/// What the variables of a rule are given ([`unheld`]).
-struct Giving<'a> {
+/// Whether a claim holds what a rule writes into it: the one question every
+/// way a value reaches a claim asks, written in the head, by an equality,
+/// through a `coalesce`, a record whole or by its members.
+/// [`misfits`](Self::misfits) says all a value may be that the claim does not
+/// hold, and [`holds_every`] says the same of a type alone.
+pub(crate) struct Giving<'a> {
     /// What each is but for what a `coalesce` gives it.
     read: std::collections::BTreeMap<String, super::view::Bound>,
     /// What each is.
@@ -1329,11 +1330,35 @@ struct Giving<'a> {
 }
 
 impl<'a> Giving<'a> {
-    /// What `value` may be that `declared` does not hold, of what a
-    /// `coalesce` gives: `part` is which part of one `value` is, or `None`
-    /// where it is written itself, and is asked of by the checks of a value
-    /// no `coalesce` gives.
-    fn misfits(&mut self, value: &'a Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfits {
+    /// Of the rule of `premises`, whose variables are bound to `types`.
+    pub(crate) fn new(
+        types: &'a std::collections::BTreeMap<String, super::view::Bound>,
+        premises: &'a [Syntax],
+        relations: &Relations,
+    ) -> Self {
+        let others: Vec<Syntax> = premises
+            .iter()
+            .filter(|premise| !matches!(formula_parts(premise), Some((_, "coalesce", _))))
+            .cloned()
+            .collect();
+        Giving {
+            read: super::view::types_written(&others, relations),
+            types,
+            premises,
+            open: Vec::new(),
+        }
+    }
+
+    /// All that `value`, written where `declared` stands, may be that
+    /// `declared` does not hold; empty where it holds every value of it, or
+    /// the check cannot tell.
+    pub(crate) fn misfits(&mut self, value: &'a Syntax, declared: &Type) -> Misfits {
+        self.found(value, declared, None)
+    }
+
+    /// [`misfits`](Self::misfits) of `value`, which is `part` of a
+    /// `coalesce`, or `None` where none gives it.
+    fn found(&mut self, value: &'a Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfits {
         let value = option(value).unwrap_or(value);
         match (value, declared) {
             (Syntax::Variable(name), _) => self.of_variable(name, declared, part),
@@ -1345,10 +1370,10 @@ impl<'a> Giving<'a> {
                         .find(|(key, _)| member(key) == Some(name.as_str()));
                     match given {
                         Some((_, given)) => {
-                            found.extend(self.misfits(given, &field.kind, part));
+                            found.extend(self.found(given, &field.kind, part));
                         }
                         None if !field.optional => {
-                            found.extend(self.misfit(value, declared, part));
+                            found.insert(self.misfit(value, declared, part));
                         }
                         None => {}
                     }
@@ -1356,16 +1381,16 @@ impl<'a> Giving<'a> {
                 if entries.iter().any(|(key, _)| {
                     member(key).is_some_and(|name| !members.iter().any(|(known, _)| known == name))
                 }) {
-                    found.extend(self.misfit(value, declared, part));
+                    found.insert(self.misfit(value, declared, part));
                 }
                 found
             }
             (Syntax::Map(entries), Type::Keyed { value: kind, .. }) => entries
                 .iter()
-                .flat_map(|(_, entry)| self.misfits(entry, kind, part))
+                .flat_map(|(_, entry)| self.found(entry, kind, part))
                 .collect(),
             _ if declared.misfit(value).is_some() => {
-                self.misfit(value, declared, part).into_iter().collect()
+                Misfits::from([self.misfit(value, declared, part)])
             }
             _ => Misfits::new(),
         }
@@ -1403,8 +1428,8 @@ impl<'a> Giving<'a> {
                         made,
                     })
                 };
-                let mut misfits = self.misfits(source, declared, part("source", None));
-                misfits.extend(self.misfits(fallback, declared, part("fallback", unused)));
+                let mut misfits = self.found(source, declared, part("source", None));
+                misfits.extend(self.found(fallback, declared, part("fallback", unused)));
                 misfits
             } else if let Some((left, "=", right)) = formula_parts(premise)
                 && let Some(value) = [(left, right), (right, left)]
@@ -1415,7 +1440,7 @@ impl<'a> Giving<'a> {
                     })
                     .filter(|value| !matches!(value, Syntax::Variable(_)))
             {
-                self.misfits(value, declared, part)
+                self.found(value, declared, part)
             } else {
                 continue;
             };
@@ -1431,9 +1456,6 @@ impl<'a> Giving<'a> {
         if given {
             return found;
         }
-        let Some(part) = part else {
-            return found;
-        };
         let bound = self.types.get(name);
         let said = match (declared, bound) {
             (Type::Enum(_), bound) => {
@@ -1447,17 +1469,17 @@ impl<'a> Giving<'a> {
         if let Some(bound) = said {
             let what = format!("?{name}, read as {bound}");
             let how = match declared {
-                Type::Enum(_) => format!(
-                    "read ?{name} as the cases where it is read, `({} ?{name})`",
-                    declared.form()
-                ),
+                Type::Enum(_) => {
+                    crate::read_listed(&format!("?{name}"), &declared.form().to_string())
+                }
                 _ => format!("read ?{name} through a claim of {}", declared.form()),
             };
             found.insert(Misfit {
                 declared: declared.clone(),
                 bound,
-                variable: part.result.to_string(),
-                given: part.said(&what, &how),
+                variable: part.map_or(name, |part| part.result).to_string(),
+                coalesced: part.is_some(),
+                given: part.and_then(|part| part.said(&what, &how)),
                 unclaimed: Some(name.to_string()),
             });
         }
@@ -1466,8 +1488,7 @@ impl<'a> Giving<'a> {
 
     /// `value`, written out, which `declared` does not hold, as `part` of a
     /// `coalesce`.
-    fn misfit(&self, value: &Syntax, declared: &Type, part: Option<Part<'a>>) -> Option<Misfit> {
-        let part = part?;
+    fn misfit(&self, value: &Syntax, declared: &Type, part: Option<Part<'a>>) -> Misfit {
         let kind = super::view::Bound::Written(value.clone()).said();
         // A case is said as written, and of any other value its type.
         let bound = match declared {
@@ -1482,13 +1503,14 @@ impl<'a> Giving<'a> {
             Type::Enum(_) => "write one of the cases in its place".to_string(),
             _ => format!("write a value of {} in its place", declared.form()),
         };
-        Some(Misfit {
+        Misfit {
             declared: declared.clone(),
             bound,
-            variable: part.result.to_string(),
-            given: part.said(&what, &how),
+            variable: part.map_or("", |part| part.result).to_string(),
+            coalesced: part.is_some(),
+            given: part.and_then(|part| part.said(&what, &how)),
             unclaimed: None,
-        })
+        }
     }
 
     /// Whether a premise binds `name` in every match: a fact reads it, and
@@ -1529,8 +1551,8 @@ impl Part<'_> {
         );
         Some(match self.unused {
             Some(source) => format!(
-                "{gives}. Its source ?{source} is always there, so the fallback is never given: \
-                 write ?{source} and leave the `coalesce` out"
+                "{gives}: {how}. Its source ?{source} is always there, so the fallback is given \
+                 only where ?{source} is read as `(option ?{source})`"
             ),
             None => format!("{gives}: {how}"),
         })
@@ -1544,7 +1566,7 @@ fn of_any(bound: &super::view::Bound) -> bool {
 
 /// Whether `declared` holds every value of `bound`, as far as the check can
 /// tell; one of `any` is asked of, not taken.
-fn holds_every(declared: &Type, bound: &super::view::Bound) -> bool {
+pub(crate) fn holds_every(declared: &Type, bound: &super::view::Bound) -> bool {
     use super::view::Bound;
     match (declared, bound) {
         (Type::Any, _) => true,
@@ -1558,13 +1580,15 @@ fn holds_every(declared: &Type, bound: &super::view::Bound) -> bool {
         }
         (Type::Enum(_), Bound::Typed(_)) => false,
         // A record holds one that has each member it requires, no other, and
-        // each of a type it holds.
+        // each of a type it holds: one of `any` goes into every type but a
+        // listing, as a member written by its name does.
         (Type::Record(members), Bound::Typed(Type::Record(read))) => {
             members.iter().all(
                 |(name, field)| match read.iter().find(|(known, _)| known == name) {
                     Some((_, read)) => {
                         (field.optional || !read.optional)
-                            && holds_every(&field.kind, &Bound::Typed(read.kind.clone()))
+                            && ((read.kind == Type::Any && !matches!(field.kind, Type::Enum(_)))
+                                || holds_every(&field.kind, &Bound::Typed(read.kind.clone())))
                     }
                     None => field.optional,
                 },

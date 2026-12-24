@@ -494,11 +494,17 @@ impl Mistyped {
         if !self.folds
             && let Some(why) = self.shares()
         {
+            let read = match self.declared.starts_with('[') {
+                true => read_listed(&self.variable, &self.declared),
+                false => format!(
+                    "read {} through a claim of `{}` over the attribute it is read from",
+                    self.variable, self.declared
+                ),
+            };
             return format!(
                 "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
-                 read {} through a claim of `{}` over the attribute it is read from, or declare \
-                 the claim's type",
-                self.write, self.variable, self.bound, self.declared, self.variable, self.declared
+                 {read}, or declare the claim's type",
+                self.write, self.variable, self.bound, self.declared
             );
         }
         match self.folds {
@@ -730,13 +736,15 @@ impl Unlisted {
                  `{claim}`",
                 self.variable
             ),
-            None => format!(
-                "read {} through a claim of `{}` over the attribute it is read from, in a \
-                 premise beside this write",
-                self.variable, self.listing
-            ),
+            None => read_listed(&self.variable, &self.listing),
         }
     }
+}
+
+/// How to read `variable` as a case of `listing` alone: by its type, where a
+/// premise reads it.
+pub(crate) fn read_listed(variable: &str, listing: &str) -> String {
+    format!("read {variable} as the cases where it is read, `({listing} {variable})`")
 }
 
 /// A form whose expansion does not end, as the expander refused it.
