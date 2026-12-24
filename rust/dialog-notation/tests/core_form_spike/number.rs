@@ -597,7 +597,7 @@ fn plan(hash: Hash, refine: bool, mirrors: bool) -> Plan {
 
 /// The figures the corpus gives, pinned: see the test below.
 #[rustfmt::skip]
-const FIGURES: [usize; 14] = [24896, 14594, 49, 11, 48, 11, 0, 0, 1, 2, 8, 8, 2, 9617];
+const FIGURES: [usize; 16] = [24896, 14594, 49, 11, 48, 11, 0, 0, 1, 2, 8, 8, 2, 9617, 9672, 9693];
 
 /// The plain statement numbers every rule of the corpus as the engine's
 /// search does, and here is how often each of its steps has work to do.
@@ -627,7 +627,9 @@ const FIGURES: [usize; 14] = [24896, 14594, 49, 11, 48, 11, 0, 0, 1, 2, 8, 8, 2,
 /// mirrors; the most without, among rules within the bound; rules past
 /// the bound without mirrors; rules past it without refinement; the
 /// most rounds of the first refinement, the last of which splits
-/// nothing; rules numbered otherwise by reference.
+/// nothing; rules numbered otherwise by reference than by the engine's
+/// search over the value; rules numbered otherwise than the engine
+/// numbers them today, by reference and by its search over the value.
 #[test]
 fn the_plain_numbering_is_the_searchs_for_every_rule() -> Result<()> {
     use super::label;
@@ -641,6 +643,7 @@ fn the_plain_numbering_is_the_searchs_for_every_rule() -> Result<()> {
     let (mut most_mirrors, mut most_plain, mut past_plain) = (0, 0, 0);
     let (mut past_unrefined, mut most_rounds) = (0, 0);
     let (mut otherwise, mut searched_by_reference) = (0, 0);
+    let (mut than_today, mut search_than_today) = (0, 0);
     let mut most_alike = 0;
     let mut rounds: BTreeMap<usize, usize> = BTreeMap::new();
     let mut needing: Vec<(usize, String, usize)> = Vec::new();
@@ -685,6 +688,8 @@ fn the_plain_numbering_is_the_searchs_for_every_rule() -> Result<()> {
         assert_eq!(again.value, by_reference.value, "{}", shown(&value));
         assert_eq!(again.tried, by_reference.tried, "{}", shown(&value));
         otherwise += usize::from(by_reference.value != search);
+        than_today += usize::from(by_reference.value != value);
+        search_than_today += usize::from(search != value);
         searched_by_reference += usize::from(by_reference.spellings > 1);
 
         several += usize::from(mirrors.variables > 1);
@@ -722,7 +727,8 @@ fn the_plain_numbering_is_the_searchs_for_every_rule() -> Result<()> {
          search ({searched_by_reference} hashing by reference); most wholes tried {most_mirrors} \
          with mirrors and none past {BOUND}, {most_plain} without and {past_plain} past it; \
          {past_unrefined} past it with no refinement; rounds {rounds:?}; {otherwise} numbered \
-         otherwise by reference"
+         otherwise by reference; than today, {than_today} by reference and {search_than_today} \
+         by the search over the value"
     );
     assert_eq!(
         [
@@ -740,6 +746,8 @@ fn the_plain_numbering_is_the_searchs_for_every_rule() -> Result<()> {
             past_unrefined,
             most_rounds,
             otherwise,
+            than_today,
+            search_than_today,
         ],
         FIGURES
     );
