@@ -1,14 +1,17 @@
 # Review of the stored form: fidelity to what the maintainer decided
 
-Reviewed: `design/macros/stored-definitions-design.md` at `d58f3b30`
-(branch `design/stored-definitions`). "The design" below is that file;
-"part N" and line numbers are its own.
+Reviewed: `design/macros/stored-definitions-design.md` at `4f49400f`
+(branch `design/stored-definitions`). I first read it at `d58f3b30`. The
+text moved while I worked, so I read the difference and checked every
+finding again against `4f49400f`. "The design" below is that file at
+that commit; "part N" and line numbers are its own. This branch holds
+that text beside the review.
 
 Where his words are quoted, the record is:
 
 - `design/notation-requirements.md` on `docs/notation-requirements`
   (`2af68291`), cited as "requirements" with its line.
-- `design/macros/design-clauses.md` at commit `5fd44817` (the branch of
+- `design/macros/design-clauses.md` at commit `e570fd50` (the branch of
   specification 001), cited as "clauses" with its line.
 - `design/macros/handover-2026-12-23.md` and
   `design/specification/001-rules-about-syntax.md` at the same commit,
@@ -20,7 +23,7 @@ The experiments are in
 `rust/dialog-notation/tests/stored_definitions_review_decisions.rs`, on
 this branch. Run them with
 `cargo test -p dialog-notation --test stored_definitions_review_decisions -- --nocapture`.
-Each prints lines that begin `REVIEW`. All five pass.
+Each prints lines that begin `REVIEW`. All five pass on `4f49400f`.
 
 ## 1. Verdict
 
@@ -46,7 +49,7 @@ he accepts.
 
 ### 1. Names inside a template are stored unresolved, against "nothing stored follows a name" — *must change*
 
-**What the design says.** Part 12, reading 6 (line 1436 on): "What that
+**What the design says.** Part 12, reading 6 (line 1693): "What that
 topic decided as direction holds: identity is the canonical form, a name
 is a fact, nothing stored follows a name". Part 12, reading 1 calls the
 body "resolved, canonical and in the engine's body". The stored bodies of
@@ -83,7 +86,9 @@ REVIEW template names: one rule text, one use, two claims in force: the same rul
 ```
 
 So the stored rule follows a name. The design's sentence that this
-direction "holds" is wrong for a rule about syntax.
+direction "holds" is wrong for a rule about syntax. The text added to
+part 5 says the same in its own words (lines 956-957): "A claim in force
+is found by the short name a form writes".
 
 **Why it matters.** Replica A defines `app/late` beside the claim
 `(:todo/overdue boolean) :xyz.todo/overdue` and pushes. Replica B
@@ -107,7 +112,7 @@ in reading 6 until he has answered.
 ### 2. A claim stored as an attribute's declaration is not the claim — *must change*
 
 **What the design says.** Part 1, point 1 (line 45): "One shape for
-every definition." Part 2.7, "A claim" (line 602 on): "a claim is stored
+every definition." Part 2.7, "A claim" (line 675 on; the sentence is at 694): "a claim is stored
 as exactly that, written by the notation's `claim` through the same API
 … Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from the
 three facts and the name." Part 12, choice 7 offers one alternative, a
@@ -120,7 +125,7 @@ makes most sense for us and migrate everything to it … It feels like
 you're sidestepping it all and I don't think I agree with that". The
 laid-out document's own table judged these three shapes "Not met" (its
 Q2). The design admits the departure in reading 2 and in part 13 ("It
-sidesteps the migration he asked for"), which is 1,300 lines after point
+sidesteps the migration he asked for"), which is at the far end of the document from point
 1 states the opposite as the summary.
 
 Where the shape comes from is not said either. Claims "stored as
@@ -177,7 +182,7 @@ through `claim`.
 **What the design says.** Part 12, choice 1: "Chosen: one rule for the
 one authored … What changes: under the first, identities follow each
 release's lowering and how forms are laid out". Part 6, case 4 (line
-913): two releases "can compile one form two ways from one stored rule.
+1054): two releases "can compile one form two ways from one stored rule.
 That is a fault in one of them".
 
 **What is the case.** Clauses, line 590, his words of the morning of
@@ -208,9 +213,9 @@ to an already written form, and how each is detected.
 
 ### 4. R67's displacement is deferred, and the consequence is not shown — *must change*
 
-**What the design says.** Part 4 (lines 777-782): "This design stores
+**What the design says.** Part 4 (lines 888-891): "This design stores
 the name facts that rule needs and builds no collection. A rule with no
-name stays until it is retracted by its entity". Line 751: "What several
+name stays until it is retracted by its entity". Line 859: "What several
 definitions under one name mean is R14 and is not changed here." Part 5
 makes a rule in force by its index fact, named or not.
 
@@ -248,16 +253,20 @@ for it.
 **What the design says.** Every measured body:
 `{"attribute": {"cardinality": "one", "the": "syntax/expansion"}`. The
 design puts "the relations read and written, and their cardinalities"
-in the identity (part 2.4, line 313). "Calls taken", item
+in the identity (part 2.4, line 319). "Calls taken", item
 5 mentions only "`syntax/form` with cardinality one". Part 12, choice 11
 asks about the relations' names, not their stars.
 
 **What is the case.** Clauses, line 321: "Decided, Irakli (2026-12-22):
 "Starred", asked whether `dialog.syntax/expansion` carries a star so
 that every expansion of a form is kept." Specification 001 lists it as
-open again; the driver takes one. The design's own `b-induce` body
-writes `"cardinality": "many", "the": "syntax/induction*"`, so the two
-relations are already stored differently.
+open again; the driver takes one. The design now stores it both ways.
+The bodies of rules (a), (b), (c) and of the two keyword-pair templates
+write `"cardinality": "one", "the": "syntax/expansion"`. The example
+added to part 2.5, the specification's own rule, is written with
+`:syntax/expansion*`, and its measured body is
+`{"cardinality": "many", "the": "syntax/expansion*"}` (`DESIGN own
+body`). Nothing in the text remarks on the difference.
 
 **Why it matters.** The star is in every stored body and so in every
 identity. Release 1 stores `app/overdue` with cardinality one. He
@@ -274,9 +283,11 @@ choice 11 with his words, before any release stores a body.
 
 **What the design says.** Part 12, reading 1: it "takes the lowered
 rules to be what his words of 2026-12-23 call an "implementation detail
-like JIT"". Choice 4: "Whether the first step may store a rule that only
-a compile evaluates. Chosen: yes". Part 13: if step 6 slips, "that is
-what ships".
+like JIT"". Choice 4 (line 1585): "Whether the first step may store a
+rule that only a compile evaluates. Chosen: yes". Part 13 (line 1749):
+if "step 6 slips, that is what ships". Part 10 now says what such a rule
+gives outside a compile (line 1428): a query "that reads a relation such
+a rule derives is refused when it is planned".
 
 **What is the case.** Clauses, line 718, in full: "They way I see it
 inversion should be implementation detail like JIT to boost evaluation,
@@ -286,69 +297,115 @@ the engine, and the second half is a requirement: the engine alone gives
 the answer. Specification 001 states it as an invariant ("An
 implementation must be able to evaluate every rule about syntax with the
 engine alone", line 612). Steps 1 to 5 store rules the engine cannot
-evaluate at all; only the fast path can.
+evaluate at all; only the fast path can. The new sentence in part 10
+admits it: the engine refuses.
 
 **Why it matters.** Choice 4 reads as a scheduling question. With the
-second half of his sentence beside it, it is a request to ship for five
-steps the reverse of what he asked: the fast path is the only path. A
-peer on those releases that queries what a stored rule about syntax
-derives, outside a compile, gets nothing or a refusal, from a rule the
-check accepted.
+second half of his sentence beside it, it is a request to ship, for five
+steps, the reverse of what he asked: the fast path is the only path. The
+refusal at planning keeps the design principle (nothing accepted fails
+later). It does not make the choice his words.
 
-**What would resolve it.** Quote the whole sentence in choice 4. Say
-what a query outside a compile gets from such a rule in steps 1 to 5.
+**What would resolve it.** Quote the whole sentence in reading 1 and in
+choice 4, and say there that the engine refuses such a rule until step
+6.
 
-### 7. Part 12 leaves out questions that are his, and the text decides two of them — *must change*
+### 7. Part 12 leaves out questions that are his, and the text decides them — *must change*
 
-**What the design says.** Part 12 lists twelve choices "in the order
-they block". Part 10's last column lets steps 1, 2, part of 3 and part
-of 5 be built "before he answers". Part 5 (lines 804-807): "Specification
-001 refuses a pattern whose operator is a variable …, so every rule
-about syntax has at least one", and (line 824) "A body with no index
-fact is found on the branch by no compile on any replica, so all
-replicas agree."
+**What the design says.** Part 12 now lists fourteen choices "in the
+order they block". Part 10's last column lets steps 1, 2, part of 3 and
+part of 5 be built "before he answers" (lines 1389-1393). Part 5 (line
+917): "so every rule about syntax has at least one" index fact, and
+(line 935) "A body with no index fact is found on the branch by no
+compile on any replica, so all replicas agree."
 
 **What is the case.**
 
-- *A rule about syntax with no form pattern.* Handover, "For the
-  maintainer", item 5, is open. Three of the port's rules have none
-  (`app.do/writes-assert`, `app.do/writes-retract`, `app.do/derives` in
-  `syntax_rules_engine.rs`), and `app.do/induce` reads what they derive.
+- *A rule that concludes `:syntax/…` with no form pattern.* Handover,
+  "For the maintainer", item 5, is open: refused, or an ordinary rule.
   "At least one" does not follow from refusing a variable operator: a
-  rule can hold no pattern.
-  Under the design they have no `takes` fact, so a replica that fetches
-  by word never finds them and compiles `app/do` differently or not at
-  all. Step 2 still claims "the port's twenty stored and synced". The
-  design decides his open item by its wording and does not list it.
-- *A compile that cannot reach the remote.* Specification 001, line 540,
-  open; handover item 6. Not in part 12. The design's fetch by word
-  makes this the common case on a partial replica.
+  rule can hold no pattern. Under the design such a rule has no `takes`
+  fact, the new reason `unfiled` is only for "a rule with a form pattern
+  in a premise and no index fact", and `derives` "finds nothing by word"
+  for the relations of syntax. So it is stored, in force for the text
+  that defines it, and found by no compile after that on any replica. The design decides his open
+  item by its wording and does not list it. (The port's three rules with
+  no pattern conclude the author's own relations, and the text added to
+  part 5 finds those by `derives`. They are not this case.)
 - *Whether "the same state" includes the release.* His correction of
-  2026-12-23 (finding 8) turns on it, and the partial-replication
+  2026-12-23 (finding 9) turns on it, and the partial-replication
   document lists it as his (line 765). Choice 5 depends on it and does
   not ask it.
-- *Build before review.* Clauses, lines 835 and 855, and #1189: "Nothing
-  is built from it before he has reviewed it". The "before he answers:
-  yes" column contradicts this. R3 is cited for it and is about
+- *Build before review.* Clauses, lines 835 and 855, and now line 870
+  ("Not his, not decided, and nothing is built from it"), and #1189:
+  "Nothing is built from it before he has reviewed it". The "before he
+  answers: yes" column contradicts this. R3 is cited for it and is about
   migration.
 - Findings 1, 4 and 5 are also his and are not in the list.
 - Reading 5 ends "That is larger than this design and is not proposed":
   a concept's name stays in its identity. That is a decision against
-  R67's words taken in a list of readings (finding 9).
+  R67's words taken in a list of readings (finding 10).
+
+Resolved since `d58f3b30`: a compile that cannot reach the rules of a
+word is now choice 13, with a case in part 6 and a conformance case. The
+name a use derives for a template's own variable is now choice 14.
 
 **Why it matters.** He was told he would review before anything is
-built, and that part 12 is what he must decide. If he answers the twelve
-and stops, five things are settled by default.
+built, and that part 12 is what he must decide. If he answers the
+fourteen and stops, these are settled by default.
 
 **What would resolve it.** Add them as choices. Drop the "before he
 answers" column or make it a question to him.
 
-### 8. Four of his statements are misfiled or cut — *should change*
+### 8. Part 8 offers as open a way he ruled out the same day — *must change*
+
+**What the design says.** Part 8, the table (line 1227): "Something
+rules about syntax do: the rule of the word reads its own pairs, and the
+reader changes nothing (put to him 2026-12-24, open)". Line 1265: "If he
+takes the second way, this dependency is gone." Choice 10 (line 1623):
+"If pairs are something the rule of a word reads, and the reader does
+not change, nothing stored depends on it."
+
+**What is the case.** His four sentences quoted in part 8 are verbatim
+(clauses, lines 858-862). He then answered the way put to him. Clauses,
+"Relations on a form, Irakli (2026-12-24)" (lines 877-886): "I would not
+like syntax rule to be aware of all relations user may want to assign to
+the expanded form. Name on rules kind of meant to be like that and a
+simple way to then find rule / concept etc... with that additional name
+relation to retract it or what not." The record draws the consequence:
+"What this rules out: pairs left to the rule of the word, which the
+session had put to him." That entry was committed at 07:39 UTC, 25
+seconds after the design's part 8 (`78006afe`), and eight minutes before
+the head I reviewed. He also said, of the spelling, "Adopt what clojure
+does with ^{ .... }. I don't like spelling but I'm willing to let that
+go", and recalled `(operator operand name: value label: v2)`. The record
+says the reader already reads `name:` as a named part beside parts in
+order, and that `(app/do #{(assert ?f)} :name :x (p))` stays four parts
+in order.
+
+**Why it matters.** The one row of the table under which "nothing stored
+depends on pairs at all" and the dependency "is gone" is the row he
+declined. The table has no row for what the record now holds: a label
+written `name:`, which the reader already makes a named part. Under it
+the template `(app/do #{(assert ?x)} name: :x (p))` is stored with
+`terms`, and what is attached to a definition is a fact on its entity
+outside its identity, carried by the compiler and not by the rule (the
+session's proposal, not his). That touches what a stored application
+node holds and what a name fact is, which are parts 2.3 and 4. If he
+reads choice 10 as written, he is asked to weigh an option he has
+already refused.
+
+**What would resolve it.** Bring part 8 and choice 10 up to the record
+at `e570fd50`: strike the second row or mark it ruled out with his
+words, add the `name:` row and the `^{…}` row, and say for each what the
+application node stores.
+
+### 9. Four of his statements are misfiled or cut — *should change*
 
 - **Part 2 (line 140): ""All replicas must converge" (2026-12-23,
   R26)".** R26 is "Layers converge", 2026-12-13. The words of 12-23 are
   "all replicas must converge that's the primary goal of dialog and we
-  can't make decisions undermining it" (clauses, line 880). The same
+  can't make decisions undermining it" (clauses, line 897). The same
   entry holds his correction, which the design leaves out: "I don't
   expect others evaluating same source l, but if two replicas evaluated
   same forms from same state they should converge and not diverge".
@@ -356,33 +413,28 @@ answers" column or make it a question to him.
   half. The second half narrows what must converge, and specification
   001 already accepts that two replicas with different claims in force
   compile one form to different records (lines 537, 951).
-- **Part 7 (line 1011) and reading 2: "his plan of 2026-12-06".**
+- **Part 7 (line 1171) and reading 2: "his plan of 2026-12-06".**
   `design/stored-definitions/plan.md` is a build plan written for him.
   His words that day were agreement to go ahead. Reading 2 uses "his
   plan" to argue that format 6 already is the "good canonical form" he
   asked for on 12-23. That argument rests on a document he did not
   write.
-- **Part 2.6 (line 411): "This is where his words of 2026-12-23 land".**
+- **Part 2.6 (line 477): "This is where his words of 2026-12-23 land".**
   He described parsing, analysing and compiling shown as a query that
   produces the compiled form, "kind of like eval in lisps". The design
   files this under `dialog.rule/form`, which goes the other way, from a
   stored rule to a form.
-- **Part 5 and choice 9.** "we should only consider this if it would
-  make a real difference" (clauses, line 664) was said of a separate
-  index partition. The design applies it to the copy under the word. His
-  words on that are the sentence before (line 663): "we do want those
-  definitions to fall in the same tree region". The design measured 18
-  requests against 2 and chose 18. Choice 9 shows the numbers but not
-  that he already stated a preference.
-
-A smaller one: part 1 point 4 and part 2.3 quote `body.rs` "A body is
-written in the lowest format that can say it". In the file that sentence
-describes formats 4 and 5. Of format 6 it says "Every rule an author
-compiles is written in it" (`rust/dialog-query/src/rule/body.rs:1-40`).
+- **Part 5 (lines 911-912) and choice 9.** "we should only consider this
+  if it would make a real difference" (clauses, line 664) was said of a
+  separate index partition. The design applies it to the copy under the
+  word. His words on that are the sentence before (line 663): "we do
+  want those definitions to fall in the same tree region". The design
+  measured 18 requests against 2 and chose 18. Choice 9 shows the
+  numbers but not that he already stated a preference.
 
 **What would resolve it.** Quote each in full with its occasion.
 
-### 9. Requirements of his that bear on a stored definition and are not mentioned — *should change*
+### 10. Requirements of his that bear on a stored definition and are not mentioned — *should change*
 
 - **A rename shows in the projected source** (R66; requirements, line
   1450: "if I say renamed concept / claim projected source should be
@@ -398,69 +450,74 @@ compiles is written in it" (`rust/dialog-query/src/rule/body.rs:1-40`).
   moves.
 - **"Alternatives are by head"** (R67, line 1472). Not mentioned; it is
   the other half of finding 4.
-- **Variables an expansion introduces** (R76; specification 001, line
-  341). Experiment
-  `a_templates_own_variable_keeps_its_written_name_in_the_expansion`:
-  the same rule with its own variable written `?due` and `?d` expands to
-  `?due-e97865f1b80c` and `?d-e97865f1b80c`. Under the design both are
-  one body and the written name lives only in a map that must not change
-  a compile. The design does not say what the variable is then called. I
-  did not check whether the compiled rule differs; the engine's
-  labelling suggests it does not, so this may only touch what is printed
-  and reported.
 - **"I imagined :pattern to be quasi quoted form not a string"**
   (clauses, line 584) supports the form pattern and is not quoted.
-  **"fixing it in the engine helps us here and everywhere else"** (line
-  368) bears on choice 2 and reading 4: a pattern usable only on forms
-  until step 6 is the "something here and not in the query engine" he
-  argued against. Reading 4 shows the departure but not these words.
+- **"fixing it in the engine helps us here and everywhere else as
+  opposed to having something here and not in the query engine"**
+  (clauses, line 368) bears on choice 2 and reading 4. Part 13 now
+  states the objection ("It gives the engine two pattern languages", line
+  1721) and gives his words as a paraphrase. Choice 2 and reading 4,
+  where he decides, still do not carry them.
 - **Choice 6** omits why the effect's name was put in the identity: "a
   peer cannot rename a rule … revoking reads the name from the decoded
   body, never the index fact" (requirements, line 1892). Moving the name
   to a fact reopens that, and he should see the reason he is reversing.
-- **"A peer's malformed or looping macro is set aside and reported
-  without breaking the replica"** (requirements, line 2255). Choice 5's refusal of the word
-  for `newer`/`older` should be read against it there.
+  The text added to part 4 says the engine does not use the name beyond
+  revoking, and that "What a host does with an effect's name was not
+  read".
 
-### 10. Whether each question in part 12 can be answered in a line — *should change*
+Resolved since `d58f3b30`: variables an expansion introduces (R76) are
+now in part 2.5 and choice 14.
+
+### 11. Whether each question in part 12 can be answered in a line — *should change*
 
 Opinion, from reading part 12 alone:
 
-- Answerable as written: 3, 5, 6, 8, 9.
+- Answerable as written: 3, 5, 6, 8, 9, 13, 14.
 - Not answerable without other documents: 1 ("the laid-out document's A
   and B … its C"), 2 ("the nine nodes of part 2.3"; its alternative is
   two alternatives joined by "or"), 4 (three issue numbers stand for the
   cost), 7 (finding 2).
-- Not questions: 10 has no alternative, 11 has no chosen answer, 12 has
-  neither.
-- Alternatives that are real: 3, 4, 5, 6, 8, 9. Choice 7's is not the
-  one he proposed. Choice 1's "what changes" for the chosen side names a
-  cost of the alternative's kind ("identities follow each release's
-  lowering") and leaves out its own (findings 1 and 3).
+- Not questions: 10 has no chosen answer and rests on the way he ruled
+  out (finding 8), 11 has no chosen answer, 12 has neither.
+- Alternatives that are real: 3, 4, 5, 6, 8, 9, 13, 14. Choice 7's is
+  not the one he proposed. Choice 1's "what changes" for the chosen side
+  names a cost of the alternative's kind ("identities follow each
+  release's lowering") and leaves out its own (findings 1 and 3).
 
 Each choice needs: the question in one sentence with no reference, a
 case, the two answers, and what he said before.
 
 ## 3. What I checked and found sound
 
-- His words of 2026-12-23 and 12-24 quoted in parts 2.6, 5, 6 and 7 are
-  verbatim against clauses, apart from the cuts in findings 6 and 8.
+- His words of 2026-12-23 and 12-24 quoted in parts 2.6, 5, 6, 7 and 8
+  are verbatim against clauses, apart from the cuts in findings 6 and 9.
 - The quotations of R2, R3, R40, R66 and R67 match the requirements
   index.
 - The numbers taken from the requirements file (+27.5%, +14.48%, +9.3%,
   about 148K instructions) match its lines 1847-1859.
-- Body sizes 301, 385 and 485 bytes for rules (a), (b), (c), and 241
-  bytes in three facts for the scalar claim: I ran
-  `stored_definitions_design` (7 passed) and the lines `DESIGN a`,
-  `DESIGN b`, `DESIGN c`, `DESIGN claim total` give these.
-- Two spellings of one rule give one body in that run (`a`, `a-renamed`,
-  `a-unnamed` all 301 bytes with one hex; `b` and `b-respelled`).
+- I ran `stored_definitions_design` on `4f49400f` (12 passed). Its lines
+  give the design's numbers: bodies of 301, 385 and 485 bytes for rules
+  (a), (b), (c); 241 bytes in three facts for the scalar claim; 381
+  bytes for the rule with variables of its own (`DESIGN own`); 353 and
+  343 bytes and four items each for the two keyword-pair templates; and
+  "400 rules, each in two spellings …: every pair one body; 370 bodies
+  in all; 7 needed a search, the most bodies spelled for one 3; 0
+  refused".
+- Choice 14 states today's behaviour correctly. Experiment
+  `a_templates_own_variable_keeps_its_written_name_in_the_expansion`:
+  the same rule with its own variable written `?due` and `?d` expands to
+  `?due-e97865f1b80c` and `?d-e97865f1b80c`. The design proposes the
+  stored name instead and asks him.
 - Code citations: `rule/canonical.rs:121-126` (an effect's label is part
   of what it is); `dialog-corpus/src/tree.rs:1658-1667` and `1704-1710`
   (`RULE_STORAGE` with `dialog.rule/name`, `ATTRIBUTE_STORAGE`);
   `syntax_rules/lower/whole.rs:23-27` (`{:rule "name" :is value}`);
   `source.rs` on `feat/notation-integration` (`dialog.source/names`,
   the "third of its instructions" figure, said of the map's composite).
+  The quotation of `body.rs` on formats was wrong at `d58f3b30` and is
+  right now: formats 4 and 5 lived side by side, every body today is
+  format 6.
 - Choice 6 is right that the effect-name call was a coordinator's and
   not his (requirements, line 1892), and moving the name to a fact
   agrees with R67.
@@ -469,8 +526,10 @@ case, the two answers, and what he said before.
   fact checked against the body agrees with specification 001.
 - The map on the definition's entity, one fact a spelling, agrees with
   the calls recorded for #1185.
-- Readings 1, 2, 3, 4 and 7 are honest admissions. My complaint with 1
-  and 2 is where they stand and what they cite, not that they hide.
+- Choice 13 follows what specification 001 proposes for a compile that
+  cannot reach a word's rules, and says so.
+- Readings 1, 2, 3, 4, 7 and 8 are honest admissions. My complaint with
+  1 and 2 is where they stand and what they cite, not that they hide.
 - A printed body with `?~0` variables is read and accepted again
   (`a_rule_printed_from_its_body_alone_is_read_again`: "read and
   accepted, 1 step(s)"), so printing from a body with no map is possible
@@ -482,18 +541,25 @@ case, the two answers, and what he said before.
   `design/macros/engine-gaps.md`.
 - The engine code behind the labelling, references and statements
   (`reference.rs`, `statement.rs`, `deductive.rs`, `pattern.rs`,
-  `key.rs`), and `session.rs:3179-3201`.
+  `key.rs`), `session.rs:3179-3201`, and `rules/error.rs:145-160`, which
+  the new text cites for today's reasons a rule is set aside.
 - The fetch counts of part 5 (18, 2, 15 requests) and every timing of
   part 9. I ran none of the partial-replication tests.
+- The text added between `d58f3b30` and `4f49400f` I read as a
+  difference, once, and checked against my findings and against the
+  record for part 8. I did not read the whole document a second time.
+  The spans of part 3 and the `misfiled` and `unfiled` reasons I read
+  and did not test against his words beyond what is above.
 - What `Transaction::declare` writes for a record, a list of choices or
   a keyed claim. I looked at the descriptor only. It is possible that a
   fact I did not see carries the choices; the descriptor's `rare` was
   `None` for the list of choices, which says not.
 - Finding 4's case on stored rules. None exist to run it on.
-- Whether the compiled rule differs in the experiment of finding 9.
-- Clippy on the test file. It is formatted with `rustfmt`.
+- Whether the compiled rule differs between the two spellings in the
+  own-variable experiment.
 - Anything outside the lens. One thing outside it seems grave enough to
-  name: steps 1 to 5 accept and sync a rule that only the notation's
-  fast path can evaluate, so for those releases "what is accepted runs"
-  holds for a compile and for nothing else that can read a rule. Finding
-  6 is the same fact seen from his words.
+  name: steps 1 to 5 sync a rule that only the notation's fast path can
+  evaluate. The new text refuses, at planning, a query that would read
+  what such a rule derives, so nothing accepted fails later. What
+  remains is that for those releases a stored rule about syntax is a
+  rule the engine cannot run, which finding 6 puts beside his words.
