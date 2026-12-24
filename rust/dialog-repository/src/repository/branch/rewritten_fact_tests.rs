@@ -566,15 +566,22 @@ async fn it_takes_out_a_value_whose_replacement_did_not_last() -> Result<()> {
         vec![one(RED), one(GREEN), out(GREEN)],
         vec![one(RED), one(BLUE), out(BLUE)],
     ];
+    let others = [
+        None,
+        Some(many(RED)),
+        Some(out(RED)),
+        Some(many(BLUE)),
+        Some(out(BLUE)),
+    ];
     let mut wrong = Vec::new();
     for stood in [vec![BLUE], vec![RED, BLUE], vec![RED, BLUE, GREEN]] {
         for batch in &batches {
             for amended in [false, true] {
-                for other in [None, Some(many(RED)), Some(out(RED))] {
-                    for beside in [0, 12] {
+                for other in others {
+                    for (beside, first) in [(0, 0), (0, 1), (12, 0), (12, 1)] {
                         let stood: Vec<Told> = stood.iter().map(|is| many(*is)).collect();
-                        let found =
-                            did_not_last(&provisioned, &stood, batch, amended, other, beside);
+                        let sync = (beside, first);
+                        let found = did_not_last(&provisioned, &stood, batch, amended, other, sync);
                         if let Err(error) = found.await {
                             wrong.push(error.to_string());
                         }
@@ -594,14 +601,15 @@ async fn it_takes_out_a_value_whose_replacement_did_not_last() -> Result<()> {
 
 /// Replica 0 writes `stood`, replica 1 pulls it, 0 commits `batch` and 1
 /// commits `other`, each with `beside` commits more, and they pull each
-/// other: both hold what 0 left, with what `other` did.
+/// other, the replica `first` before the other, as the two ways merge
+/// differently: both hold what 0 left, with what `other` did.
 async fn did_not_last<S: PeerSpace>(
     (session, peer): &(Peer<S, Session>, Peer<S>),
     stood: &[Told],
     batch: &[Told],
     amended: bool,
     other: Option<Told>,
-    beside: usize,
+    (beside, first): (usize, usize),
 ) -> Result<()> {
     let replicas = Replicas::open(session, peer, 2).await?;
     let [ours, theirs] = &replicas.branches[..] else {
@@ -620,25 +628,25 @@ async fn did_not_last<S: PeerSpace>(
         pull.perform(session).await?;
         Ok(())
     };
-    let first: Vec<_> = stood
+    let wrote: Vec<_> = stood
         .iter()
         .copied()
         .map(instruction)
         .collect::<Result<_>>()?;
-    ours.commit(stream::iter(first)).perform(session).await?;
+    ours.commit(stream::iter(wrote)).perform(session).await?;
     pull(theirs, ours).await?;
 
     if amended {
         // The first pass writes something else, so that there is a commit to
         // amend whether or not the cell changes in the next.
-        let mut first = Changes::new();
-        first.associate(
+        let mut opening = Changes::new();
+        opening.associate(
             "test/pad".parse()?,
             "pad:first".parse()?,
             Value::String("pad".to_string()),
             Cardinality::Many,
         );
-        let commit = ours.transaction().assert(first).commit();
+        let commit = ours.transaction().assert(opening).commit();
         let mut passes = commit.perform(session).await?;
         for told in batch {
             let commit = passes.transaction().assert(changes(*told)?).commit();
@@ -669,13 +677,15 @@ async fn did_not_last<S: PeerSpace>(
         }
     }
     for _ in 0..2 {
-        pull(theirs, ours).await?;
-        pull(ours, theirs).await?;
+        for to in [first, 1 - first] {
+            pull(&replicas.branches[to], &replicas.branches[1 - to]).await?;
+        }
     }
     let held = [replicas.cells(0).await?, replicas.cells(1).await?];
     ensure!(
         held.iter().all(|held| *held == left),
-        "{held:?}, not {left:?}: {stood:?}, {batch:?}, amended: {amended}, other: {other:?}, {beside} beside"
+        "{held:?}, not {left:?}: {stood:?}, {batch:?}, amended: {amended}, other: {other:?}, {beside} beside, \
+         {first} first"
     );
     Ok(())
 }
