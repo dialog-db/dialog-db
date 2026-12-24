@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a history says which revisions it has no record of, and a dropped merge leaves its record
+
+For [#1507](https://github.com/dialog-db/dialog-db/issues/1507).
+
+Two replicas that merge each other at the same moment settle on the greater
+merge, and the writer of the lesser drops its own. A third replica may have
+taken the lesser one in between, and then names it as a parent. The writer's
+next revision stood for the dropped merge without its record, so the history of
+whoever merged the two named a revision that no tree holds. Such a head was
+read and pulled as any other, but `PreparedPull::novelty` failed on it, and
+with it whoever checks each new revision before admitting it.
+
+The writer's next revision now carries the record of the merge it dropped, in a
+branch and in a durable layer alike. A history that already has such a hole is
+read past it, and the answer names what is missing.
+
+What this changes for you:
+
+- `PreparedPull::novelty`, and `novelty` and `context_of` of
+  `dialog_corpus::history`, answer a `Walked`: what the walk found, and the
+  revisions `missing` from it. `Walked::whole` gives the answer only where
+  nothing is missing, and fails with `IncompleteHistory` otherwise, as
+  `novelty` did. `Walked::into_parts` gives both.
+- A missing revision may state anything, a revocation among it. A caller that
+  admits revisions by what they state takes `whole`, or decides itself what to
+  do about those missing.
+- `PreparedPull::recovered` asks a later pull for the revisions that were
+  missing from an earlier one.
+
+Why: one missing record made a head unreadable for good to whoever checks what
+it admits, and nothing said which one it was.
+
+#### Compatibility and migration
+
+- A replica keeps the records of dropped merges in its local `bases` cell until
+  a revision carries them. The cell is not synced. An older release reads it,
+  and leaves the records out when it writes the cell.
+- A revision that carries a record has it in its tree as any other record, and
+  counts it in the context it signs. An older release reads and merges it.
+- A history that has a hole keeps it: nothing rewrites it, and there is nothing
+  to run. The hole is closed where a tree that holds the record is merged.
+- An older release still leaves such holes. One in a history it wrote is read
+  past.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).

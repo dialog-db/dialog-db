@@ -15,7 +15,7 @@ use crate::{
 use dialog_capability::{Did, Provider, Subject};
 use dialog_common::ConditionalSync;
 use dialog_corpus::Entity;
-use dialog_corpus::history::Version;
+use dialog_corpus::history::{RevisionRecord, Version};
 use dialog_effects::memory::{Publish, Resolve};
 use serde::{Deserialize, Serialize};
 
@@ -466,6 +466,11 @@ impl From<UpstreamBranch> for Upstream {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Bases {
     bases: Vec<Base>,
+    /// The records of merges this branch dropped, for its next revisions to
+    /// carry (see `dropped::Dropped`). An older release leaves them out of
+    /// what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dropped: Vec<RevisionRecord>,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head
@@ -479,6 +484,16 @@ struct Base {
 }
 
 impl Bases {
+    /// The records of dropped merges.
+    pub(crate) fn dropped(&self) -> &[RevisionRecord] {
+        &self.dropped
+    }
+
+    /// Hold `records` as those of the dropped merges.
+    pub(crate) fn keep_dropped(&mut self, records: Vec<RevisionRecord>) {
+        self.dropped = records;
+    }
+
     /// The revision whose tree `tree` is, as last recorded for `target`,
     /// if the record is of that tree.
     pub(crate) fn version(&self, target: &Target, tree: &TreeReference) -> Option<Version> {

@@ -467,6 +467,7 @@ where
             Outcome::Minted(minted) => *minted,
         };
 
+        branch.save_dropped::<_, CommitError>(env).await?;
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
@@ -972,11 +973,13 @@ where
         // learn the two entries a takeover changes (see `successor`).
         let Successor {
             count,
+            carried,
             region,
             context,
         } = successor(
             base_revision.as_ref(),
             version,
+            source.dropped(),
             &source.contexts(),
             &subject,
             &store,
@@ -1035,7 +1038,11 @@ where
         // batch as the revision record, so one seal covers data, record,
         // and entries together.
         let batch = batch.record(&store, self.entries).await?;
-        let batch = batch.record(&store, entries).await?;
+        let mut batch = batch.record(&store, entries).await?;
+        for record in carried {
+            let entries = record.entries(batch.manifest())?;
+            batch = batch.record(&store, entries).await?;
+        }
 
         // ONE seal covers the data writes and the record entries, into the
         // batch delta (flushing buffers to the leaves first when the caller

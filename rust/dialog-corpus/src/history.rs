@@ -80,6 +80,9 @@ pub use query::*;
 mod skip;
 pub use skip::*;
 
+mod walked;
+pub use walked::*;
+
 mod log;
 pub use log::*;
 

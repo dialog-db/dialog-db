@@ -52,6 +52,9 @@ pub use delegation::*;
 mod download;
 pub use download::*;
 
+/// The merges a branch dropped, and their records.
+pub(crate) mod dropped;
+
 mod export;
 pub use export::*;
 
@@ -283,6 +286,9 @@ pub struct Branch {
     /// The revision whose tree each sync base in `tracking` is, written
     /// after it (see `upstream::Bases`). Replica-local.
     bases: Cell<upstream::Bases>,
+    /// The merges this branch dropped, whose records its next revisions
+    /// carry.
+    dropped: dropped::Dropped,
     /// The induction watermark: the last revision through which
     /// inductive rules evaluated on this replica. A transaction commit
     /// catches up over `(watermark, head]` before processing its own
@@ -776,7 +782,6 @@ impl Branch {
     }
 
     /// This branch's bases cell.
-    #[cfg(test)]
     pub(crate) fn bases(&self) -> &Cell<upstream::Bases> {
         &self.bases
     }
@@ -799,6 +804,7 @@ impl Branch {
         self.revision.resolve().perform(env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
+        self.load_dropped();
         Ok(())
     }
 
@@ -909,6 +915,7 @@ impl Branch {
             rewrites: self.rewrite_cache.clone(),
             spine: self.spine.clone(),
             metadata: self.layer_metadata_cache.clone(),
+            dropped: self.dropped.clone(),
             limits: self.cache_limits,
         }
     }
