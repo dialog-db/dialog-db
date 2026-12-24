@@ -136,7 +136,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
 fn a_bound_field_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
     for premise in [r#"(?h starts-with "x")"#, "(?h :app/title ?x)"] {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!(
                 "{PAGES}\n(concept (?p :app/page {{:html ?h}}) (?p :app/title ?t) (?h = [:h1 \
                  ?t]) {premise})"
@@ -160,7 +160,7 @@ fn a_bound_field_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
 /// display's policies, asserting nothing of it is kept when one is.
 fn refusals(document: &str) -> Result<Vec<Error>> {
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{PAGES}\n{document}"),
     );
     let refusals: Vec<Error> = checked

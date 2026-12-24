@@ -1,3 +1,4 @@
+use dialog_corpus::PreloadRequest;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -319,6 +320,9 @@ pub struct Counting<P> {
     forks: Arc<Mutex<InFlight>>,
     fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
     rounds: Arc<Mutex<Rounds>>,
+    /// Whether hints of what to fetch ahead are taken by nobody
+    /// ([`Counting::on_demand`]).
+    on_demand: bool,
     loads: Loads<P>,
 }
 
@@ -656,6 +660,7 @@ impl<P: CountedLoads> Counting<P> {
             forks: Arc::new(Mutex::new(InFlight::default())),
             fetched: Arc::new(Mutex::new(Vec::new())),
             rounds: Arc::new(Mutex::new(Rounds::default())),
+            on_demand: false,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -709,6 +714,13 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
+    /// Take no hint of what to fetch ahead: what is fetched is what is
+    /// read, the same on every run.
+    pub fn on_demand(mut self) -> Self {
+        self.on_demand = true;
+        self
+    }
+
     /// Total executions of effects whose type name contains `needle`
     /// (e.g. `"archive::Get"`).
     pub fn count(&self, needle: &str) -> u64 {
@@ -734,11 +746,18 @@ impl<P> Counting<P> {
         self.fetched.lock().clone()
     }
 
+    /// How many blocks were [`fetched`](Self::fetched), and their bytes.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let fetched = self.fetched.lock();
+        let bytes: usize = fetched.iter().map(|block| block.len()).sum();
+        (fetched.len() as u64, bytes as u64)
+    }
+
     /// Answer remote fetches a round at a time from now: a fetch waits
     /// until every one in flight with it has arrived and the work beside
     /// them issues no more, as over a link on which every request takes
-    /// equally long. [`rounds`](Self::rounds) then counts the round trips
-    /// something waits for, whatever the machine is doing.
+    /// equally long. [`round_trips`](Self::round_trips) then counts the
+    /// round trips something waits for, whatever the machine is doing.
     pub fn in_rounds(self) -> Self {
         self.rounds.lock().held = true;
         self
@@ -746,7 +765,7 @@ impl<P> Counting<P> {
 
     /// The rounds of remote fetches answered, for an env made
     /// [`in_rounds`](Self::in_rounds).
-    pub fn rounds(&self) -> u64 {
+    pub fn round_trips(&self) -> u64 {
         self.rounds.lock().answered
     }
 
@@ -810,6 +829,8 @@ where
         } else if let Some(write) = slot.downcast_mut::<Option<nodes::Write<CorpusNode>>>() {
             let write = write.take().expect("the input is taken once");
             return (self.loads.write)(self, write).map(answered::<C>);
+        } else if self.on_demand && slot.is::<Option<PreloadRequest>>() {
+            return Resume::now(answered::<C>(false));
         }
         let input = input.expect("the input is taken only by a load");
         Resume::later(self.counted(input))

@@ -312,7 +312,7 @@ async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
 #[dialog_common::test]
 fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{SIZES}{SMALL}"),
     );
     assert!(
