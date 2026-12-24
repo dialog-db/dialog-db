@@ -711,12 +711,12 @@ What this changes for you:
 - **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it is the `1` written in the read, and finds only the stored `1` (#1281).
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
-- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it.
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` is to change nothing, and #1510 brings that back.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer`, and dropped one that rested on two facts when either went (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
 - **A concept of fields of cardinality many asked for one number** merges the scans of its fields where about a twentieth of its entities or more hold the number, and looks the other fields up entity by entity below that. The share was a third, as it still is for any other value, but a number's estimate was often far too high, so some that few entities hold were merged as well. Of 10,000 entities on a replica that holds none of the tree and fetches nothing ahead:
-  - A number that 157 of them hold is looked up now, in the same 9 round trips. That fetches more blocks, 138 for 87, and with the tree at hand it takes about 1 ms for 24.
-  - One that 500 hold was looked up and still is, in 12 round trips for 212 (#1396).
+  - A number that 157 of them hold is looked up now, in 8 round trips for 9. That fetches more blocks, 138 for 87, and with the tree at hand it takes about 2 ms for 24.
+  - One that 500 hold was looked up and still is, in 10 round trips for 212 (#1396).
 
   No answer changes.
 - **A concept on a cycle of rules** meets a number written for any of its fields by the number stored or concluded, as one off a cycle does.
@@ -10117,7 +10117,7 @@ What this changes for you:
 
 - A query, a rule's read and a subscription's poll wait for fewer round trips
   on a cold replica. The entities of 10,000 that hold one text, 1,000 of them,
-  with one more field each: 250 round trips before, 15 now.
+  with one more field each: 250 round trips before, 11 now.
 - The reads an effect makes as a transaction commits are fetched ahead as a
   query's are. They were not before, whatever the budget.
 - A read whose blocks are all at hand looks nothing up ahead: it starts to
