@@ -41,6 +41,8 @@ pub(super) struct Kept<T> {
     /// The rows in order, as a slice: built on the first read after a
     /// change, and dropped by the next change.
     slice: OnceLock<Vec<T>>,
+    /// Whether what is reported counts equal rows ([`count`](Self::count)).
+    counted: bool,
     /// How many kept rows comparisons have read, for the tests that pin
     /// that a poll reads only the rows of the entities it re-derived.
     #[cfg(test)]
@@ -59,6 +61,7 @@ impl<T> Default for Kept<T> {
             entities: BTreeMap::new(),
             next: 0,
             slice: OnceLock::new(),
+            counted: false,
             #[cfg(test)]
             reads: AtomicUsize::new(0),
             #[cfg(test)]
@@ -71,6 +74,17 @@ impl<T> Kept<T>
 where
     T: Conclusion + PartialEq + Clone,
 {
+    /// Report every row that comes or goes from now, also where another
+    /// equal to it stands: a value held twice and then once has one row
+    /// retracted. Otherwise a change says whether a value is held at all,
+    /// and that one says nothing.
+    ///
+    /// A fold needs this. It is told every row of the first answer, equal
+    /// ones each, and takes away one for each it is told is gone.
+    pub(super) fn count(&mut self) {
+        self.counted = true;
+    }
+
     /// Every kept row, in the order they were kept.
     pub(super) fn rows(&self) -> &[T] {
         self.slice
@@ -207,6 +221,75 @@ where
         self.slice = OnceLock::new();
     }
 
+    /// Mark the rows that one entity's comparison finds on both sides: each
+    /// with one of the other side where equal rows are
+    /// [counted](Self::count), and with any otherwise.
+    fn align(
+        &self,
+        before: &[&T],
+        after: &[&T],
+        before_held: &mut Vec<bool>,
+        after_held: &mut Vec<bool>,
+    ) {
+        before_held.clear();
+        before_held.resize(before.len(), false);
+        after_held.clear();
+        after_held.resize(after.len(), false);
+        if self.counted {
+            self.pair(before, after, before_held, after_held);
+        } else {
+            self.look(before, after, before_held, after_held);
+        }
+    }
+
+    /// Mark in `before_held` and `after_held` as many equal rows on one
+    /// side as on the other, each paired with one.
+    ///
+    /// The rows the two lists open and close with alike are paired by
+    /// position, as [`look`](Self::look) does. Those between are paired
+    /// through their fingerprints, a row leaving its fingerprint's list once
+    /// it is paired: about one comparison a row in any order, however many
+    /// are equal. Rows that give no fingerprint are compared with each left.
+    fn pair(&self, before: &[&T], after: &[&T], before_held: &mut [bool], after_held: &mut [bool]) {
+        let mut start = 0;
+        while start < before.len() && start < after.len() && self.same(before[start], after[start])
+        {
+            before_held[start] = true;
+            after_held[start] = true;
+            start += 1;
+        }
+        let (mut b, mut a) = (before.len(), after.len());
+        while b > start && a > start && self.same(before[b - 1], after[a - 1]) {
+            b -= 1;
+            a -= 1;
+            before_held[b] = true;
+            after_held[a] = true;
+        }
+        if b == start || a == start {
+            return;
+        }
+        if (b - start).min(a - start) <= SCANNED {
+            for index in start..a {
+                let found = (start..b)
+                    .find(|&other| !before_held[other] && self.same(before[other], after[index]));
+                if let Some(other) = found {
+                    before_held[other] = true;
+                    after_held[index] = true;
+                }
+            }
+            return;
+        }
+        let mut prints = Prints::of(&before[start..b]);
+        for index in start..a {
+            let row = after[index];
+            let found = prints.take(row, |other| self.same(before[start + other], row));
+            if let Some(other) = found {
+                before_held[start + other] = true;
+                after_held[index] = true;
+            }
+        }
+    }
+
     /// Mark in `before_held` each row of `before` equal to some row of
     /// `after`, and in `after_held` each row of `after` equal to some row
     /// of `before`: one entity's rows as they were kept and as they are
@@ -222,17 +305,7 @@ where
     /// comparison a row in any order. A conclusion that gives no
     /// fingerprint (a typed concept may hold a float, whose equality no
     /// hash agrees with) is compared with each row that gives none.
-    fn align(
-        &self,
-        before: &[&T],
-        after: &[&T],
-        before_held: &mut Vec<bool>,
-        after_held: &mut Vec<bool>,
-    ) {
-        before_held.clear();
-        before_held.resize(before.len(), false);
-        after_held.clear();
-        after_held.resize(after.len(), false);
+    fn look(&self, before: &[&T], after: &[&T], before_held: &mut [bool], after_held: &mut [bool]) {
         let mut start = 0;
         while start < before.len() && start < after.len() && self.same(before[start], after[start])
         {
@@ -330,6 +403,14 @@ impl Prints {
             .into_iter()
             .flatten()
             .copied()
+    }
+
+    /// Take out the position of a row that may equal `row` and for which
+    /// `equal` holds. The last is asked first, so taking it moves no other.
+    fn take<T: Conclusion>(&mut self, row: &T, equal: impl Fn(usize) -> bool) -> Option<usize> {
+        let positions = self.0.get_mut(&row.fingerprint())?;
+        let at = positions.iter().rposition(|&other| equal(other))?;
+        Some(positions.swap_remove(at))
     }
 }
 
@@ -510,6 +591,94 @@ mod tests {
             }
         }
         assert_eq!(kept.rows(), listed.0.as_slice());
+        Ok(())
+    }
+
+    /// Counting, the rows reported gone and come are those that bring the
+    /// rows kept to the ones a poll answers, equal ones each: no more of
+    /// them, and in the order the two lists hold them. Whatever the
+    /// fingerprints.
+    #[dialog_common::test]
+    fn it_reports_each_of_equal_rows_when_it_counts() -> anyhow::Result<()> {
+        /// `from` less a row for each equal one in `without`, sorted.
+        fn less(from: &[Row], without: &[Row]) -> Vec<u32> {
+            let mut left: Vec<u32> = from.iter().map(|row| row.value).collect();
+            for row in without {
+                if let Some(at) = left.iter().position(|value| *value == row.value) {
+                    left.swap_remove(at);
+                }
+            }
+            left.sort();
+            left
+        }
+        let entity: Entity = "id:page".parse()?;
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        for print in [Print::Unprinted, Print::Exact, Print::Colliding] {
+            let (mut replaced, mut rederived) = (Kept::default(), Kept::default());
+            replaced.count();
+            rederived.count();
+            let mut before: Vec<Row> = Vec::new();
+            for round in 0..2_000 {
+                let next: Vec<Row> = (0..below(9))
+                    .map(|_| Row {
+                        this: entity.clone(),
+                        value: below(3) as u32,
+                        print,
+                    })
+                    .collect();
+                let (gone, come) = (less(&before, &next), less(&next, &before));
+                let whole = replaced.replace(next.clone());
+                let mut part = Delta {
+                    asserted: Vec::new(),
+                    retracted: Vec::new(),
+                };
+                rederived.rederive(
+                    &entity,
+                    next.clone(),
+                    &mut part.asserted,
+                    &mut part.retracted,
+                );
+                assert_eq!(whole, part, "{print:?} round {round}");
+                assert_eq!(less(&whole.retracted, &[]), gone, "{print:?} round {round}");
+                assert_eq!(less(&whole.asserted, &[]), come, "{print:?} round {round}");
+                assert_eq!(replaced.rows(), next.as_slice());
+                before = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// Counting costs about one comparison a row as well, in any order, also
+    /// where most of the rows are equal.
+    #[dialog_common::test]
+    fn it_counts_equal_rows_of_one_entity_in_linear_time() -> anyhow::Result<()> {
+        let entity: Entity = "id:page".parse()?;
+        for distinct in [1, 2, 16, 512] {
+            for n in [128u32, 512] {
+                let rows = |count: u32| -> Vec<Row> {
+                    let mut rows = rows_of(&entity, count, Print::Exact);
+                    rows.iter_mut().for_each(|row| row.value %= distinct);
+                    rows
+                };
+                let mut kept = Kept::default();
+                kept.count();
+                kept.replace(rows(n));
+                let before = kept.compared.load(Ordering::Relaxed);
+                let delta = kept.replace(shuffled(rows(n - 5)));
+                let compared = kept.compared.load(Ordering::Relaxed) - before;
+                assert_eq!((delta.asserted.len(), delta.retracted.len()), (0, 5));
+                assert!(
+                    compared <= 2 * n as usize,
+                    "{n} rows, {distinct} of them distinct: {compared} comparisons"
+                );
+            }
+        }
         Ok(())
     }
 
