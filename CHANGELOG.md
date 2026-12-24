@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### Writing the number an attribute already answers with changes nothing, whatever other number stands beside it
+
+[#1444](https://github.com/dialog-db/dialog-db/pull/1444), for
+[#1426](https://github.com/dialog-db/dialog-db/issues/1426).
+
+An attribute that keeps its last value can hold several claims at once, such
+as a `4` and a `4.3` two replicas wrote. A read answers with one of them, and
+writing the value it answers with is meant to do nothing. The write looked
+for any claim that reads as the written number instead. With `4` as the
+answer it could pick the `4.3`, which a reader of whole numbers sees as 4
+too. It then retired the `4`, wrote it again, and gave it the version of the
+`4.3`.
+
+What this changes for you:
+
+- Such a write commits nothing in the primary and in durable layers.
+- A write that does change the attribute no longer copies the version of
+  another number that reads as the written one. Two values that share a
+  version can be taken for each other when replicas merge, and one of them
+  lost. Upgrade every replica of a space.
+
+Why: what a write replaces has to be the claim a read answers with.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten. A
+  number that was given another's version before keeps it until it is replaced
+  or retracted.
+
 ### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
 
 [#1442](https://github.com/dialog-db/dialog-db/pull/1442), for
