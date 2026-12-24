@@ -991,6 +991,11 @@ Whether a rule about syntax may read a form's relations, decided, Irakli (2026-1
 - Interim on the order of work, to confirm: built with the reader's change that reads `@key value` if it then costs little (the form's facts gain one fact for each), else after the removal of the expander (#1461). Not estimated yet.
 - Interim taken without asking, to confirm: a back-link, which he wished for earlier the same night ("I kind of wish I could also express back-links not just relations on the entity itself"), is deferred until the core parts are done. `@key value` leaves room for one; Datomic writes a relation read backwards as `:ns/_name`.
 
+A list pattern that names its last items, decided, Irakli (2026-12-24). His words: "Take as spelled".
+- The question put to him: "Take a list pattern that names its last items, as spelled, as a feature of rules?", with `[?first ... ?between ?last]` on `[1 2 3 4]` binding 1, `[2 3]` and 4.
+- Decided: it is a feature of rules, spelled so. The first of the three of #1465.
+- Said to him with it: taking the feature is not approving the code. The engine change (`8da48f02`, `629143d1` on `feat/syntax-rules-engine-alone`, stored key `after`) was written by an agent in one night and has had no independent review; that review comes before a merge.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
