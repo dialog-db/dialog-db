@@ -9,7 +9,8 @@
 //!
 //! - `what_one_rule_lowers_to_alone_and_among_others`: the rules each
 //!   example rule compiles to, with their bytes and entities (the lines
-//!   `VECTOR`, kept in `design-vectors.txt`); that each decodes, is
+//!   `TEXT` and `VECTOR`, kept in `design-vectors.txt`: a text, then the
+//!   bodies it compiles to); that each decodes, is
 //!   stored as its entity and encodes again to the same bytes; that it
 //!   compiles to the same entities alone, among the others, and written
 //!   in another spelling;
@@ -1414,6 +1415,12 @@ fn what_one_rule_lowers_to_alone_and_among_others() -> Result<()> {
         );
         let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
             .map_err(|error| anyhow!("{error}"))?;
+        // The text the bodies below were compiled from, on one line: a
+        // vector of the compile is a text and the entities it gives.
+        println!(
+            "TEXT {label} {}",
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
         for rule in rules.compiled() {
             let body = rule.encode();
             let again = DeductiveRule::decode(&body).map_err(|error| anyhow!("{error}"))?;
@@ -1551,6 +1558,67 @@ async fn what_a_set_in_a_pattern_compiles_to_today() -> Result<()> {
         entities.get("empty") == entities.get("one-variable"),
         entities.get("two-unlike") == entities.get("two-unlike-reordered")
     );
+    Ok(())
+}
+
+/// Which set patterns compile today with a formula that takes a set
+/// apart. `collection/apart` is not a feature the maintainer has taken,
+/// so a rule whose bodies hold it is one the design refuses to store.
+/// The lines say, for each pattern, how many rules it compiles to and
+/// whether a body names the formula, or how the compile refuses it.
+#[test]
+fn which_set_patterns_compile_with_a_formula_today() {
+    let patterns = [
+        "#{... ?all}",
+        "#{... (assert ?fact)}",
+        "#{?m}",
+        "#{(item ?a)}",
+        "#{?first ... ?rest}",
+        "#{?a ?b}",
+        "#{(assert ?fact) ... ?effect}",
+        "#{(item ?a) (other ?b)}",
+        "#{... (assert ?fact) ... ?rest}",
+        "#{... (assert ?fact) ... (retract ?gone)}",
+    ];
+    for pattern in patterns {
+        let text = format!(
+            "(deduce (?f :syntax/expansion `(app/seen true)) (?f :syntax/form `(app/x {pattern})))"
+        );
+        match Rules::read_by(&text, Eval::Engine) {
+            Ok(rules) => {
+                let bodies: Vec<Vec<u8>> = rules.compiled().map(|rule| rule.encode()).collect();
+                let names = |formula: &str| {
+                    bodies.iter().any(|body| {
+                        body.windows(formula.len())
+                            .any(|window| window == formula.as_bytes())
+                    })
+                };
+                println!(
+                    "DESIGN formula {pattern}: {} rule(s); collection/apart: {}; \
+                     collection/member: {}",
+                    bodies.len(),
+                    names("collection/apart"),
+                    names("collection/member")
+                );
+            }
+            Err(error) => {
+                let said: String = error.to_string().chars().take(160).collect();
+                println!("DESIGN formula {pattern}: not compiled: {said}");
+            }
+        }
+    }
+}
+
+/// What a keyword is as a value, since the design stores a name as the
+/// keyword its author wrote: the reader's own answer for a plain keyword
+/// and for one with a namespace.
+#[test]
+fn what_a_keyword_is_as_a_value() -> Result<()> {
+    for text in [":name", ":hello/world", ":app/overdue"] {
+        let forms = read(text)?;
+        let syntax = Syntax::try_from(forms.first().ok_or_else(|| anyhow!("a form"))?)?;
+        println!("DESIGN keyword {text}: read as {syntax:?}");
+    }
     Ok(())
 }
 
