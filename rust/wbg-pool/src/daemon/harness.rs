@@ -2,6 +2,7 @@
 //! browser. Browser-mode suites run on the page's main thread; worker-mode
 //! suites get a page-side relay plus a worker-side harness script.
 
+use super::keepers::KEPT_SITE;
 use crate::protocol::ENV_GLOBAL;
 use crate::suite::TestMode;
 use anyhow::Result;
@@ -12,6 +13,7 @@ const RUN_WORKER_PAGE: &str = include_str!("js/run-worker-page.js");
 const WORKER_BODY: &str = include_str!("js/worker-body.js");
 
 const SPAWN_DEDICATED: &str = r#"
+    module = await keptModule();
     const worker = new Worker('worker.js', { type: 'module' });
     worker.onerror = event => report(false, event.message || 'worker error');
     port = worker;
@@ -124,6 +126,7 @@ pub fn generate(config: &RunConfig<'_>) -> Result<RunScripts> {
             RunScripts {
                 run_js: RUN_WORKER_PAGE
                     .replace("{SPAWN}", spawn)
+                    .replace("{KEPT_SITE}", KEPT_SITE)
                     .replace("{TESTS}", &tests_json),
                 worker_js: Some(
                     WORKER_BODY
@@ -250,5 +253,26 @@ mod test {
         assert!(scripts
             .run_js
             .contains(r#"Object.freeze({"ADDRESS":"\u003c/script>\u2028{TESTS}"});"#));
+    }
+
+    /// Only a suite in a worker of its own shares its keeper's process, so
+    /// only its page asks for the module. Its worker loads the module itself
+    /// when it is handed none.
+    #[test]
+    fn only_a_dedicated_worker_takes_the_module_of_a_keeper() {
+        let asks = "module = await keptModule();";
+        for (mode, kept) in [
+            (TestMode::DedicatedWorker, true),
+            (TestMode::SharedWorker, false),
+            (TestMode::ServiceWorker, false),
+        ] {
+            let scripts = scripts_with(mode, &BTreeMap::new());
+            assert_eq!(scripts.run_js.contains(asks), kept, "{}", mode.describe());
+            assert!(scripts.run_js.contains("document.domain = 'wbg.localhost'"));
+            let worker = scripts.worker_js.expect("a worker script");
+            assert!(worker.contains("module_or_path: module ?? '/module.wasm'"));
+        }
+        let page = scripts_with(TestMode::Browser, &BTreeMap::new());
+        assert!(!page.run_js.contains("keptModule"));
     }
 }

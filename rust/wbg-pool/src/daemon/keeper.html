@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- The keeper of one test binary: it compiles the module once, and each
+     test's tab reads it from here. See keepers.rs. -->
+<html>
+  <head>
+    <meta content="text/html;charset=utf-8" http-equiv="Content-Type"/>
+  </head>
+  <body>
+    <script>
+     document.domain = '{KEPT_SITE}';
+     window.kept = WebAssembly.compileStreaming(fetch('{MODULE_WASM}'));
+     window.kept.catch(() => {});
+    </script>
+  </body>
+</html>
