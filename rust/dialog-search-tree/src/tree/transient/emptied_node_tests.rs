@@ -159,14 +159,18 @@ async fn it_holds_what_a_map_holds_after_buffered_and_direct_edits() -> Result<(
         };
         let span = [6, 24, 90][(seed / 3 % 3) as usize];
         let buffer = [2, 16, 256][(seed / 9 % 3) as usize];
-        let first: Vec<u32> = (0..span).filter(|key| key % 3 == 0).collect();
+        let first: Vec<u32> = (0..span)
+            .filter(|key: &u32| key.is_multiple_of(3))
+            .collect();
         let mut tree = stored(&first, manifest, &storage).await?;
         let mut expected = entries(&tree, &storage).await?;
         for round in 0..8u8 {
             let mut edits = Vec::new();
             for _ in 0..(xorshift(&mut rng) % 24) {
                 let key = ((xorshift(&mut rng) % u64::from(span)) as u32).to_be_bytes();
-                let value = (xorshift(&mut rng) % 3 == 0).then(|| vec![round; 12]);
+                let value = xorshift(&mut rng)
+                    .is_multiple_of(3)
+                    .then(|| vec![round; 12]);
                 match &value {
                     Some(value) => expected.insert(key, value.clone()),
                     None => expected.remove(&key),
