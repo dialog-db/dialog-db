@@ -1165,6 +1165,29 @@ async fn it_follows_the_rules_of_a_relation_read_in_a_shared_layer() -> Result<(
     Ok(())
 }
 
+/// A member written `_` in a shared layer meets each value and still
+/// answers a row once.
+#[dialog_common::test]
+async fn it_answers_once_what_a_blank_meets_twice_in_a_shared_layer() -> Result<()> {
+    let mut replica = Replica::open(PINNED).await?;
+    for fact in [":g/f* 9", ":g/f* 10", ":g/m* 6"] {
+        let write = format!("(assert (e:4 {fact} :in memory:a))");
+        replica.write(&write).await?;
+    }
+    for parts in [
+        ["(?x :g/m* ?w :in ?l)", "(?x :d/f* _ :in ?l)"],
+        ["(?x :d/m* ?w :in ?l)", "(?x :g/f* _ :in ?l)"],
+        ["(?x :d/m* ?w :in ?l)", "(?x :d/f* _ :in ?l)"],
+    ] {
+        for body in orders(&parts) {
+            let select = format!("(select {})", body.join(" "));
+            let rows = replica.rows(&select).await?;
+            assert_eq!(rows.len(), 1, "{select}: {rows:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Definitions that read every layer and share one nothing else binds are
 /// placed by all the layers they were read from: in the one they have in
 /// common, or left out (#1423, the maintainer to confirm).
