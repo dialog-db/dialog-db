@@ -787,27 +787,36 @@ async fn derived_candidates(
         let Some((_, field)) = read.predicate.attribute_field() else {
             continue;
         };
-        let concludes = field.the().clone();
-        let on = Reach::of(&concludes).on_entity();
-        if let Some(on) = &on
-            && let Some(known) = diverged.get_mut(on)
+        let concludes = field.the();
+        // The key the rules are filed under takes a hash, for every cell
+        // written: it is asked for only once some rule raised an error.
+        let filed = || Reach::of(concludes).on_entity();
+        if !diverged.is_empty()
+            && let Some(on) = filed()
+            && let Some(known) = diverged.get_mut(&on)
         {
-            let raised = raised_by(view, &read, on, &concludes, None, known).await?;
+            let raised = raised_by(view, &read, &on, concludes, None, known).await?;
             if !raised.is_empty() {
                 concluded.raised.extend(raised);
                 continue;
             }
         }
-        match (candidates_of(view, &read).await?, on) {
-            (Ok(candidates), _) => concluded.candidates.extend(candidates),
-            (Err(error), Some(on)) => {
+        let error = match candidates_of(view, &read).await? {
+            Ok(candidates) => {
+                concluded.candidates.extend(candidates);
+                continue;
+            }
+            Err(error) => error,
+        };
+        match filed() {
+            Some(on) => {
                 let known = diverged.entry(on.clone()).or_default();
-                let raised = raised_by(view, &read, &on, &concludes, Some(error), known).await?;
+                let raised = raised_by(view, &read, &on, concludes, Some(error), known).await?;
                 concluded.raised.extend(raised);
             }
-            (Err(error), None) => concluded.raised.push(Raised {
+            None => concluded.raised.push(Raised {
                 rules: Vec::new(),
-                concludes,
+                concludes: concludes.clone(),
                 error,
             }),
         }
