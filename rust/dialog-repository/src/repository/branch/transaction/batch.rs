@@ -37,7 +37,7 @@ use crate::placement::{
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Debt, OwedCell, Owing};
+use crate::repository::branch::induction::{Outstanding, OwedCell};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
@@ -134,7 +134,7 @@ pub struct TransactionBatch {
     /// link found them to owe: the links after it build on a staged head,
     /// where nothing arrives.
     owed: OwedCell,
-    owing: Vec<Owing>,
+    owing: Outstanding,
     /// The staged links in chain order, for seeding the branch's
     /// verified-record memo once the head has actually advanced.
     chain: Vec<(Version, RevisionRecord)>,
@@ -541,16 +541,11 @@ impl BatchPublish {
         let tip = snapshot.revision();
         // Where the chain left each layer the rules owe something, known
         // before the layers are settled.
-        let owing: Vec<Debt> = owing
-            .into_iter()
-            .map(|owing| {
-                let stood = durables
-                    .iter()
-                    .find(|stood| stood.layer == owing.debt.layer)
-                    .and_then(|stood| stood.revision.as_ref());
-                owing.after(stood.map(|revision| revision.tree.clone()))
-            })
-            .collect();
+        let owing = owing.after(&tip, |layer| {
+            let stood = durables.iter().find(|stood| stood.layer == *layer)?;
+            let revision = stood.revision.as_ref()?;
+            Some(revision.tree.clone())
+        });
         // Through a stack, what the chain wrote into its channels, the
         // commands its transactions dispatched and the ones its rules
         // dispatched in any tick among them, lands on each channel's
@@ -1031,6 +1026,7 @@ impl TransactionCommit<&Branch> {
             None,
             stack.as_ref(),
             Vec::new(),
+            &[],
             self.tell,
             env,
         ))
@@ -1181,6 +1177,7 @@ impl TransactionCommit<TransactionBatch> {
         let amending = amend.is_some();
         let retractions = overlay_retractions(&self.changes, &batch.overlay);
         let staged = take(&mut batch.durables);
+        let asleep = batch.owing.asleep();
         let written = written_layers(self.stack.as_ref(), &self.changes);
 
         let minted = Box::pin(mint_link(
@@ -1193,6 +1190,7 @@ impl TransactionCommit<TransactionBatch> {
             amend,
             self.stack.as_ref(),
             staged,
+            &asleep,
             self.tell,
             env,
         ))
@@ -1644,6 +1642,9 @@ pub(super) fn refuse_unwritable<'a>(
 /// writes first, then each induction round's that wrote a layer. The
 /// tree never holds a fact placed on a memory layer.
 ///
+/// The rules of the layers `asleep` do not run: an earlier link of the chain
+/// found that they have yet to run over what came before it.
+///
 /// Asked to `tell`, it puts there what it found of the facts the link's own
 /// writes retract, once it has minted them.
 #[allow(clippy::too_many_arguments)]
@@ -1657,6 +1658,7 @@ pub(super) async fn mint_link<Env>(
     amend: Option<Amended>,
     stack: Option<&StackContext>,
     staged: Vec<Stood>,
+    asleep: &[Entity],
     tell: Option<Retractions>,
     env: &Env,
 ) -> Result<Link, CommitError>
@@ -1887,6 +1889,7 @@ where
             composite: &composite,
             durables: stack.map_or(&[], |stack| &stack.durables),
             stacked: stack.is_some(),
+            asleep,
         },
         &mut changes,
         transients,
@@ -2318,7 +2321,7 @@ pub(super) type Link = (
     Changes,
     u32,
     Vec<Written>,
-    Vec<Owing>,
+    Outstanding,
 );
 
 /// Take the writes into `durables` out of `ticks` and mint each

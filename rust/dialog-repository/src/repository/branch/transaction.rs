@@ -573,6 +573,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
+            &[],
             self.tell,
             env,
         ))

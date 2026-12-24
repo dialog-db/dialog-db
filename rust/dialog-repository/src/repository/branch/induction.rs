@@ -8,6 +8,12 @@
 //! read. Such a commit writes here, before it moves the mark, over which
 //! trees of the layer the rules did run.
 //!
+//! A layer that does not read may hold rules too, and they run over nothing
+//! while it is away, not over what other layers receive nor over what this
+//! replica writes. The other rules go on. So the cell also says at which mark
+//! the rules of such a layer last ran, and what they were owed then. When the
+//! layer reads again its rules, and no others, run over what came since.
+//!
 //! The cell is replica-local, beside the mark. A release that does not know
 //! it moves the mark and leaves it, so what it holds counts only for the
 //! revision it names: at any other mark nothing is owed.
@@ -34,9 +40,33 @@ pub(crate) struct Owed {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct OwedAt {
-    /// The mark at which `layers` are owed.
+    /// The mark at which `owes` stands.
     at: Revision,
-    layers: Vec<Debt>,
+    owes: Owes,
+}
+
+/// What the rules have yet to run over at one mark.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Owes {
+    /// What every rule but those of `behind` is owed.
+    pub(crate) layers: Vec<Debt>,
+    /// The layers whose own rules stand at an earlier mark.
+    pub(crate) behind: Vec<Behind>,
+}
+
+impl Owes {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.layers.is_empty() && self.behind.is_empty()
+    }
+}
+
+/// A layer whose rules did not run since the mark `at`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Behind {
+    pub(crate) layer: Entity,
+    pub(crate) at: Revision,
+    /// What its rules were owed at that mark.
+    pub(crate) owed: Vec<Debt>,
 }
 
 /// A layer the rules have yet to run over.
@@ -96,6 +126,79 @@ impl Owing {
     }
 }
 
+/// Where a commit leaves the rules of a layer that were behind the others.
+#[derive(Debug, Clone)]
+pub(crate) enum Lagging {
+    /// They did not run: the layer does not read.
+    Stays(Behind),
+    /// They ran, over all but what is owed.
+    Ran { layer: Entity, owed: Vec<Owing> },
+}
+
+impl Lagging {
+    pub(crate) fn layer(&self) -> &Entity {
+        match self {
+            Lagging::Stays(behind) => &behind.layer,
+            Lagging::Ran { layer, .. } => layer,
+        }
+    }
+}
+
+/// What a commit's induction leaves owed, before the commit's own writes are
+/// minted.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Outstanding {
+    pub(crate) layers: Vec<Owing>,
+    pub(crate) behind: Vec<Lagging>,
+}
+
+impl Outstanding {
+    /// The layers whose rules do not run in this commit.
+    pub(crate) fn asleep(&self) -> Vec<Entity> {
+        let asleep = self.behind.iter().filter_map(|lagging| match lagging {
+            Lagging::Stays(behind) => Some(behind.layer.clone()),
+            Lagging::Ran { .. } => None,
+        });
+        asleep.collect()
+    }
+
+    /// What is owed once the commit left the branch at `tip`, and each layer
+    /// it wrote into at the tree `wrote` answers.
+    pub(crate) fn after(
+        self,
+        tip: &Revision,
+        wrote: impl Fn(&Entity) -> Option<TreeReference>,
+    ) -> Owes {
+        let after = |owing: Vec<Owing>| -> Vec<Debt> {
+            let owing = owing.into_iter().map(|owing| {
+                let wrote = wrote(&owing.debt.layer);
+                owing.after(wrote)
+            });
+            owing.collect()
+        };
+        let layers = after(self.layers);
+        let mut behind = Vec::new();
+        for lagging in self.behind {
+            behind.push(match lagging {
+                Lagging::Stays(behind) => behind,
+                Lagging::Ran { layer, owed } => {
+                    let owed = after(owed);
+                    // They stand where the others do.
+                    if owed == layers {
+                        continue;
+                    }
+                    Behind {
+                        layer,
+                        at: tip.clone(),
+                        owed,
+                    }
+                }
+            });
+        }
+        Owes { layers, behind }
+    }
+}
+
 /// The cell of [`Owed`], as one handle of a branch reads and writes it.
 ///
 /// Clones share it, and cost no allocation: a read clones its branch.
@@ -143,15 +246,15 @@ impl OwedCell {
 
     /// What is owed at `mark`. Read after the mark was, as it is written
     /// before the mark moves.
-    async fn at<Env>(&self, mark: &Revision, env: &Env) -> Result<Vec<Debt>, CommitError>
+    async fn at<Env>(&self, mark: &Revision, env: &Env) -> Result<Owes, CommitError>
     where
         Env: Provider<Resolve>,
     {
         if self.0.clear.at(&mark.tree) {
-            return Ok(Vec::new());
+            return Ok(Owes::default());
         }
         if !self.resolve(env).await? {
-            return Ok(Vec::new());
+            return Ok(Owes::default());
         }
         let owed = self.held(mark);
         if owed.is_empty() {
@@ -171,7 +274,7 @@ impl OwedCell {
         &self,
         mark: &Cell<Revision>,
         env: &Env,
-    ) -> Result<Option<(Revision, Vec<Debt>)>, CommitError>
+    ) -> Result<Option<(Revision, Owes)>, CommitError>
     where
         Env: Provider<Resolve> + ConditionalSync,
     {
@@ -196,7 +299,7 @@ impl OwedCell {
             return Ok(Some((at, owed)));
         }
         if !read {
-            return Ok(Some((at, Vec::new())));
+            return Ok(Some((at, Owes::default())));
         }
         let owed = self.held(&at);
         if owed.is_empty() {
@@ -225,16 +328,16 @@ impl OwedCell {
         }
     }
 
-    fn held(&self, mark: &Revision) -> Vec<Debt> {
+    fn held(&self, mark: &Revision) -> Owes {
         self.0
             .cell
             .content()
             .and_then(|owed| owed.marks.into_iter().find(|owed| owed.at == *mark))
-            .map(|owed| owed.layers)
+            .map(|owed| owed.owes)
             .unwrap_or_default()
     }
 
-    /// Record that `debts` are owed at `tip`, the revision the mark, last
+    /// Record that `owes` is owed at `tip`, the revision the mark, last
     /// seen at `standing`, is about to move to. Nothing is written where
     /// nothing is owed at it.
     ///
@@ -245,21 +348,21 @@ impl OwedCell {
         &self,
         standing: Option<Edition>,
         tip: &Revision,
-        debts: Vec<Debt>,
+        owes: Owes,
         env: &Env,
     ) -> Result<(), CommitError>
     where
         Env: Provider<Publish> + Provider<Resolve>,
     {
-        while self.held(tip) != debts {
+        while self.held(tip) != owes {
             let mut owed = self.0.cell.content().unwrap_or_default();
             owed.marks.retain(|owed| {
                 owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
             });
-            if !debts.is_empty() {
+            if !owes.is_empty() {
                 owed.marks.push(OwedAt {
                     at: tip.clone(),
-                    layers: debts.clone(),
+                    owes: owes.clone(),
                 });
             }
             match self.0.cell.publish(owed).perform(env).await {
@@ -272,7 +375,7 @@ impl OwedCell {
                 Err(error) => return Err(error.into()),
             }
         }
-        let clear = debts.is_empty().then(|| tip.tree.clone());
+        let clear = owes.is_empty().then(|| tip.tree.clone());
         self.0.clear.set(clear);
         Ok(())
     }
