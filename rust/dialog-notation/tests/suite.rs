@@ -190,6 +190,8 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_reads.rs"]
+mod optional_reads;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
