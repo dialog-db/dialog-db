@@ -616,11 +616,22 @@ work without it that is to say we need to fill engine gaps."
 
 As built on 2026-12-24, the engine alone does not yet evaluate every rule this
 specification allows. It evaluates the rules that port the core form, and gives
-what the faster way gives for 410 of 447 compared parts. Features added to rules to get there, each open until Irakli
-confirms it as a feature of rules: a list pattern that names its last items,
-`[?first ... ?between ?last]`; a pattern that each item of a run matches,
-`[... (each PATTERN)]`; a formula that gives a member of a collection and the
-collection without it.
+what the faster way gives for 410 of 447 compared parts. Three features were added to rules to get there. Irakli
+took two as features of rules on 2026-12-24: a list pattern that names its
+last items, `[?first ... ?between ?last]`, as spelled; and a pattern that each
+item of a run matches, to be written with no word, `[?head ... [?id ?qty]]`,
+where the one form after `...` describes every item left and each variable in
+it holds the list of what it took (built as `[... (each PATTERN)]`, so the
+notation changes). The third, a formula that gives a member of a collection
+and the collection without it, is not taken. In its place, his leaning of the
+same day and not built: a set pattern is matched in one pass over the set's
+members in the order the set keeps them, each member going to the first part
+of the pattern that takes it, so `#{... (assert ?a) ... (retract ?r)}` parts a
+set by shape in one match.
+
+Two rules of one form are told apart by their entities and never by their
+names, decided on 2026-12-24 and not built: as built, each rule writes its
+name beside what it concludes.
 
 Decided on 2026-12-24, not built: a relation on a form is written among its
 parts as `@key value`, `(effect HEAD @name :hello/world PREMISE …)`, and is not
