@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A batch on a branch reads the branch's metadata
 
-For [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
+[#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
 
 A read of a branch answers what the branch says of itself, such as
 `dialog.branch/revision`. A transaction batch of a branch without a stack did
