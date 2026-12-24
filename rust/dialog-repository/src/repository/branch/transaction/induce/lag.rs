@@ -6,8 +6,13 @@
 //! points at its tree. So the primary at the watermark says which trees each
 //! layer was at, and those are compared with the ones it is at now. A layer
 //! the primary points where it did is not read.
+//!
+//! A commit that moves the watermark past what it did not run the rules over,
+//! in a layer it does not read or one that does not read, leaves that owed
+//! ([`OwedCell`](crate::repository::branch::induction::OwedCell)).
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
@@ -22,11 +27,15 @@ use futures_util::TryStreamExt as _;
 use futures_util::future::{try_join, try_join_all};
 
 use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, induction_ignores};
-use crate::placement::{branch_tree_attr, memory_layer};
+use crate::placement::{
+    Declared, branch_tree_attr, declared, is_layer, layer_type_attr, memory_layer,
+};
 use crate::repository::archive::erased;
+use crate::repository::branch::induction::{Debt, Owing};
 use crate::repository::source::{Source, View};
 use crate::stack::durable::{
-    Local, Pointed, Unread, cell, judge, read_claim, read_failure, tree_named,
+    Local, Nodes, Noting, Pointed, Unread, cell, judge, of_layer, read_claim, read_failure,
+    tree_named, unreadable_claim,
 };
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
@@ -42,17 +51,46 @@ pub(super) struct Arrivals<'a> {
     pub(super) beside: Vec<(Entity, Source)>,
     /// The rules of every layer, where this resolved them.
     pub(super) rules: Option<Dispatch<'a>>,
+    /// The layers whose arrivals the rules do not run over in this commit.
+    pub(super) owing: Vec<Owing>,
 }
 
 /// What entered or left one durable layer, and the lines at the other trees
 /// it is pointed at.
 type Received = (Vec<Instruction>, Vec<Source>);
 
-/// A durable layer the primary points at another tree than it did.
+/// A durable layer the primary points at a tree the rules have not run over.
 struct Moved<'d> {
     durable: &'d DurableLayer,
-    /// The trees it was pointed at.
-    before: Vec<TreeReference>,
+    /// The trees they did run over, and what this replica wrote since.
+    ran: Debt,
+    /// Whether a claim of its pointer that reads is such a tree.
+    reads: bool,
+    /// Whether one that does not read is.
+    unread: bool,
+}
+
+impl Moved<'_> {
+    /// What is owed once the rules ran over the claims that read, or, where
+    /// `caught_up` is false, over none.
+    fn owing(self, caught_up: bool) -> Option<Owing> {
+        if caught_up && !self.unread {
+            return None;
+        }
+        let stands: Vec<TreeReference> = claims(self.durable)
+            .into_iter()
+            .map(|claim| claim.tree)
+            .collect();
+        let debt = match caught_up && self.reads {
+            true => Debt::new(self.ran.layer, stands.clone()),
+            false => self.ran,
+        };
+        Some(Owing {
+            debt,
+            caught_up,
+            stands,
+        })
+    }
 }
 
 /// The watermark lag: every fact that entered or left the primary, and
@@ -82,33 +120,100 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
         return Ok(Arrivals::default());
     };
-    let cell = branch.induction_cell();
-    cell.resolve().perform(env).await?;
-    let Some(watermark) = cell.content() else {
+    let mark = branch.owed().beside(branch.induction_cell(), env);
+    let Some((watermark, owed)) = mark.await? else {
         // Never induced: adopt the head, fire-forward only.
         return Ok(Arrivals::default());
     };
-    if watermark.tree == head.tree {
+    let still = watermark.tree == head.tree;
+    if still && owed.is_empty() {
         return Ok(Arrivals::default());
     }
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
     let primary = async {
-        difference(&archive, Some(&watermark.tree), &head.tree, store)
+        if still {
+            return Ok(Difference::default());
+        }
+        difference(&archive, Some(&watermark.tree), &head.tree, &store, store)
             .await
             .map_err(|error| {
                 CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
             })
     };
-    let layers = layers(view, reads, changes, &watermark.tree, &archive, env);
+    if !reads.stacked {
+        let Difference { rows, repointed } = Box::pin(primary).await?;
+        let owing = Box::pin(left_owed(
+            owed,
+            repointed,
+            (&watermark.tree, &head.tree),
+            &archive,
+            store,
+        ));
+        return Ok(Arrivals {
+            rows: vec![(memory_layer(), rows)],
+            owing: owing.await?,
+            ..Arrivals::default()
+        });
+    }
+    let since = Since {
+        watermark: (!still).then_some(&watermark.tree),
+        owed: &owed,
+    };
+    let layers = layers(view, reads, changes, since, &archive, env);
     // Boxed, so a commit nothing arrived before does not carry it.
-    let (rows, mut arrivals) = Box::pin(try_join(primary, layers)).await?;
+    let (Difference { rows, .. }, mut arrivals) = Box::pin(try_join(primary, layers)).await?;
     arrivals.rows.insert(0, (memory_layer(), rows));
     Ok(arrivals)
 }
 
-/// What entered or left each durable layer of `reads` since the primary
-/// was at `watermark`.
+/// Where the rules last ran over the durable layers.
+#[derive(Clone, Copy)]
+struct Since<'s> {
+    /// The primary's tree then, which points each layer at its trees: `None`
+    /// where the primary has not moved.
+    watermark: Option<&'s TreeReference>,
+    /// The layers a commit since did not run them over.
+    owed: &'s [Debt],
+}
+
+/// What a commit on the branch alone leaves owed: what was, and each layer
+/// what arrived points elsewhere than the primary's tree `watermark` did.
+///
+/// A peer writes the pointers, so one of an entity the primary at `head`
+/// does not declare a layer is passed over, as a stack reads none.
+async fn left_owed(
+    mut owed: Vec<Debt>,
+    repointed: BTreeSet<Entity>,
+    (watermark, head): (&TreeReference, &TreeReference),
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Owing>, CommitError> {
+    let known: Vec<Entity> = owed.iter().map(|debt| debt.layer.clone()).collect();
+    let new = repointed
+        .into_iter()
+        .filter(|layer| is_layer(layer) && !known.contains(layer));
+    let (kind, tree) = (layer_type_attr(), branch_tree_attr());
+    let new = try_join_all(new.map(async |layer| {
+        let kinds = of_layer(archive, head, &kind, &layer, store);
+        let trees = of_layer(archive, watermark, &tree, &layer, store);
+        let (kinds, trees) = try_join(kinds, trees).await?;
+        let stands = |kind| matches!(declared(&layer, kind), Declared::Layer(_));
+        let is_declared = kinds.iter().any(stands);
+        let ran = trees.iter().filter_map(tree_named).collect();
+        Ok::<_, CommitError>(is_declared.then(|| Debt::new(layer, ran)))
+    }));
+    owed.extend(new.await?.into_iter().flatten());
+    let owing = owed.into_iter().map(|debt| Owing {
+        debt,
+        caught_up: false,
+        stands: Vec::new(),
+    });
+    Ok(owing.collect())
+}
+
+/// What entered or left each durable layer of `reads` since the rules last
+/// ran over it.
 ///
 /// A layer the primary points where it did is not read, and none is where
 /// no rule is stored to react: a layer with rival claims may be receiving
@@ -116,17 +221,26 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
 ///
 /// A layer's trees may be a peer's, and hold blocks this replica cannot
 /// fetch, for good or while it is offline. A layer whose trees do not read
-/// is passed over and logged, and the commit goes on: what it received
-/// fires nothing. A read this replica's own storage failed fails the
-/// commit ([`judge`]).
+/// is passed over and logged, and the commit goes on: what it received is
+/// owed, and fires at the first commit at which it reads. A read this
+/// replica's own storage failed fails the commit ([`judge`]).
+///
+/// What is owed of a layer the stack does not hold, one withdrawn since, is
+/// owed no more: no rule reads it. Neither is what arrived where no rule is
+/// stored to react.
+///
+/// A tree the rules ran over may be gone: no store holds it. What arrived
+/// since cannot then be told from what they ran over, so none of it fires,
+/// rather than all of it again, and the layer goes on from where it stands.
 async fn layers<'a, Env: RuleEnv>(
     view: &View<'a>,
     Reads {
         composite,
         durables,
+        ..
     }: Reads<'a>,
     changes: &Changes,
-    watermark: &TreeReference,
+    since: Since<'_>,
     archive: &ArchiveScope,
     env: &Env,
 ) -> Result<Arrivals<'a>, CommitError> {
@@ -137,9 +251,9 @@ async fn layers<'a, Env: RuleEnv>(
     let store = erased(env);
     let local = Local(store);
     let moved = try_join_all(durables.iter().map(async |durable| {
-        let read = match moved(durable, watermark, archive, store).await {
+        let read = match moved(durable, since, archive, store).await {
             Ok(moved) => Ok(moved),
-            Err(error) => judge(error, moved(durable, watermark, archive, &local)).await?,
+            Err(error) => judge(error, moved(durable, since, archive, &local)).await?,
         };
         Ok::<_, CommitError>(read.unwrap_or_else(|why| {
             pass_over(durable, &why);
@@ -153,25 +267,47 @@ async fn layers<'a, Env: RuleEnv>(
         || moved
             .iter()
             .any(|moved| !moved.durable.contested.is_empty());
-    if react {
-        let received = try_join_all(moved.iter().map(async |moved| {
-            let read = match received(moved, archive, store).await {
-                Ok(received) => Ok(received),
-                Err(error) => judge(error, received(moved, archive, &local)).await?,
-            };
-            Ok::<_, CommitError>(read.unwrap_or_else(|why| {
+    if !react {
+        arrivals.rules = Some(rules);
+        return Ok(arrivals);
+    }
+    let (reading, unread): (Vec<_>, Vec<_>) = moved.into_iter().partition(|moved| moved.reads);
+    let received = try_join_all(reading.iter().map(async |moved| {
+        let gone = AtomicBool::new(false);
+        let before = Noting { store, gone: &gone };
+        let read = match received(moved, archive, store, &before).await {
+            Ok(received) => Ok(received),
+            Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
+                tracing::warn!(
+                    layer = %moved.durable.layer,
+                    reason = %read_failure(&error),
+                    "a tree the rules ran over is gone: what the layer received since fires no rule"
+                );
+                return Ok(Some(Received::default()));
+            }
+            Err(error) => judge(error, received(moved, archive, &local, &local)).await?,
+        };
+        Ok::<_, CommitError>(match read {
+            Ok(received) => Some(received),
+            Err(why) => {
                 pass_over(moved.durable, &why);
-                Default::default()
-            }))
-        }))
-        .await?;
-        for (moved, (rows, beside)) in moved.iter().zip(received) {
+                None
+            }
+        })
+    }))
+    .await?;
+    for (moved, received) in reading.into_iter().zip(received) {
+        let caught_up = received.is_some();
+        if let Some((rows, beside)) = received {
             let layer = &moved.durable.layer;
             arrivals.rows.push((layer.clone(), rows));
             let named = beside.into_iter().map(|source| (layer.clone(), source));
             arrivals.beside.extend(named);
         }
+        arrivals.owing.extend(moved.owing(caught_up));
     }
+    let owing = unread.into_iter().filter_map(|moved| moved.owing(true));
+    arrivals.owing.extend(owing);
     arrivals.rules = arrivals.beside.is_empty().then_some(rules);
     Ok(arrivals)
 }
@@ -180,7 +316,7 @@ fn pass_over(durable: &DurableLayer, why: &Unread) {
     tracing::warn!(
         layer = %durable.layer,
         reason = %why.reason,
-        "what a durable layer received does not read, and fires no rule"
+        "what a durable layer received does not read, and fires no rule until it does"
     );
 }
 
@@ -199,26 +335,43 @@ fn claims(durable: &DurableLayer) -> Vec<Pointed> {
     }
 }
 
-/// `durable` with the trees `watermark` pointed it at, where a claim of
-/// its pointer names another.
+/// `durable` with the trees the rules ran over since, where a claim of its
+/// pointer names another.
 async fn moved<'d>(
     durable: &'d DurableLayer,
-    watermark: &TreeReference,
+    Since { watermark, owed }: Since<'_>,
     archive: &ArchiveScope,
     store: &dyn TreeEnv,
 ) -> Result<Option<Moved<'d>>, CommitError> {
-    let claims = claims(durable);
-    if claims.is_empty() {
+    let reads = claims(durable);
+    // The older claims of a layer standing at one that does not read wait
+    // for it.
+    let blocked = durable.blocked.iter().map(|(claim, _)| claim);
+    let unread: Vec<&Pointed> = durable.unread.iter().chain(blocked).collect();
+    if reads.is_empty() && unread.is_empty() {
         return Ok(None);
     }
-    let pointer = branch_tree_attr();
-    let before = cell(archive, watermark, &pointer, &durable.layer, store).await?;
-    let before: Vec<TreeReference> = before
-        .iter()
-        .filter_map(|(value, _)| tree_named(value))
-        .collect();
-    let moved = claims.iter().any(|claim| !before.contains(&claim.tree));
-    Ok(moved.then_some(Moved { durable, before }))
+    let ran = match owed.iter().find(|debt| debt.layer == durable.layer) {
+        Some(debt) => debt.clone(),
+        None => {
+            let Some(watermark) = watermark else {
+                return Ok(None);
+            };
+            let pointer = branch_tree_attr();
+            let before = cell(archive, watermark, &pointer, &durable.layer, store).await?;
+            let before = before.iter().filter_map(|(value, _)| tree_named(value));
+            Debt::new(durable.layer.clone(), before.collect())
+        }
+    };
+    let news = |claim: &Pointed| !ran.ran.contains(&claim.tree);
+    let reads = reads.iter().any(news);
+    let unread = unread.into_iter().any(news);
+    Ok((reads || unread).then_some(Moved {
+        durable,
+        ran,
+        reads,
+        unread,
+    }))
 }
 
 /// What entered or left the layer `moved`, and the lines at the other trees
@@ -227,12 +380,18 @@ async fn moved<'d>(
 /// A fact has entered when a tree that arrived holds it and no tree the
 /// layer was pointed at before does: the merge of two trees brings only
 /// what neither held. It has left when a tree the layer was pointed at
-/// held it and none it is pointed at now does.
+/// held it and none it is pointed at now does. What this replica wrote into
+/// it while it was owed has not: the rules ran over it as it was written.
+///
+/// The trees the rules ran over are read through `earlier`, and those that
+/// arrived through `store`.
 async fn received(
-    Moved { durable, before }: &Moved<'_>,
+    Moved { durable, ran, .. }: &Moved<'_>,
     archive: &ArchiveScope,
     store: &dyn TreeEnv,
+    earlier: &dyn Nodes,
 ) -> Result<Received, CommitError> {
+    let before = &ran.ran;
     let stands = durable.revision.as_ref().map(|revision| &revision.tree);
     let mut beside = Vec::new();
     let mut after = Vec::new();
@@ -257,23 +416,17 @@ async fn received(
     let mut left: Option<Vec<Fact>> = None;
     for now in &after {
         // A layer pointed nowhere before held nothing.
-        let earlier: Vec<Option<&TreeReference>> = match before.is_empty() {
+        let trees: Vec<Option<&TreeReference>> = match before.is_empty() {
             true => vec![None],
             false => before.iter().map(Some).collect(),
         };
-        let differences = earlier
+        let differences = trees
             .into_iter()
-            .map(|then| difference(archive, then, now, store));
+            .map(|then| facts(archive, then, now, earlier, store));
         let mut every: Option<Vec<Fact>> = None;
         let mut any: Vec<Fact> = Vec::new();
-        for rows in try_join_all(differences).await? {
-            let mut added = Vec::new();
-            for row in rows {
-                match row {
-                    Instruction::Assert(fact, _) => added.push(fact),
-                    Instruction::Retract(fact) => any.push(fact),
-                }
-            }
+        for (added, removed) in try_join_all(differences).await? {
+            any.extend(removed);
             every = Some(match every {
                 Some(every) => common(every, &added),
                 None => added,
@@ -284,6 +437,15 @@ async fn received(
             Some(left) => common(left, &any),
             None => any,
         });
+    }
+    if let Some(wrote) = &ran.wrote {
+        let beneath = ran.beneath.iter();
+        let written = beneath.map(|then| facts(archive, Some(then), wrote, earlier, store));
+        let written = try_join_all(written).await?;
+        let own = written.into_iter().map(|(added, _)| added);
+        let own = own.reduce(|own, added| common(own, &added));
+        let own: BTreeSet<_> = own.iter().flatten().map(identity).collect();
+        entered.retain(|fact| !own.contains(&identity(fact)));
     }
     let mut seen = BTreeSet::new();
     entered.retain(|fact| seen.insert(identity(fact)));
@@ -322,19 +484,50 @@ fn identity(fact: &Fact) -> (String, String, u8, Vec<u8>) {
     )
 }
 
-/// What differs between the trees `then`, or none, and `now`.
+/// The facts the tree `now` holds and `then`, or no tree, does not, and
+/// those it does not and `then` does.
+async fn facts(
+    archive: &ArchiveScope,
+    then: Option<&TreeReference>,
+    now: &TreeReference,
+    earlier: &dyn Nodes,
+    store: &dyn TreeEnv,
+) -> Result<(Vec<Fact>, Vec<Fact>), CommitError> {
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    for row in difference(archive, then, now, earlier, store).await?.rows {
+        match row {
+            Instruction::Assert(fact, _) => added.push(fact),
+            Instruction::Retract(fact) => removed.push(fact),
+        }
+    }
+    Ok((added, removed))
+}
+
+/// What differs between two trees.
+#[derive(Default)]
+struct Difference {
+    /// The facts, but for the version-control records.
+    rows: Vec<Instruction>,
+    /// The entities whose pointer to a tree differs.
+    repointed: BTreeSet<Entity>,
+}
+
+/// What differs between the trees `then`, or none, and `now`, the nodes of
+/// `then` read through `earlier`.
 async fn difference(
     archive: &ArchiveScope,
     then: Option<&TreeReference>,
     now: &TreeReference,
+    earlier: &dyn Nodes,
     store: &dyn TreeEnv,
-) -> Result<Vec<Instruction>, CommitError> {
+) -> Result<Difference, CommitError> {
     // Walk the tree diff over the EAV region only: each changed fact
     // surfaces once. Reads load through the env exactly as a select's do:
     // a pulled head's changed paths may reference remote-only blocks.
     let subject = Subject::from(archive.subject().clone());
     // The all-zero hash is read as the empty tree.
     let previous = then.map_or([0; 32], |tree| *tree.hash());
+    let now_nodes: &dyn Nodes = &store;
     let previous = Index::at(subject.clone(), NodeHash::from(previous));
     let next = Index::at(subject, NodeHash::from(*now.hash()));
 
@@ -342,10 +535,12 @@ async fn difference(
         <EntityKey<Key> as KeyViewConstruct>::min().into_key()
             ..=<EntityKey<Key> as KeyViewConstruct>::max().into_key(),
     ];
-    let diff = previous.differentiate_within(&next, &scope, &store, &store);
+    let diff = previous.differentiate_within(&next, &scope, &earlier, &now_nodes);
     let mut diff = Box::pin(diff);
 
+    let pointer = branch_tree_attr();
     let mut rows = Vec::new();
+    let mut repointed = BTreeSet::new();
     let mut seen = BTreeSet::new();
     while let Some(change) = diff.try_next().await? {
         let (entry, arriving) = match &change {
@@ -379,6 +574,9 @@ async fn difference(
             }
         };
         if induction_ignores(&fact.the.to_string()) {
+            if fact.the == pointer {
+                repointed.insert(fact.of);
+            }
             continue;
         }
         if !seen.insert((arriving, identity(&fact))) {
@@ -390,5 +588,5 @@ async fn difference(
             Instruction::Retract(fact)
         });
     }
-    Ok(rows)
+    Ok(Difference { rows, repointed })
 }

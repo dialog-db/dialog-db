@@ -113,6 +113,7 @@ use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::branch::attributes::Declarations;
+use crate::repository::branch::induction::Owing;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
@@ -134,13 +135,15 @@ use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
 /// round's writes into layers (its tick), how many rounds ran, and what
 /// a rule derived that was set aside rather than written, each the rule
 /// and why ([`set_aside_derived`]), and what the rules asserted into the
-/// durable layers ([`Held::durable`]).
+/// durable layers ([`Held::durable`]), and the layers they did not run
+/// over.
 pub(crate) type Induced = (
     Changes,
     Vec<Vec<(Entity, Changes)>>,
     u32,
     Vec<(Entity, String)>,
     Vec<Derived>,
+    Vec<Owing>,
 );
 
 /// Round bound for the induction loop: a cascade still emitting
@@ -159,6 +162,9 @@ pub(crate) struct Reads<'a> {
     /// The durable ones among them, each with the claims of its pointer:
     /// none on a branch alone.
     pub(crate) durables: &'a [DurableLayer],
+    /// Whether the commit reads the layers of a stack, or is one on the
+    /// branch alone, which reads none and leaves them owed.
+    pub(crate) stacked: bool,
 }
 
 /// Run commit-time induction over `changes` + `transients`, folding
@@ -251,6 +257,7 @@ where
         rows,
         beside,
         rules,
+        owing,
     } = arrivals(view, reads, changes, env).await?;
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
@@ -277,7 +284,7 @@ where
     let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
     if stimulus.is_empty() {
-        return Ok((induced, ticks, 0, aside, asserted));
+        return Ok((induced, ticks, 0, aside, asserted, owing));
     }
     // What a run that does not settle starts again from: the first
     // round's stimulus and transients, kept once a first round derived
@@ -812,7 +819,7 @@ where
         let rule = unplaced.rule.clone()?;
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
-    Ok((induced, ticks, round, aside, asserted))
+    Ok((induced, ticks, round, aside, asserted, owing))
 }
 
 /// Merge one firing's `firing` into the round's `round`. A round where
@@ -5421,6 +5428,7 @@ mod tests {
             super::Reads {
                 composite: &Composite::of(view.to_source()),
                 durables: &[],
+                stacked: false,
             },
             &mut changes,
             transients,

@@ -36,6 +36,7 @@ use crate::placement::{
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
+use crate::repository::branch::induction::{Debt, OwedCell, Owing};
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
@@ -128,6 +129,11 @@ pub struct TransactionBatch {
     /// The branch's induction watermark cell, advanced at publish (every
     /// staged commit induced, so the published head is fully induced).
     induction: Cell<Revision>,
+    /// What the inductive rules owe the durable layers, and what the first
+    /// link found them to owe: the links after it build on a staged head,
+    /// where nothing arrives.
+    owed: OwedCell,
+    owing: Vec<Owing>,
     /// The staged links in chain order, for seeding the branch's
     /// verified-record memo once the head has actually advanced.
     chain: Vec<(Version, RevisionRecord)>,
@@ -510,6 +516,8 @@ impl BatchPublish {
             cell,
             base_version,
             induction,
+            owed,
+            owing,
             chain,
             context,
             records,
@@ -530,6 +538,18 @@ impl BatchPublish {
             declared,
         } = self.batch;
         let tip = snapshot.revision();
+        // Where the chain left each layer the rules owe something, known
+        // before the layers are settled.
+        let owing: Vec<Debt> = owing
+            .into_iter()
+            .map(|owing| {
+                let stood = durables
+                    .iter()
+                    .find(|stood| stood.layer == owing.debt.layer)
+                    .and_then(|stood| stood.revision.as_ref());
+                owing.after(stood.map(|revision| revision.tree.clone()))
+            })
+            .collect();
         // Through a stack, what the chain wrote into its channels, the
         // commands its transactions dispatched and the ones its rules
         // dispatched in any tick among them, lands on each channel's
@@ -569,7 +589,6 @@ impl BatchPublish {
             stack.layout.published(root.as_ref(), &tip, &declared)
         };
         let registry = stack.as_ref().map(|stack| &stack.registry);
-
         if chain.is_empty() {
             // Nothing staged. A same-value publish would bump the cell
             // version and fail concurrent writers spuriously, so re-read
@@ -585,6 +604,17 @@ impl BatchPublish {
                     current: Current::Unknown,
                 }
                 .into());
+            }
+            // Another writer may have run the rules up to this same head
+            // since the chain read the watermark. What it owes at it stands
+            // then, and not what this chain passed over from further back.
+            let standing = induction.content();
+            if !owing.is_empty() && standing.as_ref() != Some(&tip) {
+                induction.resolve().perform(env).await?;
+            }
+            let moved = standing != induction.content();
+            if !moved || induction.content().as_ref() != Some(&tip) {
+                owed.record(standing.as_ref(), &tip, owing, env).await?;
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
@@ -628,6 +658,11 @@ impl BatchPublish {
 
         // Advance the induction watermark: every staged commit ran
         // commit-time induction, so the published head is fully induced.
+        // What the rules did not run over in a durable layer is recorded
+        // first: a crash between the two leaves the watermark, which the
+        // next inducing instant catches up from.
+        owed.record(induction.content().as_ref(), &tip, owing, env)
+            .await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
         land()?;
@@ -994,7 +1029,8 @@ impl TransactionCommit<&Branch> {
             env,
         ))
         .await;
-        let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
+        let (outcome, induced, shares, durables, dispatched, ticks, declared, owing) = match minted
+        {
             Ok(minted) => minted,
             Err(error) => {
                 let refused = Refused {
@@ -1026,6 +1062,8 @@ impl TransactionCommit<&Branch> {
                 cell,
                 base_version,
                 induction: branch.induction_cell().clone(),
+                owed: branch.owed().clone(),
+                owing,
                 chain: Vec::new(),
                 context: None,
                 records: branch.records(),
@@ -1063,6 +1101,8 @@ impl TransactionCommit<&Branch> {
                     cell,
                     base_version,
                     induction: branch.induction_cell().clone(),
+                    owed: branch.owed().clone(),
+                    owing,
                     chain: vec![(version, record)],
                     context,
                     records: branch.records(),
@@ -1150,7 +1190,7 @@ impl TransactionCommit<TransactionBatch> {
             env,
         ))
         .await;
-        let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
+        let (outcome, induced, shares, durables, dispatched, ticks, declared, _) = match minted {
             Ok(minted) => minted,
             Err(error) => {
                 let refused = Refused {
@@ -1813,11 +1853,12 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, mut aside, asserted) = induce(
+    let (induced, rounds, ran, mut aside, asserted, owing) = induce(
         &view,
         Reads {
             composite: &composite,
             durables: stack.map_or(&[], |stack| &stack.durables),
+            stacked: stack.is_some(),
         },
         &mut changes,
         transients,
@@ -2039,7 +2080,9 @@ where
             );
         }
     }
-    Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
+    Ok((
+        outcome, induced, ticks, durables, dispatched, ran, declared, owing,
+    ))
 }
 
 /// Whether any of `shares` retracts a fact: what
@@ -2128,8 +2171,9 @@ async fn held_only_by_deduction(
 /// What [`mint_link`] mints: the link's outcome on the primary, the
 /// transients its rules emitted, its writes into memory layers tick by
 /// tick, the trees it minted for durable layers, by layer, the
-/// commands it dispatched itself, how many ticks its induction ran, and
-/// the layer declarations it wrote into the primary.
+/// commands it dispatched itself, how many ticks its induction ran, the
+/// layer declarations it wrote into the primary, and what its rules owe
+/// the durable layers.
 pub(super) type Link = (
     Outcome,
     Changes,
@@ -2138,6 +2182,7 @@ pub(super) type Link = (
     Changes,
     u32,
     Vec<Written>,
+    Vec<Owing>,
 );
 
 /// Take the writes into `durables` out of `ticks` and mint each

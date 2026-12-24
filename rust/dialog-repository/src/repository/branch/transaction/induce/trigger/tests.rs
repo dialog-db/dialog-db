@@ -9,6 +9,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+mod owed;
+
 use std::collections::HashSet;
 
 use anyhow::Result;
@@ -151,12 +153,22 @@ async fn point<S: PeerSpace>(
     operator: &Peer<S, Session>,
     minted: &Revision,
 ) -> Result<()> {
-    let notes: Entity = NOTES.parse()?;
+    point_at(branch, operator, NOTES, minted).await
+}
+
+/// [`point`], of `layer`.
+async fn point_at<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    layer: &str,
+    minted: &Revision,
+) -> Result<()> {
+    let layer: Entity = layer.parse()?;
     let one = Cardinality::One;
     let mut pointer = Changes::new();
     let named = revision_entity(minted);
-    pointer.associate(branch_revision_attr(), notes.clone(), named, one);
-    pointer.associate(branch_tree_attr(), notes, tree_value(&minted.tree), one);
+    pointer.associate(branch_revision_attr(), layer.clone(), named, one);
+    pointer.associate(branch_tree_attr(), layer, tree_value(&minted.tree), one);
     let beside = Value::String("p".into());
     pointer.associate("doc/other".parse()?, "doc:0".parse()?, beside, one);
     arrive(branch, operator, pointer).await?;
@@ -445,6 +457,7 @@ macro_rules! on_both_providers {
         }
     )*};
 }
+use on_both_providers;
 
 on_both_providers! {
     in_every_layer:

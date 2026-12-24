@@ -95,6 +95,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base58::{FromBase58 as _, ToBase58 as _};
 use dialog_capability::access::AuthorizationFailure;
@@ -108,8 +109,9 @@ use dialog_corpus::history::{
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKeyPart, Fact, Index,
-    Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value, make_reference,
+    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
+    Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
+    make_reference,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -202,12 +204,45 @@ pub(crate) async fn claims(
     of: Option<&Entity>,
     store: &dyn TreeEnv,
 ) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
+    within(archive, root, AttributeKey::claims(the, of), store).await
+}
+
+/// What `root` holds of `the` of `layer`, read in its entity index: where a
+/// walk of what changed in that index has read what this asks for.
+pub(crate) async fn of_layer(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    the: &Relation,
+    layer: &Entity,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Value>, DialogCorpusError> {
+    let bound = |key: EntityKey<Key>| {
+        key.set_entity(EntityKeyPart::from(layer))
+            .set_attribute(AttributeKeyPart::from(the))
+            .into_key()
+    };
+    let range = bound(<EntityKey<Key> as dialog_corpus::KeyViewConstruct>::min())
+        ..=bound(<EntityKey<Key> as dialog_corpus::KeyViewConstruct>::max());
+    Ok(within(archive, root, range, store)
+        .await?
+        .into_iter()
+        .map(|(_, value, _)| value)
+        .collect())
+}
+
+/// The claims of `root` whose keys lie in `range`.
+async fn within(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    range: RangeInclusive<Key>,
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
     let tree = Index::at(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*root.hash()),
     );
     let storage = store;
-    let entries = tree.stream_range(AttributeKey::claims(the, of), &storage);
+    let entries = tree.stream_range(range, &storage);
     futures_util::pin_mut!(entries);
     let mut claims = Vec::new();
     while let Some(entry) = entries.next().await {
@@ -486,6 +521,49 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
 /// read ahead. How a read that failed is asked again to tell a block
 /// that is not here from a storage that failed ([`judge`]).
 pub(crate) struct Local<'a>(pub(crate) &'a dyn TreeEnv);
+
+/// What the nodes of a tree are read through.
+pub(crate) trait Nodes:
+    Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync
+{
+}
+
+impl<T> Nodes for T where
+    T: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + ?Sized
+{
+}
+
+/// A store that notes a tree node no store holds, the local archive and
+/// what the replica tracks both having answered: one that could not be
+/// asked now is not noted.
+pub(crate) struct Noting<'a> {
+    pub(crate) store: &'a dyn TreeEnv,
+    pub(crate) gone: &'a AtomicBool,
+}
+
+impl Provider<nodes::Read<CorpusNode>> for Noting<'_> {
+    fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
+        let local = read.local;
+        Provider::<nodes::Read<CorpusNode>>::execute(self.store, read).map(move |answer| {
+            if !local && matches!(answer, Ok(None)) {
+                self.gone.store(true, Ordering::Relaxed);
+            }
+            answer
+        })
+    }
+}
+
+impl Provider<nodes::Preload<CorpusNode>> for Noting<'_> {
+    fn execute(&self, preload: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
+        Provider::<nodes::Preload<CorpusNode>>::execute(self.store, preload)
+    }
+}
 
 impl Provider<nodes::Read<CorpusNode>> for Local<'_> {
     fn execute(

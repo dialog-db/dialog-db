@@ -28,6 +28,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 mod asset;
+pub(crate) mod induction;
 pub use asset::*;
 
 pub(crate) mod attributes;
@@ -272,6 +273,9 @@ pub struct Branch {
     /// `None` (never induced) adopts the current head *without*
     /// retroactive firing.
     induction: Cell<Revision>,
+    /// What the rules have yet to run over in the durable layers, though
+    /// the watermark has moved past it. Replica-local.
+    owed: induction::OwedCell,
     /// Node cache for tree reads: this repository's view of the one the
     /// environment holds (see [`HeldCaches`](crate::HeldCaches)), carried as
     /// a shared handle into every `Select`'s tree, so blocks read by one
@@ -907,6 +911,11 @@ impl Branch {
     /// A shared handle to this branch's deductive-rule cache.
     pub(crate) fn induction_cell(&self) -> &Cell<Revision> {
         &self.induction
+    }
+
+    /// What the inductive rules owe the durable layers.
+    pub(crate) fn owed(&self) -> &induction::OwedCell {
+        &self.owed
     }
 
     pub(crate) fn rule_cache(&self) -> SharedRuleCache {
