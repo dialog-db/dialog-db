@@ -1,12 +1,18 @@
 //! A measuring spike's hook (`design/macros/core-form-spike.md`): every
-//! rule whose identity or body is asked for is written, once per process,
-//! to the file `DIALOG_CORE_FORM_CORPUS` names, as a line
-//! `<kind> <entity> <hex of the body>`. Nothing is written when the
-//! variable is unset, and the module exists only under the
-//! `spike-corpus` feature, which nothing enables.
+//! rule that is built, or whose identity or body is asked for, is
+//! written, once per process, to the file `DIALOG_CORE_FORM_CORPUS`
+//! names, as a line `<kind>@<site>@<spelled> <entity> <hex of the body>`.
+//! `site` is `from_analysis`, `this` or `encode`; `spelled` is `compiled`
+//! for a rule that holds its canonical spelling from its compiling and
+//! `deferred` for one the engine wrote for itself, which is spelled
+//! only when asked. The entity and body of a rule recorded at
+//! `from_analysis` alone are the hook's asking, not the engine's.
+//! Nothing is written when the variable is unset, and the module exists
+//! only under the `spike-corpus` feature, which nothing enables.
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::env;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -19,7 +25,7 @@ thread_local! {
 fn target() -> Option<&'static str> {
     static TARGET: OnceLock<Option<String>> = OnceLock::new();
     TARGET
-        .get_or_init(|| std::env::var("DIALOG_CORE_FORM_CORPUS").ok())
+        .get_or_init(|| env::var("DIALOG_CORE_FORM_CORPUS").ok())
         .as_deref()
 }
 

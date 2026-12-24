@@ -28,6 +28,8 @@ use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{Identity, Label};
 use crate::rule::deductive::SPELLED;
+#[cfg(feature = "spike-corpus")]
+use crate::rule::harvest;
 use crate::rule::reference;
 use crate::rule::statement;
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
@@ -57,7 +59,7 @@ impl Compile for InductiveRule {
     fn from_analysis(analysis: AnalyzedRule) -> Self {
         let rule = InductiveRule { analysis };
         #[cfg(feature = "spike-corpus")]
-        rule.harvest();
+        rule.harvest_at("from_analysis");
         rule
     }
 
@@ -242,7 +244,7 @@ impl InductiveRule {
     /// it can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
         #[cfg(feature = "spike-corpus")]
-        self.harvest();
+        self.harvest_at("encode");
         let spelling = self.spelling();
         let body = Borrowed::new(
             RuleKind::Inductive,
@@ -262,14 +264,21 @@ impl InductiveRule {
     /// deductive rule of the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
         #[cfg(feature = "spike-corpus")]
-        self.harvest();
+        self.harvest_at("this");
         self.identity()
     }
 
-    /// Record this rule in the spike's corpus.
+    /// Record this rule in the spike's corpus, with where the engine was
+    /// when it was recorded.
     #[cfg(feature = "spike-corpus")]
-    fn harvest(&self) {
-        crate::rule::harvest::record("induce", || (self.this().to_string(), self.encode()));
+    fn harvest_at(&self, site: &str) {
+        let spelled = match self.analysis.canonical {
+            Some(_) => "compiled",
+            None => "deferred",
+        };
+        harvest::record(&format!("induce@{site}@{spelled}"), || {
+            (self.this().to_string(), self.encode())
+        });
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an

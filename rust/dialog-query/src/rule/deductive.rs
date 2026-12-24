@@ -32,6 +32,8 @@ use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
+#[cfg(feature = "spike-corpus")]
+use crate::rule::harvest;
 use crate::rule::reference;
 use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
@@ -138,7 +140,7 @@ impl Compile for DeductiveRule {
             origin: None,
         };
         #[cfg(feature = "spike-corpus")]
-        rule.harvest();
+        rule.harvest_at("from_analysis");
         rule
     }
 
@@ -863,7 +865,7 @@ impl DeductiveRule {
     /// a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
         #[cfg(feature = "spike-corpus")]
-        self.harvest();
+        self.harvest_at("encode");
         let spelling = self.canonical_spelling();
         if let Some(writes) = &spelling.writes {
             let body = Borrowed::new(
@@ -888,15 +890,21 @@ impl DeductiveRule {
     /// Every rule that compiles has one.
     pub fn this(&self) -> Entity {
         #[cfg(feature = "spike-corpus")]
-        self.harvest();
+        self.harvest_at("this");
         self.identity()
     }
 
     /// Record this rule in the spike's corpus, from a copy that shares
-    /// no memo with it, so asking changes nothing of this rule.
+    /// no memo with it, so asking changes nothing of this rule. `site`
+    /// is where the engine was when it was recorded: a rule recorded
+    /// only where it was built is one the engine never named.
     #[cfg(feature = "spike-corpus")]
-    fn harvest(&self) {
-        crate::rule::harvest::record("deduce", || {
+    fn harvest_at(&self, site: &str) {
+        let spelled = match self.analysis.canonical {
+            Some(_) => "compiled",
+            None => "deferred",
+        };
+        harvest::record(&format!("deduce@{site}@{spelled}"), || {
             let copy = DeductiveRule {
                 analysis: self.analysis.clone(),
                 identity: Memo::default(),
