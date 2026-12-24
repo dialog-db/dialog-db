@@ -45,6 +45,8 @@
 //! - `data_built_into_a_template_is_built_under_a_quote`: the rule that
 //!   keeps a stored datum from being read as code.
 //! - `a_symbol_and_a_key_have_one_spelling_as_a_form`.
+//! - `a_pattern_that_writes_no_quote_does_not_take_one`: the rule that
+//!   keeps an expansion expanded again from opening a quote.
 //!
 //! Every test prints lines that start `FORM`; the document cites them.
 //!
@@ -3098,6 +3100,206 @@ fn a_claim_as_plain_data() -> Result<()> {
     println!(
         "FORM claim as data: members, cases and short names aside it is one claim; another \
          type, a collection for a record, or many for one, is another"
+    );
+    Ok(())
+}
+
+/// Whether `node` is a quote: the call of `quote`.
+fn is_quote(node: &Node) -> bool {
+    matches!(node, Node::Apply(parts)
+        if matches!(parts.first(), Some(Node::Word(word)) if word == "quote"))
+}
+
+/// Rule 3 of part 4: whether `pattern`, taking `form`, would open a
+/// quote it does not write. A pattern for a call takes a quote only
+/// where its operator is written `quote`; a variable takes a quote
+/// whole, which opens nothing. Parts are paired by place, so this reads
+/// no pattern that has a run before the part in question.
+fn opens_a_quote(pattern: &Node, form: &Node) -> bool {
+    match (pattern, form) {
+        (Node::Apply(parts), Node::Apply(held)) => {
+            (is_quote(form) && !is_quote(pattern))
+                || parts
+                    .iter()
+                    .zip(held)
+                    .any(|(part, held)| opens_a_quote(part, held))
+        }
+        (Node::List(parts), Node::List(held)) => parts
+            .iter()
+            .zip(held)
+            .any(|(part, held)| opens_a_quote(part, held)),
+        _ => false,
+    }
+}
+
+/// The variables `node` writes inside a quote.
+fn within_a_quote(node: &Node, inside: bool, into: &mut BTreeSet<String>) {
+    match node {
+        Node::Variable(name) if inside => {
+            into.insert(name.clone());
+        }
+        Node::Apply(parts) => {
+            let inside = inside || is_quote(node);
+            for part in parts {
+                within_a_quote(part, inside, into);
+            }
+        }
+        Node::List(parts) | Node::Set(parts) => {
+            for part in parts {
+                within_a_quote(part, inside, into);
+            }
+        }
+        Node::Map(entries) => {
+            for (key, value) in entries {
+                within_a_quote(key, inside, into);
+                within_a_quote(value, inside, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `template` with each variable that is not in `code` put under a
+/// quote: rule 1 of part 4.
+fn guarded(template: &Node, code: &BTreeSet<String>) -> Node {
+    rewritten(template, &|node| match node {
+        Node::Variable(name) if !code.contains(name) => Some(Node::Apply(vec![
+            Node::Word("quote".to_string()),
+            node.clone(),
+        ])),
+        _ => None,
+    })
+}
+
+/// The review's second pass: rule 1 is broken by an expansion expanded
+/// again, since a quote is a call and a pattern that takes any call
+/// takes it apart. The rule that closes it, rule 3: a pattern that does
+/// not write `quote` does not take a quote. A variable takes a quote
+/// whole and builds it whole. A pattern that does write `quote` binds
+/// what the quote holds, and that is data still: it is built under a
+/// quote, as rule 1 builds a datum. And at a struct's key rule 1 has no
+/// spelling, a quote being a map, so such a template is refused.
+#[test]
+fn a_pattern_that_writes_no_quote_does_not_take_one() -> Result<()> {
+    let expand = |taken: &Node, template: &Node, form: &Value| -> Result<Option<Node>> {
+        let taken = pattern(taken, Layout::Proposed, &mut Made::default())?;
+        let template = pattern(template, Layout::Proposed, &mut Made::default())?;
+        let mut row = Match::new();
+        if !taken.unify(form, &mut row)? {
+            return Ok(None);
+        }
+        let built = template
+            .build(&row)
+            .ok_or_else(|| anyhow!("the template builds a value"))?;
+        Ok(Some(back(&built)))
+    };
+    let loose = |node: &Node| {
+        let mut loose = BTreeSet::new();
+        free(node, &mut loose);
+        loose
+    };
+    let bound = |taken: &Node| {
+        let mut all = BTreeSet::new();
+        variables(taken, &mut all);
+        let mut quoted = BTreeSet::new();
+        within_a_quote(taken, false, &mut quoted);
+        all.difference(&quoted).cloned().collect::<BTreeSet<_>>()
+    };
+
+    // The first expansion, by rule 1: a datum behind a quote.
+    let first = guarded(
+        &form("(assert (thing:1 :app/default ?p))")?.0,
+        &BTreeSet::new(),
+    );
+    let first = pattern(&first, Layout::Proposed, &mut Made::default())?;
+    let mut row = Match::new();
+    let datum = composite(Composite::list([symbol("?t")?]))?;
+    assert!(Pattern::Term(variable("p")).unify(&datum, &mut row)?);
+    let expansion = first
+        .build(&row)
+        .ok_or_else(|| anyhow!("the first template builds a value"))?;
+    let quoted = form("(assert (thing:1 :app/default '[?t]))")?.0;
+    assert_eq!(back(&expansion), quoted);
+
+    // The breach: a pattern that takes any call takes the quote apart,
+    // and the template builds what it held as code.
+    let (template, _) = form("(assert (?s ?r ?x))")?;
+    for text in ["(assert (?s ?r (?op ?x)))", "(assert (?s ?r (?op ... ?x)))"] {
+        let (taken, _) = form(text)?;
+        assert!(
+            opens_a_quote(&taken, &quoted),
+            "{text} opens a quote it does not write, so rule 3 refuses the match"
+        );
+    }
+    let (any_call, _) = form("(assert (?s ?r (?op ?x)))")?;
+    let breach = expand(
+        &any_call,
+        &guarded(&template, &bound(&any_call)),
+        &expansion,
+    )?
+    .ok_or_else(|| anyhow!("the engine's pattern takes a quote as any call today"))?;
+    assert_eq!(loose(&breach), BTreeSet::from(["t".to_string()]));
+
+    // A variable takes the quote whole and builds it whole.
+    let (whole, _) = form("(assert (?s ?r ?x))")?;
+    assert!(!opens_a_quote(&whole, &quoted));
+    let carried = expand(&whole, &guarded(&template, &bound(&whole)), &expansion)?
+        .ok_or_else(|| anyhow!("a variable takes a quote"))?;
+    assert_eq!(carried, quoted);
+    assert!(loose(&carried).is_empty());
+
+    // A pattern that writes the quote binds what it holds, which stays
+    // data: built under a quote again.
+    let (written, _) = form("(assert (?s ?r '?x))")?;
+    assert!(!opens_a_quote(&written, &quoted));
+    assert!(!bound(&written).contains("x"));
+    let again = expand(&written, &guarded(&template, &bound(&written)), &expansion)?
+        .ok_or_else(|| anyhow!("a pattern that writes a quote takes one"))?;
+    assert_eq!(again, quoted);
+    assert!(loose(&again).is_empty());
+
+    // At a key a datum has no spelling under a quote.
+    let key = guarded(&form("{?k 1}")?.0, &BTreeSet::new());
+    let refused = plain(&key, Layout::Proposed)
+        .err()
+        .ok_or_else(|| anyhow!("a quote stands as a key"))?;
+    assert!(
+        refused.to_string().contains("no map holds one"),
+        "{refused}"
+    );
+    println!(
+        "FORM quote: a pattern that takes any call would open a quote and build `[?t]` as code; \
+         a variable carries the quote whole; a pattern that writes `'?x` builds it quoted again; \
+         a datum at a key is refused"
+    );
+    Ok(())
+}
+
+/// How many quotes `node` holds.
+fn quotes(node: &Node) -> usize {
+    let own = usize::from(is_quote(node));
+    own + match node {
+        Node::Apply(parts) | Node::List(parts) | Node::Set(parts) => parts.iter().map(quotes).sum(),
+        Node::Map(entries) => entries
+            .iter()
+            .map(|(key, value)| quotes(key) + quotes(value))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// What refusing a quote where a value stands would take from the
+/// fixtures: nothing. None of their forms holds a quote, where a value
+/// stands or anywhere else.
+#[test]
+fn no_fixture_holds_a_quote() -> Result<()> {
+    let forms = fixture_forms();
+    let held: usize = forms.iter().map(|(_, _, node)| quotes(node)).sum();
+    println!("FORM quotes in {} fixture forms: {held}", forms.len());
+    assert_eq!((forms.len(), held), (351, 0));
+    assert_eq!(
+        quotes(&form("(assert (thing:1 :thing/code '(f ?y)))")?.0),
+        1
     );
     Ok(())
 }
