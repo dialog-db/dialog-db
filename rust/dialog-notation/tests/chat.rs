@@ -72,8 +72,8 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 /// nothing said of it.
 #[dialog_common::test]
 async fn it_accepts_and_stores_every_form_of_the_chat() -> Result<()> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check_forms(&mut analyzer, CHAT);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check_forms(&analyzer, CHAT);
     ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -379,7 +379,7 @@ async fn answers<E: Writer>(
     text: &str,
 ) -> Result<Vec<String>> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         let answered = form.answered?;
@@ -401,7 +401,8 @@ async fn staged<E: Writer>(
     if let Some(refused) = checked.refusals().next() {
         bail!("{text} was refused: {refused:?}");
     }
-    let (transaction, _) = stage(stack.transaction(), &checked, operator).await?;
+    let (transaction, _) = stage(stack.transaction(), analyzer, &checked, operator).await?;
+    analyzer.applied(&checked);
     transaction.commit().publish().perform(operator).await?;
     branch.refresh(operator).await?;
     Ok(())
@@ -650,8 +651,8 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
             |error| matches!(error, Error::Unplaced(_)),
         ),
     ] {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &format!("{CHAT}\n{text}"));
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &format!("{CHAT}\n{text}"));
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
             matches!(refusals.as_slice(), [one] if one.refusal.as_ref().is_some_and(refused)),

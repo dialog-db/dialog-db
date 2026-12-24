@@ -23,10 +23,12 @@ const CLAIMS: &str = "(claim (:c/one any) :xyz.c/one)
 /// What `text` is refused with beside [`CLAIMS`]; `None` where it is not.
 fn refusal(text: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+    let claims = check(&analyzer, CLAIMS);
+    if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
     }
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, text);
     match checked.refusals().next() {
         None => Ok(None),
         Some(refused) => match &refused.refusal {

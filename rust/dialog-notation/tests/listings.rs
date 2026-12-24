@@ -63,11 +63,12 @@ const WRITES: [(&str, &str); 7] = [
 /// What `write` is refused with beside `claims`; `None` where it is taken.
 fn refusal(claims: &str, write: &str) -> Result<Option<Error>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let declared = check(&mut analyzer, claims);
+    let declared = check(&analyzer, claims);
     if let Some(refused) = declared.refusals().next() {
         return Err(anyhow!("{claims}: {}", refused.message));
     }
-    let checked = check(&mut analyzer, write);
+    analyzer.applied(&declared);
+    let checked = check(&analyzer, write);
     checked
         .refusals()
         .next()
@@ -150,9 +151,9 @@ fn it_makes_one_rule_however_a_listing_is_written() -> Result<()> {
         for from in listings(&[":done", ":todo"]) {
             for into in listings(&[":done", ":todo"]) {
                 let mut analyzer = Analyzer::new()?;
-                check(&mut analyzer, &claims(&from, &into));
-                check(&mut analyzer, &concept(&from));
-                let checked = check(&mut analyzer, write);
+                analyzer.applied(&check(&analyzer, &claims(&from, &into)));
+                analyzer.applied(&check(&analyzer, &concept(&from)));
+                let checked = check(&analyzer, write);
                 assert_eq!(checked.refusals().count(), 0, "{write} {from} {into}");
                 let rules: Vec<String> = checked
                     .steps()
@@ -340,7 +341,8 @@ fn it_takes_two_definitions_of_the_same_cases_in_any_order() -> Result<()> {
                 .chain(order.iter().map(String::as_str))
                 .chain([write])
             {
-                let checked = check(&mut analyzer, document);
+                let checked = check(&analyzer, document);
+                analyzer.applied(&checked);
                 let refused = checked.refusals().next().map(|refused| &refused.message);
                 assert!(
                     refused.is_none(),
@@ -610,7 +612,7 @@ fn it_reads_a_member_read_as_several_records_alike_in_any_order() -> Result<()> 
                 "{claims} (concept (?x :k/r* {{:a ?v}}) {reads})
                  (deduce (?x :o/v* ?w) (?x :k/r* {{:a {record}}}))"
             );
-            let checked = check(&mut Analyzer::new()?, &document);
+            let checked = check(&Analyzer::new()?, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
             Ok(checked
                 .steps()

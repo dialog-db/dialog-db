@@ -222,8 +222,8 @@ const SHAPES: &[Shape] = &[
 /// The rules `text` compiles to beside [`CLAIMS`], in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);
     }
@@ -287,7 +287,7 @@ enum Stored {
 
 /// The one rule `text` compiles to.
 fn rule(text: &str) -> Result<Step> {
-    let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
+    let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",

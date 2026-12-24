@@ -75,8 +75,9 @@ async fn out<E: Writer>(notebook: &mut Notebook<E>) -> Result<Vec<String>> {
 /// The inductive rules `text` compiles to beside `CLAIMS`.
 fn induced(text: &str) -> Result<Vec<InductiveRule>> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, CLAIMS);
-    let checked = check(&mut analyzer, text);
+    let landed = check(&analyzer, CLAIMS);
+    analyzer.applied(&landed);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text} is refused: {}", refused.message);
     }
@@ -796,9 +797,11 @@ fn swap(claims: &str, out: &str, into: &str) -> Result<dialog_corpus::Changes> {
     let mut changes = dialog_corpus::Changes::new();
     for (rules, retracted) in [(out, true), (into, false)] {
         let mut analyzer = Analyzer::new()?;
-        check(&mut analyzer, CLAIMS);
-        check(&mut analyzer, claims);
-        for step in check(&mut analyzer, rules).steps() {
+        let landed = check(&analyzer, CLAIMS);
+        analyzer.applied(&landed);
+        let landed = check(&analyzer, claims);
+        analyzer.applied(&landed);
+        for step in check(&analyzer, rules).steps() {
             if let Step::Deduce(rule) = step {
                 match retracted {
                     true => (**rule).clone().retract(&mut changes),

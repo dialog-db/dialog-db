@@ -39,7 +39,8 @@ const CARDS: &str = r#"
 fn subscription() -> Result<Subscription> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     for text in [CARDS, "(select (?c :card/item {:html ?item}))"] {
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
+        analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
         }

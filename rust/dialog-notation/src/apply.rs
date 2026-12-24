@@ -60,7 +60,7 @@ use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use crate::store::{LeftOut, Read, Rows};
 use crate::written::Segment;
-use crate::{Checked, Diagnostic, Error, Step, Syntax};
+use crate::{Analyzer, Checked, Diagnostic, Error, Step, Syntax};
 
 /// What a document is applied through: what a [`Reader`] reads through,
 /// and what a commit publishes through.
@@ -99,11 +99,26 @@ pub struct Applied {
     pub diagnostics: Vec<Diagnostic>,
     /// What each form of the document staged, as [`stage`] says it.
     pub report: DocumentReport,
+    /// Whether the branch was read again once the document had committed,
+    /// for what other writers left since. An error says it could not be:
+    /// the document is on the branch all the same, and `revision` and
+    /// `answers` are of the branch as its commit left it.
+    pub refreshed: Result<(), CommitError>,
 }
 
 /// Why a document was not applied, or was applied and not answered.
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
+    /// The document was checked by other definitions than are in force
+    /// now: one that defines or retracts something has landed since
+    /// ([`Analyzer::is_current`]), and may be what this one is refused
+    /// with. Nothing of the document was applied. Check it again, which
+    /// refuses it where the two clash and says why, and apply that.
+    #[error(
+        "the document was checked before another that defines or retracts something was applied: \
+         check it again, and apply what that check gives"
+    )]
+    Stale,
     /// A form of the document is refused: nothing of it was applied. The
     /// diagnostic says which, and where.
     #[error("{}", .0.message)]
@@ -426,17 +441,37 @@ pub enum Installation {
 /// `transaction`, the caller's: its writes in order, each write with a
 /// premises read through `transaction` as the forms before it left it,
 /// with the rule its premises read through laid over that read alone.
-/// It never commits: the caller commits, or drops the transaction to
-/// write nothing, and may then [`answer`] the document's questions.
+/// It never commits: the caller commits, tells `analyzer` that the
+/// document landed ([`Analyzer::applied`]), and may then [`answer`] the
+/// document's questions, or drops the transaction to write nothing.
 ///
-/// It refuses no form itself: it stages the steps `checked` holds and
-/// says each form's refusal beside it, so a document checked form by
-/// form keeps the forms that were not refused. A document [`check`]
+/// `analyzer` is the one that checked the document. Where a document that
+/// defines or retracts something has landed since that check, this one is
+/// refused, [`ApplyError::Stale`], and nothing is staged: check it again.
+/// Keep the analyzer from other documents until the commit, as nothing
+/// after this asks again.
+///
+/// It refuses no form itself of a document it stages: it stages the steps
+/// `checked` holds and says each form's refusal beside it, so a document
+/// checked form by form keeps the forms that were not refused. A document [`check`]
 /// refused holds no step and stages nothing. An error reading a write's premises
 /// is returned, with nothing more staged.
 ///
 /// [`check`]: crate::check
 pub async fn stage<T: Stage + Read<E>, E: Reader>(
+    transaction: T,
+    analyzer: &Analyzer,
+    checked: &Checked,
+    env: &E,
+) -> Result<(T, DocumentReport), ApplyError> {
+    if !analyzer.is_current(checked) {
+        return Err(ApplyError::Stale);
+    }
+    staged(transaction, checked, env).await
+}
+
+/// [`stage`], of a document known to be current.
+async fn staged<T: Stage + Read<E>, E: Reader>(
     mut transaction: T,
     checked: &Checked,
     env: &E,
@@ -919,18 +954,31 @@ async fn rows<S: Read<E>, E: Reader>(
 /// Apply `checked`, what [`check`](crate::check) made of a document, to
 /// `branch`: [`stage`] it in a transaction of the branch, commit once,
 /// built again over the head that won when another writer moves the
-/// branch first, and [`answer`] it from what the commit left: once it
-/// has committed it errs no more, and a form that cannot be answered
-/// says so in [`Applied::answers`]. See the
-/// [module docs](self).
+/// branch first, put what it defines in force in `analyzer`, and
+/// [`answer`] it from what the commit left: once it
+/// has committed it errs no more, so an error always means nothing of the
+/// document was applied, and a form that cannot be answered says so in
+/// [`Applied::answers`]. See the [module docs](self).
+///
+/// `analyzer` is the one that checked the document. Where a document that
+/// defines or retracts something has landed since that check, this one is
+/// [`ApplyError::Stale`] and nothing of it is applied: check it again. The
+/// analyzer is held until the document has landed, so none lands between.
+/// To answer several documents that only ask at once, use [`answer`], which
+/// does not take it.
 ///
 /// A document with a refusal is [`ApplyError::Refused`], with the first
 /// refusal, and nothing of it is applied: a document is applied whole.
 pub async fn apply<E: Writer>(
+    analyzer: &mut Analyzer,
     branch: &Branch,
     checked: &Checked,
     env: &E,
 ) -> Result<Applied, ApplyError> {
+    // Before its refusals, which rest on what was in force then too.
+    if !analyzer.is_current(checked) {
+        return Err(ApplyError::Stale);
+    }
     if let Some(refused) = checked.refusals().next() {
         return Err(ApplyError::Refused(Box::new(refused.clone())));
     }
@@ -946,7 +994,7 @@ pub async fn apply<E: Writer>(
         .transact(|transaction| {
             let (report, retractions) = (&report, &retractions);
             async move {
-                let (transaction, made) = stage(transaction, checked, env).await?;
+                let (transaction, made) = staged(transaction, checked, env).await?;
                 *report.lock().unwrap_or_else(PoisonError::into_inner) = made;
                 Ok::<_, ApplyError>(match retracts {
                     true => transaction.tell(retractions),
@@ -956,7 +1004,10 @@ pub async fn apply<E: Writer>(
         })
         .perform(env)
         .await?;
-    branch.refresh(env).await.map_err(CommitError::from)?;
+    analyzer.applied(checked);
+    // The document is on the branch from here on: an error now is not of
+    // applying it, and a caller told of one would take it for not landed.
+    let refreshed = branch.refresh(env).await.map_err(CommitError::from);
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
     let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -982,6 +1033,7 @@ pub async fn apply<E: Writer>(
         answers,
         diagnostics,
         report,
+        refreshed,
     })
 }
 

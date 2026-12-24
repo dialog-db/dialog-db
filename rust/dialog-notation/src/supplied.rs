@@ -260,10 +260,12 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
         }
     }
     let (relations, mut diagnostics) = crate::relate::take(&mut trees);
+    // Its own copy: what is said of a form is judged by what the forms
+    // declare too.
     let mut analyzer = analyzer.clone();
     // As a check does: a relation in no place refuses the forms unread.
     if diagnostics.is_empty() {
-        diagnostics.extend(analyzer.analyze(&trees).diagnostics);
+        diagnostics.extend(analyzer.take(&trees).diagnostics);
     }
     if diagnostics.is_empty() && !relations.is_empty() {
         // Any entity stands for the definitions: only what is said of
