@@ -125,8 +125,8 @@ makes most sense for us and migrate everything to it … It feels like
 you're sidestepping it all and I don't think I agree with that". The
 laid-out document's own table judged these three shapes "Not met" (its
 Q2). The design admits the departure in reading 2 and in part 13 ("It
-sidesteps the migration he asked for"), which is at the far end of the document from point
-1 states the opposite as the summary.
+sidesteps the migration he asked for"). Both stand at the far end of
+the document from point 1, which states the opposite as the summary.
 
 Where the shape comes from is not said either. Claims "stored as
 machinery `dialog.attribute/*` facts on the attribute's reference" is
