@@ -12,12 +12,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::phase::claim::{Concept, Defined};
+use crate::phase::claim::{Concept, Defined, Derivation, Type};
 use crate::primitive::QUOTE;
 use crate::written::Segment;
 use crate::{Error, Syntax};
+use dialog_corpus::{Entity, Value};
 
 /// What analysis made of a document.
 ///
@@ -64,18 +66,24 @@ struct State {
     origin: Vec<usize>,
     repeats: Vec<(usize, usize)>,
     skipping: BTreeMap<usize, Error>,
+    /// The forms of the document read next that count as not written
+    /// ([`Analyzer::pass_over`]).
+    passing: BTreeSet<usize>,
 }
 
 impl State {
     fn check(&mut self, trees: Vec<Syntax>) -> (Vec<Syntax>, Vec<Diagnostic>) {
         let skipping = std::mem::take(&mut self.skipping);
+        let passing = std::mem::take(&mut self.passing);
         let unskipped: Vec<Syntax> = trees
             .iter()
             .enumerate()
-            .map(|(at, tree)| match skipping.contains_key(&at) {
-                true => Syntax::Blank,
-                false => tree.clone(),
-            })
+            .map(
+                |(at, tree)| match skipping.contains_key(&at) || passing.contains(&at) {
+                    true => Syntax::Blank,
+                    false => tree.clone(),
+                },
+            )
             .collect();
         let phased =
             crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
@@ -85,6 +93,9 @@ impl State {
         let mut done: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
         let mut refused: BTreeMap<usize, Diagnostic> = BTreeMap::new();
         for (at, tree) in trees.iter().enumerate() {
+            if passing.contains(&at) {
+                continue;
+            }
             if let Some(error) = skipping.get(&at) {
                 refused.insert(
                     at,
@@ -132,6 +143,16 @@ impl State {
                 ),
             );
         }
+        // The forms that define a rule: a rule's retraction written again
+        // after one retracts again, as the rule may be defined between. A
+        // form passed over is one too, given back once this is read.
+        let defining: BTreeSet<usize> = done
+            .iter()
+            .filter(|(at, _)| trees[**at].applies() != Some("select"))
+            .filter(|(_, rules)| rules.iter().any(defines))
+            .map(|(at, _)| *at)
+            .chain(passing.iter().copied())
+            .collect();
         let mut primitives = Vec::new();
         for (at, rules) in done {
             // A select answers as it is written, by the relation its head
@@ -160,6 +181,13 @@ impl State {
                     });
                 match kept {
                     Some(first) if stored_fold && self.origin[first] != at => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
+                    Some(first)
+                        if rule.applies() == Some(crate::compile::UNRULED)
+                            && defining.range(self.origin[first]..at).next().is_some() =>
+                    {
                         primitives.push(rule);
                         self.origin.push(at);
                     }
@@ -292,12 +320,18 @@ impl State {
 /// The first spelling in `tree` the design records and this release
 /// does not build, and what it is ([`Error::Unbuilt`]): a ranked
 /// sentinel, an application of a list of values to a variable,
-/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// `([:draft :published] ?state)` (A2), wherever it does not type the
+/// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form.
 fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut typing = Vec::new();
+    read_listings(tree, &mut typing);
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
+        if typing.iter().any(|listed| std::ptr::eq(*listed, part)) {
+            continue;
+        }
         let Syntax::Application(operator, operand) = part else {
             match part {
                 Syntax::Map(entries) => {
@@ -343,6 +377,81 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
     None
 }
 
+/// Whether `rule`, a primitive tree, defines a rule, installed once however
+/// often it is written.
+fn defines(rule: &Syntax) -> bool {
+    crate::phase::primitive::Definition::read(rule).is_ok() && !writes(rule)
+}
+
+/// Into `found`, each part of `tree` that types the value of a read by a
+/// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
+/// record, of any relation the fact says: in a premise of a definition, of
+/// a view or of a select, within `unless` there, and in the `:when` of a
+/// definition written by its clauses. In a head, a write or a
+/// macro's clause the same form types no read.
+fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+    fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let written = crate::phase::option(written).unwrap_or(written);
+        if crate::phase::listing(written).is_some() {
+            found.push(written);
+        } else if let Syntax::Map(entries) = written {
+            entries.iter().for_each(|(_, member)| value(member, found));
+        }
+    }
+    fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let Syntax::Application(_, operand) = written else {
+            return;
+        };
+        if crate::phase::is_fact(written) {
+            // The value of each relation, where the fact says several.
+            let relations = match crate::phase::read::several(written) {
+                Some(each) => each.len(),
+                None => 1,
+            };
+            for parts in operand.items.chunks(2).take(relations) {
+                if let [_, is] = parts {
+                    value(is, found);
+                }
+            }
+        } else if written.applies() == Some("unless") {
+            operand.items.iter().for_each(|item| premise(item, found));
+        }
+    }
+    let Syntax::Application(_, operand) = tree else {
+        return;
+    };
+    let read = match tree.applies() {
+        Some("select" | "effect") => operand.items.as_slice(),
+        Some("deduce" | "induce" | "concept") => {
+            // `{:when #{…}}` and `when: #{…}`.
+            let within = match operand.items.first() {
+                Some(Syntax::Map(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            let clauses = within
+                .iter()
+                .map(|(key, clause)| (key.as_label(), clause))
+                .chain(
+                    operand
+                        .terms
+                        .iter()
+                        .map(|(key, clause)| (Some(key.as_str()), clause)),
+                );
+            for (key, clause) in clauses {
+                if key == Some("when") {
+                    let premises = crate::phase::members(clause).unwrap_or_default();
+                    premises.into_iter().for_each(|item| premise(item, found));
+                }
+            }
+            operand.items.get(1..).unwrap_or_default()
+        }
+        // A display macro's view, `(view/html head premise…)`.
+        Some(word) if word.starts_with("view/") => operand.items.get(1..).unwrap_or_default(),
+        _ => return,
+    };
+    read.iter().for_each(|item| premise(item, found));
+}
+
 /// Whether `rule`, a primitive tree, writes where it stands, so that
 /// written again it writes again: `(assert (x:1 :n/v 1))`, `(retract …)`
 /// or an `induce` with no premise. An `induce` with premises is a rule,
@@ -368,7 +477,83 @@ fn writes(rule: &Syntax) -> bool {
     }
 }
 
-/// The second phase, with the definitions it has been given.
+/// What a document defines and retracts, as its check found it: what
+/// [`Analyzer::applied`] puts in force once the document is on a branch.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Landing {
+    /// The rules it retracts by their entities.
+    retracted: Vec<Entity>,
+    /// The rules about syntax it writes.
+    syntax: Vec<Syntax>,
+    /// What it declares.
+    declared: crate::phase::claim::Declared,
+    /// The shapes it keeps.
+    shapes: Vec<crate::view::shape::Shaped>,
+    /// The commands a view of it handles.
+    handled: Vec<String>,
+    /// The definitions of concepts it gives that no rule kept on the
+    /// branch carries: a view's, which is kept as a shape.
+    definitions: Vec<(Concept, Arc<Defined>)>,
+    /// The rules it keeps on the branch and the effects it revokes, in the
+    /// order the branch applies them.
+    rules: Vec<Ruled>,
+}
+
+impl Landing {
+    /// Whether it changes nothing a check of another document reads: the
+    /// document only writes facts and asks.
+    fn defines_nothing(&self) -> bool {
+        let Landing {
+            retracted,
+            syntax,
+            declared,
+            shapes,
+            handled,
+            definitions,
+            rules,
+        } = self;
+        retracted.is_empty()
+            && syntax.is_empty()
+            && declared.is_generated()
+            && shapes.is_empty()
+            && handled.is_empty()
+            && definitions.is_empty()
+            && rules.is_empty()
+    }
+}
+
+/// What an [`Analyzer`] had in force at a moment, by a number no other
+/// state of any analyzer of this process has. Never a count: two copies of
+/// one analyzer told different documents would count alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Edition(u64);
+
+impl Edition {
+    /// An edition nothing else has.
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Edition(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// One thing a document does to the rules kept on a branch.
+#[derive(Clone, Debug)]
+enum Ruled {
+    /// It keeps the rules `rules`, of the analyzed tree `tree`, with the
+    /// definitions of concepts the tree carries, and what it derives into.
+    Keeps {
+        rules: Vec<dialog_corpus::Entity>,
+        tree: Syntax,
+        definitions: Vec<(Concept, Arc<Defined>)>,
+        derivations: Vec<Derivation>,
+    },
+    /// It revokes what the step does, of the effects kept by then.
+    Revokes(crate::Step),
+}
+
+/// The second phase, with the definitions in force: those of the
+/// documents a host said are on its branch ([`applied`](Self::applied)).
+/// A check reads them and changes none.
 #[derive(Clone, Debug)]
 pub struct Analyzer {
     state: State,
@@ -386,12 +571,16 @@ pub struct Analyzer {
     /// rules each was installed as: one every rule of which is retracted
     /// is held no more.
     definitions: Vec<(Vec<dialog_corpus::Entity>, Concept, Arc<Defined>)>,
+    /// What each rule kept of a concept or a view derives into and reads,
+    /// beside the entities it was installed as: what a refusal of a write
+    /// of the concept names ([`settle_derived`](Self::settle_derived)).
+    derivations: Vec<(Vec<Entity>, Derivation)>,
+    /// The definitions the document last analyzed let go, each with the
+    /// rule whose retraction did ([`silenced`](Self::silenced)).
+    lost: Vec<(Entity, Concept, Arc<Defined>)>,
     /// Whether a definition was let go since what reads bind was last
     /// found ([`settle_derived`](Self::settle_derived)).
     undefined: bool,
-    /// The concepts a rule the document being applied retracted defined,
-    /// of a definition no rule kept gives ([`left`](Self::left)).
-    left: BTreeSet<Concept>,
     /// The attributes a rule the document being applied retracted derived
     /// into, settled once its rules are all kept
     /// ([`settle_derived`](Self::settle_derived)).
@@ -399,6 +588,15 @@ pub struct Analyzer {
     /// The commands the host serves, by attribute: a send of one is read,
     /// by the host, though no rule reads it ([`serving`](Self::serving)).
     served: std::collections::BTreeSet<String>,
+    /// What the document being checked does to the rules kept, so far:
+    /// empty but in a check's own copy.
+    ruled: Vec<Ruled>,
+    /// The rules the document being checked retracts by their entities,
+    /// each with the form that does: empty but in a check's own copy.
+    retracted: Vec<(usize, Entity)>,
+    /// What is in force now: another once a document that defines or
+    /// retracts something has landed ([`is_current`](Self::is_current)).
+    edition: Edition,
 }
 
 impl Analyzer {
@@ -429,11 +627,46 @@ impl Analyzer {
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
             definitions: Vec::new(),
+            derivations: Vec::new(),
+            lost: Vec::new(),
             undefined: false,
-            left: BTreeSet::new(),
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
+            ruled: Vec::new(),
+            retracted: Vec::new(),
+            edition: Edition::next(),
         })
+    }
+
+    pub(crate) fn edition(&self) -> Edition {
+        self.edition
+    }
+
+    /// Whether `checked` was checked by what is in force now: nothing that
+    /// defines or retracts has landed since ([`applied`](Self::applied)).
+    ///
+    /// Where it is false, `apply` and `stage` refuse the document as
+    /// `ApplyError::Stale`, and it has to be checked again. What landed
+    /// meanwhile may be what the document is refused with: two documents
+    /// checked by the same definitions are each accepted, and where one
+    /// keeps a relation as a shape that a rule of the other reads as stored,
+    /// the one applied second would leave a rule that answers nothing. A
+    /// document that only writes facts and asks makes no other out of date.
+    /// A macro, a policy or a command the host gives the analyzer does.
+    ///
+    /// ```
+    /// # use dialog_notation::{Analyzer, check};
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let mut analyzer = Analyzer::new()?;
+    /// let one = check(&analyzer, "(claim (:todo/title text) :app.todo/title)");
+    /// let other = check(&analyzer, "(claim (:todo/done boolean) :app.todo/done)");
+    /// analyzer.applied(&one);
+    /// assert!(!analyzer.is_current(&other));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn is_current(&self, checked: &crate::Checked) -> bool {
+        checked.edition == self.edition
     }
 
     /// This analyzer, for a host that serves the commands `attributes`
@@ -448,6 +681,7 @@ impl Analyzer {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        self.edition = Edition::next();
         self.served.extend(
             attributes
                 .into_iter()
@@ -466,6 +700,7 @@ impl Analyzer {
     /// display's renderer's. For HTML, `dialog_html::policies()`.
     pub fn with_policies(mut self, policies: crate::view::policy::Policies) -> Self {
         self.state.policies = policies;
+        self.edition = Edition::next();
         self
     }
 
@@ -486,6 +721,7 @@ impl Analyzer {
         expander: impl crate::phase::Macro + 'static,
     ) -> Result<Self, Error> {
         self.state.agreed = self.state.agreed.clone().with_macro(expander)?;
+        self.edition = Edition::next();
         Ok(self)
     }
 
@@ -521,26 +757,302 @@ impl Analyzer {
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
     /// rules `rules`, of the tree `origin` of the document last
-    /// analyzed: the definitions of a concept that tree gave are tied to
-    /// those rules ([`unrule`](Self::unrule)).
+    /// analyzed: the definitions of the concepts that tree derives are tied
+    /// to those rules ([`unrule`](Self::unrule)), and no other of a form
+    /// that stands for several.
     pub(crate) fn keep_stored(
         &mut self,
         origin: usize,
         tree: &crate::syntax::Syntax,
         rules: Vec<dialog_corpus::Entity>,
     ) {
-        for (at, concept, definition) in self.state.relations.fresh_definitions() {
-            if *at == origin {
-                self.definitions
-                    .push((rules.clone(), concept.clone(), definition.clone()));
-            }
-        }
-        self.stored.push((rules, tree.clone()));
+        let derives = deduced(tree);
+        let relations = &self.state.relations;
+        let definitions = relations
+            .fresh_definitions()
+            .iter()
+            .filter(|(at, concept, _)| *at == origin && derives.contains(&concept.1))
+            .map(|(_, concept, definition)| (concept.clone(), definition.clone()))
+            .collect();
+        let derivations = relations
+            .fresh_derived()
+            .iter()
+            .filter(|(at, derivation)| *at == origin && derives.contains(&derivation.attribute))
+            .map(|(_, derivation)| derivation.clone())
+            .collect();
+        let kept = Ruled::Keeps {
+            rules,
+            tree: tree.clone(),
+            definitions,
+            derivations,
+        };
+        self.rule(&kept);
+        self.ruled.push(kept);
     }
 
-    /// The rules kept on a branch through this analyzer that `step`
-    /// retracts: the one a rule's retraction names, and the effects a
-    /// revoke takes, each an `induce` kept firing on its trigger under
+    /// Do to the rules kept what `ruled` does.
+    fn rule(&mut self, ruled: &Ruled) {
+        let (rules, tree, definitions, derivations) = match ruled {
+            Ruled::Keeps {
+                rules,
+                tree,
+                definitions,
+                derivations,
+            } => (rules, tree, definitions, derivations),
+            Ruled::Revokes(step) => {
+                for rule in self.retracting(step) {
+                    self.unrule(&rule);
+                }
+                return;
+            }
+        };
+        for (concept, definition) in definitions {
+            self.state.relations.hold(concept, definition);
+            let kept = (rules.clone(), concept.clone(), definition.clone());
+            if !self.definitions.contains(&kept) {
+                self.definitions.push(kept);
+            }
+        }
+        for derivation in derivations {
+            self.state.relations.derive(derivation);
+            let kept = (rules.clone(), derivation.clone());
+            if !self.derivations.contains(&kept) {
+                self.derivations.push(kept);
+            }
+        }
+        let kept = (rules.clone(), tree.clone());
+        if !self.stored.contains(&kept) {
+            self.stored.push(kept);
+        }
+    }
+
+    /// Retract the rules `step` takes where it is a revoke, in a check's own
+    /// copy. One the document defines again after it, as `standing` says,
+    /// stands. A rule retracted by its entity is taken before the document
+    /// is read ([`retract_first`](Self::retract_first)).
+    pub(crate) fn revoke(
+        &mut self,
+        step: &crate::Step,
+        standing: impl Fn(&dialog_corpus::Entity) -> bool,
+    ) {
+        if !matches!(step, crate::Step::Revoke { .. }) {
+            return;
+        }
+        for rule in self.retracting(step) {
+            if !standing(&rule) {
+                self.unrule(&rule);
+            }
+        }
+        self.ruled.push(Ruled::Revokes(step.clone()));
+    }
+
+    /// What the document this copy checked defines and retracts: `trees`,
+    /// those `refused` left out. `before` is what was in force as it was
+    /// read, once the rules it retracts were taken
+    /// ([`retract_first`](Self::retract_first)): a concept it retracts and
+    /// defines again as it was is declared by it.
+    pub(crate) fn landing(
+        self,
+        before: &Analyzer,
+        trees: &[Syntax],
+        refused: &BTreeSet<usize>,
+    ) -> Landing {
+        let relations = &self.state.relations;
+        // A form may stand for several rules, and one kept carries the
+        // definitions of what it derives alone.
+        let carried = |concept: &Concept, definition: &Arc<Defined>| {
+            self.ruled.iter().any(|ruled| {
+                matches!(ruled, Ruled::Keeps { definitions, .. }
+                    if definitions.iter().any(|(name, held)| name == concept && held == definition))
+            })
+        };
+        Landing {
+            retracted: self
+                .retracted
+                .iter()
+                .filter(|(at, _)| !refused.contains(at))
+                .map(|(_, rule)| rule.clone())
+                .collect(),
+            syntax: trees
+                .iter()
+                .enumerate()
+                .filter(|(at, tree)| !refused.contains(at) && crate::phase::expand::Rule::is(tree))
+                .map(|(_, tree)| tree.clone())
+                .collect(),
+            shapes: self
+                .shapes
+                .iter()
+                .filter(|(name, shaped)| before.shapes.get(*name) != Some(shaped))
+                .map(|(_, shaped)| shaped.clone())
+                .collect(),
+            handled: self
+                .state
+                .handled
+                .difference(&before.state.handled)
+                .cloned()
+                .collect(),
+            definitions: relations
+                .fresh_definitions()
+                .iter()
+                .filter(|(at, concept, definition)| {
+                    !refused.contains(at) && !carried(concept, definition)
+                })
+                .map(|(_, concept, definition)| (concept.clone(), definition.clone()))
+                .collect(),
+            rules: self.ruled,
+            declared: self
+                .state
+                .relations
+                .declared_since(&before.state.relations, refused),
+        }
+    }
+
+    /// Put in force what `checked`, a document now on the branch, defines
+    /// and retracts. A check changes nothing of the analyzer it is given:
+    /// until a host says a document landed, a later one that uses what it
+    /// defines is refused, as it would fail on the branch.
+    ///
+    /// `apply` calls it. Call it after committing what `stage` staged, and,
+    /// opening a branch that holds a document already, after checking that
+    /// document: nothing here reads the branch, so what is said to be on
+    /// it must be. A document with a refusal in it, checked whole, defines
+    /// nothing, and of one checked form by form the forms refused define
+    /// nothing.
+    ///
+    /// Tell it of documents in the order they landed. Told of a retraction
+    /// before the definition it retracts, it would hold the definition in
+    /// force, and the branch would not.
+    ///
+    /// It cannot fail, and adds to what is in force, whatever has landed
+    /// since the check: the document is on the branch, so it is too late to
+    /// refuse it, which `apply` and `stage` do before.
+    /// Documents checked apart, by two hosts of one branch, are both in
+    /// force once it is told of both. Where both define one concept, both
+    /// definitions stand, as both rules do on the branch, and it is read as
+    /// one defined twice in one document is. Where each claims one name for
+    /// another attribute, a use both claims fit is refused as ambiguous. Of
+    /// a word of the notation, or a relation's shape, the one landed last
+    /// stands, as a document checked after another replaces them.
+    ///
+    /// ```no_run
+    /// # use dialog_notation::{Analyzer, ApplyError, check, stage};
+    /// # async fn submit<E: dialog_notation::apply::Writer>(
+    /// #     analyzer: &mut Analyzer,
+    /// #     branch: &dialog_repository::Branch,
+    /// #     env: &E,
+    /// #     document: &str,
+    /// # ) -> Result<(), ApplyError> {
+    /// let checked = check(analyzer, document);
+    /// let (transaction, _) = stage(branch.transaction(), analyzer, &checked, env).await?;
+    /// transaction.commit().publish().perform(env).await?;
+    /// analyzer.applied(&checked);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn applied(&mut self, checked: &crate::Checked) {
+        let landing = &checked.landing;
+        if !landing.defines_nothing() {
+            self.edition = Edition::next();
+        }
+        // First, as the check took them before it read the document: what
+        // it declares, it declares beside what is left.
+        for rule in &landing.retracted {
+            self.unrule(rule);
+        }
+        self.settle_derived();
+        // What was accepted at the check is no refusal here: a word is
+        // refused by the prelude's words and the host's macros alone.
+        self.state
+            .agreed
+            .define_all(landing.syntax.iter().enumerate());
+        self.state.relations.admit(&landing.declared);
+        for shaped in &landing.shapes {
+            self.keep_shape(shaped);
+        }
+        self.state.handled.extend(landing.handled.iter().cloned());
+        for (concept, definition) in &landing.definitions {
+            self.state.relations.hold(concept, definition);
+        }
+        for ruled in &landing.rules {
+            self.rule(ruled);
+        }
+        // The shape a concept had as the document was checked says nothing
+        // of a definition that came or went since.
+        let kept = landing.rules.iter().filter_map(|ruled| match ruled {
+            Ruled::Keeps { definitions, .. } => Some(definitions),
+            Ruled::Revokes(_) => None,
+        });
+        for (concept, _) in kept.flatten().chain(&landing.definitions) {
+            self.state.relations.reshape(concept);
+        }
+        // What a read of a concept binds is found from every definition
+        // held, so it is found again wherever one came or went.
+        self.undefined |= !landing.declared.claims_nothing()
+            || !landing.definitions.is_empty()
+            || !landing.rules.is_empty();
+        self.settle_derived();
+        // What a check warns of is what its own document let go.
+        self.lost.clear();
+    }
+
+    /// What to warn of each concept a tree of the document last analyzed
+    /// defines beside a definition whose value has other members, by the
+    /// tree: both answer, and of a concept that holds one value a subject
+    /// one record is elected whole. Each definition of the document is
+    /// warned of, whichever is written first, once its rules are kept
+    /// ([`keep_stored`](Self::keep_stored)).
+    pub(crate) fn unlike(&self) -> Vec<(usize, String)> {
+        use crate::phase::claim::refines;
+        let mut said = Vec::new();
+        for (at, concept, definition) in self.state.relations.fresh_definitions() {
+            let held = |other: &Defined| {
+                self.definitions
+                    .iter()
+                    .any(|(_, name, held)| name == concept && **held == *other)
+            };
+            if !held(definition) {
+                continue;
+            }
+            let mut others: BTreeSet<String> = BTreeSet::new();
+            for (rules, name, other) in &self.definitions {
+                if name != concept
+                    || other == definition
+                    || (refines(&other.value, &definition.value)
+                        && refines(&definition.value, &other.value))
+                {
+                    continue;
+                }
+                let retract: BTreeSet<String> = rules
+                    .iter()
+                    .map(|rule| format!("(retract {rule})"))
+                    .collect();
+                let retract: Vec<String> = retract.into_iter().collect();
+                others.insert(format!(
+                    "{}, retracted by `{}`",
+                    other.head,
+                    retract.join(" ")
+                ));
+            }
+            if others.is_empty() {
+                continue;
+            }
+            let others: Vec<String> = others.into_iter().collect();
+            said.push((
+                *at,
+                format!(
+                    "{} gives :{} other members than {}: every definition answers, so where this \
+                     one is meant to take the other's place, retract the other",
+                    definition.head,
+                    concept.0,
+                    others.join(", and ")
+                ),
+            ));
+        }
+        said
+    }
+
+    /// The rules kept on a branch through this analyzer that `step`, a
+    /// revoke, takes: each an `induce` kept firing on its trigger under
     /// its name, or under any name for `:name _`. A revoke of a rule this
     /// analyzer never saw finds it where the document is applied
     /// (`crate::apply`). Any other step retracts none.
@@ -548,7 +1060,6 @@ impl Analyzer {
         use crate::phase::Kind;
         use crate::phase::primitive::Definition;
         match step {
-            crate::Step::Unrule(rule) => vec![rule.clone()],
             crate::Step::Revoke { trigger, name } => self
                 .stored
                 .iter()
@@ -593,26 +1104,105 @@ impl Analyzer {
             .into_iter()
             .partition(|(rules, _, _)| rules.contains(rule));
         self.definitions = kept;
+        self.derivations.retain(|(rules, _)| !rules.contains(rule));
         for (_, concept, definition) in gone {
             if self.undefine(&concept, &definition) {
-                self.left.insert(concept);
+                self.lost.push((rule.clone(), concept, definition));
             }
         }
     }
 
-    /// The concepts the document being checked retracts a definition of,
-    /// and does not give it again.
-    pub(crate) fn left(&self) -> &BTreeSet<Concept> {
-        &self.left
+    /// Read the next document as if its forms `passed` were not written:
+    /// the definitions a later form of it retracts.
+    pub(crate) fn pass_over(&mut self, passed: BTreeSet<usize>) {
+        self.state.passing = passed;
     }
 
-    /// Read a document that lets go definitions of the concepts `leaving`
-    /// with each of them reading as its claim says: a write of what one
-    /// binds is not warned of by it, wherever in the document it is.
-    pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
-        self.state.relations.leave(leaving);
-        crate::phase::document::settle_reads(&mut self.state.relations);
-        self.undefined = true;
+    /// Take the rules a document of `trees` retracts by their entities,
+    /// `(retract rule:…)`, before it is read: every use in it is held to the
+    /// definitions that stand at its end, wherever it is written, so a
+    /// concept left with none is no relation in it, unless it claims or
+    /// defines the name anew.
+    ///
+    /// A form in `passed` retracts nothing.
+    pub(crate) fn retract_first(
+        &mut self,
+        trees: &[crate::syntax::Syntax],
+        passed: &BTreeSet<usize>,
+    ) {
+        self.lost.clear();
+        for (at, tree) in trees
+            .iter()
+            .enumerate()
+            .filter(|(at, tree)| !passed.contains(at) && tree.applies() == Some("retract"))
+        {
+            if let Some([crate::syntax::Syntax::Constant(Value::Entity(rule))]) =
+                tree.operand().map(|operand| operand.items.as_slice())
+            {
+                self.unrule(rule);
+                self.retracted.push((at, rule.clone()));
+            }
+        }
+        self.settle_derived();
+    }
+
+    /// Whether a rule was retracted as the document was read.
+    pub(crate) fn retracts(&self) -> bool {
+        !self.retracted.is_empty()
+    }
+
+    /// What to warn of each rule kept that reads what only a definition the
+    /// document last analyzed retracted gave, by the rule retracted: of a
+    /// concept no definition is left of, or a member none left has.
+    pub(crate) fn silenced(&self) -> Vec<(Entity, String)> {
+        let mut said = BTreeSet::new();
+        for (rule, (name, attribute), lost) in &self.lost {
+            let held: Vec<&Defined> = self
+                .definitions
+                .iter()
+                .filter(|(_, (_, other), _)| other == attribute)
+                .map(|(_, _, held)| &**held)
+                .collect();
+            let derived = self
+                .stored
+                .iter()
+                .any(|(_, tree)| deduced(tree).contains(attribute));
+            for (_, tree) in &self.stored {
+                let silent = read_values(tree, attribute).iter().any(|value| {
+                    let needed = needed(value);
+                    let has = |defined: &Defined| {
+                        let Type::Record(members) = &defined.value else {
+                            return true;
+                        };
+                        needed
+                            .iter()
+                            .all(|name| members.iter().any(|(member, _)| member == name))
+                    };
+                    match held.is_empty() {
+                        true => !derived,
+                        false => has(lost) && !held.iter().any(|held| has(held)),
+                    }
+                });
+                if !silent {
+                    continue;
+                }
+                let reader = deduced(tree)
+                    .iter()
+                    .flat_map(|into| self.state.relations.kept_under(into))
+                    .map(|claim| format!("a rule of :{}", claim.name))
+                    .min()
+                    .unwrap_or_else(|| "a rule kept before".to_string());
+                said.insert((
+                    rule.clone(),
+                    format!(
+                        "{reader} reads of :{name} what only the definition `(retract {rule})` \
+                         takes away gave, and finds nothing there now: retract that rule, and \
+                         write it again over what takes the definition's place"
+                    ),
+                ));
+            }
+        }
+        said.into_iter().collect()
     }
 
     /// Hold no more the definitions the trees `refused` of the document
@@ -644,18 +1234,27 @@ impl Analyzer {
     /// derives into now, is no concept's any more, and a write of it is
     /// a plain claim's again.
     pub(crate) fn settle_derived(&mut self) {
-        self.left.clear();
         if std::mem::take(&mut self.undefined) {
-            self.state.relations.leave(BTreeSet::new());
             crate::phase::document::settle_reads(&mut self.state.relations);
         }
         for attribute in std::mem::take(&mut self.unrooted) {
-            if !self
-                .stored
+            let kept: Vec<&Derivation> = self
+                .derivations
                 .iter()
-                .any(|(_, tree)| deduced(tree).contains(&attribute))
-            {
+                .map(|(_, derivation)| derivation)
+                .filter(|derivation| derivation.attribute == attribute)
+                .collect();
+            let derived = !kept.is_empty()
+                || self
+                    .stored
+                    .iter()
+                    .any(|(_, tree)| deduced(tree).contains(&attribute));
+            // What a definition retracted read is no more what to write.
+            if !derived || !kept.is_empty() {
                 self.state.relations.underive(&attribute);
+            }
+            for derivation in kept {
+                self.state.relations.derive(derivation);
             }
         }
     }
@@ -666,22 +1265,25 @@ impl Analyzer {
         &self.state.sent
     }
 
+    /// Whether `name` is a name of the relation kept under `attribute`: the
+    /// attribute itself, or a claim's of it, with its star or without.
+    pub(crate) fn calls(&self, name: &str, attribute: &str) -> bool {
+        let bare = |name: &str| name.trim_end_matches('*').to_string();
+        name == attribute
+            || self
+                .state
+                .relations
+                .kept_under(attribute)
+                .iter()
+                .any(|claim| bare(&claim.name) == bare(name))
+    }
+
     /// Whether a rule kept on a branch through this analyzer, and not
     /// retracted since, reads `attribute` as a premise.
     pub(crate) fn kept_reading(&self, attribute: &str) -> bool {
-        use crate::phase::primitive::{Definition, Premise, The};
-        self.stored.iter().any(|(_, tree)| {
-            Definition::read(tree).is_ok_and(|definition| {
-                definition
-                    .when
-                    .iter()
-                    .chain(&definition.unless)
-                    .any(|premise| {
-                        matches!(premise, Premise::Fact(fact)
-                            if matches!(&fact.the, The::Attribute(read) if read == attribute))
-                    })
-            })
-        })
+        self.stored
+            .iter()
+            .any(|(_, tree)| !read_values(tree, attribute).is_empty())
     }
 
     /// The first rule kept on a branch that reads or writes `relation`.
@@ -697,18 +1299,49 @@ impl Analyzer {
         self.shapes.remove(relation);
     }
 
-    /// Analyze `trees`: keep the definitions among them, and give every
-    /// other analyzed.
+    /// Have the relations know the rules held by the name each defines, a
+    /// concept's or an effect's.
+    fn name_rules(&mut self) {
+        use crate::phase::primitive::Definition;
+        let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut name = |name: &str, rules: &[dialog_corpus::Entity]| {
+            named
+                .entry(name.trim_end_matches('*').to_string())
+                .or_default()
+                .extend(rules.iter().map(ToString::to_string));
+        };
+        for (rules, (concept, _), _) in &self.definitions {
+            name(concept, rules);
+        }
+        for (rules, tree) in &self.stored {
+            if let Ok(definition) = Definition::read(tree)
+                && let Some(of) = definition.key("name").and_then(Syntax::as_label)
+            {
+                name(of, rules);
+            }
+        }
+        self.state.relations.name_rules(named);
+    }
+
+    /// Analyze `trees`, by the definitions in force and the ones among
+    /// them: every tree but a definition is given analyzed. None of theirs
+    /// is in force after ([`applied`](Self::applied)).
     ///
     /// Analysis does not stop at a refusal. It goes on to the end of
     /// the document and says every one, so an editor can show them all.
     /// A document with a refusal in it is refused whole: none of its
-    /// trees comes back analyzed and none of its definitions is kept,
-    /// so the same document can be analyzed again once it is mended.
+    /// trees comes back analyzed.
     ///
     /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
     /// and [`answer`](crate::answer), and should prefer them over this.
-    pub fn analyze(&mut self, trees: &[Syntax]) -> Analysis {
+    pub fn analyze(&self, trees: &[Syntax]) -> Analysis {
+        self.clone().take(trees)
+    }
+
+    /// [`analyze`](Self::analyze) `trees` in a check's own copy, which
+    /// keeps the definitions among them where nothing is refused.
+    pub(crate) fn take(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let mut trial = self.state.clone();
         // The document's forms are bounded together, each within its own
         // bound and a grant for each (`phase::expand::WALK_GRANT`).
@@ -739,7 +1372,7 @@ impl Analyzer {
     /// analyzed tree, and every other form gives its own; each refusal
     /// says the way to the form it is about. What the forms define is
     /// kept, so the analyzer is not left as it was when a form is
-    /// refused, as it is by [`analyze`](Self::analyze).
+    /// refused, as it is by [`take`](Self::take).
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
         // Each form is judged apart: a guaranteed base of its own and a
         // burst pool the forms share, both lasting every pass. A walk
@@ -762,6 +1395,7 @@ impl Analyzer {
 
     /// [`analyze_forms`](Self::analyze_forms), within the work it bounds.
     fn analyze_forms_within(&mut self, trees: &[Syntax]) -> Analysis {
+        self.name_rules();
         let before = self.state.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
         // The refusals of each form refused, as they were first said: a
@@ -819,6 +1453,45 @@ impl Analyzer {
     }
 }
 
+/// The value of each premise of `tree`, a rule kept on a branch, that reads
+/// `attribute`.
+fn read_values(tree: &crate::syntax::Syntax, attribute: &str) -> Vec<crate::syntax::Syntax> {
+    use crate::phase::primitive::{Definition, Premise, The};
+    let Ok(definition) = Definition::read(tree) else {
+        return Vec::new();
+    };
+    definition
+        .when
+        .into_iter()
+        .chain(definition.unless)
+        .filter_map(|premise| match premise {
+            Premise::Fact(fact)
+                if matches!(&fact.the, The::Attribute(read) if read == attribute) =>
+            {
+                Some(fact.is)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The members `value`, a premise's, reads that may not be missing: none
+/// where it is no record.
+fn needed(value: &crate::syntax::Syntax) -> Vec<String> {
+    use crate::syntax::Syntax;
+    let Syntax::Map(entries) = value else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|(_, value)| value.applies() != Some("option"))
+        .filter_map(|(name, _)| match name {
+            Syntax::Reference(name) if name != crate::pattern::REST => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The attributes `tree`, a rule kept on a branch, derives into where it
 /// is a deduction: what a concept's rule derives.
 fn deduced(tree: &crate::syntax::Syntax) -> Vec<String> {
@@ -857,8 +1530,8 @@ mod tests {
 (effect (?t :draft/text ?x) :name :draft/add
   (assert (:todo/add! {:text ?x})))
 ";
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, text);
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, text);
         let [warning] = checked.diagnostics() else {
             panic!("one warning: {:?}", checked.diagnostics());
         };
@@ -879,7 +1552,7 @@ mod tests {
 
     #[dialog_common::test]
     fn it_gives_an_analyzed_tree_a_form_and_keeps_a_definition() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
             "(claim (:todo/text text) :xyz.todo/text)
              (select (?t :todo/text ?x))",
@@ -896,7 +1569,7 @@ mod tests {
 
     #[dialog_common::test]
     fn it_says_what_nothing_defines_and_where() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let analysis = analyzer.analyze(&parse(
             "(claim (:a/n natural) :xyz.a/n)
              (select (?x :a/n ?n) (nonesuch ?x))",
@@ -979,7 +1652,7 @@ mod tests {
         ));
 
         // Mended, the same document is analyzed, and its declarations
-        // kept.
+        // kept once it is applied.
         let mended = "(claim (:todo/text text) :xyz.todo/text)
 (claim (:draft/text text) :xyz.draft/text)
 (claim (:seen/text text) :xyz.seen/text)
@@ -992,6 +1665,7 @@ mod tests {
 (deduce (?t :seen/text ?x)
   (?t :todo/text ?x))
 ";
+        let checked = crate::check(&analyzer, mended);
         let analysis = analyzer.analyze(&parse(mended)?);
         assert!(
             analysis.diagnostics.is_empty(),
@@ -999,6 +1673,7 @@ mod tests {
             analysis.diagnostics
         );
         assert_eq!(analysis.origin, vec![3, 4, 5]);
+        analyzer.applied(&checked);
         let after = analyzer.analyze(&parse("(select (?t :todo/text ?x))")?);
         assert!(after.diagnostics.is_empty());
         assert_eq!(after.analyzed.len(), 1);

@@ -43,7 +43,7 @@
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
-//!     &mut analyzer,
+//!     &analyzer,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
@@ -54,7 +54,8 @@
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
+//! // From here on, documents may use what this one defines.
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let Ok(rows) = &applied.answers.forms[0].answered else {
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
@@ -124,7 +125,7 @@
 //!     "(claim (:todo/text text) :xyz.todo/text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
-//! let mut analyzer = Analyzer::new()?;
+//! let analyzer = Analyzer::new()?;
 //! let analysis = analyzer.analyze(&trees);
 //! assert!(analysis.diagnostics.is_empty());
 //! let steps = compile(&analysis.analyzed[0])?;
@@ -173,9 +174,10 @@
 //!
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
-//! # let checked = check(&mut Analyzer::new()?, document);
+//! # let mut analyzer = Analyzer::new()?;
+//! # let checked = check(&analyzer, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
 //! for form in applied.answers.forms {
 //!     answers.extend(form.answered?.iter().map(ToString::to_string));
@@ -214,6 +216,7 @@ mod pattern;
 pub mod phase;
 mod primitive;
 mod print;
+mod relate;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -235,7 +238,8 @@ pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
-pub use syntax::{Parameters, Syntax};
+pub use relate::Meta;
+pub use syntax::{Parameters, Said, Syntax};
 pub use view::plan::Layered;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
@@ -302,6 +306,13 @@ impl Error {
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Error {
         match self {
             Error::Read(a) => Error::Read(say(&a)),
+            Error::StrayComma => Error::StrayComma,
+            // A key is shown as written.
+            Error::Unsaid(key) => Error::Unsaid(key),
+            Error::UnknownSaid(key) => Error::UnknownSaid(key),
+            Error::SaidType(key, takes, value) => Error::SaidType(key, takes, say(&value)),
+            Error::SaidTwice(key) => Error::SaidTwice(key),
+            Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -336,6 +347,7 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
+            Error::EntryTrigger(on) => Error::EntryTrigger(on),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -385,9 +397,10 @@ impl Error {
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
-            Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
+            Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -419,6 +432,10 @@ pub struct Mistyped {
     /// `(?t :out/m (max ?v))`, said as a fold of the select's rows rather
     /// than a rule's write.
     pub folds: bool,
+    /// Where a `coalesce` gives the value, which of its source and its
+    /// fallback does not fit and how to have the write taken; `None` of any
+    /// other value.
+    pub given: Option<String>,
 }
 
 impl Mistyped {
@@ -476,6 +493,12 @@ impl Mistyped {
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
+        if let Some(given) = &self.given {
+            return format!(
+                "{} writes {}, where its claim takes {}: {given}",
+                self.write, self.variable, self.declared
+            );
+        }
         // Where the claim takes some of the values read, they are read by a
         // claim of its type over the attribute they are read from. The
         // fact written is not named as a premise: an effect that reads what
@@ -483,11 +506,17 @@ impl Mistyped {
         if !self.folds
             && let Some(why) = self.shares()
         {
+            let read = match self.declared.starts_with('[') {
+                true => read_listed(&self.variable, &self.declared),
+                false => format!(
+                    "read {} through a claim of `{}` over the attribute it is read from",
+                    self.variable, self.declared
+                ),
+            };
             return format!(
                 "{} writes {}, which its premises read as {}, where its claim takes {}: {why}; \
-                 read {} through a claim of `{}` over the attribute it is read from, or declare \
-                 the claim's type",
-                self.write, self.variable, self.bound, self.declared, self.variable, self.declared
+                 {read}, or declare the claim's type",
+                self.write, self.variable, self.bound, self.declared
             );
         }
         match self.folds {
@@ -590,6 +619,27 @@ impl Mistyped {
     }
 }
 
+/// What [`Error::ByName`] says of the retract of `name`, which `rules`
+/// define.
+fn by_name(name: &str, rules: &[String]) -> String {
+    let refused = format!("`(retract :{name})` names no rule: a rule is retracted by its entity");
+    match rules {
+        [] => {
+            format!("{refused}, `(retract rule:…)`, and a fact by its subject, relation and value")
+        }
+        _ => {
+            let each: Vec<String> = rules
+                .iter()
+                .map(|rule| format!("`(retract {rule})`"))
+                .collect();
+            format!(
+                "{refused}, and what is known here of that name is retracted by {}",
+                each.join(" and ")
+            )
+        }
+    }
+}
+
 /// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
 /// claim as written, or the relation a concept inferred its claim of.
 fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
@@ -597,8 +647,9 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
         true => format!(
             "{claim} would take the place of the claim a concept of {earlier} gave it: what \
              reads {earlier} would stop reading what that concept derived or what was written \
-             under its claim; give the claim another name, or, for a concept written anew, \
-             declare the claim first and write the concept over it"
+             under its claim; give the claim another name, or retract the concept's rules and \
+             write the claim and then the concept, in one text or in two, and any rule that \
+             reads {earlier} after them"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \
@@ -656,9 +707,39 @@ pub struct Unlisted {
     /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
+    /// Where a `coalesce` gives the value, which of its source and its
+    /// fallback need not be a case listed and how to have the write taken;
+    /// `None` of any other value.
+    pub given: Option<String>,
 }
 
 impl Unlisted {
+    /// What is said of the write.
+    fn said(&self) -> String {
+        match (&self.given, &self.claim) {
+            (Some(given), None) => format!(
+                "{} writes {}, where its claim takes one of {}: {given}",
+                self.write, self.variable, self.listing
+            ),
+            _ => self.wider(),
+        }
+    }
+
+    /// What is said of a value its premises read as a wider type.
+    fn wider(&self) -> String {
+        format!(
+            "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
+         need not be a case of {}, and its claim holds no other; {}",
+            self.write,
+            self.variable,
+            self.bound,
+            self.listing,
+            self.bound,
+            self.listing,
+            self.remedy()
+        )
+    }
+
     /// How to have the write taken.
     fn remedy(&self) -> String {
         match &self.claim {
@@ -667,13 +748,15 @@ impl Unlisted {
                  `{claim}`",
                 self.variable
             ),
-            None => format!(
-                "read {} through a claim of `{}` over the attribute it is read from, in a \
-                 premise beside this write",
-                self.variable, self.listing
-            ),
+            None => read_listed(&self.variable, &self.listing),
         }
     }
+}
+
+/// How to read `variable` as a case of `listing` alone: by its type, where a
+/// premise reads it.
+pub(crate) fn read_listed(variable: &str, listing: &str) -> String {
+    format!("read {variable} as the cases where it is read, `({listing} {variable})`")
 }
 
 /// A form whose expansion does not end, as the expander refused it.
@@ -727,6 +810,46 @@ pub enum Error {
     /// The text is not forms.
     #[error("cannot read: {0}")]
     Read(String),
+    /// A comma where it is no blank and gives no value: between forms or
+    /// among the parts of a call.
+    #[error(
+        "a comma stands between the values of a relation said of a form, `@doc/tag* :a, :b`, \
+         and is a blank inside `[…]`, `{{…}}` and `#{{…}}`; among the parts of a call, and \
+         between forms, write a space"
+    )]
+    StrayComma,
+    /// A relation said of a form, its key as written without its `@`,
+    /// that says nothing: no value follows it, or it has no name.
+    #[error("`@{0}` says nothing: a relation is said of a form with its value, `@name :app/greet`")]
+    Unsaid(String),
+    /// A relation said of a form by a key with no namespace, as written
+    /// without its `@`, that is not one of the two the notation has.
+    #[error(
+        "`@{0}` is no relation known: of those with no namespace there are `@name`, a keyword, \
+         and `@description`, a text; one of your own is written as its claim names it, \
+         `@doc/tag`"
+    )]
+    UnknownSaid(String),
+    /// A relation the notation has, its key as written without its `@`,
+    /// said with a value of another type: what it takes, and the value.
+    #[error("`@{0}` takes {1}, and `{2}` is none")]
+    SaidType(String, &'static str, String),
+    /// A second value of a relation said of a form whose key, as written
+    /// without its `@`, has no star.
+    #[error(
+        "`@{0}` is given a second value, and holds one: a relation that holds several is \
+         starred, `@{0}* …, …`"
+    )]
+    SaidTwice(String),
+    /// A relation, `@key` as written, that is said of no definition: it is
+    /// among the parts of no form, its form is inside another, or its form
+    /// gives nothing a store keeps under an entity: a write, a read, or a
+    /// view kept as a shape.
+    #[error(
+        "`{0}` is said of no definition: a relation is written among the parts of the form it \
+         is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
+    )]
+    MisplacedSaid(String),
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
@@ -853,11 +976,7 @@ pub enum Error {
     /// which its premises read only as a wider type: a case the listing
     /// does not list would be stored under the listed type. The write,
     /// the variable, the listing and the type the premises read.
-    #[error(
-        "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
-         need not be a case of {}, and its claim holds no other; {}",
-        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.remedy()
-    )]
+    #[error("{}", .0.said())]
     Unlisted(Box<Unlisted>),
     /// A claim keeping its facts under a name Dialog-DB cannot keep as a
     /// relation, with Dialog-DB's own reason, as its validation of a
@@ -1039,22 +1158,14 @@ pub enum Error {
     /// the second given.
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
-    /// Two definitions of a concept that infers its claim whose heads
-    /// give different members, or one member two types, in one document
-    /// or the second in a later one: the first head (or the claim the
-    /// earlier document inferred), the second, and the concept's name.
-    #[error(
-        "{0} and {1} define {2} with different members: every definition of a concept gives the \
-         record of its head the same members, each of one type"
-    )]
-    Unlike(String, String, String),
-    /// A member of a concept that its premises read by listings with no
-    /// case in common, so that it can hold no value: the head as written,
-    /// the member, and the listings, in one order whatever order the
+    /// A member of a concept, or a variable, that its premises read by
+    /// listings with no case in common, so that it can hold no value: the
+    /// head as written, or a read of the variable, the member or the
+    /// variable, and the listings, in one order whatever order the
     /// premises are in.
     #[error(
         "{0} gives {1} a value its premises read as {read}: no case is in all of them, so there \
-         is no such value and the concept would hold nothing",
+         is no such value and nothing would be answered",
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
@@ -1067,6 +1178,22 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A retraction, by its entity, of one of several rules a form before
+    /// it in the same text stands for, as a macro's that concludes two
+    /// concepts: the rule and the relation it derives. A form of a text is
+    /// read whole or not at all, so what uses the rules left could not be
+    /// told from what uses the one retracted.
+    #[error(
+        "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
+         the text retracts it without the rest: retract it in a text of its own, after this one"
+    )]
+    RetractedPart(String, String),
+    /// A retract of a name alone, `(retract :todo/open)`: the name, and the
+    /// entities of the rules known here that define it, sorted. A rule is
+    /// retracted by its entity: a name may be defined by several, some of
+    /// them other writers'.
+    #[error("{}", by_name(.0, .1))]
+    ByName(String, Vec<String>),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the
@@ -1157,7 +1284,19 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect's `:on` or `:name` that names no relation: the key and
+    /// An effect's trigger, its `:on` as written, that its premises read
+    /// an entry of, `(?x :m/k* {"p" ?v})`, whether it names the collection
+    /// or the entry in full, `:app.m.k/p`. The notation writes no effect
+    /// that fires on an entry yet. One stored by another writer with the
+    /// name of a single entry as its trigger is read, and fires on it.
+    #[error(
+        "an effect cannot fire on an entry of a collection yet, and `{0}` is one: write it \
+         with no trigger, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
+         #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
+    )]
+    EntryTrigger(String),
+    /// An effect's `:on` or `:name` that names no relation, or a `:name` of
+    /// any other rule that is no keyword: the key and
     /// the value, as written. An effect fires on a relation and is called
     /// by a relation's name, `domain/name`.
     #[error(
@@ -1165,15 +1304,16 @@ pub enum Error {
          relation's name, `:app.todo/flip`"
     )]
     Unnamed(String, String),
-    /// Attributes written on a form that writes once, beside its facts,
-    /// that nothing reads there, `(assert (todo:1 :todo/title "milk") :in
-    /// :session)`: their names, `:in`, in order. A rule is called by its
-    /// `:name` and fires on its `:on`; a write is neither, and a fact's
-    /// layer is part of the fact.
+    /// Attributes written on a form, beside its facts, that nothing reads
+    /// there, `(assert (todo:1 :todo/title "milk") :in :session)` or
+    /// `(induce {:when … :assert … :in :session})`: their names, `:in`, in
+    /// order. A rule that writes is called by its `:name` and fires on its
+    /// `:on`; a write is neither, and a fact's layer is part of the fact.
     #[error(
-        "{attributes} is written beside the facts of a form that writes once, where nothing \
-         reads it: a layer is written inside the fact, `(assert (todo:1 :todo/title \"milk\" \
-         :in :session))`, and anything else said of it is another fact",
+        "{attributes} is written on a form, beside its facts, where nothing reads it: a layer \
+         is written inside the fact, `(assert (todo:1 :todo/title \"milk\" :in :session))`, \
+         and what a form itself takes is a `:description` that is text and, where it is a \
+         rule that writes, a `:name` and an `:on`",
         attributes = .0.join(" and ")
     )]
     Unread(Vec<String>),

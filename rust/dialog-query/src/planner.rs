@@ -3,6 +3,7 @@ mod disjunction;
 mod feasibility;
 pub(crate) mod fit;
 mod plan;
+mod segments;
 
 pub use conjunction::*;
 pub use disjunction::*;
@@ -289,6 +290,15 @@ impl Planner {
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                // A negated premise takes no type from the rule. A listing
+                // is its own term's, and says which values it asks about, and
+                // so does the constant a variable of it is tied to
+                // ([`TypeEnv::tied`]).
+                Premise::Unless(Negation(Proposition::Concept(query)))
+                    if query.lists() || query.reads_any(|name| types.tied(name).is_some()) =>
+                {
+                    query.narrowing()
+                }
                 _ => None,
             };
             fit.step(&premise, |name| step_env.contains(name));

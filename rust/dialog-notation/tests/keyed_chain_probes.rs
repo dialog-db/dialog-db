@@ -444,9 +444,10 @@ async fn a_deep_chain_of_many_rows_reading_one_helper_twice_a_link_answers() -> 
 }
 
 /// The answers of `select` on the notebook's branch, as text, sorted,
-/// asked through [`dialog_notation::apply`] with no notebook borrowed,
+/// asked through [`dialog_notation::apply`] with a copy of the analyzer,
 /// so several can be polled at once.
 async fn asked(
+    mut analyzer: dialog_notation::Analyzer,
     branch: &dialog_repository::Branch,
     operator: &dialog_peer::Peer<
         dialog_storage::provider::storage::VolatileSpace,
@@ -454,7 +455,7 @@ async fn asked(
     >,
     checked: &dialog_notation::Checked,
 ) -> Result<Vec<String>> {
-    let applied = dialog_notation::apply(branch, checked, operator).await?;
+    let applied = dialog_notation::apply(&mut analyzer, branch, checked, operator).await?;
     anyhow::ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
     let mut rows = Vec::new();
     for form in applied.answers.forms {
@@ -485,13 +486,23 @@ async fn two_deep_reads_polled_interleaved_answer_as_alone() -> Result<()> {
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     // The analyzer learns the claims of both programs before the selects.
     for text in [keyed_chain(depth), mixed_chain(depth)] {
-        let _ = dialog_notation::check(&mut analyzer, &text);
+        analyzer.applied(&dialog_notation::check(&analyzer, &text));
     }
-    let keyed_checked = dialog_notation::check(&mut analyzer, &keyed);
-    let mixed_checked = dialog_notation::check(&mut analyzer, &mixed);
+    let keyed_checked = dialog_notation::check(&analyzer, &keyed);
+    let mixed_checked = dialog_notation::check(&analyzer, &mixed);
     let (a, b) = futures_util::future::join(
-        asked(&notebook.branch, &notebook.operator, &keyed_checked),
-        asked(&notebook.branch, &notebook.operator, &mixed_checked),
+        asked(
+            analyzer.clone(),
+            &notebook.branch,
+            &notebook.operator,
+            &keyed_checked,
+        ),
+        asked(
+            analyzer.clone(),
+            &notebook.branch,
+            &notebook.operator,
+            &mixed_checked,
+        ),
     )
     .await;
     assert_eq!(a?, alone_keyed);
@@ -517,8 +528,8 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
     let keyed = format!("(select (?l :k{last}/item* {{?k ?v}}))");
     let alone = answers(&mut notebook, &keyed).await?;
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let _ = dialog_notation::check(&mut analyzer, &keyed_chain(depth));
-    let checked = dialog_notation::check(&mut analyzer, &keyed);
+    analyzer.applied(&dialog_notation::check(&analyzer, &keyed_chain(depth)));
+    let checked = dialog_notation::check(&analyzer, &keyed);
     let tasks: Vec<_> = (0..4)
         .map(|_| {
             let (branch, operator, checked) = (
@@ -526,7 +537,8 @@ async fn deep_reads_spawned_on_many_threads_answer_as_alone() -> Result<()> {
                 notebook.operator.clone(),
                 checked.clone(),
             );
-            tokio::spawn(async move { asked(&branch, &operator, &checked).await })
+            let analyzer = analyzer.clone();
+            tokio::spawn(async move { asked(analyzer, &branch, &operator, &checked).await })
         })
         .collect();
     for task in tasks {

@@ -49,8 +49,9 @@ use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::Fact;
 use crate::history::{RecordEntries, Version};
-use crate::tree::{Corpus, Stamp, WriteScope, write_instructions};
+use crate::tree::{Corpus, Stamp, WriteScope, write_instructions_telling};
 use crate::{Datum, DialogCorpusError, Instruction, Key, State};
 
 /// The buffered counterpart of [`Corpus`].
@@ -447,7 +448,7 @@ impl BufferedBatch {
             + Clone,
         I: Stream<Item = Instruction> + ConditionalSend,
     {
-        Self::open_batch(tree, store, version.into(), instructions, scope, None).await
+        Self::open_batch(tree, store, version.into(), instructions, scope, None, None).await
     }
 
     /// [`apply`](Self::apply) with a live spine carried across commits.
@@ -484,6 +485,7 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
+            None,
         )
         .await
     }
@@ -521,6 +523,42 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
+            None,
+        )
+        .await
+    }
+
+    /// [`apply_reusing`](Self::apply_reusing), or for [`Stamp::Amend`]
+    /// [`amend_reusing`](Self::amend_reusing), putting each fact
+    /// `instructions` retract in `told`, in order, with whether the tree
+    /// held it when it was retracted. The batch reads a fact to take it
+    /// out, so nothing is read for this.
+    #[tracing::instrument(skip_all, name = "apply_batch_reusing")]
+    pub async fn apply_telling<S, I>(
+        slot: &SpineSlot,
+        tree: &Corpus,
+        store: &S,
+        stamp: Stamp,
+        instructions: I,
+        scope: WriteScope,
+        told: &mut Vec<(Fact, bool)>,
+    ) -> Result<Self, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSync
+            + Clone,
+        I: Stream<Item = Instruction> + ConditionalSend,
+    {
+        Self::open_batch(
+            tree,
+            store,
+            stamp,
+            instructions,
+            scope,
+            Some(slot.clone()),
+            Some(told),
         )
         .await
     }
@@ -532,6 +570,7 @@ impl BufferedBatch {
         instructions: I,
         scope: WriteScope,
         slot: Option<SpineSlot>,
+        told: Option<&mut Vec<(Fact, bool)>>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -554,7 +593,7 @@ impl BufferedBatch {
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
             .unwrap_or_else(|| HitchhikerTree::open(tree));
-        let (buffered, changed) = write_instructions(
+        let (buffered, changed) = write_instructions_telling(
             spine,
             &storage,
             &mut staged,
@@ -562,6 +601,7 @@ impl BufferedBatch {
             &manifest,
             instructions,
             scope,
+            told,
         )
         .await?;
         Ok(Self {
@@ -600,7 +640,7 @@ impl BufferedBatch {
     {
         // Read through what the batch staged so far, as its first pass did.
         let storage = DeltaOverlay::new(&self.staged, store);
-        let (tree, changed) = write_instructions(
+        let (tree, changed) = write_instructions_telling(
             self.tree,
             &storage,
             &mut self.staged,
@@ -608,6 +648,7 @@ impl BufferedBatch {
             &self.manifest,
             instructions,
             scope,
+            None,
         )
         .await?;
         Ok(Self {
@@ -874,6 +915,87 @@ mod tests {
             of: entity.parse().unwrap(),
             is: Value::String(value.to_string()),
         })
+    }
+
+    /// A batch asked to tell what it found of the facts it retracts tells
+    /// each in order, reads no block more than one not asked, and seals the
+    /// same tree.
+    #[dialog_common::test]
+    async fn it_tells_what_it_retracted_at_no_read() -> Result<()> {
+        use super::{SpineSlot, Stamp};
+        use crate::helpers::CountingBlocks;
+
+        let store = CountingBlocks::new();
+        let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut delta = ArchiveDelta::zero();
+        let entities: Vec<String> = (0..600).map(|at| format!("user:{at}")).collect();
+        apply_buffered(
+            &mut tree,
+            &store,
+            &mut delta,
+            Some(version(1)),
+            stream::iter(entities.iter().map(|of| assert_of(of, "resident"))),
+            true,
+        )
+        .await?;
+        store.flush(&mut delta);
+
+        for (at, of) in entities.iter().enumerate().step_by(37) {
+            let writes = || {
+                stream::iter(vec![
+                    retract_of(of, "absent"),
+                    retract_of(of, "resident"),
+                    retract_of(of, "resident"),
+                ])
+            };
+            let edition = version(2);
+            store.reset();
+            let silent = BufferedBatch::apply_reusing(
+                &SpineSlot::new(),
+                &tree,
+                &store,
+                Some(edition),
+                writes(),
+                WriteScope::Application,
+            )
+            .await?;
+            let silent = silent
+                .seal(&store, &mut ArchiveDelta::zero(), false)
+                .await?;
+            let reads = store.reads();
+            assert!(reads > 0, "a cold batch reads");
+            store.reset();
+            let mut told = Vec::new();
+            let telling = BufferedBatch::apply_telling(
+                &SpineSlot::new(),
+                &tree,
+                &store,
+                Stamp::Fresh(edition),
+                writes(),
+                WriteScope::Application,
+                &mut told,
+            )
+            .await?;
+            let telling = telling
+                .seal(&store, &mut ArchiveDelta::zero(), false)
+                .await?;
+            assert_eq!(store.reads(), reads, "retraction {at}");
+            assert_eq!(telling.root(), silent.root());
+            let told: Vec<(Value, bool)> = told
+                .into_iter()
+                .map(|(fact, held)| (fact.is, held))
+                .collect();
+            assert_eq!(
+                told,
+                [
+                    (Value::String("absent".into()), false),
+                    (Value::String("resident".into()), true),
+                    (Value::String("resident".into()), false),
+                ]
+            );
+        }
+        Ok(())
     }
 
     /// A batch that changed nothing hands its spine back when released, keyed

@@ -66,6 +66,9 @@
 //! layer, keep theirs, and so do effects whose only premise is their
 //! command. The fixtures ported their session facts to `:in :session` at
 //! the same time.
+//! One rule of the notebook's was recorded again when an equality came to
+//! have no first side (#1435): `(unless (?old = ?k))` and
+//! `(unless (?k = ?old))` are one premise, under one identity.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -143,8 +146,8 @@ fn documents() -> Vec<(&'static str, String)> {
 /// The entities of the rules `text` compiles to, in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);
     }
@@ -228,7 +231,7 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:2mMXctxGtpDe5m7QFiCvQK67UsGwtQ4dBVPyg2eoZ32n",
             "induce rule:5X4ThrQEzh8mRCdaAqZqJqT2tKdun4gNMfYZ7uLkAj6s",
             "induce rule:DGNVQVUyGgoxQjuJWWtkd7wQFBcUP38EJDtJHN4w5gLy",
-            "induce rule:Ewf7UoVQvMGtGPwb67YXbFvzYKz9dbwVPcELCCuZGvmb",
+            "induce rule:6gWmsfcWhqDwpeAFp1LVq1iVKyemH6wagUiHNG261nTT",
             "induce rule:3uGyxETPfqsaFh9bLWt8AigsEYX98xqocmieiUuwq1oA",
             "induce rule:95DTpcQX5jpTqr2uYPLvDZrZnNDwLqiVBZCsV29LN9ZK",
         ],
@@ -323,8 +326,8 @@ fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()>
             .iter()
             .find(|(fixture, _)| fixture == name)
             .ok_or_else(|| anyhow::anyhow!("no fixture {name}"))?;
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, text);
         anyhow::ensure!(
             checked.refusals().next().is_none(),
             "{name}: {:?}",

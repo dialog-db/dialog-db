@@ -76,9 +76,9 @@ const TITLES: &str = r#"
 /// The value of `list:1` a subscription of the list's shape folds its
 /// first frame to.
 pub async fn folded(notebook: &Notebook) -> Result<String> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{LIST}\n(select (list:1 :list/view ?v))"),
     );
     let subscription: Subscription = checked
@@ -462,5 +462,97 @@ async fn it_orders_a_peers_member_at_a_malformed_position_by_its_text() -> Resul
         folded(&notebook).await?,
         r#"{:name "Errands" :items [{:title "B"} {:title "C"}]}"#
     );
+    Ok(())
+}
+
+/// A place made beside a text that is no position is a position, however
+/// it reaches the key of a member: through a concept, a deduced text, a
+/// text one command stored and the next reads, or a text put together from
+/// it. The member is placed, never lost.
+#[dialog_common::test]
+async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_it() -> Result<()> {
+    for (path, rules, reads) in [
+        (
+            "a concept",
+            "(concept (?t :c/pl {:at ?p}) BODY)",
+            "(?t :c/pl {:at ?k})",
+        ),
+        (
+            "a deduced text",
+            "(deduce (?t :c/text ?p) BODY)",
+            "(?t :c/text ?k)",
+        ),
+        (
+            "a stored text",
+            "(induce {:when #{(_ :e/keep! {:item ?t}) BODY} :assert #{(?t :c/text ?p)}})",
+            "(?t :c/text ?k)",
+        ),
+        (
+            "a text put together",
+            "(concept (?t :c/pl {:at ?p}) BODY)",
+            r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text/concatenate ?k)"#,
+        ),
+    ] {
+        for (after, before) in [("zzz", ""), ("", "0"), ("a", "b"), ("N0!", ""), ("日", "")] {
+            let mut notebook = Notebook::open().await?;
+            let body = "(?t :w/a {:l ?l :lo ?lo :hi ?hi}) \
+                        ({:member ?t :after ?lo :before ?hi} dialog/position ?p)";
+            let program = format!(
+                r#"(claim (:l/i* {{position entity}}) :pz.l.i)
+                   (claim (:w/a {{:l entity :lo text :hi text}}) :pz.w/a)
+                   (claim (:e/add {{:item entity}}) :pz.e/add)
+                   (claim (:e/keep {{:item entity}}) :pz.e/keep)
+                   (claim (:c/pl {{:at text}}) :pz.c/pl)
+                   (claim (:c/text text) :pz.c/text)
+                   {}
+                   (induce {{:when #{{(_ :e/add! {{:item ?t}}) (?t :w/a {{:l ?l}}) {reads}}}
+                            :assert #{{(?l :l/i* {{?k ?t}})}}}})"#,
+                rules.replace("BODY", body)
+            );
+            let given = format!(r#"(assert (t:1 :w/a {{:l l:1 :lo "{after}" :hi "{before}"}}))"#);
+            for submitted in [
+                program.as_str(),
+                given.as_str(),
+                "(:e/keep! {:item t:1})",
+                "(:e/add! {:item t:1})",
+            ] {
+                notebook
+                    .submit(submitted)
+                    .await
+                    .with_context(|| format!("{path}: {submitted}"))?;
+            }
+            let (rows, _) = notebook.submit("(select (l:1 :l/i* {?k ?t}))").await?;
+            assert_eq!(rows.len(), 1, "{path}, between {after:?} and {before:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A list an author seeds by hand with texts that are no positions keeps
+/// them where they sort, and every position sorts before a small letter: a
+/// member placed after the last of them stands before them all. Seeded with
+/// positions, "A", "B", "C", it stands after.
+#[dialog_common::test]
+async fn it_places_a_member_before_small_letters_and_after_positions() -> Result<()> {
+    for (last, after) in [("c", false), ("C", true)] {
+        let mut notebook = Notebook::open().await?;
+        for submitted in [
+            r#"(claim (:row/at text) :app.row/at)
+               (claim (:row/add {:row entity :after text}) :app.row/add)
+               (induce {:when   #{(_ :row/add! {:row ?r :after ?last})
+                                  ({:member ?r :after ?last :before ""} dialog/position ?at)}
+                        :assert #{(?r :row/at ?at)}})"#
+                .to_string(),
+            format!(r#"(:row/add! {{:row row:4 :after "{last}"}})"#),
+        ] {
+            notebook.submit(&submitted).await?;
+        }
+        let (rows, _) = notebook.submit("(select (row:4 :row/at ?at))").await?;
+        let [row] = rows.as_slice() else {
+            anyhow::bail!("one place: {rows:?}");
+        };
+        let at = row.split('"').nth(1).context("a text")?;
+        assert_eq!(at > last, after, "{at} and {last}");
+    }
     Ok(())
 }

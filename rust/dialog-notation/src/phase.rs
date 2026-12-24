@@ -129,7 +129,8 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 
 /// Whether `tree` is a fact written with no subject, `(:todo/create
 /// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
-/// and its value alone: a send, whose entity, the invocation, the
+/// and its value alone, or with the layer it is in, `(:todo/create {…}
+/// :in channel:outbox)`: a send, whose entity, the invocation, the
 /// compiler derives from the relation and the payload ([`subject`]). A
 /// keyword with no `/`, `(:text ?n)`, is a wrapper of the older spelling, no relation.
 ///
@@ -145,9 +146,11 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
     let Syntax::Application(relation, operand) = tree else {
         return false;
     };
-    let shaped = match operand.terms.is_empty() {
-        true => operand.items.len() == 1,
-        false => operand.items.len() <= 1,
+    let shaped = match (operand.terms.is_empty(), operand.items.as_slice()) {
+        (true, [_]) => true,
+        (true, [_, key, _]) => key.as_label() == Some("in"),
+        (true, _) => false,
+        (false, items) => items.len() <= 1,
     };
     shaped
         && relation
@@ -226,6 +229,7 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
     let operand = form.operand()?;
     match operand.items.as_slice() {
         [_, _, key, layer] if key.as_label() == Some("in") => Some(layer),
+        [_, key, layer] if key.as_label() == Some("in") && subjectless(form) => Some(layer),
         _ => None,
     }
 }
@@ -295,11 +299,34 @@ pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
     }
 }
 
+/// The cases and the term of a term typed by a listing, `([:done :todo]
+/// ?x)`: a value read so is one of the cases ([`dialog_query`]'s `among`),
+/// whatever the claim it is read by holds.
+pub(crate) fn listing(written: &Syntax) -> Option<(Vec<&str>, &Syntax)> {
+    let Syntax::Application(operator, operand) = written else {
+        return None;
+    };
+    let (Syntax::Tuple(cases), [inner], true) = (
+        &**operator,
+        operand.items.as_slice(),
+        operand.terms.is_empty(),
+    ) else {
+        return None;
+    };
+    let cases: Vec<&str> = cases.iter().map(Syntax::as_label).collect::<Option<_>>()?;
+    (!cases.is_empty() && matches!(inner, Syntax::Variable(_) | Syntax::Blank))
+        .then_some((cases, inner))
+}
+
 /// The type word and the term of a typed term as it is written,
 /// `(text ?x)`, `(keyword ?x)` or `(any ?x)`: any type a claim declares by
 /// a word, which chooses the claim of that type
-/// ([`claim::Relations::fitting`]).
+/// ([`claim::Relations::fitting`]). One typed by a listing is a keyword's
+/// here; [`listing`] is its cases.
 pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
+    if let Some((_, inner)) = listing(written) {
+        return Some(("keyword", inner));
+    }
     match written {
         Syntax::Application(operator, operand) if operand.terms.is_empty() => {
             match (&**operator, operand.items.as_slice()) {
@@ -318,23 +345,23 @@ pub(crate) fn written_type(written: &Syntax) -> Option<(&str, &Syntax)> {
 }
 
 /// `written`, a value a fact holds, with what is written `(any ?x)` bare:
-/// `any` chooses a claim, and says nothing of the variable. A member that
-/// may be missing keeps its `any`: none is read yet, and the refusal says
-/// it as written.
-pub(crate) fn without_any(written: &Syntax) -> Syntax {
+/// `any` chooses a claim, and says nothing of the variable. Where a
+/// `record` is read, a member that may be missing keeps its `any`: none is
+/// read yet, and the refusal says it as written.
+pub(crate) fn without_any(written: &Syntax, record: bool) -> Syntax {
     if let Some(("any", inner)) = written_type(written) {
         return inner.clone();
     }
     if let Some(inner) = option(written) {
-        return apply("option", vec![without_any(inner)]);
+        return apply("option", vec![without_any(inner, record)]);
     }
     match written {
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
                 .map(|(key, value)| match option(value).and_then(written_type) {
-                    Some(("any", _)) => (key.clone(), value.clone()),
-                    _ => (key.clone(), without_any(value)),
+                    Some(("any", _)) if record => (key.clone(), value.clone()),
+                    _ => (key.clone(), without_any(value, record)),
                 })
                 .collect(),
         ),
@@ -459,6 +486,8 @@ pub(crate) fn node_at<'a>(tree: &'a Syntax, path: &[Segment]) -> Option<&'a Synt
         return Some(tree);
     };
     let next = match (tree, first) {
+        (Syntax::Said(_, said), Segment::Said(at, of)) => said.get(*at)?.values.get(*of)?,
+        (Syntax::Said(form, _), _) => return node_at(form, path),
         (Syntax::Application(_, operand), Segment::Item(at)) => operand.items.get(*at)?,
         (Syntax::Application(_, operand), Segment::Term(name)) => operand.terms.get(name)?,
         (Syntax::Application(operator, _), Segment::Operator) => operator,
