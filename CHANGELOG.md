@@ -3488,13 +3488,20 @@ What this changes for you:
 - A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
   into a claim of `[:done :todo]` is refused at the check, with
   `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
-  fallback that is a variable, a member of a record, an entry of a keyed
-  collection, a retraction and a command a page sends.
+  fallback that is a variable, a member of a record, written in place or by an
+  equality, an entry of a keyed collection, a retraction and a command a page
+  sends.
+- A record given whole is held to the members its claim declares: `"none"` or
+  `{:b 2}` as the fallback of a `{:a text}` is refused with `Error::Mistyped`.
 - A source read as `any` or `keyword` is refused there too, as it is when it is
   written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
   ?u))`.
 - A fallback of another type, `"none"` where the claim is a `natural`, is
   refused with `Error::Mistyped`.
+- A fallback that does not fit is refused also where the source is always there,
+  so that it is never given. The error says to leave the `coalesce` out.
+- The error names the source or the fallback that does not fit, and what to
+  write. It is in the new field `given` of `Unlisted` and `Mistyped`.
 
 Why: what a claim lists is all it holds, whichever way a value comes in.
 

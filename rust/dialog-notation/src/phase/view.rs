@@ -1179,6 +1179,7 @@ pub(crate) fn arithmetic_misfit(
             declared: misfit.declared,
             bound: misfit.bound,
             folds: false,
+            given: None,
         }));
         (written, error)
     })
@@ -2722,7 +2723,7 @@ fn posted(
                         .or_else(|| {
                             super::resolve::unheld(
                                 &write,
-                                name,
+                                &Syntax::Variable(name.clone()),
                                 &field.kind,
                                 &types,
                                 premises,
@@ -2740,6 +2741,7 @@ fn posted(
                                 declared: field.kind.form().to_string(),
                                 bound: unfit,
                                 folds: false,
+                                given: None,
                             }))));
                         }
                         continue;
