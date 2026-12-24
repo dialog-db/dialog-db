@@ -7,6 +7,7 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
 use crate::error::EvaluationError;
 use crate::rule::statement::Reach;
+use crate::session::Quarantine;
 
 /// Command for acquiring deductive rules for a concept.
 ///
@@ -89,7 +90,7 @@ pub struct Unsettled {
     /// The concepts of the recursion, sorted.
     pub component: Vec<crate::Entity>,
     /// The rules left out of it, in the order they were installed.
-    pub rules: Vec<crate::session::Quarantine>,
+    pub rules: Vec<Quarantine>,
 }
 
 impl Command for Unsettled {

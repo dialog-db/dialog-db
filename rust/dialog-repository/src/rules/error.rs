@@ -23,7 +23,7 @@ use dialog_corpus::{
     Value,
 };
 use dialog_query::attribute::The;
-use dialog_query::concept::query::growth::{MAX_MADE, MAX_MADE_OF_ONE};
+use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE};
 use dialog_query::notation::is_laid_only;
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Quarantine, QuarantineReason};
@@ -128,8 +128,9 @@ pub enum RuleError {
     },
     /// The rule compiles, and the last read of the recursion it is part of
     /// left it out, and answered what the other rules derive: with it the
-    /// recursion made more rows than a read may (`MAX_MADE` in all,
-    /// `MAX_MADE_OF_ONE` about one thing), as one without end does, or it
+    /// recursion made or joined more rows than a read may (`MAX_MADE` in all,
+    /// `MAX_MADE_OF_ONE` about one thing, `MAX_JOINED`), as one without end
+    /// does, or it
     /// was not judged, as the rules installed before it cost too much to
     /// judge. It lifts once a read finds that the recursion ends with it.
     Unsettled {
@@ -346,8 +347,8 @@ impl Display for RuleError {
                 }
                 write!(
                     f,
-                    " makes more than {MAX_MADE} values in all, or more than {MAX_MADE_OF_ONE} \
-                     about one thing, "
+                    " goes over what a read may do: {MAX_MADE} values made in all, \
+                     {MAX_MADE_OF_ONE} about one thing, or {MAX_JOINED} pairs of rows joined, "
                 )?;
                 match judged {
                     true => write!(

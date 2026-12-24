@@ -20,12 +20,20 @@
 //! So a recursion is stopped by the rows it *made*: those it derived beyond
 //! the first at each place, rows that are there without it left aside
 //! ([`Made`]). It may make [`MAX_MADE`] in all, and hold [`MAX_MADE_OF_ONE`]
-//! at any one place. Both are read off the rows, a set the facts and the
-//! rules decide. Neither the order they are read in nor whether the rows
-//! were derived at once or kept up as the facts changed can matter.
+//! at any one place.
+//!
+//! A rule that reads the recursion twice joins each row with those that hold
+//! the same in what the two reads share, so its work grows with the square of
+//! the rows. Such a recursion may have [`MAX_JOINED`] pairs of rows to join,
+//! again beyond one for each pair of places: the cost of a path put together
+//! from two shorter ones is not counted, however many there are.
+//!
+//! All three are read off the rows, a set the facts and the rules decide.
+//! Neither the order they are read in nor whether the rows were derived at
+//! once or kept up as the facts changed can matter. And all three only grow
+//! with the rows.
 
 use super::fixpoint::{Row, key_of};
-use crate::Entity;
 use crate::constraint::Constraint;
 use crate::parameters::Parameters;
 use crate::pattern::Pattern;
@@ -35,6 +43,7 @@ use crate::proposition::shaped::Shaped;
 use crate::session::dependencies::components;
 use crate::term::Term;
 use crate::types::Any;
+use crate::{Entity, Value};
 use core::mem;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -56,10 +65,19 @@ pub const MAX_MADE: usize = 100_000;
 /// 20,000, and may be counted.
 pub const MAX_MADE_OF_ONE: usize = 25_000;
 
+/// How many rows the rules of a recursion that read it more than once may
+/// have to join, beyond one for each pair of places, before it is stopped.
+///
+/// Joining two rows costs some two microseconds. A thing may be counted up to
+/// 700 by a rule that joins every two of its counts, and a hundred things each
+/// over the weeks of a year.
+pub const MAX_JOINED: usize = 500_000;
+
 /// How many rows the evaluations that find which rules do not end may make
 /// between them, those that were stopped alone counted. Once they did, the
 /// rules not judged yet are left out unjudged. It is twice what one may
-/// make, so one rule without end never costs another its judgement.
+/// make, so one rule without end never costs another its judgement. One
+/// stopped by the rows it joined spent as much of this as of [`MAX_JOINED`].
 pub(super) const MAX_SPENT: usize = 2 * MAX_MADE;
 
 /// A rule of a cycle: what [`growing`] reads of it.
@@ -328,62 +346,181 @@ pub(super) fn growing(members: usize, bodies: &[Body<'_>]) -> Growing {
     growing
 }
 
+/// What the rows of a recursion are counted by.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Counting {
+    /// The operands that grow of each concept that has any.
+    pub(super) growing: BTreeMap<Entity, BTreeSet<Arc<str>>>,
+    /// The rules that read the recursion more than once.
+    pub(super) joins: Vec<Vec<Read>>,
+}
+
+/// One of several reads of a recursion in a rule's body.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Read {
+    concept: Entity,
+    /// The operands holding the variables all the reads of the rule share, in
+    /// one order of the variables.
+    shared: Vec<String>,
+    /// The operands the rule asks a value of.
+    asked: Vec<(String, Vec<u8>)>,
+}
+
+impl Read {
+    /// The reads `occurrences` are, each a concept and the terms it is read
+    /// with.
+    pub(super) fn all(occurrences: &[(Entity, &Parameters)]) -> Vec<Read> {
+        let names = |terms: &Parameters| -> BTreeMap<String, String> {
+            let named = terms.iter().filter_map(|(operand, term)| {
+                Some((term.name()?.to_string(), operand.to_string()))
+            });
+            named.collect()
+        };
+        let named: Vec<_> = occurrences.iter().map(|(_, terms)| names(terms)).collect();
+        occurrences
+            .iter()
+            .zip(&named)
+            .map(|((concept, terms), own)| Read {
+                concept: concept.clone(),
+                shared: own
+                    .iter()
+                    .filter(|(name, _)| named.iter().all(|names| names.contains_key(*name)))
+                    .map(|(_, operand)| operand.clone())
+                    .collect(),
+                asked: terms
+                    .iter()
+                    .filter_map(|(operand, term)| {
+                        Some((operand.to_string(), term.as_constant()?.identity_key()))
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// What `row` of `concept` holds of the shared variables. `None` where
+    /// this does not read it.
+    fn key(&self, concept: &Entity, row: &Row) -> Option<Vec<Option<Vec<u8>>>> {
+        let reads = self.concept == *concept
+            && self.asked.iter().all(|(operand, asked)| {
+                row.get(operand)
+                    .is_some_and(|value| value.identity_key() == *asked)
+            });
+        reads.then(|| {
+            self.shared
+                .iter()
+                .map(|operand| row.get(operand).map(Value::identity_key))
+                .collect()
+        })
+    }
+}
+
+/// The rows of one join that hold the same in what its reads share: how many
+/// each read has, and at how many places.
+#[derive(Clone, Debug)]
+struct Shared {
+    rows: Vec<usize>,
+    places: Vec<HashMap<Vec<u8>, usize>>,
+}
+
+impl Shared {
+    /// The rows to join beyond one for each choice of places.
+    fn joined(&self) -> usize {
+        let product = |counts: &mut dyn Iterator<Item = usize>| {
+            counts.fold(1usize, |product, count| product.saturating_mul(count))
+        };
+        product(&mut self.rows.iter().copied()) - product(&mut self.places.iter().map(HashMap::len))
+    }
+}
+
 /// The rows a recursion made, counted by their places.
 #[derive(Clone, Debug)]
 pub(super) struct Made {
-    /// What grows of each concept that has rows to count.
-    growing: BTreeMap<Entity, BTreeSet<Arc<str>>>,
+    counting: Counting,
     places: BTreeMap<Entity, HashMap<Vec<u8>, usize>>,
     /// The rows beyond the first at each place.
     all: usize,
+    /// For each join, its rows by what they share.
+    shared: Vec<HashMap<Vec<Option<Vec<u8>>>, Shared>>,
+    /// The rows to join beyond one for each choice of places.
+    joined: usize,
     too_many: bool,
 }
 
 impl Made {
-    pub(super) fn new(growing: BTreeMap<Entity, BTreeSet<Arc<str>>>) -> Self {
+    pub(super) fn new(counting: Counting) -> Self {
         Made {
-            growing,
             places: BTreeMap::new(),
             all: 0,
+            shared: vec![HashMap::new(); counting.joins.len()],
+            joined: 0,
             too_many: false,
+            counting,
         }
     }
 
-    /// Whether the rows are counted by these growing operands.
-    pub(super) fn is_of(&self, growing: &BTreeMap<Entity, BTreeSet<Arc<str>>>) -> bool {
-        self.growing == *growing
+    /// How many rows a recursion must hold before it can have too many, where
+    /// no rule reads it more than `reads` times.
+    pub(super) fn counted_from(reads: usize) -> usize {
+        let joined =
+            |rows: usize| (0..reads).fold(1usize, |product, _| product.saturating_mul(rows));
+        match reads {
+            0 | 1 => MAX_MADE_OF_ONE,
+            _ => (1..MAX_MADE_OF_ONE)
+                .find(|rows| joined(rows + 1) > MAX_JOINED)
+                .unwrap_or(MAX_MADE_OF_ONE),
+        }
     }
 
-    fn place(&self, concept: &Entity, row: &Row) -> Option<Vec<u8>> {
-        let growing = self.growing.get(concept)?;
-        let place = row
-            .iter()
-            .filter(|(operand, _)| !growing.contains(operand.as_str()));
-        Some(key_of(place))
+    /// Whether the rows are counted by `counting`.
+    pub(super) fn is_by(&self, counting: &Counting) -> bool {
+        self.counting == *counting
     }
 
-    /// The recursion derived `row`, which it did not hold.
-    pub(super) fn made(&mut self, concept: &Entity, row: &Row) {
-        let Some(place) = self.place(concept, row) else {
+    /// The key of `row` without what grows of it.
+    fn place(&self, concept: &Entity, row: &Row) -> Vec<u8> {
+        let growing = self.counting.growing.get(concept);
+        key_of(row.iter().filter(|(operand, _)| {
+            !growing.is_some_and(|growing| growing.contains(operand.as_str()))
+        }))
+    }
+
+    /// The recursion holds `row`, which it did not: `given` where it is there
+    /// without it.
+    pub(super) fn holds(&mut self, concept: &Entity, row: &Row, given: bool) {
+        if self.counting.growing.is_empty() {
             return;
-        };
-        let rows = self
-            .places
-            .entry(concept.clone())
-            .or_default()
-            .entry(place)
-            .or_default();
-        *rows += 1;
-        self.all += usize::from(*rows > 1);
-        self.too_many |= *rows > MAX_MADE_OF_ONE || self.all > MAX_MADE;
+        }
+        let place = self.place(concept, row);
+        self.join(concept, row, &place, true);
+        if !given && self.counting.growing.contains_key(concept) {
+            let places = self.places.entry(concept.clone()).or_default();
+            let rows = places.entry(place).or_default();
+            *rows += 1;
+            self.all += usize::from(*rows > 1);
+            self.too_many |= *rows > MAX_MADE_OF_ONE;
+        }
+        self.too_many |= self.all > MAX_MADE || self.joined > MAX_JOINED;
     }
 
-    /// `row`, counted before, is held no longer, or is there without the
-    /// recursion.
-    pub(super) fn gone(&mut self, concept: &Entity, row: &Row) {
-        let Some(place) = self.place(concept, row) else {
+    /// The recursion no longer holds `row`, which was `given` or not.
+    pub(super) fn drops(&mut self, concept: &Entity, row: &Row, given: bool) {
+        if self.counting.growing.is_empty() {
             return;
-        };
+        }
+        let place = self.place(concept, row);
+        self.join(concept, row, &place, false);
+        if !given {
+            self.uncount(concept, place);
+        }
+    }
+
+    /// `row`, which the recursion made, is there without it now.
+    pub(super) fn gives(&mut self, concept: &Entity, row: &Row) {
+        let place = self.place(concept, row);
+        self.uncount(concept, place);
+    }
+
+    fn uncount(&mut self, concept: &Entity, place: Vec<u8>) {
         let Some(places) = self.places.get_mut(concept) else {
             return;
         };
@@ -397,14 +534,44 @@ impl Made {
         }
     }
 
-    /// Whether more rows were made than a read may.
+    /// Counts `row`, at `place`, into each join that reads it, or out of it.
+    fn join(&mut self, concept: &Entity, row: &Row, place: &[u8], held: bool) {
+        for (reads, shared) in self.counting.joins.iter().zip(&mut self.shared) {
+            for (index, read) in reads.iter().enumerate() {
+                let Some(key) = read.key(concept, row) else {
+                    continue;
+                };
+                let shared = shared.entry(key).or_insert_with(|| Shared {
+                    rows: vec![0; reads.len()],
+                    places: vec![HashMap::new(); reads.len()],
+                });
+                self.joined = self.joined.saturating_sub(shared.joined());
+                let places = &mut shared.places[index];
+                if held {
+                    shared.rows[index] += 1;
+                    *places.entry(place.to_vec()).or_default() += 1;
+                } else if let Some(rows) = places.get_mut(place) {
+                    shared.rows[index] -= 1;
+                    *rows -= 1;
+                    if *rows == 0 {
+                        places.remove(place);
+                    }
+                }
+                self.joined = self.joined.saturating_add(shared.joined());
+            }
+        }
+    }
+
+    /// Whether more rows were made, or are to be joined, than a read may.
     pub(super) fn too_many(&self) -> bool {
         self.too_many
     }
 
-    /// How many rows were made, no fewer than those at any one place.
-    pub(super) fn all(&self) -> usize {
+    /// What an evaluation that was stopped with these rows spent, of
+    /// [`MAX_SPENT`].
+    pub(super) fn spent(&self) -> usize {
         self.all
+            .saturating_add(self.joined / (MAX_JOINED / MAX_MADE))
     }
 }
 
@@ -414,7 +581,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::Value;
+
     use crate::constraint::Equality;
     use crate::pattern::ListPattern;
     use serde_json::{Value as Json, json};
@@ -579,7 +746,11 @@ mod tests {
     fn counted(growing: &[&str]) -> (Made, Entity) {
         let concept: Entity = "c:1".parse().expect("an entity");
         let growing = growing.iter().map(|operand| Arc::from(*operand)).collect();
-        (Made::new([(concept.clone(), growing)].into()), concept)
+        let counting = Counting {
+            growing: [(concept.clone(), growing)].into(),
+            joins: Vec::new(),
+        };
+        (Made::new(counting), concept)
     }
 
     fn row(values: &[(&str, u128)]) -> Row {
@@ -598,44 +769,106 @@ mod tests {
             .collect();
         // Two operands that grow leave six places.
         let (mut ahead, concept) = counted(&["x", "y"]);
-        rows.iter().for_each(|row| ahead.made(&concept, row));
-        assert_eq!(ahead.all(), 54);
+        rows.iter()
+            .for_each(|row| ahead.holds(&concept, row, false));
+        assert_eq!(ahead.all, 54);
         let (mut back, _) = counted(&["x", "y"]);
-        rows.iter().rev().for_each(|row| back.made(&concept, row));
+        rows.iter()
+            .rev()
+            .for_each(|row| back.holds(&concept, row, false));
         assert_eq!(back.places, ahead.places);
         // One that does not grow is a place of its own for each value.
         let (mut each, _) = counted(&["y"]);
-        rows.iter().for_each(|row| each.made(&concept, row));
-        assert_eq!(each.all(), 0);
+        rows.iter().for_each(|row| each.holds(&concept, row, false));
+        assert_eq!(each.all, 0);
 
         rows.iter()
             .skip(12)
-            .for_each(|row| ahead.gone(&concept, row));
-        assert_eq!(ahead.all(), 6);
+            .for_each(|row| ahead.drops(&concept, row, false));
+        assert_eq!(ahead.all, 6);
         rows.iter()
             .take(12)
-            .for_each(|row| ahead.gone(&concept, row));
-        assert_eq!((ahead.all(), ahead.places[&concept].len()), (0, 0));
+            .for_each(|row| ahead.drops(&concept, row, false));
+        assert_eq!((ahead.all, ahead.places[&concept].len()), (0, 0));
     }
 
     #[dialog_common::test]
     fn it_stops_at_too_many_of_one_place_and_at_too_many_in_all() {
         let (mut one, concept) = counted(&["x"]);
         let over = (0..).find(|x| {
-            one.made(&concept, &row(&[("this", 1), ("x", *x)]));
+            one.holds(&concept, &row(&[("this", 1), ("x", *x)]), false);
             one.too_many()
         });
         assert_eq!(over, Some(MAX_MADE_OF_ONE as u128));
         let (mut many, _) = counted(&["x"]);
         let over = (0..).find(|x| {
-            many.made(&concept, &row(&[("this", x % 1_000), ("x", *x)]));
+            many.holds(&concept, &row(&[("this", x % 1_000), ("x", *x)]), false);
             many.too_many()
         });
         assert_eq!(over, Some(1_000 + MAX_MADE as u128));
         let (mut chain, _) = counted(&["x"]);
         for x in 0..3 * MAX_MADE as u128 {
-            chain.made(&concept, &row(&[("this", x), ("x", x)]));
+            chain.holds(&concept, &row(&[("this", x), ("x", x)]), false);
         }
         assert!(!chain.too_many());
+    }
+
+    /// The rows to join are counted by what the reads share, beyond one for
+    /// each pair of places, and the count follows rows that come and go.
+    #[dialog_common::test]
+    fn it_counts_the_rows_to_join_beyond_one_for_each_pair_of_places() {
+        let concept: Entity = "c:1".parse().expect("an entity");
+        let reading = |terms: &[(&str, &str)]| -> Parameters {
+            let mut read = Parameters::new();
+            for (operand, name) in terms {
+                read.insert(operand.to_string(), Term::var(*name));
+            }
+            read
+        };
+        let made = |first: &[(&str, &str)], second: &[(&str, &str)]| {
+            let (first, second) = (reading(first), reading(second));
+            Made::new(Counting {
+                growing: [(concept.clone(), [Arc::from("x")].into())].into(),
+                joins: vec![Read::all(&[
+                    (concept.clone(), &first),
+                    (concept.clone(), &second),
+                ])],
+            })
+        };
+        let rows: Vec<Row> = (0..60u128)
+            .map(|at| row(&[("this", at % 3), ("x", at)]))
+            .collect();
+        let holding = |mut made: Made| {
+            for row in &rows {
+                made.holds(&concept, row, false);
+            }
+            made
+        };
+        // Twenty rows for each of three things.
+        let mut same = holding(made(
+            &[("this", "a"), ("x", "m")],
+            &[("this", "a"), ("x", "o")],
+        ));
+        assert_eq!(same.joined, 3 * (20 * 20 - 1));
+        // Nothing shared: every two rows.
+        let any = holding(made(
+            &[("this", "a"), ("x", "m")],
+            &[("this", "b"), ("x", "o")],
+        ));
+        assert_eq!(any.joined, 60 * 60 - 3 * 3);
+        // The same count of the same thing: one row for one.
+        let one = holding(made(
+            &[("this", "a"), ("x", "m")],
+            &[("this", "a"), ("x", "m")],
+        ));
+        assert_eq!(one.joined, 0);
+
+        for row in &rows[3..] {
+            same.drops(&concept, row, false);
+        }
+        assert_eq!((same.joined, same.all), (0, 0));
+        assert_eq!(Made::counted_from(1), MAX_MADE_OF_ONE);
+        let from = Made::counted_from(2);
+        assert!(from * from <= MAX_JOINED && (from + 1) * (from + 1) > MAX_JOINED);
     }
 }
