@@ -2551,7 +2551,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 22] = [
     ("math/sum", &["of", "with"]),
     ("math/difference", &["of", "subtract"]),
     ("math/product", &["of", "times"]),
@@ -2573,6 +2573,7 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("layer/memory", &["name"]),
     ("dialog/position", &["member", "after", "before"]),
     ("collection/member", &["of"]),
+    ("collection/apart", &["of"]),
 ];
 
 /// Whether a struct holds a variable, which a rule binds: a struct with

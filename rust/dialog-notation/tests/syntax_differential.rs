@@ -260,15 +260,18 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// A pattern names several members of one set, with `...` or without:
-/// each is a `collection/member` of the same entries, and nothing says
-/// that two of them are different members, nor that no member is left.
-const SET_SEVERAL_MEMBERS: &str = "2. several members of one set";
+/// A pattern names more than two members of one set. Each is taken out
+/// of what the one before it left (`collection/apart`), so a set of `n`
+/// members is read `n` times over for each, and nothing on the engine
+/// limits what a match may cost: the inversion refuses the form that
+/// costs too much, and the engine-alone lowering the rule.
+const SET_MANY_MEMBERS: &str = "2. more than two members of one set, and no limit on cost";
 
-/// What takes the members of a set, or the entries of a map, that a
-/// pattern does not name, read by the rest of the rule: nothing gives a
-/// set without some of its members.
-const SET_REST_READ: &str = "3. the members a set pattern does not name, read";
+/// The members a set pattern takes, or the entries of a map, written
+/// as the parts of a call or a list: the value keeps them as pairs of
+/// a key and a member, the empty set as one pair of a blank, and the
+/// parts are the members alone, none for the empty set.
+const SET_REST_READ: &str = "3. the members of a set written as parts in order";
 
 /// A key a form may leave out: more than three of them in one rule,
 /// what took its members read by a premise, or one of a form inside the
@@ -315,11 +318,11 @@ const WORDING: &str = "12. both refuse, in different words";
 const GAPS: &[(&str, &str)] = &[
     (
         "a_form_matched_in_too_many_ways_is_refused_alone#1",
-        SET_SEVERAL_MEMBERS,
+        SET_MANY_MEMBERS,
     ),
     (
         "a_form_that_costs_too_much_to_match_is_refused_alone#1",
-        SET_SEVERAL_MEMBERS,
+        SET_MANY_MEMBERS,
     ),
     ("it_reports_what_the_port_costs#1", KEYWORD_PAIRS),
     ("it_reports_what_the_port_costs#2", KEYWORD_PAIRS),
@@ -331,11 +334,8 @@ const GAPS: &[(&str, &str)] = &[
     ("own/keys/left-out", SET_REST_READ),
     ("own/keys/pairs-after-parts", KEYWORD_PAIRS),
     ("own/same/sets/0", SAME_BY_VALUE),
-    ("own/set/all-members-no-rest", SET_SEVERAL_MEMBERS),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
-    ("own/set/rest-read", SET_REST_READ),
-    ("own/set/two-members-named", SET_SEVERAL_MEMBERS),
-    ("own/ways/several", SET_SEVERAL_MEMBERS),
+    ("own/ways/several", GATHERED_AS_PARTS),
     (
         "the_keyword_pairs_after_the_effects_are_keys_of_the_do#1",
         KEYWORD_PAIRS,
@@ -400,14 +400,6 @@ const GAPS: &[(&str, &str)] = &[
     ("what_the_engine_could_not_say_is_said#12", REST_TWO_KINDS),
     ("what_the_engine_could_not_say_is_said#13", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#3", SET_REST_READ),
-    (
-        "what_the_engine_could_not_say_is_said#4",
-        SET_SEVERAL_MEMBERS,
-    ),
-    (
-        "what_the_engine_could_not_say_is_said#5",
-        SET_SEVERAL_MEMBERS,
-    ),
     ("what_the_engine_could_not_say_is_said#6", MAP_KEY_VARIABLE),
     ("what_the_engine_could_not_say_is_said#7", KEY_LEFT_OUT),
     ("what_the_engine_could_not_say_is_said#8", KEY_LEFT_OUT),

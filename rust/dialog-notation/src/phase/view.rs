@@ -657,6 +657,8 @@ fn formula_result(
         "entity/from" | "layer/memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
         "collection/member" => Some(Bound::Typed(Type::Any)),
+        // A member and the collection without it, as a list of two.
+        "collection/apart" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }

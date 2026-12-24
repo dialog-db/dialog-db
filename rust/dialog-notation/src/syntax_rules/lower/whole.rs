@@ -68,6 +68,10 @@ pub const FORM_CLAIMS: &str = r#"
 /// the rules the pattern lowers to.
 const OPTIONAL: usize = 3;
 
+/// How many members of one set a pattern may name: each is tried as
+/// every member the ones before it left.
+const MEMBERS: usize = 2;
+
 /// Whether `node` is a set or a list that says only `... rest`: what a
 /// key left out of a form matches, binding nothing.
 fn all_rest(node: &Syntax) -> Option<Option<&Syntax>> {
@@ -399,7 +403,7 @@ impl Lowering {
             (depth, Holds::Items) => Holds::Deep(depth + 1),
             (_, _) => {
                 return Err(unsupported(format!(
-                    "{at}: ?{name} taking named parts or members inside a pattern each part                      matches"
+                    "{at}: ?{name} taking named parts or members inside a pattern each part matches"
                 )));
             }
         };
@@ -890,12 +894,6 @@ impl Lowering {
                         let member = self.member(member)?;
                         list(vec![list(vec![Syntax::Blank, member], None)], None)
                     }
-                    (_, None) => {
-                        return Err(unsupported(format!(
-                            "{node}: a set of several members with a variable among them and \
-                             no `...` (a set keeps its members in an order of its own)"
-                        )));
-                    }
                     // Every member, as the value keeps them.
                     ([], Some(rest)) => match rest {
                         Some(rest @ Syntax::Variable(name)) => {
@@ -910,8 +908,7 @@ impl Lowering {
                         }
                     },
                     // Some member, the others let be.
-                    ([member], Some(rest)) => {
-                        self.unread(rest, node)?;
+                    ([member], Some(None | Some(Syntax::Blank))) => {
                         let entries = self.fresh("members");
                         // The member is read before what its pattern
                         // says of it.
@@ -927,11 +924,68 @@ impl Lowering {
                         );
                         entries
                     }
-                    (_, Some(_)) => {
-                        return Err(unsupported(format!(
-                            "{node}: several members of one set named in a pattern (a rule \
-                             names one member, and another rule another)"
-                        )));
+                    // Several members, or one and what is left: each is
+                    // taken out of what the one before it left, so they
+                    // are different members, and what the last leaves
+                    // is every other one.
+                    (members, rest) => {
+                        if self.depth > 0 {
+                            return Err(unsupported(format!(
+                                "{node}: members of a set named inside a pattern each part matches"
+                            )));
+                        }
+                        // Each member named is tried as every member
+                        // left, so a set of `n` is read `n` times over
+                        // for each: nothing on the engine limits what a
+                        // match may cost, so the lowering does.
+                        if members.len() > MEMBERS {
+                            return Err(unsupported(format!(
+                                "{node}: more than {MEMBERS} members of one set named in a pattern \
+                                 ({} here: each is tried as every member the ones before it \
+                                 left, and nothing limits what a match may cost)",
+                                members.len()
+                            )));
+                        }
+                        let entries = self.fresh("members");
+                        let last = match rest {
+                            Some(Some(rest @ Syntax::Variable(name))) => {
+                                self.hold(name, Holds::Entries, rest)?;
+                                rest.clone()
+                            }
+                            Some(Some(Syntax::Blank) | None) | None => self.fresh("members"),
+                            Some(Some(other)) => {
+                                return Err(unsupported(format!(
+                                    "{node}: `... {other}`, a pattern each member is to match,"
+                                )));
+                            }
+                        };
+                        let at = self.added.len();
+                        let mut reads = Vec::new();
+                        let mut left = entries.clone();
+                        for (place, member) in members.iter().enumerate() {
+                            let next = match place + 1 == members.len() {
+                                true => last.clone(),
+                                false => self.fresh("members"),
+                            };
+                            let member = self.member(member)?;
+                            reads.push(phase::apply_parts(
+                                left,
+                                "collection/apart",
+                                list(
+                                    vec![list(vec![Syntax::Blank, member], None), next.clone()],
+                                    None,
+                                ),
+                            ));
+                            left = next;
+                        }
+                        // With no `...` the set holds no other member.
+                        if rest.is_none() {
+                            reads.push(phase::apply_parts(left, "=", list(Vec::new(), None)));
+                        }
+                        // The members are read before what their
+                        // patterns say of them.
+                        self.added.splice(at..at, reads);
+                        entries
                     }
                 };
                 Ok(kept("map", vec![("entries", entries)]))
@@ -1064,10 +1118,10 @@ impl Lowering {
                 Some(Holds::Items) if self.depth == 1 => Ok(node.clone()),
                 Some(Holds::Deep(depth)) if *depth == self.depth => Ok(node.clone()),
                 Some(_) => Err(unsupported(format!(
-                    "?{name}, which a pattern does not take once for each part, in a template                      written once for each part"
+                    "?{name}, which a pattern does not take once for each part, in a template written once for each part"
                 ))),
                 None => Err(unsupported(format!(
-                    "?{name}, a variable only a template names, in a template written once                      for each part"
+                    "?{name}, a variable only a template names, in a template written once for each part"
                 ))),
             },
             Syntax::Variable(name) => match self.holds.get(name) {
@@ -1227,7 +1281,7 @@ impl Lowering {
                 each.variables(&mut named);
                 if named.is_empty() {
                     return Err(unsupported(format!(
-                        "{of}: `... {each}`, a template written once for each part that names                          no variable,"
+                        "{of}: `... {each}`, a template written once for each part that names no variable,"
                     )));
                 }
                 self.depth += 1;
@@ -1267,7 +1321,7 @@ impl Lowering {
             return match self.holds.get(name) {
                 Some(Holds::Deep(depth)) if *depth == self.depth + 1 => Ok(rest.clone()),
                 _ => Err(unsupported(format!(
-                    "{of}: `... ?{name}` in a template written once for each part, where                      ?{name} does not take the parts of each part,"
+                    "{of}: `... ?{name}` in a template written once for each part, where ?{name} does not take the parts of each part,"
                 ))),
             };
         }
