@@ -59,16 +59,23 @@ impl Replica {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()
             .perform(&self.operator)
             .await?;
+        self.analyzer.applied(&checked);
         self.branch.refresh(&self.operator).await?;
         Ok(())
     }
@@ -86,7 +93,7 @@ impl Replica {
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         let mut rows = Vec::new();
         for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
             .await
@@ -100,7 +107,7 @@ impl Replica {
 
     /// `select`, kept current.
     fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&mut self.analyzer.clone(), select)
+        let query = check(&self.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {

@@ -61,13 +61,14 @@ fn analyzer() -> Result<Analyzer> {
 fn subscription_of(documents: &[&str], asked: &str) -> Result<Subscription> {
     let mut analyzer = analyzer()?;
     let text = documents.join("\n");
-    let checked = check(&mut analyzer, &text);
+    let checked = check(&analyzer, &text);
+    analyzer.applied(&checked);
     let refused: Vec<String> = checked
         .refusals()
         .map(|refused| refused.message.clone())
         .collect();
     assert!(refused.is_empty(), "{refused:?}");
-    let checked = check(&mut analyzer, asked);
+    let checked = check(&analyzer, asked);
     checked
         .steps()
         .iter()
@@ -82,7 +83,7 @@ fn subscription_of(documents: &[&str], asked: &str) -> Result<Subscription> {
 /// refusal, which names only what its author wrote.
 fn refusal(documents: &[&str], asked: &str) -> Error {
     let text = format!("{}\n{asked}", documents.join("\n"));
-    let checked = check(&mut analyzer().expect("an analyzer"), &text);
+    let checked = check(&analyzer().expect("an analyzer"), &text);
     let refused = checked
         .refusals()
         .next()
@@ -1407,7 +1408,7 @@ fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
             "{CONCEPTS}\n{command}\n\
              (view/html (?l :list/x ?x) (?l :list/name ?name) (?x = {template}))"
         );
-        let checked = check(&mut analyzer().expect("an analyzer"), &text);
+        let checked = check(&analyzer().expect("an analyzer"), &text);
         let refusals = checked
             .refusals()
             .map(|refused| refused.message.replace(word, "WORD"))
@@ -1427,7 +1428,7 @@ fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
     // accepted and kept.
     let checked = |template: &str| {
         check(
-            &mut analyzer().expect("an analyzer"),
+            &analyzer().expect("an analyzer"),
             &format!(
                 "{CONCEPTS}\n{command}\n\
                  (view/html (?l :list/x ?x) (?l :list/name ?name) (?x = {template}))"
@@ -1505,7 +1506,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&mut analyzer()?, &text);
+        let checked = dialog_notation::check_forms(&analyzer()?, &text);
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }
@@ -1931,7 +1932,7 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
         "{refused}"
     );
     let document = format!("{CONCEPTS}\n{whole}");
-    let checked = check(&mut analyzer()?, &document);
+    let checked = check(&analyzer()?, &document);
     assert!(checked.steps().is_empty(), "nothing is kept");
     let mut notebook = Notebook::open().await?;
     let installed = notebook.submit(&document).await;

@@ -53,7 +53,8 @@ fn claims() -> String {
 /// An analyzer that knows [`claims`].
 fn analyzer() -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &claims());
+    let checked = check(&analyzer, &claims());
+    analyzer.applied(&checked);
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(refusals.is_empty(), "{refusals:?}");
     Ok(analyzer)
@@ -78,7 +79,7 @@ const SELECT: &str = "(select (?c :c/label ?label) %)";
 /// What the check refuses `document` with, and what it says; `None`
 /// where it is accepted.
 fn refusal(analyzer: &Analyzer, document: &str) -> Result<Option<(Error, String)>> {
-    let checked = check(&mut analyzer.clone(), document);
+    let checked = check(analyzer, document);
     let Some(found) = checked.refusals().next() else {
         return Ok(None);
     };
@@ -905,8 +906,9 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
                 let premises = [body[a], body[b], body[c]].join(" ");
                 let text = form.replace("BODY", &premises);
                 let mut analyzer = dialog_notation::Analyzer::new()?;
-                dialog_notation::check(&mut analyzer, claims);
-                let checked = dialog_notation::check(&mut analyzer, &text);
+                let claimed = dialog_notation::check(&analyzer, claims);
+                analyzer.applied(&claimed);
+                let checked = dialog_notation::check(&analyzer, &text);
                 let refused = checked.refusals().next().map(|said| said.refusal.clone());
                 match refused {
                     Some(Some(Error::Refused(why))) => said.insert(why),

@@ -42,8 +42,10 @@ fn refusals(document: &str) -> Vec<Error> {
     let mut analyzer = Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
-    check(&mut analyzer, document)
+    let landed = check(&analyzer, CLAIMS);
+    assert!(landed.refusals().next().is_none());
+    analyzer.applied(&landed);
+    check(&analyzer, document)
         .refusals()
         .filter_map(|said| said.refusal.clone())
         .collect()
@@ -521,8 +523,10 @@ async fn it_prints_the_identities_of_rules_with_no_float() -> Result<()> {
         "(deduce (?p :dst/f ?v) (?p :src/f ?v) (?v < 0.5))",
     ] {
         let mut analyzer = Analyzer::new()?;
-        assert!(check(&mut analyzer, CLAIMS).refusals().next().is_none());
-        let checked = check(&mut analyzer, rule);
+        let landed = check(&analyzer, CLAIMS);
+        assert!(landed.refusals().next().is_none());
+        analyzer.applied(&landed);
+        let checked = check(&analyzer, rule);
         for step in checked.steps() {
             match step {
                 Step::Deduce(rule_) => lines.push(format!("{rule}\t{}", rule_.this())),
