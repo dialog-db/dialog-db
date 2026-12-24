@@ -99,21 +99,17 @@ members nothing tells apart; a set in the template in another order.
 and not a divergence, as claimed: both spellings in force give one
 expansion (`REVIEW2 both`, both evaluators). The price: every spelling
 stored matches every form, and an unnamed one is never displaced.
-Settled by: saying so on the first page, #1480 kept open by number,
-and a case "two entities, one expansion".
+Settled by: saying so in part 1, #1480 kept open, and a case for it.
 
-### 5. Withdrawing an authored rule needs a count. *Should change.*
+### 5. Two smaller ones. *Should change.*
 
-Where: part 2.5, part 3 (`gives`). `#{... _}` and `#{... ?members}`
-compile to one rule under two `form:` entities (`REVIEW2 shared`).
-Withdrawing one form's records must leave a record another form gives.
-The document does not say so.
-
-### 6. The "proposed" vectors are bodies nothing writes or evaluates. *Should change.*
-
-Where: part 2.4, part 13 item 9. If choice 7 puts something back into
-a conclusion, those 11 entities move again. They are not vectors
-before choice 7 is measured.
+- Withdrawing an authored rule needs a count (part 2.5, part 3):
+  `#{... _}` and `#{... ?members}` compile to one rule under two
+  `form:` entities (`REVIEW2 shared`), and the document does not say a
+  record another form gives is left.
+- The 11 "proposed" vectors are bodies nothing writes or evaluates
+  (part 2.4, part 13 item 9). If choice 7 puts something back into a
+  conclusion they move again.
 
 ## 3. Choices 1, 5, 6 and 7
 
@@ -123,8 +119,7 @@ proposed answer's costs are not in the choice: one rule as one to four,
 a layout kept for good, the compile frozen (finding 1), and choices 5
 and 7, which exist only under it. A third answer is absent: the
 authored rule as the identity, the compiled rules derived on each
-replica and never synced. Every quotation under it supports the
-proposal.
+replica and never synced. Every quotation under it is for the proposal.
 
 **Choice 5 (as rewritten at `e362962f`): not answerable yet.** It is
 his own question, fairly put for plain variables, and agrees with what
@@ -139,9 +134,8 @@ cost, every replica fetching every such rule, when an index by what a
 rule reads is a fact of the kind `takes` is.
 
 **Choice 7: not his to answer, and the document says so.** Neither way
-is tried; his recorded answer is "I'm bit lost here". It is a
-measurement for step 0. What is his is in part 13 item 9, not in the
-choice: if neither way serves, stored entities move again.
+is tried; his recorded answer is "I'm bit lost here". It is a step 0
+measurement. What is his is in part 13 item 9: entities may move again.
 
 ## 4. Not verified
 
