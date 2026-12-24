@@ -38,18 +38,19 @@ impl Replica {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        apply(&self.branch, &checked, &self.operator).await?;
+        apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
         Ok(())
     }
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&mut self.analyzer.clone(), select);
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let mut analyzer = self.analyzer.clone();
+        let checked = check(&analyzer, select);
+        let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             rows.extend(form.answered?.iter().map(ToString::to_string));
@@ -60,7 +61,7 @@ impl Replica {
 
     /// `select`, kept current.
     fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&mut self.analyzer.clone(), select)
+        let query = check(&self.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {

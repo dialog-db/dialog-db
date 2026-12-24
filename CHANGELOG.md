@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Two reads joined on what they share answer every row, whatever order each answers in
 
-For [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
+[#1599](https://github.com/dialog-db/dialog-db/pull/1599), for [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
 
 Two reads whose ranges are of like size are merged: each is read once, in
 the order of the variable they share. Some reads do not answer in that
