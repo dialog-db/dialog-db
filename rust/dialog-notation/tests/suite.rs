@@ -266,6 +266,8 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "tied_constants.rs"]
+mod tied_constants;
 #[path = "tied_number_types.rs"]
 mod tied_number_types;
 #[path = "ties_any_order.rs"]
