@@ -411,8 +411,7 @@ apart. `dialog.rule/invalid` and `dialog.rule/error` are answered so
 today and "never stored". This is where his words of 2026-12-23 land, "I
 want to be able to show with a queries and formulas parsing, analyzing
 and compiling as query producing compiled form kind of like eval in
-lisps". It is the last step of part 10 and nothing before it waits on
-it.
+lisps". It is step 9 of part 10 and nothing before it waits on it.
 
 The alternative is the body as a composite value, readable as stored
 (vocabulary 3's encoding). What it costs is in part 2.1. What would make
@@ -623,8 +622,12 @@ notation's `claim` through the same API, with one name fact
 (`dialog.attribute/name`, `todo/text`) and a map. It has no body fact:
 its content is three to five values with no variable and no order in
 them, so there is nothing to spell canonically, and each is already a
-value a query reads. Its identity is the reference of the declaration,
-as today. Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from
+value a query reads. A rule about syntax that has to ask for a claim
+("Macros as data", criterion 4: "a macro refuses a payload whose type
+does not fit the command's declared claim, by asking for that claim")
+can then ask with ordinary premises over these facts, beside its
+pattern; how it is written is that milestone's open decision. Its
+identity is the reference of the declaration, as today. Printed back: `(claim (:todo/text text) :xyz.todo/text)`, from
 the three facts and the name. The alternative, a body
 `{"format": N, "claim": {…}}` in the envelope of a rule, is in part 12.
 
@@ -710,16 +713,44 @@ sets it aside is not the one that wrote it.
 from the start of a file nobody else has. **Proposed**: `line` counts
 from the first line of the definition's own form as its author wrote it,
 and the columns count characters from the start of that line. Which
-document the form stood in, and where, is not in the map: a path on the
-author's disk means nothing to a peer and tells it something the author
-did not choose to share. The author's own replica adds the document and
-the form's first line from the check that is running. A peer reports
-"line 1, columns 2 to 38 of the rule as written" beside the form printed
-back. The alternative is spans that count in the text the printer gives
-back. That needs no stored line, and it loses "the location in the
-source where it was written" for the author's own next session. What
-would make the proposal wrong: if he wants a refusal on a peer to point
-into a document, the document needs an identity of its own, which no
+document the form stood in, and at which of its lines, is not in the
+map. Two reasons:
+
+- A map that held the form's line in its document would change whenever
+  anything above the definition was edited. Every check of an edited
+  document would then retract and assert a map fact for every definition
+  below the edit, at about 148 thousand instructions each (part 9), and
+  "the same spelling is one fact" would hold only for definitions that
+  never move.
+- A path on the author's disk means nothing to a peer, and tells it
+  something the author did not choose to share.
+
+So a map is a function of the definition's own text and of nothing
+around it. A refusal raised while a document is being checked has the
+document at hand, and adds the document and the form's first line from
+the check that is running: criterion 1, and the first step of the
+milestone's demo ("the refusal names `?layer` and the line and column
+where it was written"). A refusal of a rule that came from the branch,
+on a peer or in the author's own later session, reports "line 1, columns
+2 to 38 of the rule as written" beside the form printed back.
+
+**This reads the milestone's demo more narrowly than it is written.** Its
+second step: "Sync the rule to a second replica and ask why it was set
+aside. Expect: the same names and location." Here the second replica
+gives the same names and the same place within the definition, and no
+line of a document. Criterion 7 says a diagnostic in an expansion
+"points back to the macro call as written (the file, line and form)":
+here the form is stored (`expands`), and the file and line are known
+only while the document that holds the call is being checked, which is
+when such a diagnostic is raised.
+
+The alternatives: store the form's line and column in its document, in
+the map or in a fact of its own, and pay the rewrites above; or spans
+that count in the text the printer gives back, which needs no stored
+line at all. What would make the proposal wrong: if he wants a refusal
+on a peer, or in a later session, to name a line of a document. Then the
+position has to be stored and rewritten when it moves, and to point
+*into* a document the document needs an identity of its own, which no
 requirement gives it yet.
 
 **A map that does not decode** is set aside and reported under
@@ -920,6 +951,18 @@ happens:
 | 11 | A real rule with no index fact | the body | found by no compile on any replica; reported when the rule is read some other way |
 | 12 | A map that does not decode, or one of two replicas does not hold the map yet | the map | the definition means the same. It prints with stored names where the map is not used |
 | 13 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
+
+One more case is not about what is stored: **a rule whose expansion
+does not end** ("Macros as data", criterion 3: "A peer's macro that does
+not parse, or that expands forever, is set aside and reported"). Whether
+an expansion ends depends on the rule, the form and the other rules, so
+it is found by a compile and not by a reader of the body. For replicas
+to agree, the bound has to be counted in steps and never in time
+(#1466), and it has to be the same number in every release that reads a
+format: a bound is part of what a format means. A release that raises it
+compiles a form another refuses, and writes nothing the other would have
+written otherwise. Which rule is then reported as set aside is #1466's
+to say. This design adds that it is named by entity.
 
 **Where "replicas converge" and "data never stops a replica" pull
 apart: cases 8 and 9.** A release that cannot read a rule of the word
@@ -1211,15 +1254,18 @@ because the engine does not have to evaluate a form pattern yet: the
 notation's driver evaluates the rule, as it evaluates every rule about
 syntax today, and the engine stores it, hashes it, checks it and syncs
 it. Until step 6 a rule that holds a form pattern is run by a compile
-and by nothing else: where the engine loads rules for a query it passes
-over such a rule and reports that it did (which report is step 1's to
-name; a silent pass is not acceptable, R2). An ordinary query cannot read what it derives,
+and by nothing else. The engine decodes it, checks its identity and
+types a form pattern's cell as a form's value. A query outside a compile
+that reads a relation such a rule derives is refused when it is planned,
+with a specific error that names the relation, and is not answered as if
+the rule were not there. An ordinary query cannot read what it derives,
 since the relations of syntax are reserved and "Only the reader writes
 `:syntax/form`, into the layer that is dropped when compilation ends"
-(specification 001, "The relations of syntax are reserved"). A rule
-that holds a form pattern over any other relation is refused at the
-check until step 6 (R1). So what step 1 accepts runs every way it can be
-used. This order is his words of 2026-12-24, "It can be two stages but I
+(specification 001, "The relations of syntax are reserved"), so such a
+query has nothing to read today either. A rule that holds a form pattern
+over any other relation is refused at the check until step 6 (R1). So
+what step 1 accepts runs every way it can be used, and the one use it
+cannot serve is refused where its author can act. This order is his words of 2026-12-24, "It can be two stages but I
 don't care about syntax rules if users can't define them and sync them":
 defining and syncing come first.
 
@@ -1293,33 +1339,39 @@ The source map:
     entity.
 27. A definition that a rule about syntax expanded to prints back as the
     form before expansion.
+28. A document edited above a definition, and checked again, writes no
+    map fact for that definition.
 
 What a replica cannot read, each written as a peer writes it and not
 through the checked API, on the volatile and the filesystem provider:
 
-28. A body that does not hash to its entity is `forged`; forms of its
+29. A body that does not hash to its entity is `forged`; forms of its
     word compile as without it.
-29. A body in a format the release does not read is `newer`; a form of
+30. A body in a format the release does not read is `newer`; a form of
     its word is refused at the check, naming the rule; a form of another
     word compiles.
-30. An index fact with no body, and one whose body has no such word, is
+31. An index fact with no body, and one whose body has no such word, is
     not used and is reported; the word compiles as without it.
-31. A body with no index fact is used by no compile.
-32. A body spelled otherwise than canonically, whose identity is its
+32. A body with no index fact is used by no compile.
+33. A body spelled otherwise than canonically, whose identity is its
     entity, means what the canonical body means.
-33. An index fact for a word with no namespace is not used and is
+34. An index fact for a word with no namespace is not used and is
     reported.
-34. With any of these on the branch, the replica opens, reads, commits
+35. With any of these on the branch, the replica opens, reads, commits
     and syncs.
 
 Versions and migration:
 
-35. A store written by v0.5.0 upgrades with one run of `upgrade_rules`,
+36. A store written by v0.5.0 upgrades with one run of `upgrade_rules`,
     and every rule answers as it did.
-36. A body in an earlier format than the release evaluates is `older`
+37. A body in an earlier format than the release evaluates is `older`
     until the upgrade runs, and is then the rule it was.
-37. The stored body of rule (c) is the same bytes under each reading of
+38. The stored body of rule (c) is the same bytes under each reading of
     keyword pairs (#1464).
+39. Until the engine evaluates form patterns: a query outside a compile
+    that reads a relation a format 7 rule derives is refused when
+    planned, with a specific variant; a rule with a form pattern over a
+    relation that is not one of syntax is refused at the check.
 
 ## 12. For the maintainer
 
@@ -1373,9 +1425,11 @@ Versions and migration:
 8. **The source map.** Chosen: synced; one fact a spelling on the
    definition's entity; a span counts lines from the first line of the
    definition's own form and names no document (part 3). The
-   alternatives: kept by each replica; spans that count in the text
-   printed back. What changes: whether a peer can report where a rule
-   was written, and whether a map says anything of the author's files.
+   alternatives: kept by each replica; the form's line in its document
+   stored too; spans that count in the text printed back. What changes:
+   whether a peer can report where a rule was written, whether an edit
+   above a definition rewrites its map, and whether a map says anything
+   of the author's files.
 9. **Where a body lies.** Chosen: on its entity, as today, with a copy
    under the word not built in the first steps. Measured: 18 requests
    against 2 to read the 16 rules of a word among 4,000 (part 5). The
@@ -1443,7 +1497,13 @@ Versions and migration:
    stored form can be taken back.
 7. **An effect's name in its identity** was a call accepted by a
    coordinator. Choice 6 reverses it.
-8. **Specification 001, "Rules about syntax are stored"**, was written
+8. **The source-map milestone's demo, step 2**: "Sync the rule to a
+   second replica and ask why it was set aside. Expect: the same names
+   and location." This design gives the second replica the same names
+   and the same place within the definition, and no line of a document
+   (part 3). If the location must be a line of the author's document,
+   choice 8's alternative is the one to take.
+9. **Specification 001, "Rules about syntax are stored"**, was written
    before this and should be read against part 2 once he decides.
 
 ## 13. The strongest case against this design
@@ -1479,7 +1539,7 @@ suite finds the differences someone thought to test.
 
 **"Regular rule" is a courtesy.** No ordinary rule needs a form pattern.
 The one use offered for it outside a compile is a relation that does not
-exist yet (`dialog.rule/form`), at the last step. Until step 6 the
+exist yet (`dialog.rule/form`), at step 9. Until step 6 the
 engine cannot run the rules it stores. For those weeks a rule about
 syntax is exactly "something made to look like" a regular rule. And if
 step 6 slips, that is what ships.
