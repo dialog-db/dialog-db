@@ -12,3 +12,7 @@ Set `RUST_MIN_STACK=33554432`.
   `ZZ_REP` the runs of each.
 - `python3 tools/first_page_compare.py` compares `page-old.log` with
   `page-new.log`, the lines of two builds.
+
+`COST_ONLY` names cells to run, separated by commas (`10|t|16th|ahead`), and
+`COST_REP` how often. A busy machine moves the trips of a cell on both sides,
+so compare builds in turns, and under the same load.
