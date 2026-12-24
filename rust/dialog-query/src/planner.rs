@@ -3,6 +3,7 @@ mod disjunction;
 mod feasibility;
 pub(crate) mod fit;
 mod plan;
+mod segments;
 
 pub use conjunction::*;
 pub use disjunction::*;
@@ -195,7 +196,7 @@ impl Planner {
         let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
-        let mut cost = 0;
+        let mut cost: usize = 0;
         let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         // What each remaining negation was found to be, its cost or, inside,
         // `None` where it is not feasible, until something more is bound. A
@@ -283,11 +284,17 @@ impl Planner {
             // The variables already bound when this step runs, before
             // it contributes its own binds.
             let step_env = bound.clone();
-            cost += step_cost;
+            // A premise with no estimate costs `usize::MAX`.
+            cost = cost.saturating_add(step_cost);
             bound.extend(&binds);
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                // A negated premise takes no type from the rule. A listing
+                // is its own term's, and says which values it asks about.
+                Premise::Unless(Negation(Proposition::Concept(query))) if query.lists() => {
+                    query.narrowing()
+                }
                 _ => None,
             };
             fit.step(&premise, |name| step_env.contains(name));
