@@ -606,6 +606,26 @@ work without it that is to say we need to fill engine gaps."
 - Where the engine cannot evaluate a rule that this specification allows, the
   engine is changed, for every rule and not only for rules about syntax.
 
+As built on 2026-12-24, the engine alone does not yet evaluate every rule this
+specification allows. It gives what the faster way gives for 346 of 438
+compared parts. Features added to rules to get there, each open until Irakli
+confirms it as a feature of rules: a list pattern that names its last items,
+`[?first ... ?between ?last]`; a pattern that each item of a run matches,
+`[... (each PATTERN)]`; a formula that gives a member of a collection and the
+collection without it.
+
+Open: keyword pairs after the parts of an application, `(app/call 1 :k 3)`.
+The reader keeps them as parts in order, and the pattern `... {?key ?value}`
+pairs them where it is matched, which the engine cannot say. Either the reader
+keeps them as named parts, or they are kept as facts about the form. Irakli, on
+2026-12-14: "idea is that :foo and other keywords on forms meant to be
+relations asserted on the form itself". Until this is decided, the rules that
+port the core form are evaluated only the faster way.
+
+Open: a bound on what the engine spends matching one form. The faster way
+refuses a form that fits a pattern in too many ways. The engine has no such
+bound, so a pattern that names more than two members of one set is refused.
+
 Open: whose the loop is. As built, it is the compiler's: it asks for the
 conclusions of every form of the source text, makes each expansion a form, and
 asks again, until no form has an expansion left, with the bounds of invariant
