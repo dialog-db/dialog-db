@@ -388,3 +388,53 @@ pub async fn dispatch(size: usize) -> Result<Box<dyn Prepared>> {
         .await?;
     Ok(Box::new(Dispatch { env, size }))
 }
+
+async fn take(branch: &dialog_repository::Branch, operator: &crate::env::Operator, index: usize, held: bool) -> Result<()> {
+    let value = if held { format!("name-{index}") } else { "absent".into() };
+    let tell = std::env::var_os("TELL").is_some();
+    let told = dialog_repository::Retractions::new();
+    branch.transact(|transaction| {
+        let mut changes = dialog_corpus::Changes::new();
+        dialog_corpus::Update::dissociate(&mut changes, "stuff/name".parse().unwrap(), entity("stuff", index), text(value.clone()));
+        let transaction = transaction.integrate(changes);
+        let transaction = if tell { transaction.tell(&told) } else { transaction };
+        async move { Ok::<_, dialog_repository::CommitError>(transaction) }
+    }).perform(operator).await?;
+    Ok(())
+}
+
+struct Take { env: Env, size: usize }
+impl Prepared for Take {
+    fn env(&self) -> &Env { &self.env }
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            for index in 0..self.size {
+                take(&self.env.branch, &self.env.operator, index, index % 2 == 0).await?;
+            }
+            Ok(Outcome::new())
+        })
+    }
+}
+pub async fn tmp_take(size: usize) -> Result<Box<dyn Prepared>> {
+    let mut env = Env::open().await?;
+    seed_stuff(&env, 1000, Cardinality::Many).await?;
+    env.reopen().await?;
+    Ok(Box::new(Take { env, size }))
+}
+
+struct Cold { env: Env, reader: crate::env::Operator, adopter: dialog_repository::Branch, size: usize }
+impl Prepared for Cold {
+    fn env(&self) -> &Env { &self.env }
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            take(&self.adopter, &self.reader, self.size / 2, self.size % 2 == 0).await?;
+            Ok(Outcome::new())
+        })
+    }
+}
+pub async fn tmp_cold(size: usize) -> Result<Box<dyn Prepared>> {
+    let env = Env::open().await?;
+    seed_stuff(&env, 1000, Cardinality::Many).await?;
+    let crate::env::Adopter { reader, branch: adopter, .. } = env.adopter("adopter", crate::env::SCENARIO_BRANCH).await?;
+    Ok(Box::new(Cold { env, reader, adopter, size }))
+}

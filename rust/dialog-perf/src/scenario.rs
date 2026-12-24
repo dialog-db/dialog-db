@@ -76,6 +76,10 @@ impl Spec {
 /// Every scenario, in the order a sweep runs them.
 pub fn catalog() -> Vec<Spec> {
     vec![
+        Spec { name: "tmp-take", size: 100, about: "scratch", cross_cpu_pct: 0.0, layout_pct: 0.0,
+            prepare: |size| Box::pin(commit::tmp_take(size)) },
+        Spec { name: "tmp-cold", size: 100, about: "scratch", cross_cpu_pct: 0.0, layout_pct: 0.0,
+            prepare: |size| Box::pin(commit::tmp_cold(size)) },
         Spec {
             name: "commit-batch",
             size: 1000,
