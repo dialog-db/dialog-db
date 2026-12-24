@@ -63,6 +63,9 @@ async fn main() -> Result<()> {
     let session = &session;
     let repo = test_repo(session, &peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
+    if args[1] == "edge" {
+        return edge(session, &branch, n as u64, &args[3], &args[4..]).await;
+    }
     let mut c = Changes::new();
     rule(vec![read("n/start", "a", "n")], &mut c)?;
     c.associate(
@@ -266,6 +269,44 @@ async fn main() -> Result<()> {
                 }
             }
         }
+    } else if args[1] == "ring" {
+        // Path lengths up to args[3] round a ring of n things.
+        c = Changes::new();
+        rule(vec![read("n/start", "a", "n")], &mut c)?;
+        let bound: u128 = args[3].parse()?;
+        let below = json!({"assert":"<","where":{"of":var("m"),"with":{"natural:":bound}}});
+        let next = read("n/next", "b", "a");
+        rule(vec![read("n/count", "b", "m"), next, below, more()], &mut c)?;
+        for (i, to) in (0..n).map(|i| (i, (i + 1) % n)) {
+            let (next, zero) = (Value::Entity(at(to)), Value::UnsignedInt(0));
+            c.associate("n/next".parse()?, at(i), next, Cardinality::Many);
+            c.associate("n/start".parse()?, at(i), zero, Cardinality::Many);
+        }
+    } else if args[1] == "mixed" {
+        // n things, args[3] endless rules installed one after another, and
+        // one that counts to args[5], installed after args[4] of them.
+        c = Changes::new();
+        rule(vec![read("n/start", "a", "n")], &mut c)?;
+        for i in 0..n {
+            let (zero, most) = (Value::UnsignedInt(0), Value::UnsignedInt(args[5].parse()?));
+            c.associate("n/start".parse()?, at(i), zero, Cardinality::Many);
+            c.associate("n/most".parse()?, at(i), most, Cardinality::Many);
+        }
+        arrive(&branch, session, c).await?;
+        let (endless, place): (usize, usize) = (args[3].parse()?, args[4].parse()?);
+        for i in 0..=endless {
+            let mut c = Changes::new();
+            if i == place {
+                let below = json!({"assert":"<","where":{"of":var("m"),"with":var("most")}});
+                let most = read("n/most", "a", "most");
+                rule(vec![read("n/count", "a", "m"), most, below, more()], &mut c)?;
+            } else {
+                let step = json!({"assert":"math/sum","where":{"of":var("m"),"with":{"natural:":i+2},"is":var("n")}});
+                rule(vec![read("n/count", "a", "m"), step], &mut c)?;
+            }
+            arrive(&branch, session, c).await?;
+        }
+        c = Changes::new();
     } else if args[1] == "pairs" {
         // Every pair of a chain of n links, one reachable from the other.
         c = Changes::new();
@@ -283,6 +324,16 @@ async fn main() -> Result<()> {
             body.push(read("n/count", "a", "o"));
         }
         rule(body, &mut c)?;
+        for i in 1..n {
+            c.associate(
+                "n/start".parse()?,
+                at(i),
+                Value::UnsignedInt(0),
+                Cardinality::Many,
+            );
+        }
+    } else if args[1] == "typed" || args[1] == "gaps" {
+        rule(vec![read("n/count", "a", "m"), more()], &mut c)?;
         for i in 1..n {
             c.associate(
                 "n/start".parse()?,
@@ -430,6 +481,84 @@ async fn main() -> Result<()> {
     arrive(&branch, session, c).await?;
     branch.refresh(session).await?;
     let base = peak();
+    if args[1] == "gaps" {
+        // How long a read holds the thread at a time.
+        let mut read = Box::pin(async {
+            let query = branch.query();
+            let rows = query.select(asking()?).perform(session).try_vec().await?;
+            Ok::<_, anyhow::Error>(rows.len())
+        });
+        let mut held = vec![];
+        let begun = Instant::now();
+        std::future::poll_fn(|context| {
+            let start = Instant::now();
+            let ended = read.as_mut().poll(context);
+            held.push(start.elapsed());
+            ended
+        })
+        .await?;
+        let took = begun.elapsed();
+        let start = Instant::now();
+        drop(read);
+        held.push(start.elapsed());
+        let last = held.len() - 2;
+        let mut by: Vec<_> = held.iter().copied().enumerate().collect();
+        by.sort_by_key(|(_, held)| std::cmp::Reverse(*held));
+        println!("gaps {:?}: {took:?}, {last} turns, longest {:?}", &args[2..], &by[..12]);
+        return Ok(());
+    }
+    if args[1] == "typed" {
+        // An endless rule over n things: a read after each of nine commits of
+        // args[3]: a fact it does not read, one more that it does, or one that
+        // it does in place of another; by a subscription or by a query.
+        let live = args[4] == "live";
+        let mut s = branch.subscribe(asking()?);
+        let t = Instant::now();
+        if live {
+            s.poll(session).await?.unwrap();
+        } else {
+            let query = branch.query();
+            query.select(asking()?).perform(session).try_vec().await?;
+        }
+        let first = t.elapsed();
+        let (mut took, mut wrote) = (vec![], vec![]);
+        for i in 0..9u128 {
+            let fact = |the: &str, i: u128| -> Result<Changes> {
+                let mut c = Changes::new();
+                let value = Value::UnsignedInt(i);
+                c.associate(the.parse()?, at(1), value, Cardinality::Many);
+                Ok(c)
+            };
+            let t = branch.transaction();
+            let t = match args[3].as_str() {
+                "other" => t.assert(fact("o/other", i)?),
+                "add" => t.assert(fact("n/start", i + 1)?),
+                _ => t.retract(fact("n/start", i)?).assert(fact("n/start", i + 1)?),
+            };
+            let start = Instant::now();
+            t.commit().publish().perform(session).await?;
+            wrote.push(start.elapsed());
+            let start = Instant::now();
+            if live {
+                s.poll(session).await?;
+            } else {
+                let query = branch.query();
+                let rows = query.select(asking()?).perform(session).try_vec().await?;
+                assert!(rows.len() >= n - 1);
+            }
+            took.push(start.elapsed());
+        }
+        took.sort();
+        wrote.sort();
+        println!(
+            "typed {:?}: first {first:?}, then median {:?} (most {:?}), commit {:?}",
+            &args[2..],
+            took[4],
+            took[8],
+            wrote[4]
+        );
+        return Ok(());
+    }
     if args[1] == "live" {
         // An endless rule over n things: a live read at a change that touches
         // it and at one that does not.
@@ -536,5 +665,84 @@ async fn main() -> Result<()> {
         del[4],
         s.recomputes()
     );
+    Ok(())
+}
+
+/// The facts of a shape in an order shuffled by `seed`, in eight commits, a
+/// subscription polled after each: live beside afresh. The rules come before,
+/// in between and after, by the seed, in one order of installs.
+async fn edge<S: dialog_peer::PeerSpace>(
+    session: &dialog_peer::Peer<S, dialog_peer::Session>,
+    branch: &dialog_repository::Branch,
+    mut seed: u64,
+    shape: &str,
+    args: &[String],
+) -> Result<()> {
+    let at = |i: usize| -> Entity { format!("a:{i}").parse().unwrap() };
+    let (n, most): (usize, u128) = (args[0].parse()?, args[1].parse()?);
+    let below = json!({"assert":"<","where":{"of":var("m"),"with":var("most")}});
+    let up = |by: usize| json!({"assert":"math/sum","where":{"of":var("m"),"with":{"natural:":by},"is":var("n")}});
+    let bounded = vec![read("n/count", "a", "m"), read("n/most", "a", "most"), below.clone(), more()];
+    let rules = match shape {
+        "days" => vec![bounded],
+        "self" => {
+            let mut body = bounded;
+            body.push(read("n/count", "a", "o"));
+            vec![body]
+        }
+        "ring" => vec![vec![
+            read("n/count", "b", "m"), read("n/next", "b", "a"), read("n/most", "a", "most"), below, more(),
+        ]],
+        "beside" => vec![
+            vec![read("n/count", "a", "m"), up(2)],
+            vec![read("n/count", "a", "m"), up(3)],
+            vec![read("n/count", "a", "m"), up(4)],
+            bounded,
+        ],
+        _ => anyhow::bail!("a shape"),
+    };
+    let mut facts = Vec::new();
+    for i in 0..n {
+        facts.push(("n/start", i, Value::UnsignedInt(0)));
+        facts.push(("n/most", i, Value::UnsignedInt(most)));
+        if shape == "ring" {
+            facts.push(("n/next", i, Value::Entity(at((i + 1) % n))));
+        }
+    }
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize
+    };
+    for i in (1..facts.len()).rev() {
+        facts.swap(i, next() % (i + 1));
+    }
+    let mut when: Vec<usize> = rules.iter().map(|_| next() % 9).collect();
+    when.sort();
+    let mut first = Changes::new();
+    rule(vec![read("n/start", "a", "n")], &mut first)?;
+    arrive(branch, session, first).await?;
+    let mut s = branch.subscribe(asking()?);
+    let mut live = 0i64;
+    let mut rules = rules.into_iter().zip(when).peekable();
+    let size = facts.len().div_ceil(8);
+    for step in 0..9 {
+        while let Some((body, _)) = rules.next_if(|(_, when)| *when == step) {
+            let mut c = Changes::new();
+            rule(body, &mut c)?;
+            arrive(branch, session, c).await?;
+        }
+        if let Some(part) = facts.chunks(size).nth(step) {
+            let mut c = Changes::new();
+            for (the, i, is) in part {
+                c.associate(the.parse()?, at(*i), is.clone(), Cardinality::Many);
+            }
+            arrive(branch, session, c).await?;
+        }
+        if let Some(p) = s.poll(session).await? {
+            live += p.asserted.len() as i64 - p.retracted.len() as i64;
+        }
+    }
+    let fresh = branch.query().select(asking()?).perform(session).try_vec().await?.len() as i64;
+    println!("{shape} {args:?}: live {live}, afresh {fresh}{}", if live == fresh { "" } else { " DIFFERS" });
     Ok(())
 }
