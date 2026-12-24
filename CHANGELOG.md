@@ -9500,7 +9500,8 @@ What this changes for you:
   that equates two variables.
 - An equality written both ways in one rule is one premise.
 - `(1 = ?v)` built through the engine's descriptors is `(?v = 1)` too. There
-  an equality with a map or a list of terms keeps the side it is given on.
+  an equality with a map or a list of terms keeps the side it is given on, and
+  is another rule than the notation's.
 - `({:of ?x :with 1} math/sum ?r)` and `({:of 1 :with ?x} math/sum ?r)` stay
   two rules, and `math/product` alike: `:of` and `:with` are names of fields, so
   exchanging them writes another rule, though both answer the same rows.
@@ -9519,10 +9520,19 @@ Why: what is written differently and means one thing has one identity.
   `Branch::upgrade_rules`, or `Branch::migrate`, which includes it. A replica
   that never does loses what such a rule concludes or writes until the rule is
   submitted again.
-- An older release reads the body this one writes. It gives an equality with
-  the constant second the same identity, and so answers the rule. A rule that
-  equates two variables may have another identity there, and is then set aside
-  by the older release, as it would be here.
+- An effect whose identity moves does not fire until the upgrade. The upgrade
+  installs it as new, so it then fires over every fact there: it writes what
+  it missed, and writes again what was retracted since it last fired.
+- A rule stored by an unreleased build with a record on the left of `=` keeps
+  its identity, and is not reported or moved. The same text submitted now is
+  another rule beside it, and retracting that text leaves the stored one.
+  Retract the stored rule by its entity.
+- 0.5.0 does not read the format of the bodies this release writes, as before
+  this change. An unreleased build that does read it gives an equality with the
+  constant second the same identity, and so answers the rule. A rule that
+  equates two variables may have another identity there and is then set aside.
+  The upgrade withdraws the earlier body, so such a replica loses the answer it
+  had until it runs this release too.
 
 ### A variable can be typed by the cases it may be
 
