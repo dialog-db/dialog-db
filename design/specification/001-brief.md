@@ -1,0 +1,162 @@
+# Rules about syntax: the specification, in brief
+
+2026-12-24, for the maintainer to correct. Every line is marked: **[you, date]** is
+your decision in your words or close to them; **[chapter]** is your Definitions
+chapter of 2026-12-07; **[mine]** is my reading or proposal and is not decided.
+Nothing here is taken from a 0.5 form.
+
+## 1. What it is
+
+An author defines a new form by writing an ordinary rule. No implementation changes.
+
+```clj
+(deduce
+  (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
+  (?f :syntax/form       `(app/greet ?who ?text)))
+```
+
+After this, `(app/greet person:ada "Hello")` compiles as
+`(assert (person:ada :app/greeting "Hello"))`. The rule is stored and synced like any
+rule, so a peer can use `app/greet` after the next sync. Dialog's own written forms
+(`concept`, `view`, `effect`) are defined the same way.
+
+- A rule about syntax is a regular rule, not something made to look like one. **[you, 12-23]**
+- If users cannot define and sync them, the feature is not done. **[you, 12-24]**
+
+## 2. The way down
+
+read → expand → resolve → compile → store. **[chapter]**
+
+1. **Read.** Text becomes forms. Each form is a value; the reader writes it as a fact,
+   `(form:F :syntax/form TREE)`, in a layer that lasts only for the compile. `form:F`
+   is the hash of the tree, never its position in the text.
+2. **Expand.** Rules about syntax run until no form has an expansion left. What is left
+   is `deduce`, `induce` and `claim` in short names.
+3. **Resolve.** Each short name is replaced by what its claim says. A row
+   `(?item :grocery/done ?d)` becomes the primitive fact
+   `(_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?d)})`. The row is only
+   what an author writes; its name has no known domain until a claim resolves it. **[you, 12-24]**
+4. **Compile.** Variables are renamed and premises sorted, giving the canonical form.
+   Its hash is the rule's identity. What that loses goes in a source map.
+5. **Store.** The canonical form is stored as data under the rule's entity, never as
+   text to parse. **[you, 12-23]**
+
+## 3. What a rule about syntax reads and concludes
+
+It reads `(?f :syntax/form PATTERN)` and concludes one or more of:
+
+| Relation | Meaning |
+|---|---|
+| `:syntax/expansion*` | the form becomes this form, compiled in its place |
+| `:syntax/claim*`, `:syntax/deduction*`, `:syntax/induction*` | the form compiles to this core form |
+| `:syntax/error*`, `:syntax/warning*` | `{:at ?part :reason "…"}`; an error refuses the form |
+| a relation of the author's own | read by other rules about syntax |
+
+- A rule may conclude intermediate relations that other rules read, and order falls out
+  of that; nothing declares an order. **[you, 12-23]**
+- These relations are under the reserved `dialog.` prefix. Only the reader writes
+  `:syntax/form`; only a `deduce` concludes the others. **[you, 12-22/23]**
+- Only Dialog's own rules may be for an operator with no namespace (`concept`). Anyone
+  with write access may add a rule for a namespaced operator. **[you, 12-22]**
+
+**Patterns** are written after a backtick.
+
+- A constant matches itself; `?x` binds a part; `... ?x` takes the rest. A pattern is
+  closed: every part of the form must be accounted for.
+- `...` and what follows it are one node, everywhere. **[you, 12-23]**
+- List: taken as spelled, `[?first ... ?between ?last]`. **[you, 12-24]**
+- Set: the parts divide the set. A part with `...` holds every member that fits it; a
+  part without holds exactly one. Where two fit a member, the more specific takes it,
+  judged from the left. Two parts of equal specificity are refused when the rule is
+  defined. Order never matters. `#{?first ... ?rest}` is not allowed. **[you, 12-24]**
+- A variable only the expansion names is the expansion's own and is fresh in each use.
+  One named only once is refused; write `_`. **[you, 12-22]**
+
+**Relations on a form** are written `@key value` among its parts:
+`(effect HEAD @name :hello/world PREMISE …)`. **[you, 12-24]**
+
+- Labels (`name:`) are dropped. `:in` stays a named parameter.
+- The relation becomes a fact on each definition the form gives. No rule about syntax
+  has to carry it; a rule may read it.
+- It is outside identity. A rule is identified by its canonical entity, never by name;
+  a name only finds it.
+- `@doc/tag* :a, :b` gives two values. A comma is blank inside a map and a list.
+
+## 4. How they run
+
+- The meaning of a rule about syntax is what the query engine concludes from it. **[you, 12-23]**
+- Matching patterns ahead of the engine is allowed only as an optimisation, like a JIT.
+  It must give exactly what the engine alone gives, and nothing of it is stored. Where
+  the engine cannot run a rule, the engine is fixed, for all rules. **[you, 12-23]**
+- Two rules that give one form two different expansions refuse the form as ambiguous,
+  naming both rules. The author narrows one rule with `unless`. **[you, 12-22: "Conflict plus narrowing"]**
+- All replicas must converge: the same forms and the same rules give the same records,
+  in whatever order rules arrived. **[you, 12-22]**
+- A form that compiled keeps working when a rule is added later. **[you, 12-22]**
+
+## 5. The stored form and its identity
+
+A rule about syntax ends as a primitive `deduce` like any other. No storage form exists
+for syntax rules alone. **[you, 12-23]** The grammar is the chapter's:
+
+```clj
+rule ::= (deduce {:when set :assert set}) | (induce {:when set :assert set? :retract set?})
+fact ::= (layer selector {:the attribute :of term :is value :deduced term?})
+term ::= ?0 | _ | (type ?0) | (type _) | constant
+```
+
+Ana's rule, compiled. This listing is **[mine]**; you have not seen it:
+
+```clj
+; deduce:1:‹reference›
+(deduce
+  {:when   #{(_ claim/one  {:the :dialog.syntax/form      :of ?0 :is `(app/greet ?1 ?2)})}
+   :assert #{(_ claim/many {:the :dialog.syntax/expansion :of ?0
+                            :is `(assert (?1 :app/greeting ?2))})}})
+```
+
+- Two authors who use other variable names or another premise order store one rule;
+  their source maps differ, and both maps are kept. **[you, 12-24]**
+- Variables are `?0`, `?1`: plain numbers. **[you, 12-24]**
+- The numbering is deterministic, the same on every replica, and does not depend on
+  written order. A variable used once is `_`. **[you, 12-24]**
+- The identifier is kind, version, reference: `deduce:1:…`, `induce:1:…`. The version is
+  also inside what is hashed. Its alphabet is `0-9a-y`; `z` means another character
+  follows. **[you, 12-24]**
+- `( )` is a list and `[ ]` is a tuple: two kinds of value. **[you, 12-24]**
+- A number written in a rule is seen through its attribute's type, so `1` and `1.0`
+  are one rule. **[you, 12-24]**
+- A replica holding part of a space fetches only the rules about syntax for the
+  operators it compiles. Definitions should sit together in the tree so one fetch
+  brings neighbours. **[you, 12-23]**
+- 0.5 forms are migrated and rewritten. They shape nothing here. **[you, 12-24]**
+
+## 6. Open, for you
+
+1. **A quoted pattern as the value of `:is`** (the listing above). A form stands where a
+   value stands, and the numbering reaches inside it. Is that the canonical form of a
+   rule about syntax?
+2. **The layer of `:syntax/form`.** The listing writes `_`. Should it name the
+   compile-time layer?
+3. **`:by` on a fact**, `{… :deduced … :by rule?}`: lets a read say which rule deduced a
+   fact, used to name both rules in an ambiguity. **[mine]**, built on a branch, unreviewed.
+4. **What a version counts.** **[mine]**: the highest version among the constructs a
+   definition uses, so adding a construct moves no existing definition.
+5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
+   defined, as a write of it would be.
+6. **`:unless`.** The chapter has it as a key of the rule; the code reads
+   `(unless premise)` inside `:when`. Which stands?
+7. **Is `:syntax/expansion` starred?** You said "Starred" on 12-22; the build treats it
+   as one value and refuses two that differ.
+
+## 7. Built, and not
+
+| | State |
+|---|---|
+| Rules about syntax run by the engine alone | Built on a branch; matches the faster way on 410 of 447 compared parts |
+| Rules told apart by entity, with `:by` | Built on a branch; unreviewed |
+| Set pattern | Being built now |
+| `@key value`, comma | Landed on the 0.6 integration branch by the other workstream |
+| The prelude on the 0.6 integration branch | Still written the chapter's way, `(expand PATTERN)` and `(syntax TEMPLATE)`, rules tried in written order. The relations of part 3 are on my branches only |
+| `?0`, the identifier, list and tuple, numbers through the type, a map per writing | Not built |
+| Storing, syncing and finding a rule about syntax on a partial replica | Not built |
