@@ -645,9 +645,11 @@ impl Conjunction {
                     for scan in &scans {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
-                            MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
-                            }
+                            MergeInput::Scan(scan) => (**scan).clone().evaluate_merged_within(
+                                env,
+                                seeded,
+                                descent.clone(),
+                            ),
                             MergeInput::Relation(query, narrowing) => Box::pin(
                                 query.clone().evaluate_proved(
                                     seeded,
@@ -685,9 +687,12 @@ impl Conjunction {
                                     Term::<Any>::from(query.cause()),
                                     Term::<Any>::from(query.layer()),
                                 ];
-                                let side: Pin<Box<dyn Selection + 'a>> = query
-                                    .clone()
-                                    .evaluate_within(env, base.clone().seed(), descent.clone());
+                                let side: Pin<Box<dyn Selection + 'a>> =
+                                    query.clone().evaluate_merged_within(
+                                        env,
+                                        base.clone().seed(),
+                                        descent.clone(),
+                                    );
                                 (side, absent)
                             })
                             .collect();

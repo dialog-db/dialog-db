@@ -11,6 +11,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::{AttributeStatement, Relation};
 use crate::query::Output as _;
+use crate::recall::evaluations;
 use crate::rule::{DeduceDescriptor, DeductiveRule};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
@@ -486,5 +487,60 @@ async fn it_joins_scans_of_one_entity_on_a_derived_value_in_every_order() -> any
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// Only a merge owes its inputs an order. A read of a derived relation
+/// that nothing merges, a premise by itself or a concept's read of it,
+/// takes its rows as the rules made them and puts nothing in order; the
+/// same relation read as an input of a merge is put in order once.
+#[dialog_common::test]
+async fn it_orders_a_derived_relation_only_for_a_merge() -> anyhow::Result<()> {
+    let people: [Entity; 3] = ["org:aaa".parse()?, "org:bb".parse()?, "org:c".parse()?];
+    let managed = || -> Premise {
+        OptionalAttributeQuery::new(
+            Term::from(the!("org/manages")),
+            Term::<Entity>::var("who"),
+            Term::var("what"),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+        .into()
+    };
+
+    evaluations::take_ordered();
+    let alone = asked(
+        &people,
+        manages()?,
+        Vec::new(),
+        vec![attribute(
+            Term::from(the!("org/manages")),
+            "what",
+            Cardinality::Many,
+        )],
+    )
+    .await?;
+    assert_eq!(alone.len(), 2, "each manager's report");
+    assert_eq!(evaluations::take_ordered(), 0, "a premise by itself");
+
+    let concept = asked(
+        &people,
+        manages()?,
+        Vec::new(),
+        vec![read("org/manages", "entity:", "who", "what")?],
+    )
+    .await?;
+    assert_eq!(concept.len(), 2);
+    assert_eq!(evaluations::take_ordered(), 0, "a concept's read");
+
+    let merged = asked(
+        &people,
+        manages()?,
+        Vec::new(),
+        vec![read("org/name", "text:", "who", "name")?, managed()],
+    )
+    .await?;
+    assert_eq!(merged.len(), 3, "each person, with a report or none");
+    assert_eq!(evaluations::take_ordered(), 1, "the input of a merge");
     Ok(())
 }

@@ -449,6 +449,21 @@ pub(crate) mod evaluations {
     pub(crate) fn take() -> usize {
         COUNT.with(|count| count.replace(0))
     }
+
+    thread_local! {
+        static ORDERED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that the rows a derived relation gave one input were put in
+    /// a scan's order, for a merge.
+    pub(crate) fn note_ordered() {
+        ORDERED.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The times rows were put in order since the last take.
+    pub(crate) fn take_ordered() -> usize {
+        ORDERED.with(|count| count.replace(0))
+    }
 }
 
 /// The bytes a bound entity is remembered by: its identity

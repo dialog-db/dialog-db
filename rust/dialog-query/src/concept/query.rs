@@ -1183,7 +1183,7 @@ impl ConceptQuery {
             // entity and one row is built per winner.
             if app.predicate.attribute_field().is_some() && !rules.installed().is_empty() {
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await row in Box::pin(app.relation(rules, reduced, None, rows, env, narrowing, descent)) {
+                for await row in Box::pin(app.relation(rules, reduced, None, rows, env, narrowing, false, descent)) {
                     yield row?;
                 }
                 return;
@@ -1566,6 +1566,10 @@ impl ConceptQuery {
     /// keeps every distinct value. One row is built per survivor,
     /// citing the facts it came from, and a set-widened read yields an
     /// `Absent` row where nothing survived.
+    ///
+    /// The survivors of an input leave in the order of their sources,
+    /// unless `merged`: the rows a merge reads leave in the order a scan
+    /// of the relation gives ([`order_by_entity`], [`order_by_value`]).
     #[allow(clippy::too_many_arguments)]
     fn relation<'a, Env, M: Selection + 'a>(
         self,
@@ -1575,6 +1579,7 @@ impl ConceptQuery {
         rows: M,
         env: &'a Env,
         narrowing: Option<Arc<ConceptNarrowing>>,
+        merged: bool,
         descent: Descent<'a>,
     ) -> impl Selection + 'a
     where
@@ -1899,32 +1904,27 @@ impl ConceptQuery {
                     Some(ranking) => pick(candidates, ranking),
                     None => elect(candidates, &election)?,
                 };
-                // An attribute premise is an input of a merge on the
-                // variable its scan would be sorted on (see
+                // A merge reads its inputs in the order a scan gives
+                // them, and an attribute premise is an input of one on
+                // the variable its scan would be sorted on (see
                 // `Conjunction::merge_variable` and `sort_order_of`): the
                 // entity where the read leaves it free, and the value
-                // where the entity is a constant. So the rows leave in
-                // that order, by the encoding a scan is ordered by. The
-                // candidates are in the order of their sources: the
-                // written ones as scanned, each head's as its body yields
-                // them, and a fold's by its groups' keys, which put a
-                // shorter entity before a longer one.
-                if survivors.len() > 1 {
+                // where the entity is a constant. The candidates are in
+                // the order of their sources: the written ones as
+                // scanned, each head's as its body yields them, and a
+                // fold's by its groups' keys, which put a shorter entity
+                // before a longer one. So the rows a merge reads are put
+                // in its order, and no other read's are.
+                if merged && survivors.len() > 1 {
                     if entity.is_none() {
-                        if asked.elects_apart() {
-                            // Each candidate's cell is no longer its
-                            // entity's encoding alone.
-                            survivors.sort_by_cached_key(|candidate| encode_value_owned(&candidate.this));
-                        } else {
-                            survivors.sort_by(|left, right| left.entity.cmp(&right.entity));
-                        }
+                        order_by_entity(&mut survivors, asked.elects_apart());
                     } else if matches!(this_term, Some(Term::Constant(_)))
                         && app
                             .terms
                             .get(ConceptDescriptor::VALUE)
                             .is_some_and(|value| value.name().is_some() && !input.contains(value))
                     {
-                        survivors.sort_by_cached_key(|candidate| encode_value_owned(&candidate.value));
+                        survivors = order_by_value(survivors);
                     }
                 }
                 if independent {
@@ -1957,6 +1957,14 @@ impl ConceptQuery {
     /// `exact` is the narrowing of a read the rule joins with a read of
     /// another number type ([`ConceptNarrowing::exact_value`]), `None`
     /// for any other.
+    ///
+    /// `merged` is whether the rows are an input of a merge, which reads
+    /// them in the order a scan of the relation would give them
+    /// ([`DynamicAttributeQuery::evaluate_merged_within`]): each input's
+    /// rows then leave in that order. Any other read takes them in the
+    /// order of their sources.
+    ///
+    /// [`DynamicAttributeQuery::evaluate_merged_within`]: crate::attribute::query::DynamicAttributeQuery
     pub(crate) fn read_relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
@@ -1964,6 +1972,7 @@ impl ConceptQuery {
         selection: M,
         env: &'a Env,
         exact: Option<Arc<ConceptNarrowing>>,
+        merged: bool,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
@@ -2012,7 +2021,7 @@ impl ConceptQuery {
                 for rule in rules.reducing() {
                     reduced.extend(reduce_rows(rule, &self.terms, env, &reading).await?);
                 }
-                for await row in self.relation(rules, reduced, ranking, selection, env, exact, reading) {
+                for await row in self.relation(rules, reduced, ranking, selection, env, exact, merged, reading) {
                     yield row?;
                 }
             }),
@@ -2568,6 +2577,7 @@ impl ConceptQuery {
             selection,
             env,
             None,
+            false,
             descent.clone(),
         ));
         Ok(Picked::Answered(Box::pin(
@@ -3281,6 +3291,55 @@ impl Election {
         }
         Ok(elected)
     }
+}
+
+/// Put `survivors` in the order of their entities' encodings, the order
+/// a scan of the relation gives its rows in, for the merge that reads
+/// them. One pass where they are in it already. The rows of one entity
+/// keep no order among themselves, and need none: a merge takes them as
+/// one group. So they are sorted where they lie, with no room taken for
+/// it.
+///
+/// `apart` is whether each candidate's cell holds more than its entity
+/// ([`Asked::elects_apart`]): the entities are then compared themselves.
+fn order_by_entity(survivors: &mut [Candidate], apart: bool) {
+    #[cfg(test)]
+    evaluations::note_ordered();
+    let order = |left: &Candidate, right: &Candidate| {
+        if !apart {
+            return left.entity.cmp(&right.entity);
+        }
+        match (&left.this, &right.this) {
+            // An entity's encoding is its bytes and a terminator, and it
+            // holds no zero byte: its bytes order it as its encoding does.
+            (Value::Entity(left), Value::Entity(right)) => {
+                left.as_str().as_bytes().cmp(right.as_str().as_bytes())
+            }
+            (left, right) => encode_value_owned(left).cmp(&encode_value_owned(right)),
+        }
+    };
+    if !survivors.is_sorted_by(|left, right| order(left, right).is_le()) {
+        survivors.sort_unstable_by(order);
+    }
+}
+
+/// `survivors` in the order of their values' encodings, as a scan of one
+/// entity's values gives them, for the merge that reads them. Each
+/// value is encoded once, and nothing is moved where they are in order
+/// already.
+fn order_by_value(survivors: Vec<Candidate>) -> Vec<Candidate> {
+    #[cfg(test)]
+    evaluations::note_ordered();
+    let keys: Vec<Vec<u8>> = survivors
+        .iter()
+        .map(|candidate| encode_value_owned(&candidate.value))
+        .collect();
+    if keys.is_sorted() {
+        return survivors;
+    }
+    let mut keyed: Vec<(Vec<u8>, Candidate)> = keys.into_iter().zip(survivors).collect();
+    keyed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    keyed.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
 /// The candidate each entity's pick chooses among all of its
