@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a `max` or `min` of a relation that holds one value a subject is refused
+
+For [#1511](https://github.com/dialog-db/dialog-db/issues/1511).
+
+`(?x :k/r (max ?v))` elects among the values a subject holds, and a
+relation whose name has no `*` holds one. Such a premise is refused where
+it is written.
+
+What this changes for you:
+
+- `(max ?v)` or `(min ?v)` in a premise over a relation with no star is
+  refused with the new `Error::ElectsOne`, in a rule, a concept, an
+  effect, a select, a view and under `unless`. Drop the election,
+  `(?x :k/r ?v)`, or claim the relation as `:k/r*`.
+- The same read `:in ?layer`, the layer bound by nothing else, is refused
+  too: it answered each layer's one value, as the plain read does. To elect
+  one among the layers' values, elect in a concept's head,
+  `(concept (?e :my/pick {:v (max ?v)}) (?e :k/r ?v :in ?layer))`.
+- The same read `:in _` is accepted, as before.
+
+Why: the election could answer a value the relation does not hold. Where
+two replicas wrote 5 and 3 at the same time and 3 won the merge, `:k/r`
+read 3 and its `max` read 5, also after 4 was written over it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A rule of this
+  kind that an older release or a peer stored keeps its identity and its
+  answers, and an older release reads what this one writes. A document that
+  holds such a premise is refused when it is submitted again.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
