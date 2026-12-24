@@ -45,7 +45,7 @@ use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
-use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
+use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::stack::durable::{
     Durables, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge, merge_claims,
     point, read_failure,
@@ -2137,9 +2137,12 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// aside ([`QuarantineReason::TypedRecursion`]), and counts for nothing. A
 /// rule the commit brings that reads would set aside so, for any relation
 /// it concludes, is refused, since its author can act on it here.
-/// Only a commit writing a rule that may be on a cycle of rules typing a
-/// relation twice, or may put a rule in force that is, is analysed
-/// ([`may_type_twice`]).
+/// So is a commit writing a rule that puts a relation electing by `max` or
+/// `min` on a cycle of rules (`RuleError::ElectedRecursion`,
+/// [`ElectedCycle`]), whichever rule of the cycle was there first.
+/// Only a commit writing a rule that may be on such a cycle, or may put a
+/// rule in force that is, is analysed
+/// ([`may_be_refused`]).
 ///
 /// The rules are read where they are. A replica holding part of them
 /// fetches the rest, and where it cannot fetch one now the commit is not
@@ -2153,6 +2156,7 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// commit.
 ///
 /// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
+/// [`ElectedCycle`]: dialog_query::session::ElectedCycle
 async fn refuse_typed_recursion(
     composite: &Composite,
     metadata: Ephemeral,
@@ -2189,7 +2193,7 @@ async fn refuse_typed_recursion(
         unchecked();
         return Ok(own);
     };
-    if !may_type_twice(&held, &own) {
+    if !may_be_refused(&held, &own) {
         #[cfg(test)]
         beneath
             .assert_judged(layers(), rules.clone(), &None, true)

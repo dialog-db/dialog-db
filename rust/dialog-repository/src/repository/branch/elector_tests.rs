@@ -10,6 +10,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+mod on_a_loop;
+
 use std::slice::from_ref;
 
 use anyhow::Result;
@@ -129,6 +131,21 @@ async fn install<S: PeerSpace>(
             .publish()
             .perform(session)
             .await?;
+    }
+    Ok(())
+}
+
+/// The rules land one after the other as a peer's do, with nobody to refuse
+/// one that puts an elector on a cycle of rules.
+async fn arriving<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rules: &[DeductiveRule],
+) -> Result<()> {
+    for rule in rules {
+        let mut changes = Changes::new();
+        rule.clone().assert(&mut changes);
+        arrive(branch, session, changes).await?;
     }
     Ok(())
 }
@@ -560,7 +577,7 @@ async fn it_sets_aside_a_rule_reading_what_it_helps_to_elect() -> Result<()> {
     install(&one, &session, &[least()?]).await?;
     write(&other, &session, &FACTS).await?;
     write(&other, &session, &[("p/unrelated", 1)]).await?;
-    install(&other, &session, from_ref(&below)).await?;
+    arriving(&other, &session, from_ref(&below)).await?;
     pull(&one, &other, &session).await?;
     pull(&other, &one, &session).await?;
     let mut reported = Vec::new();
@@ -1442,7 +1459,7 @@ async fn it_sets_aside_a_reader_of_an_entry_electing_over_the_cycle() -> Result<
     for (elect, set, c) in [(None, 0, first(5)), (Some("max"), 1, Vec::new())] {
         let repo = test_repo(&session, &peer).await;
         let branch = repo.branch("main").open().perform(&session).await?;
-        install(
+        arriving(
             &branch,
             &session,
             &[
@@ -1635,8 +1652,8 @@ async fn it_sets_aside_no_rule_of_another_entry_for_an_elector_reading_itself() 
                 let theirs = repo.branch("theirs").open().perform(&session).await?;
                 ascending(&mine, &session).await?;
                 let (first, second) = rules.split_at(split.unwrap_or(rules.len()));
-                install(&theirs, &session, first).await?;
-                install(&mine, &session, second).await?;
+                arriving(&theirs, &session, first).await?;
+                arriving(&mine, &session, second).await?;
                 pull(&mine, &theirs, &session).await?;
                 // The faulty rule: every other answers, below.
                 assert_eq!(set_aside(&mine, &session).await?, 1, "{why}");
@@ -1669,7 +1686,7 @@ async fn it_keeps_the_recursion_an_elector_and_its_reader_meet_over() -> Result<
         let repo = test_repo(&session, &peer).await;
         let branch = repo.branch("main").open().perform(&session).await?;
         ascending(&branch, &session).await?;
-        install(&branch, &session, &rules).await?;
+        arriving(&branch, &session, &rules).await?;
         assert_eq!(set_aside(&branch, &session).await?, 1, "{electing}");
         assert_eq!(entries(&branch, &session, "a").await?, sevens);
         let b = if electing { sevens.clone() } else { Vec::new() };
@@ -1697,7 +1714,7 @@ async fn it_reports_an_elector_set_aside_by_its_own_identity() -> Result<()> {
         }),
         vec![one(SHOWN, variable("t"))],
     )?;
-    install(&branch, &session, from_ref(&itself)).await?;
+    arriving(&branch, &session, from_ref(&itself)).await?;
     // Asking for the relation is what has its rules analysed.
     branch
         .query()

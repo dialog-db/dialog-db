@@ -681,6 +681,8 @@ pub struct RuleNames {
     concluded: usize,
     /// How many it concludes or waits for.
     needed: usize,
+    /// Whether it says how what it concludes elects.
+    elects: bool,
 }
 
 impl RuleNames {
@@ -699,6 +701,12 @@ impl RuleNames {
     /// What its body reads, through the concepts it reads as well.
     pub fn reads(&self) -> impl Iterator<Item = &Arc<str>> {
         self.names[self.needed..].iter().map(|(name, _)| name)
+    }
+
+    /// Whether the rule says how what it concludes elects by what its
+    /// candidates hold (the `elect` of its write).
+    pub fn elects(&self) -> bool {
+        self.elects
     }
 
     /// What it concludes and what it reads.
@@ -1886,6 +1894,63 @@ impl Graph {
             .collect()
     }
 
+    /// The cycles that read a relation they elect (see [`ElectedCycle`]),
+    /// by their least node.
+    fn elected_cycles(&self, edges: &Edges<'_, '_>) -> Vec<ElectedCycle> {
+        if self.elected.is_empty() {
+            return Vec::new();
+        }
+        let place = |node: &Node| self.component[self.index_of[node]];
+        // What each cycle reads of what it elects, by its component.
+        let mut read: BTreeMap<usize, Vec<(&Node, &Part)>> = BTreeMap::new();
+        let rules = edges.rules.iter().map(|rule| (&rule.concept, &rule.edges));
+        for (from, reads) in rules.chain(&edges.selecting) {
+            for to in reads {
+                if place(from) == place(&to.node) && Self::elects(&self.elected, &to.node, &to.part)
+                {
+                    read.entry(place(from))
+                        .or_default()
+                        .push((&to.node, &to.part));
+                }
+            }
+        }
+        let mut cycles: Vec<ElectedCycle> = read
+            .into_iter()
+            .filter_map(|(component, read)| {
+                let (node, _) = read.first()?;
+                // An entry of a collection taken whole by its own name.
+                let shown = read.iter().map(|(node, part)| match part {
+                    Part::Whole => node.shown(),
+                    Part::Entry(entry) => entry.clone(),
+                });
+                let relation = shown.min()?;
+                let on = edges.rules.iter().filter(|rule| {
+                    place(&rule.concept) == component
+                        && (rule.edges.iter().any(|to| place(&to.node) == component)
+                            || rule.elects
+                                && read.iter().any(|(node, part)| {
+                                    **node == rule.concept && part.meets(&rule.part)
+                                }))
+                });
+                let mut cycle = ElectedCycle {
+                    relation,
+                    cycle: self.shown_with(node),
+                    rules: BTreeSet::new(),
+                    concepts: BTreeSet::new(),
+                };
+                for rule in on {
+                    if let Some(id) = rule.rule() {
+                        cycle.rules.extend(held_as(id, rule.held));
+                        cycle.concepts.insert(rule.bundle.clone());
+                    }
+                }
+                Some(cycle)
+            })
+            .collect();
+        cycles.sort_by(|a, b| (&a.relation, &a.cycle).cmp(&(&b.relation, &b.cycle)));
+        cycles
+    }
+
     /// The nodes on a cycle: those of a component of more than one, and
     /// those reading themselves.
     fn recursive(&self) -> HashSet<Node> {
@@ -2182,8 +2247,8 @@ impl<'a, 'w> Edges<'a, 'w> {
     }
 
     /// These edges without those that test for absence
-    /// ([`Polarity::tests_absence`]), a read of what some rule says the
-    /// elector of among them ([`Graph::polarity`]).
+    /// ([`Polarity::tests_absence`]), those that read what some rule says
+    /// the elector of ([`Graph::polarity`]) left out too.
     fn stratified(mut self) -> Self {
         let elected = Graph::electing(&self.rules);
         let tests_absence = |read: &Read| Graph::polarity(&elected, read).tests_absence();
@@ -2279,6 +2344,30 @@ impl TypedCycle {
     }
 }
 
+/// A cycle of rules that reads a relation electing by what its candidates
+/// hold (`max` or `min` in some rule's head): which candidate is elected is
+/// known once every one is derived, and here one is derived from what was
+/// elected. What a commit is judged by, beside [`TypedCycle`].
+///
+/// Counted over every rule of the program it is asked of, one the analysis
+/// sets aside included, and over every read, one that tests for absence
+/// included. So it is a function of the rules alone, not of when any was
+/// installed, and it only grows with them. Every cycle the analysis would
+/// set a rule aside over for an elector is in one of these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElectedCycle {
+    /// The least relation the cycle elects and reads.
+    pub relation: Entity,
+    /// The concepts of the cycle, sorted.
+    pub cycle: Vec<Entity>,
+    /// The rules on it, by the identities they are stored under: each that
+    /// concludes a relation of the cycle and reads one, and each that says
+    /// how a relation the cycle reads elects.
+    pub rules: BTreeSet<Entity>,
+    /// The concepts those rules are held for.
+    pub concepts: BTreeSet<Entity>,
+}
+
 impl ProgramAnalysis {
     /// Analyze the program formed by the given per-concept rule
     /// sets: every implicit and installed rule contributes edges,
@@ -2364,7 +2453,8 @@ impl ProgramAnalysis {
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: &HashSet<Entity>,
     ) -> Vec<TypedCycle> {
-        Self::on_cycles(entries, derived, |graph, edges| {
+        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
+        Self::on_cycles(&bundles, derived, Draw::Evaluated, true, |graph, edges| {
             graph.typed_cycles(&edges.rules, &edges.selecting_typed)
         })
     }
@@ -2377,23 +2467,56 @@ impl ProgramAnalysis {
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: &HashSet<Entity>,
     ) -> Vec<Quarantine> {
-        Self::on_cycles(entries, derived, |graph, edges| {
+        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
+        Self::on_cycles(&bundles, derived, Draw::Evaluated, true, |graph, edges| {
             graph.typed_recursion(&edges.rules, &edges.selecting_typed, &[])
         })
     }
 
-    /// What `ask` answers of the program's graph without the edges that
-    /// test for absence, a keyed collection on a cycle drawn whole, as the
-    /// analysis draws it.
-    fn on_cycles<'a, T>(
+    /// Every cycle of the program that reads a relation it elects (see
+    /// [`ElectedCycle`]), over the reads evaluation makes and those by name
+    /// too, as [`analyze_with`](Self::analyze_with) looks for one.
+    pub fn elected_cycles<'a>(
         entries: impl IntoIterator<Item = (&'a Entity, &'a ConceptRules)>,
         derived: &HashSet<Entity>,
+    ) -> Vec<ElectedCycle> {
+        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
+        let elects = |rule: &DeductiveRule| rule.write_elect().is_some();
+        if !bundles.iter().any(|(_, bundle)| bundle.rules().any(elects)) {
+            return Vec::new();
+        }
+        let drawn = |draw| {
+            Self::on_cycles(&bundles, derived, draw, false, |graph, edges| {
+                (graph.elected_cycles(edges), edges.has_named)
+            })
+        };
+        let (mut cycles, has_named) = drawn(Draw::Evaluated);
+        if has_named {
+            for named in drawn(Draw::Named).0 {
+                if !cycles.contains(&named) {
+                    cycles.push(named);
+                }
+            }
+        }
+        cycles
+    }
+
+    /// What `ask` answers of the program's graph over the reads `draw`
+    /// says, those that test for absence left out where `stratified`, a
+    /// keyed collection on a cycle drawn whole, as the analysis draws it.
+    fn on_cycles<T>(
+        bundles: &[(&Entity, &ConceptRules)],
+        derived: &HashSet<Entity>,
+        draw: Draw,
+        stratified: bool,
         ask: impl Fn(&Graph, &Edges<'_, '_>) -> T,
     ) -> T {
-        let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
         let mut whole: HashMap<Entity, HashSet<Entity>> = HashMap::new();
         loop {
-            let edges = Edges::of(&bundles, derived, &whole, Draw::Evaluated).stratified();
+            let mut edges = Edges::of(bundles, derived, &whole, draw);
+            if stratified {
+                edges = edges.stratified();
+            }
             let graph = Graph::of(&edges.rules, &edges.selecting, &[], &edges.concluded);
             if edges.has_collections {
                 let mut folds = graph.beside_their_whole(&whole);
@@ -2414,8 +2537,8 @@ impl ProgramAnalysis {
     /// entries; `Err` with the collections to analyse whole, each with the
     /// entries to keep apart, that the pass found on a cycle once the rules
     /// it set aside, `set_aside` first among them, are left out. `set_aside`
-    /// is given those the pass set aside over an elector. A relation typed twice is looked for
-    /// over the reads evaluation makes alone.
+    /// is given those the pass set aside over an elector. A relation typed
+    /// twice is looked for over the reads evaluation makes alone.
     fn analyze_entries(
         bundles: &[(&Entity, &ConceptRules)],
         derived: &HashSet<Entity>,
@@ -2847,6 +2970,7 @@ impl ProgramAnalysis {
             names: list.drain(..).collect(),
             concluded,
             needed,
+            elects: rule.write_elect().is_some(),
         }
     }
 

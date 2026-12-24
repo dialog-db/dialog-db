@@ -8146,17 +8146,26 @@ What this changes for you:
   then picks among those and the candidates of rules that name none.
 - An elector counts for a read only when the read's type reads what its rule
   derives.
-- A rule that reads a relation it helps to elect, directly or through other
-  rules, is set aside and reported under `dialog.rule/quarantined`, as one
-  that negates what it derives is. A read of every value counts as well,
-  `app/latest*` for one: a rule that reads it and derives a candidate works
-  while no rule elects, and is set aside once one does. Of the rules that
-  read the relation on the cycle, the one installed last is set aside.
+- A commit that puts such a relation on a loop of rules is refused, for the
+  new `RuleError::ElectedRecursion`, which names the relation and the loop;
+  `CommitError::InvalidRule` names the rule. It is the rule that closes the
+  loop, or says the elector of a relation on one, or derives what such a rule
+  waited for, and the verdict is the same in whatever order the rules are
+  written. A rule that tests for what is elected (`unless`), or reads every
+  value, `app/latest*` for one, is on the loop too. Leave the elector out, or
+  read what it elects from. A rule on no loop with an elector is not looked
+  at further, and costs no read more.
+- Two replicas can still close one between them, and no pull is refused. Of
+  the rules that read the relation on the loop, the one installed last is set
+  aside on every replica, and reported under `dialog.rule/quarantined`, as one
+  that negates what it derives is. Until it or the elector is retracted, a
+  commit writing one more rule into that loop is refused, and any other lands.
 - In a keyed collection with an entry on a cycle, a rule may read another
   entry that elects, as long as that entry reads nothing of the collection's
   cycle. Where it does, the elector's rule and one that reads the entry do not
-  stand together, and the one installed last is set aside. So a rule that
-  answered can stop when a pull brings an elector installed before it, and it
+  stand together: the second is refused at its commit, and where a pull brings
+  them together the one installed last is set aside. So a rule that answered
+  can stop when a pull brings an elector installed before it, and it
   is then the rule reported under `dialog.rule/quarantined`.
 
 Why: the greatest of a relation's candidates was picked by one rule among

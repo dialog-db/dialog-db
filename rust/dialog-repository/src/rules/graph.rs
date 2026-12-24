@@ -23,13 +23,14 @@
 //! all it concludes and reads, as every commit writes them: where a cycle
 //! of rules types a relation twice and runs through what a written rule
 //! concludes, or through what a rule that waited for a relation a written
-//! rule derives concludes, [`may_type_twice`] says so. It draws every read
+//! rule derives concludes, [`may_be_refused`] says so. It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
 //! commit asked about withdraws. So `false` clears a commit of making,
 //! joining or changing any cycle typed twice, and `true` says only that
-//! the program has to be looked at. Both hold of graphs that were
+//! the program has to be looked at. As much holds of a cycle through a
+//! relation some rule elects by `max` or `min`. Both hold of graphs that were
 //! asked about the commit's rules first, as `rules_around` does.
 //!
 //! A peer may have written a rule and not all of its index facts. No rule
@@ -697,6 +698,14 @@ impl<'g> Program<'g> {
         })
     }
 
+    /// Whether a rule concluding one of `names` says how it elects.
+    fn elects(&self, names: &HashSet<&'g str>) -> bool {
+        names.iter().any(|name| {
+            self.listed(|held| held.from.get(*name))
+                .any(RuleNames::elects)
+        })
+    }
+
     /// Leave the names `name` leads to in `to`, alone.
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
@@ -745,13 +754,13 @@ impl<'g> Program<'g> {
 }
 
 /// Whether a commit writing the rules `own` holds beside those `held` may
-/// make a cycle of rules that types a relation twice, or write a rule into
-/// one: see the module. `true` too where a body held does not read as a
-/// rule here, whose names are not known.
-pub(crate) fn may_type_twice(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
+/// make a cycle of rules that types a relation twice or reads one it
+/// elects, or write a rule into one: see the module. `true` too where a
+/// body held does not read as a rule here, whose names are not known.
+pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     match recurring(held, own) {
         Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names),
+        Recurring::On(program, names) => program.types_twice(&names) || program.elects(&names),
     }
 }
 

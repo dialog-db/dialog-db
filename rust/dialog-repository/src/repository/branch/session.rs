@@ -29,7 +29,9 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
+use dialog_query::session::{
+    ElectedCycle, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle,
+};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
@@ -3860,14 +3862,82 @@ impl QueryEnv<'_> {
         // commit writes.
         let cycles = program.typed_cycles();
         let typed_twice = program.roots_of(&cycles);
-        if typed_twice.is_empty() {
+        if !typed_twice.is_empty() {
+            let caused = staged.recursion_caused(&written, &typed_twice, &program);
+            if let Some(caused) = caused.await? {
+                return Ok(Some(caused));
+            }
+        }
+        if let Some(elected) = staged.elected_recursion(&written, &program).await? {
+            return Ok(Some(elected));
+        }
+        match typed_twice.is_empty() {
+            true => Ok(None),
+            false => staged.left_out_at_once(&written, program).await,
+        }
+    }
+
+    /// The cycle that reads a relation it elects ([`ElectedCycle`]) which
+    /// the rules `written` put a rule on, if they put one, and the rule of
+    /// them that does: the first, by identity, to do so beside those before
+    /// it. `whole` is the program with all of them taken.
+    ///
+    /// A rule is put on one that is on it in `whole` and is not in force
+    /// without what is written: a rule written, or one that waited for a
+    /// relation a written one derives. Nothing is asked of when a rule was
+    /// installed. A rule held already puts nothing on one when it is written
+    /// again: a document saved again is not refused for what arrived since.
+    async fn elected_recursion(
+        &self,
+        written: &Written,
+        whole: &Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        let cycles = whole.elected_cycles();
+        if cycles.is_empty() {
             return Ok(None);
         }
-        let caused = staged.recursion_caused(&written, &typed_twice, &program);
-        match caused.await? {
-            Some(caused) => Ok(Some(caused)),
-            None => staged.left_out_at_once(&written, program).await,
+        let nodes = |cycles: &[ElectedCycle]| -> BTreeSet<Entity> {
+            let concepts = cycles.iter().flat_map(|on| on.concepts.iter().cloned());
+            concepts.collect()
+        };
+        let roots = whole.descriptors(&nodes(&cycles));
+        let program = async |taken: usize| {
+            let taking = self.clone().judging(written, taken);
+            Box::pin(taking.program_from(&roots)).await
+        };
+        let mut held: BTreeSet<Entity> = program(0).await?.stored();
+        for rule in written.0.iter() {
+            let this = rule.this();
+            if !cycles.iter().any(|on| on.rules.contains(&this)) {
+                continue;
+            }
+            let concluded = rule.conclusion().with().iter();
+            let keys: Vec<Entity> = concluded
+                .flat_map(|(_, field)| derives_keys(&ConceptDescriptor::of_attribute(field)))
+                .collect();
+            if self.lists_under(&this, &keys).await? {
+                held.insert(this);
+            }
         }
+        let put = |cycles: Vec<ElectedCycle>| {
+            let mut cycles = cycles.into_iter();
+            cycles.find(|on| !on.rules.is_subset(&held))
+        };
+        let Some(mut on) = put(cycles) else {
+            return Ok(None);
+        };
+        // It grows with what is taken, as the rules on a cycle do.
+        let (mut least, mut most) = (0, written.0.len());
+        while most - least > 1 {
+            let taken = least + (most - least) / 2;
+            match put(program(taken).await?.elected_cycles()) {
+                Some(earlier) => (most, on) = (taken, earlier),
+                None => least = taken,
+            }
+        }
+        // Nothing written puts nothing on one: some rule was taken.
+        let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
+        Ok(rule.map(|rule| (rule.this(), RuleError::elected_recursion(rule, on))))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -5402,7 +5472,7 @@ impl<'a> QueryEnv<'a> {
     /// What the rules held here lead from and to, as far as the rules `own`
     /// can reach: one graph a line and one a layer holding rules, over
     /// exactly the layers [`rule_key`](Self::rule_key) names, for
-    /// [`may_type_twice`] to be asked about `own` by.
+    /// [`may_be_refused`] to be asked about `own` by.
     ///
     /// A layer is in memory, and its graph is of every rule it holds. A
     /// line's is asked about the names `own` leads from and to, each a
@@ -6170,6 +6240,32 @@ impl Program {
                 .map(|(entity, _, bundle)| (entity, bundle)),
             &self.derived,
         )
+    }
+
+    /// The cycles of these rules that read a relation they elect.
+    fn elected_cycles(&self) -> Vec<ElectedCycle> {
+        ProgramAnalysis::elected_cycles(
+            self.entries
+                .iter()
+                .map(|(entity, _, bundle)| (entity, bundle)),
+            &self.derived,
+        )
+    }
+
+    /// The identities the installed rules are stored under.
+    fn stored(&self) -> BTreeSet<Entity> {
+        self.installed()
+            .flat_map(|(rule, _, bundle)| bundle.held_as(&rule))
+            .collect()
+    }
+
+    /// The concepts whose nodes `nodes` names.
+    fn descriptors(&self, nodes: &BTreeSet<Entity>) -> Vec<ConceptDescriptor> {
+        self.entries
+            .iter()
+            .filter(|(node, _, _)| nodes.contains(node))
+            .map(|(_, descriptor, _)| descriptor.clone())
+            .collect()
     }
 
     /// Of the rules held that answer nothing, those that the rules
