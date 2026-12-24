@@ -543,7 +543,7 @@ impl Derives {
 /// read from the rule index alone, without assembling the relation's
 /// bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    view.rules_derive(the)
+    view.derives_key(the.as_str())
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }

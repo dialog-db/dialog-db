@@ -2047,7 +2047,7 @@ pub(crate) fn induction_ignores(the: &str) -> bool {
 
 /// Read the rules filed under `keys` as deriving them, in the committed
 /// tree at `view`: what a settlement asks of every relation it writes
-/// ([`QueryEnv::rules_derive`]), for the blocks alone.
+/// ([`QueryEnv::derives_key`]), for the blocks alone.
 pub(super) async fn derives<Env: RuleEnv>(view: &View<'_>, keys: &[Entity], env: &Env) {
     let selectors: Vec<_> = keys.iter().map(derives_selector).collect();
     let mut read = stream::iter(selectors)
