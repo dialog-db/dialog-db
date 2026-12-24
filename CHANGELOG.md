@@ -16,7 +16,9 @@ says how to cut a release.
 
 ### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
 
-For [#1055](https://github.com/dialog-db/dialog-db/issues/1055).
+[#1608](https://github.com/dialog-db/dialog-db/pull/1608), for
+[#1055](https://github.com/dialog-db/dialog-db/issues/1055) and
+[#1493](https://github.com/dialog-db/dialog-db/issues/1493).
 
 A definition that folds in a premise, `(?b :board/score* (count ?n))`,
 stores the fold as a rule of its own, under `dialog.n.f.<hash>/count`. The
