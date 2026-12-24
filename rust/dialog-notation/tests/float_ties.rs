@@ -391,13 +391,16 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         .submit(&format!(
             "(claim (:a/t text) :xyz.a/t)\n\
              (assert (y:3 :a/f {k}))\n\
-             (concept (?p :c/member {{:n ?n}}) (?p :a/f ?n))"
+             (claim (:c/member {{:n float}}) :xyz.c/member)\n\
+             (concept (?p :c/member {{:n ?n}}) (?p :a/f ?n))\n\
+             (concept (?p :c/unclaimed {{:n ?n}}) (?p :a/f ?n))"
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
 
     let near = set(&["y:1", "y:3"]);
     let every = set(&["y:1", "y:2", "y:3"]);
+    let none = set(&[]);
     let mut wrong = Vec::new();
     for (at, (body, expected, in_concept)) in [
         (format!("(?p :a/f {k})"), &near, &near),
@@ -409,6 +412,13 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
         // A member meets what the concept concluded, and its `float` read
         // concludes 2^53 of each.
         (format!("(?p :c/member {{:n {k}}})"), &every, &every),
+        // With no claim the member has no type to take the literal as.
+        (format!("(?p :c/unclaimed {{:n {k}}})"), &none, &none),
+        (
+            "(?p :c/unclaimed {:n 9007199254740992})".into(),
+            &every,
+            &every,
+        ),
         // What a `float` read gives of each is 2^53.
         (format!("(?p :a/f ?v) (?v = {k})"), &every, &near),
     ]

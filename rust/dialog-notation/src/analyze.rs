@@ -177,7 +177,18 @@ impl State {
             }
         }
         self.record_sends(&primitives);
-        let diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        // The warnings on the forms taken, after the refusals.
+        let warned: Vec<Diagnostic> = phased
+            .warned
+            .into_iter()
+            .filter(|(at, _)| !refused.contains_key(at))
+            .flat_map(|(at, said)| said.into_iter().map(move |said| (at, said)))
+            .map(|(at, said)| {
+                Diagnostic::warned(Some(trees[at].clone()), vec![Segment::Item(at)], said)
+            })
+            .collect();
+        let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        diagnostics.extend(warned);
         (primitives, diagnostics)
     }
 
@@ -281,12 +292,18 @@ impl State {
 /// The first spelling in `tree` the design records and this release
 /// does not build, and what it is ([`Error::Unbuilt`]): a ranked
 /// sentinel, an application of a list of values to a variable,
-/// `([:draft :published] ?state)` (A2); and a layer elected by a variant
+/// `([:draft :published] ?state)` (A2), wherever it does not type the
+/// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form.
 fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
+    let mut typing = Vec::new();
+    read_listings(tree, &mut typing);
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
+        if typing.iter().any(|listed| std::ptr::eq(*listed, part)) {
+            continue;
+        }
         let Syntax::Application(operator, operand) = part else {
             match part {
                 Syntax::Map(entries) => {
@@ -330,6 +347,43 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, &'static str)> {
         open.extend(operand.items.iter().rev());
     }
     None
+}
+
+/// Into `found`, each part of `tree` that types the value of a read by a
+/// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
+/// record: in a premise of a definition or of a select, and within
+/// `unless` there. In a head, a write or a macro's clause the
+/// same form types no read.
+fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+    fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let written = crate::phase::option(written).unwrap_or(written);
+        if crate::phase::listing(written).is_some() {
+            found.push(written);
+        } else if let Syntax::Map(entries) = written {
+            entries.iter().for_each(|(_, member)| value(member, found));
+        }
+    }
+    fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        let Syntax::Application(_, operand) = written else {
+            return;
+        };
+        if crate::phase::is_fact(written) {
+            if let Some(is) = operand.items.get(1) {
+                value(is, found);
+            }
+        } else if written.applies() == Some("unless") {
+            operand.items.iter().for_each(|item| premise(item, found));
+        }
+    }
+    let Syntax::Application(_, operand) = tree else {
+        return;
+    };
+    let read = match tree.applies() {
+        Some("select" | "effect") => operand.items.as_slice(),
+        Some("deduce" | "concept") => operand.items.get(1..).unwrap_or_default(),
+        _ => return,
+    };
+    read.iter().for_each(|item| premise(item, found));
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands, so that
@@ -597,7 +651,7 @@ impl Analyzer {
 
     /// Read a document that lets go definitions of the concepts `leaving`
     /// with each of them reading as its claim says: a write of what one
-    /// binds is refused, wherever in the document it is.
+    /// binds is not warned of by it, wherever in the document it is.
     pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
         self.state.relations.leave(leaving);
         crate::phase::document::settle_reads(&mut self.state.relations);

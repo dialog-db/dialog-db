@@ -432,6 +432,47 @@ impl Mistyped {
         format!("{} {}", if vowel { "an" } else { "a" }, self.declared)
     }
 
+    /// Whether both types are of numbers: a number of one is read as a
+    /// number of the other, which may be another number.
+    fn numbers(&self) -> bool {
+        let number = |word: &str| crate::phase::claim::number(word);
+        number(&self.bound) && number(&self.declared)
+    }
+
+    /// Whether no value is of both types as it is: of two types of an
+    /// entity some values are, and of `any`, and of a record whose members
+    /// are not known (`{}`) into one, it is not told.
+    pub(crate) fn never(&self) -> bool {
+        self.bound != "any"
+            && !(self.bound == "{}" && self.declared.starts_with('{'))
+            && self.shares().is_none()
+    }
+
+    /// The warning on a write that is taken though no value the definitions
+    /// known of `concepts`, which it reads, bind is of the claim's type.
+    pub(crate) fn unmet(&self, concepts: &str) -> String {
+        let why = match self.numbers() {
+            true => format!(
+                "each is read as {}, which may be another number",
+                self.a_declared()
+            ),
+            false => format!(
+                "no {} is {}, so nothing is concluded from those definitions",
+                self.bound,
+                self.a_declared()
+            ),
+        };
+        format!(
+            "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
+             claim takes {}: {why}; declare a claim for the concept, or define it with {}",
+            self.write,
+            self.variable,
+            self.bound,
+            self.declared,
+            self.a_declared()
+        )
+    }
+
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
@@ -538,8 +579,7 @@ impl Mistyped {
         if let Some(why) = self.shares() {
             return why;
         }
-        let number = |word: &str| crate::phase::claim::number(word);
-        match number(&self.bound) && number(&self.declared) {
+        match self.numbers() {
             true => format!("a value read so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the rule would conclude nothing",
@@ -612,6 +652,28 @@ pub struct Unlisted {
     pub listing: String,
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
+    /// The claim to write for the concept the variable is read through,
+    /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
+    /// written and its definitions give cases the listing lists.
+    pub claim: Option<String>,
+}
+
+impl Unlisted {
+    /// How to have the write taken.
+    fn remedy(&self) -> String {
+        match &self.claim {
+            Some(claim) => format!(
+                "no claim says the type of the concept {} is read through: write one before it, \
+                 `{claim}`",
+                self.variable
+            ),
+            None => format!(
+                "read {} through a claim of `{}` over the attribute it is read from, in a \
+                 premise beside this write",
+                self.variable, self.listing
+            ),
+        }
+    }
 }
 
 /// A form whose expansion does not end, as the expander refused it.
@@ -793,10 +855,8 @@ pub enum Error {
     /// the variable, the listing and the type the premises read.
     #[error(
         "{} writes {}, which its premises read as {}, where its claim takes {}: a value of {} \
-         need not be a case of {}, and one that is not would be stored under it; read {} \
-         through a claim of the listing, `{}`",
-        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.variable,
-        .0.listing
+         need not be a case of {}, and its claim holds no other; {}",
+        .0.write, .0.variable, .0.bound, .0.listing, .0.bound, .0.listing, .0.remedy()
     )]
     Unlisted(Box<Unlisted>),
     /// A claim keeping its facts under a name Dialog-DB cannot keep as a
@@ -988,13 +1048,14 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
-    /// A member of a concept that its premises read by listings with no
-    /// case in common, so that it can hold no value: the head as written,
-    /// the member, and the listings, in one order whatever order the
+    /// A member of a concept, or a variable, that its premises read by
+    /// listings with no case in common, so that it can hold no value: the
+    /// head as written, or a read of the variable, the member or the
+    /// variable, and the listings, in one order whatever order the
     /// premises are in.
     #[error(
         "{0} gives {1} a value its premises read as {read}: no case is in all of them, so there \
-         is no such value and the concept would hold nothing",
+         is no such value and nothing would be answered",
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),

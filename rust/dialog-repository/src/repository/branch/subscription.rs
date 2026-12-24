@@ -1324,6 +1324,7 @@ where
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
+            without: None,
         }
     }
 
@@ -1352,6 +1353,7 @@ where
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
+            without: None,
         })
     }
 

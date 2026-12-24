@@ -904,7 +904,9 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
         .iter()
         .map(|(word, _)| {
             format!(
-                "(concept (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                "(claim (:o/{word} {{:n any :v (option {word})}}) :xyz.o/{word})\n\
+                 (concept (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
+                 (concept (?p :u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();
@@ -913,22 +915,25 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut questions = Vec::new();
     for (left, one) in CLAIMS {
         for (right, other) in CLAIMS {
-            let one = one.or(other);
-            let pairs = (0..grid.numbers.len())
-                .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
-                .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
-                .collect::<BTreeSet<_>>();
-            let first = format!("(?p :g/{left} ?v)");
-            let second = format!("(?q :o/{right} {{:n ?n :v ?v}})");
-            for (body, subject) in [
-                (format!("{first} {second}"), Subject::Left),
-                (format!("{second} {first}"), Subject::Right),
-            ] {
-                questions.push(Question {
-                    body,
-                    pairs: pairs.clone(),
-                    subject,
-                });
+            // The claim says the type of `o`'s member; `u`'s has none, so
+            // the other side is read as its own claim says.
+            for (concept, one) in [("o", one.or(other)), ("u", one)] {
+                let pairs = (0..grid.numbers.len())
+                    .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
+                    .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
+                    .collect::<BTreeSet<_>>();
+                let first = format!("(?p :g/{left} ?v)");
+                let second = format!("(?q :{concept}/{right} {{:n ?n :v ?v}})");
+                for (body, subject) in [
+                    (format!("{first} {second}"), Subject::Left),
+                    (format!("{second} {first}"), Subject::Right),
+                ] {
+                    questions.push(Question {
+                        body,
+                        pairs: pairs.clone(),
+                        subject,
+                    });
+                }
             }
         }
     }
