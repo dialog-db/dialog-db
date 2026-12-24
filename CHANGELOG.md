@@ -1707,7 +1707,8 @@ This one also showed where the delete only took a key out of its leaf.
 
 What this changes for you:
 
-- An edit after such a delete succeeds, and every buffered write is read.
+- An edit after such a delete succeeds, and every buffered write is read,
+  unless an earlier release had damaged the tree already (below).
 - Neither fault was seen at the default tree sizes, in trees of up to three
   million entries. Trees of small nodes show both at once.
 
@@ -1716,10 +1717,14 @@ Why: a buffered write is an entry of the tree like any other.
 #### Compatibility and migration
 
 - What a replica stores and syncs keeps its form, and nothing is rewritten.
-- A tree that such a delete has already damaged is not repaired. In it a look-up
-  of a key finds nothing where a scan finds its value. Some keys are found again
-  after further edits near them, most are not. This was seen in trees of small
-  nodes alone: no way to it is known at the default sizes.
+- A tree that such a delete has already damaged is not repaired. Mostly a scan
+  of it no longer finds what was written. More rarely a look-up of a key finds
+  nothing where a scan finds its value, or the tree reads right and an edit of
+  it still fails, with "Forced index run member was not an index node" or
+  "Fused subtrees had mismatched heights". Such a tree can refuse every further
+  commit ([#1577](https://github.com/dialog-db/dialog-db/issues/1577)). This was
+  seen in trees of small nodes alone: no way to it is known at the default
+  sizes.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
