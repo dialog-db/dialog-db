@@ -596,6 +596,7 @@ impl Landing {
 
 /// The word that `rule`, a rule about syntax, expands: what its premise
 /// `(expand (word …))` applies.
+#[cfg(feature = "repository")]
 fn expanded_word(rule: &Syntax) -> Option<String> {
     let core = crate::phase::Core::read(rule).ok()??;
     let mut premises = core.when.iter().map(|member| &member.form);
@@ -715,6 +716,7 @@ pub struct Analyzer {
     aside: Option<BTreeMap<usize, Vec<Diagnostic>>>,
     /// The words the macros of a host and the rules about syntax of the
     /// documents expand, beside the prelude's.
+    #[cfg(feature = "repository")]
     words: std::collections::BTreeSet<String>,
     /// The names macros wrote in what they made of each form of a document
     /// being checked that is on the branch already.
@@ -763,6 +765,7 @@ impl Analyzer {
             served: std::collections::BTreeSet::new(),
             ruled: Vec::new(),
             aside: None,
+            #[cfg(feature = "repository")]
             words: std::collections::BTreeSet::new(),
             #[cfg(feature = "repository")]
             expands: Vec::new(),
@@ -853,9 +856,9 @@ impl Analyzer {
         mut self,
         expander: impl crate::phase::Macro + 'static,
     ) -> Result<Self, Error> {
-        let word = expander.word().to_string();
+        #[cfg(feature = "repository")]
+        self.words.insert(expander.word().to_string());
         self.state.agreed = self.state.agreed.clone().with_macro(expander)?;
-        self.words.insert(word);
         self.edition = Edition::next();
         Ok(self)
     }
@@ -1190,6 +1193,7 @@ impl Analyzer {
         if !landing.defines_nothing() {
             self.edition = Edition::next();
         }
+        #[cfg(feature = "repository")]
         self.words.extend(landing.words());
         // What was accepted at the check is no refusal here: a word is
         // refused by the prelude's words and the host's macros alone.
