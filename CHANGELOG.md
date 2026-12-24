@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: an effect on an entry of a collection is refused as one
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
+[#1553](https://github.com/dialog-db/dialog-db/pull/1553), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
 
 `(effect (?x :todo/tags* {"home" ?v}) …)` was refused with `no premise under
 :when reads it`, which its head does. The refusal says now that an effect
