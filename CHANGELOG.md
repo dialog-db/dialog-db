@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A merge on a replica that holds part of the tree asks together for the blocks it needs
 
-For [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
+[#1570](https://github.com/dialog-db/dialog-db/pull/1570), for [#1333](https://github.com/dialog-db/dialog-db/issues/1333).
 
 A merge compares the two sides and applies what differs. It fetched the
 blocks of the comparison one step at a time, and those of the tree it writes
@@ -29,7 +29,8 @@ What this changes for you:
 - A pull that merges on a partial replica waits for fewer round trips: one fact
   changed on each side of 2,000 takes 3 or 4, where it took from 4 to 14 by
   how the tree is cut.
-- It fetches the blocks it did, and the merged tree is the same.
+- It fetches the blocks it did, now and then one more or one fewer, and the
+  merged tree is the same.
 
 Why: a merge fetches only what the two sides changed, which left it waiting
 for more, smaller answers in turn. A round trip is what a replica far from
