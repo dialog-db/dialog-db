@@ -1016,9 +1016,9 @@ impl TransactionCommit<&Branch> {
         // budget the branch's caches were built with.
         let entries = branch.caches().limits.entry_capacity();
         let caches = Caches {
-            causality: CausalityCache::with_capacity(entries),
-            contexts: ContextCache::with_capacity(entries),
-            records: Cache::with_capacity(entries),
+            causality: CausalityCache::deferred(entries),
+            contexts: ContextCache::deferred(entries),
+            records: Cache::deferred(entries),
             ..branch.caches()
         };
 

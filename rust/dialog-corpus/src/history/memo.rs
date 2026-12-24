@@ -63,6 +63,15 @@ impl CausalityCache {
         }
     }
 
+    /// [`with_capacity`](Self::with_capacity), taking the memory for each
+    /// kind of verdict at the first one ([`Cache::deferred`]).
+    pub fn deferred(capacity: usize) -> Self {
+        Self {
+            claims: Cache::deferred(capacity),
+            ancestors: Cache::deferred(capacity),
+        }
+    }
+
     /// How many verdicts the cache remembers now, of both kinds.
     pub fn len(&self) -> usize {
         self.claims.len() + self.ancestors.len()
