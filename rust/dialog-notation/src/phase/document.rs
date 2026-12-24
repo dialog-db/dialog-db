@@ -692,7 +692,9 @@ fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations:
 /// by its body. A concept of a short name derives into the claim a
 /// document declares of its name, and is refused where none has its
 /// record; where no claim declares its name, it infers its own
-/// ([`Claim::inferred`]), its record typed by its body.
+/// ([`Claim::inferred`]), its record typed by its body. One whose relation
+/// is a `!` name is refused, as a `deduce` into it is
+/// ([`Error::Concluded`](crate::Error::Concluded)).
 fn declare_concept(
     tree: &Syntax,
     core: &super::Core,
@@ -711,6 +713,14 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
+    // A `!` name is the channel's, and a deduction is in no channel: taken,
+    // the concept would stand where the claim's sends are written.
+    if super::fact_parts(&head.form)
+        .and_then(|(_, relation, _)| relation.as_label())
+        .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
+    {
+        return Err(crate::Error::Concluded(head.form.to_string()));
+    }
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);

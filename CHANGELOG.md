@@ -14,71 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: what an effect is called is a fact beside it, `@name`
+### Breaking: a concept or a view is not named by a `!` name
 
-[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+[#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
 
-An effect's name was a part of its body, and so of its identity. It is a
-`dialog.meta/name` fact beside the rule now, as the name of any definition
-is, and is written so:
-
-```clj
-(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
-  (?todo :todo/status ?s)
-  (?s boolean/not ?next)
-  (assert (?todo :todo/status ?next)))
-
-(retract (effect :todo/toggle! @name :app.todo/flip))
-```
+`(:x/y! …)` is the claim `:x/y` in the channel, and a deduction is in no
+channel. A definition of such a name is refused at the check, as a `deduce`
+into it already was.
 
 What this changes for you:
 
-- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
-  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
-  as before.
-- One body on one trigger is one effect, whatever it is called. Given two
-  names it is one rule that goes by both. `(retract (effect …))` by one takes
-  that name, and the rule goes with its last: until then it stands and fires,
-  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
-  renamed by giving it the new name and revoking the old, in either order.
-  `@name _` takes every effect on the trigger with all its names, as
-  `:name _` did.
-- Several effects on one trigger may go by one name, as before: each fires,
-  and a revoke by the name takes it of them all.
-- An effect defined, revoked and defined again in one document stands, by the
-  name it was given last. The second definition was passed over as a repeat of
-  the first.
-- An effect may have no name. It is retracted by `@name _` or by its entity.
-- A name a peer said of an effect finds it, as one of your own does. It did
-  not before, when the name was in the body.
-- A rule about syntax cannot name the effect it writes: neither `:name` nor
-  `@name` is taken in its template. Name the form that uses the rule,
-  `(app/toggle … @name :app.todo/flip)`.
-- An `induce` with a name and no `:on` is taken with a warning, as before: its
-  name is stored now, and no revoke finds it by it, as a revoke asks for the
-  trigger first.
-- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
-  `Error::NameWithin` is a new case to match.
-- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
-  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
-  write `(retract rule:…)`, which takes both.
+- `(concept (?t :x/y! {…}) …)` and `(view/html (?t :x/y! …) …)` are refused,
+  `Error::Concluded`, also where no claim of `:x/y` is declared. They were
+  taken, and beside `(claim (:x/y …))` the command could then not be sent,
+  while an effect on `:x/y!` fired for what the concept answered. Give the
+  concept a name of its own.
 
-Why: a name points at a definition, and is changed without changing what it
-points at. As part of the body, one effect under two names was two rules, and
-both fired.
+Why: a definition that was taken stopped a command that worked.
 
-#### Compatibility and migration
-
-- No release stored an effect with a name, so nothing a release wrote moves.
-- A branch written by an unreleased build holds each named effect under
-  another entity than it has now. Until it is upgraded such an effect does
-  not fire, is reported under `dialog.rule/invalid`, and is still found by its
-  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
-  A stored name that no keyword spells, which only a peer can have written, is
-  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
-- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
-  with any rule it moves. A fact of a relation of your own about the rule,
-  `@my/tag`, stays on the entity it was written on.
+Compatibility: nothing stored is rewritten and no rule has another identity.
+A concept of such a name that a replica already holds goes on deriving; a
+document that defines it is refused when it is read again. An effect stored
+while the concept was there goes on firing for what the concept answers, and
+storing it again under its name does not replace it.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -98,6 +56,29 @@ What this changes for you:
 
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
+
+### A fact written with no subject says its layer
+
+[#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
+
+`(assert (:x/y {…} :in :channel))` is `(assert (:x/y! {…}))`, written in
+full. A fact with no subject took no `:in`, so one could be sent into
+`:channel` alone, through `!`.
+
+What this changes for you:
+
+- `(:x/y {…} :in channel:outbox)` is taken at the top level in an `assert`,
+  in an effect's body, as an effect's trigger, and as a premise. It was
+  refused, `Error::Unknown` or `Error::Refused`.
+- The entity it gets is the one that its relation and value derive, in every
+  layer the same.
+- Refused as before: `:in` beside a `!` name, `:in _` on a write, a retract
+  with no subject, and a handler that names a layer.
+
+Why: a send into a named channel had to be given an entity by hand, which
+the `!` form derives.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
 
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
@@ -207,61 +188,6 @@ What this changes for you:
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
-
-### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
-
-[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
-
-A relation written among a form's parts, `@key value`, is a fact about each
-definition the form gives, and no part of the form:
-
-```clj
-(deduce (?t :todo/loud ?x) (?t :todo/title ?x)
-  @name :todo/loudly
-  @doc/tag* :greeting, :lobby)
-```
-
-What this changes for you:
-
-- `@name v` gives `dialog.meta/name`, and a key with a domain, `@my/name v`,
-  gives `my/name`. The fact is on the entity of each rule, concept or claim
-  the form gives. The definition is the same with it and without it, so two
-  forms that differ in it alone are one rule, with what both say.
-- `@name :app/greet`, a keyword, and `@description "…"`, a text, are the only
-  keys with no domain. Any other, `@nmae`, is refused (`Error::UnknownSaid`), as
-  is a value of another type (`Error::SaidType`).
-- A key of several values is starred, and the values stand with a comma
-  between them. A key with no star and two values is refused,
-  `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
-  that defines nothing, or on a form inside another, `Error::MisplacedSaid`.
-- `@my/name` is checked as an `assert` of the fact is: its claim has to be
-  there, and the value has to be of its type. `dialog.meta/` is the engine's
-  to write: an `assert` or a rule of it is refused as before. Retracting a
-  rule takes what is said of it under `dialog.meta/` with it.
-- A document says all of it at once: a rule it names, retracts, and writes
-  again without a name keeps the name. Sent as three documents, the last
-  leaves the rule without one.
-- A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
-  between the values of a starred key it is refused, `Error::StrayComma`. It
-  was read as part of the word beside it, so `[1, 2]` was refused and
-  `[:a, :b]` read as other names.
-- A document that prints gives back its commas and its keys as written.
-- For an embedder: `Step::Relate`, `Did::Related`, `Syntax::Said` and
-  `Segment::Said` are new cases to match.
-
-Why: what is said about a definition had no place in the notation but its
-labels, which are part of what a form is.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. An older release
-  reads the new facts as it reads any fact.
-- What is said of a claim is on the entity of its attribute for now, and moves
-  to an entity of the claim's own with
-  [#1484](https://github.com/dialog-db/dialog-db/issues/1484), before a
-  release. Do not rely on where it is.
-- An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
-  can no longer be written as a word.
 
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
@@ -2394,6 +2320,61 @@ not fail the rows beside it.
 - An older release reads what this one writes, and fails the reads this one
   answers.
 
+### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
+
+[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
+
+A relation written among a form's parts, `@key value`, is a fact about each
+definition the form gives, and no part of the form:
+
+```clj
+(deduce (?t :todo/loud ?x) (?t :todo/title ?x)
+  @name :todo/loudly
+  @doc/tag* :greeting, :lobby)
+```
+
+What this changes for you:
+
+- `@name v` gives `dialog.meta/name`, and a key with a domain, `@my/name v`,
+  gives `my/name`. The fact is on the entity of each rule, concept or claim
+  the form gives. The definition is the same with it and without it, so two
+  forms that differ in it alone are one rule, with what both say.
+- `@name :app/greet`, a keyword, and `@description "…"`, a text, are the only
+  keys with no domain. Any other, `@nmae`, is refused (`Error::UnknownSaid`), as
+  is a value of another type (`Error::SaidType`).
+- A key of several values is starred, and the values stand with a comma
+  between them. A key with no star and two values is refused,
+  `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
+  that defines nothing, or on a form inside another, `Error::MisplacedSaid`.
+- `@my/name` is checked as an `assert` of the fact is: its claim has to be
+  there, and the value has to be of its type. `dialog.meta/` is the engine's
+  to write: an `assert` or a rule of it is refused as before. Retracting a
+  rule takes what is said of it under `dialog.meta/` with it.
+- A document says all of it at once: a rule it names, retracts, and writes
+  again without a name keeps the name. Sent as three documents, the last
+  leaves the rule without one.
+- A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
+  between the values of a starred key it is refused, `Error::StrayComma`. It
+  was read as part of the word beside it, so `[1, 2]` was refused and
+  `[:a, :b]` read as other names.
+- A document that prints gives back its commas and its keys as written.
+- For an embedder: `Step::Relate`, `Did::Related`, `Syntax::Said` and
+  `Segment::Said` are new cases to match.
+
+Why: what is said about a definition had no place in the notation but its
+labels, which are part of what a form is.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. An older release
+  reads the new facts as it reads any fact.
+- What is said of a claim is on the entity of its attribute for now, and moves
+  to an entity of the claim's own with
+  [#1484](https://github.com/dialog-db/dialog-db/issues/1484), before a
+  release. Do not rely on where it is.
+- An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
+  can no longer be written as a word.
+
 ### `command` is gone: a command is a claim, sent by its `!` name
 
 Milestone 1.2, C1 (R46–R48 in `design/notation-requirements.md`). The
@@ -2618,6 +2599,32 @@ Why: premises are a set and variables' names are the author's, so
 neither may change a verdict or a refusal. A tie and a direct read say
 the same thing of a variable, so they are checked alike.
 
+### A read looks up the rules of the relations it reads, and fetches nothing of the others
+
+[#1318](https://github.com/dialog-db/dialog-db/pull/1318). Part of
+[#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+
+To learn whether a rule derives a relation, a branch looks up the
+relation's own key in the `dialog.rule/derives` index and the key of the
+keyed collection it is an entry of. It read the whole index before, so the
+first read on a replica that fetches on demand fetched an entry of every
+rule the head holds, and read it again after each change of any rule.
+
+The two keys are asked for at once, after the part of the index's tree
+their routes share is read once, so where they lie in two blocks a first
+read waits for one round trip and not two.
+
+What this changes for you:
+
+- No answer changes, and nothing in the API.
+- A replica that holds part of a tree fetches less on its first read, by
+  how many rules have nothing to do with the read.
+- A read of a relation some rule derives still asks for every rule to be
+  fetched ahead of it, where the replica fetches ahead at all.
+
+Why: replicas hold part of a tree and fetch the rest on demand, so what a
+read fetches may not grow with rules it has nothing to do with.
+
 ### A select's head fold is named by what it folds, not by how it is written
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
@@ -2649,6 +2656,71 @@ What this changes for you:
   `dialog.n.h.<hash>/max`, shows another hash.
 
 Why: an identity follows what a thing means, never how it is written.
+
+### Breaking: a variable is checked by everything `=` ties it to, at any distance
+
+[#1438](https://github.com/dialog-db/dialog-db/pull/1438), fixes
+[#1288](https://github.com/dialog-db/dialog-db/issues/1288).
+
+A write of `?n`, by a select's head, a page's event or a rule, was checked by
+what binds `?n` nearest. A tie one `=` farther said nothing of it, though
+the values are one. Every variable `=` joins is now checked as one variable
+that all their premises read.
+
+What this changes for you:
+
+- With `?a` a natural and `?b` an integer, `(?n = ?a) (?n = ?m) (?m = ?b)`
+  holds a natural. A select or a page that puts `?n` into a `text` or a
+  `float` is refused, `Error::Mistyped`, as it was with
+  `(?n = ?a) (?n = ?b)`.
+- An integer read tied to a natural, `(?c :c/i ?n) (?c :c/n ?a) (?n = ?a)`,
+  is a natural, so a select or a page may put it into one. It was refused.
+- A number read as several number types, by one variable or by a tie, goes
+  into a field of each of them, sized types included: one read as `natural`
+  and `natural8` goes into either, and one read as `natural` and `integer8`
+  into either or an `integer`. Read by one variable, `(?c :c/n ?n)
+  (?c :c/n8 ?n)`, it was refused by a sized field.
+- So a float tied to a whole number goes into either type, from a select, a
+  page or a rule, in whatever order the premises are written. Some orders
+  were refused, and so were some rules that put it into a `float`,
+  `Error::Unsupported`. A whole number tied to no float still goes into no
+  float field.
+- A rule is stricter where one of the types is `float32`: it concludes the
+  number only into a field that holds all of them, else `Error::Mistyped`. A
+  `deduce` did so before; an `induce` was accepted, and stored a whole number
+  rounded to the nearest `float32`
+  ([#1142](https://github.com/dialog-db/dialog-db/issues/1142)). Compare the
+  two there and do not tie them: `(?n <= ?b) (?n >= ?b)` for `(?n = ?b)`.
+- A count tied to a float, `(?c :c/s* (count ?a)) (?n = ?a) (?c :c/f ?b)
+  (?n = ?b)`, is one number too: a page may send it into a `natural` or a
+  `float`. A count tied to a number of another type is otherwise accepted or
+  refused as before.
+- `=` between values of types no value is both of is refused,
+  `Error::Refused`, also where a formula, arithmetic, a count or a value
+  written out gives one of them. The refusal names both premises. Of two
+  written claims it was refused already; these were accepted and matched
+  nothing:
+  - a count, `(?c :c/title ?n) (?c :c/tag* (count ?n))` of a text `:c/title`;
+  - arithmetic, `({:of ?q :with 1} math/sum ?a) (?c :c/title ?b) (?a = ?b)`;
+  - a value written out, `(?c :c/title ?n) (?n = 1)`;
+  - a count of a value whose read is given a type,
+    `(?c :c/any (text ?n)) (?c :c/tag* (count ?n))`.
+- Each refusal rests on the rule's own text (arithmetic, a count, a written
+  value) or on written claims, and never on which definitions a relation
+  happens to have: another definition may come later.
+- Where a name has several claims, a tie is checked by the one the read
+  means, `(?c :d/x (natural ?n))`, whichever was written first. A read that
+  does not say which is refused as before, `Error::Several`. A claim that
+  arrives later never turns off a rule that was accepted.
+
+Why: a tie means one thing wherever it is written.
+
+#### Compatibility and migration
+
+- Nothing stored changes and every rule keeps its identity: only the check of
+  a submitted text differs. A rule an earlier release stored that this one
+  refuses stays, and answers as before. Notation text an app keeps is
+  checked again when it is submitted.
 
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
@@ -3080,6 +3152,72 @@ What this changes for you:
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
 in a select, answered the same read two ways.
+
+### Breaking: what an effect is called is a fact beside it, `@name`
+
+[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+
+An effect's name was a part of its body, and so of its identity. It is a
+`dialog.meta/name` fact beside the rule now, as the name of any definition
+is, and is written so:
+
+```clj
+(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+
+(retract (effect :todo/toggle! @name :app.todo/flip))
+```
+
+What this changes for you:
+
+- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
+  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
+  as before.
+- One body on one trigger is one effect, whatever it is called. Given two
+  names it is one rule that goes by both. `(retract (effect …))` by one takes
+  that name, and the rule goes with its last: until then it stands and fires,
+  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
+  renamed by giving it the new name and revoking the old, in either order.
+  `@name _` takes every effect on the trigger with all its names, as
+  `:name _` did.
+- Several effects on one trigger may go by one name, as before: each fires,
+  and a revoke by the name takes it of them all.
+- An effect defined, revoked and defined again in one document stands, by the
+  name it was given last. The second definition was passed over as a repeat of
+  the first.
+- An effect may have no name. It is retracted by `@name _` or by its entity.
+- A name a peer said of an effect finds it, as one of your own does. It did
+  not before, when the name was in the body.
+- A rule about syntax cannot name the effect it writes: neither `:name` nor
+  `@name` is taken in its template. Name the form that uses the rule,
+  `(app/toggle … @name :app.todo/flip)`.
+- An `induce` with a name and no `:on` is taken with a warning, as before: its
+  name is stored now, and no revoke finds it by it, as a revoke asks for the
+  trigger first.
+- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
+  `Error::NameWithin` is a new case to match.
+- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
+  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
+  write `(retract rule:…)`, which takes both.
+
+Why: a name points at a definition, and is changed without changing what it
+points at. As part of the body, one effect under two names was two rules, and
+both fired.
+
+#### Compatibility and migration
+
+- No release stored an effect with a name, so nothing a release wrote moves.
+- A branch written by an unreleased build holds each named effect under
+  another entity than it has now. Until it is upgraded such an effect does
+  not fire, is reported under `dialog.rule/invalid`, and is still found by its
+  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+  A stored name that no keyword spells, which only a peer can have written, is
+  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
+- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
+  with any rule it moves. A fact of a relation of your own about the rule,
+  `@my/tag`, stays on the entity it was written on.
 
 ### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
 
@@ -9813,6 +9951,29 @@ What this changes for you:
   the refinement, so a rule that lists nothing does not pay for the new field.
 
 Why: what a claim may declare, a read has to be able to name.
+
+### A select may open with a type written on `_`, and a listing types any relation of a fact
+
+[#1451](https://github.com/dialog-db/dialog-db/issues/1451).
+
+A type on `_`, `(text _)` or `([:done :todo] _)`, says which values a fact is
+read for without naming one. It was taken in every premise but the one a select
+reports, the first. A listing was taken only in the first relation of a fact
+that says several.
+
+What this changes for you:
+
+- `(select (?x :m/a* (text _)))` answers, alone or with premises after it, what
+  it answers with a variable in the place of `_`. So do an entry,
+  `{:k (text _)}`, and a fact of several relations. It was refused with "is
+  concluded with no value", about a name of the notation's own.
+- `(?x :m/b ?v :m/s ([:done :todo] ?s))` reads as `(?x :m/s ([:done :todo] ?s)
+  :m/b ?v)` does. It was refused as "a ranked sentinel".
+- `(option _)` on its own is still refused, as `(option ?v)` is, now with the
+  reason it is.
+
+Why: a type means the same wherever a value is read, and an error is about what
+its author wrote.
 
 ### The greatest keys of a collection are read from its end
 

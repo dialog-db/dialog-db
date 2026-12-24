@@ -752,10 +752,13 @@ where
     assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
     assert_eq!(desk.stored(&flip, "name").await?.len(), 1);
     // Retracted by its entity between, it stands too.
-    desk.apply("(retract (effect :todo/toggle! @name _))").await?;
-    desk.apply(&format!("{FLIP} (retract {flip}) {new}")).await?;
+    desk.apply("(retract (effect :todo/toggle! @name _))")
+        .await?;
+    desk.apply(&format!("{FLIP} (retract {flip}) {new}"))
+        .await?;
     assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
-    desk.apply("(retract (effect :todo/toggle! @name _))").await?;
+    desk.apply("(retract (effect :todo/toggle! @name _))")
+        .await?;
     // And revoked again: the second revoke is no repeat of the first, for a
     // definition stands between.
     for text in [
