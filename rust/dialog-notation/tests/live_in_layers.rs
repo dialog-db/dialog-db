@@ -459,6 +459,36 @@ async fn it_keeps_a_live_recursion_whose_row_loses_one_of_two_supports() -> Resu
     Ok(())
 }
 
+/// A whole number written in a live query is met by the facts that are that
+/// number, before a write and after it, whatever type the claim it is read
+/// through gives it (#1521).
+#[dialog_common::test]
+async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
+    let facts = "(assert (p:0 :z/raw* 1)) (assert (p:1 :z/raw* 1.25)) (assert (p:1 :z/raw* 1.5))";
+    let writes: &[&str] = &[
+        "(retract (p:1 :z/raw* 1.25))",
+        "(retract (p:1 :z/raw* 1.5))",
+        "(retract (p:0 :z/raw* 1))",
+        "(assert (p:2 :z/raw* 1.75))",
+        "(assert (p:2 :z/raw* 1))",
+    ];
+    // A whole type refuses a fraction written where it stands.
+    let (whole, each): (&[&str], &[&str]) = (&["1", "1.0"], &["1", "1.0", "1.25"]);
+    for (claim, numbers) in [
+        ("any", each),
+        ("float", each),
+        ("natural", whole),
+        ("integer", whole),
+    ] {
+        let claims = format!("(claim (:z/a* {claim}) :app.z/a) (claim (:z/raw* any) :app.z/a)");
+        for number in numbers {
+            let select = format!("(select (?p :z/a* {number}))");
+            keeps(&[(&claims, &select, facts, writes)]).await?;
+        }
+    }
+    Ok(())
+}
+
 /// A rule on a cycle is withdrawn, and a fact written, with one poll for
 /// both. The search follows the rules as they stand after, and its join on
 /// the state before meets the rule that was, where a read in a layer of what
