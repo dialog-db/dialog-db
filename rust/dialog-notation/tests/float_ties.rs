@@ -662,3 +662,44 @@ async fn it_finds_what_a_sized_float_reads_as_the_number_written() -> Result<()>
     }
     Ok(())
 }
+
+/// A `natural` and a `float` meet where the number each reads is one number,
+/// whichever premise is written first: 2^53 + 1 is not the 2^53 of a float
+/// beside it, and neither number is concluded from the two. (The order the
+/// planner runs them in is forced in `written_number_tests`, in the engine.)
+#[dialog_common::test]
+async fn it_joins_no_natural_with_the_float_nearest_it_through_an_entity() -> Result<()> {
+    let premises = ["(c:3 :c/f ?n)", "(c:3 :c/on ?c)", "(?c :c/n ?n)"];
+    for (natural, rows) in [
+        ("9007199254740993", vec![]),
+        ("9007199254740992", vec!["(c:3 :r/k* 9007199254740992)"]),
+    ] {
+        for [a, b, c] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let body = format!("{} {} {}", premises[a], premises[b], premises[c]);
+            let mut notebook = Notebook::open().await?;
+            for line in [
+                "(claim (:c/n natural) :mt.c/n)\n(claim (:c/f float) :mt.c/f)\n\
+                 (claim (:c/on entity) :mt.c/on)\n(claim (:r/k* natural) :mt.r/k)"
+                    .to_string(),
+                format!(
+                    "(assert (c:3 :c/n {natural}))\n(assert (c:3 :c/f 9007199254740992.0))\n\
+                     (assert (c:3 :c/on c:3))"
+                ),
+                format!("(deduce (?c :r/k* ?n) {body})"),
+            ] {
+                let (_, said) = notebook.submit(&line).await?;
+                assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+            }
+            let (found, _) = notebook.submit("(select (?c :r/k* ?v))").await?;
+            assert_eq!(found, rows, "{natural}: {body}");
+        }
+    }
+    Ok(())
+}
