@@ -1041,6 +1041,7 @@ mod tests {
         use super::{SpineSlot, Stamp};
         use crate::Cardinality;
         use crate::helpers::CountingBlocks;
+        use dialog_search_tree::helpers::Holding;
 
         let store = CountingBlocks::new();
         let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
@@ -1071,6 +1072,8 @@ mod tests {
             store.flush(&mut delta);
         }
 
+        // Keeps the nodes read, as a replica does.
+        let held = Holding::new(&store);
         let of = "user:300";
         let retract = |is: &Value| Instruction::Retract(count(of, is.clone()));
         let assert = |cardinality| Instruction::Assert(count(of, four.clone()), cardinality);
@@ -1079,7 +1082,7 @@ mod tests {
         let batch = BufferedBatch::apply_telling(
             &SpineSlot::new(),
             &tree,
-            &store,
+            &held,
             Stamp::Fresh(version(3)),
             stream::iter(vec![retract(&four), assert(Cardinality::One)]),
             WriteScope::Application,
@@ -1094,7 +1097,7 @@ mod tests {
         store.reset();
         let batch = batch
             .then_apply_telling(
-                &store,
+                &held,
                 Stamp::Fresh(version(3)),
                 stream::iter(vec![retract(&near), assert(Cardinality::Many)]),
                 WriteScope::Application,
@@ -1105,12 +1108,12 @@ mod tests {
             )
             .await?;
         assert_eq!(store.reads(), 0, "the cell is read already");
-        let landed = batch.seal(&store, &mut ArchiveDelta::zero(), true).await?;
+        let landed = batch.seal(&held, &mut ArchiveDelta::zero(), true).await?;
 
         let once = BufferedBatch::apply_reusing(
             &SpineSlot::new(),
             &tree,
-            &store,
+            &held,
             Some(version(3)),
             stream::iter(vec![
                 retract(&four),
@@ -1120,7 +1123,7 @@ mod tests {
             WriteScope::Application,
         )
         .await?
-        .seal(&store, &mut ArchiveDelta::zero(), true)
+        .seal(&held, &mut ArchiveDelta::zero(), true)
         .await?;
         assert_eq!(landed.root(), once.root());
         Ok(())
