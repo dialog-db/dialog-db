@@ -1338,7 +1338,7 @@ pub(crate) fn shape(one: &Type, other: &Type) -> Type {
 /// where they share a member it can read in both, `{:m ?v}`, whatever else
 /// either has, since a pattern names some members only, or where each may be
 /// empty.
-fn meets(one: &Type, other: &Type) -> bool {
+pub(crate) fn meets(one: &Type, other: &Type) -> bool {
     match (one, other) {
         (Type::Any, _) | (_, Type::Any) => true,
         (Type::Record(members), Type::Record(others)) => {

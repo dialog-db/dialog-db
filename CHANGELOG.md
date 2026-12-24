@@ -14,6 +14,21 @@ says how to cut a release.
 
 ## Unreleased
 
+### A write reads the nodes its buffered writes go to together
+
+[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
+
+When the writes buffered in an index node outgrow it, it hands the largest
+groups to its children. It read those children one after another, and over a
+remote each took a round trip. It now reads them together, level by level.
+
+What this changes for you:
+
+- A commit or a merge that has to fetch such nodes waits for fewer round trips.
+  The nodes it reads and the tree it writes are the same.
+
+Why: which children take writes is known before any of them is read.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
@@ -151,7 +166,8 @@ What this changes for you:
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
   where its source is of the type. A case that a listing does not list is
-  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
+  refused by a change of its own
+  ([#1564](https://github.com/dialog-db/dialog-db/pull/1564)).
 
 Why: what a definition binds is a fact about that definition, and a peer
 may add another at any time. A type taken from it made a reader's identity
@@ -3102,6 +3118,80 @@ manifest showed with `value_encoding`.
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
 
+### Breaking: what an effect is called is a fact beside it, `@name`
+
+[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+
+An effect's name was a part of its body, and so of its identity. It is a
+`dialog.meta/name` fact beside the rule now, as the name of any definition
+is, and is written so:
+
+```clj
+(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+
+(retract (effect :todo/toggle! @name :app.todo/flip))
+```
+
+What this changes for you:
+
+- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
+  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
+  as before.
+- `@name :a, :b` was refused with the advice to write `@name*`, which is no
+  key. It says to write the form once for each name.
+- One body on one trigger is one effect, whatever it is called. Given two
+  names it is one rule that goes by both. `(retract (effect …))` by one takes
+  that name, and the rule goes with its last: until then it stands and fires,
+  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
+  renamed by giving it the new name and revoking the old, in either order.
+  `@name _` takes every effect on the trigger with all its names, as
+  `:name _` did.
+- One exception: two replicas that each revoke one of an effect's two names,
+  neither having heard of the other, leave it with none once merged, and it
+  fires on, on both. `@name _` or its entity takes it, and `(select (?r
+  :rule/trigger* ?t) (unless (?r :rule/name* _)))` lists the effects with no
+  name, with `(claim (:rule/trigger* any) :dialog.rule/trigger)` and `(claim
+  (:rule/name* any) :dialog.meta/name)`.
+- Several effects on one trigger may go by one name, as before: each fires,
+  and a revoke by the name takes it of them all.
+- An effect defined, revoked and defined again in one document stands, by the
+  name it was given last. The second definition was passed over as a repeat of
+  the first.
+- An effect may have no name. It is retracted by `@name _` or by its entity.
+- A name a peer said of an effect finds it, as one of your own does. It did
+  not before, when the name was in the body.
+- A rule about syntax cannot name the effect it writes: neither `:name` nor
+  `@name` is taken in its template. Name the form that uses the rule,
+  `(app/toggle … @name :app.todo/flip)`.
+- An `induce` with a name and no `:on` is taken with a warning, as before: its
+  name is stored now, and no revoke finds it by it, as a revoke asks for the
+  trigger first.
+- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
+  `Error::NameWithin` is a new case to match.
+- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
+  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
+  write `(retract rule:…)`, which takes both.
+
+Why: a name points at a definition, and is changed without changing what it
+points at. As part of the body, one effect under two names was two rules, and
+both fired.
+
+#### Compatibility and migration
+
+- No release stored an effect with a name, so nothing a release wrote moves.
+- A branch written by an unreleased build holds each named effect under
+  another entity than it has now. Until it is upgraded such an effect does
+  not fire, is reported under `dialog.rule/invalid`, and is still found by its
+  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+  A stored name that no keyword spells, which only a peer can have written, is
+  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
+- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
+  with any rule it moves. A fact of a relation of your own about the rule,
+  `@my/tag`, stays on the entity it was written on.
+
 ### In a browser, a read of a large object goes on when nobody waits for it
 
 For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
@@ -3192,80 +3282,6 @@ What this changes for you:
 
 Why: the order cases are written in says nothing about them, and each
 value of the narrower listing is one the claim takes.
-
-### Breaking: what an effect is called is a fact beside it, `@name`
-
-[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
-
-An effect's name was a part of its body, and so of its identity. It is a
-`dialog.meta/name` fact beside the rule now, as the name of any definition
-is, and is written so:
-
-```clj
-(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
-  (?todo :todo/status ?s)
-  (?s boolean/not ?next)
-  (assert (?todo :todo/status ?next)))
-
-(retract (effect :todo/toggle! @name :app.todo/flip))
-```
-
-What this changes for you:
-
-- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
-  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
-  as before.
-- `@name :a, :b` was refused with the advice to write `@name*`, which is no
-  key. It says to write the form once for each name.
-- One body on one trigger is one effect, whatever it is called. Given two
-  names it is one rule that goes by both. `(retract (effect …))` by one takes
-  that name, and the rule goes with its last: until then it stands and fires,
-  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
-  renamed by giving it the new name and revoking the old, in either order.
-  `@name _` takes every effect on the trigger with all its names, as
-  `:name _` did.
-- One exception: two replicas that each revoke one of an effect's two names,
-  neither having heard of the other, leave it with none once merged, and it
-  fires on, on both. `@name _` or its entity takes it, and `(select (?r
-  :rule/trigger* ?t) (unless (?r :rule/name* _)))` lists the effects with no
-  name, with `(claim (:rule/trigger* any) :dialog.rule/trigger)` and `(claim
-  (:rule/name* any) :dialog.meta/name)`.
-- Several effects on one trigger may go by one name, as before: each fires,
-  and a revoke by the name takes it of them all.
-- An effect defined, revoked and defined again in one document stands, by the
-  name it was given last. The second definition was passed over as a repeat of
-  the first.
-- An effect may have no name. It is retracted by `@name _` or by its entity.
-- A name a peer said of an effect finds it, as one of your own does. It did
-  not before, when the name was in the body.
-- A rule about syntax cannot name the effect it writes: neither `:name` nor
-  `@name` is taken in its template. Name the form that uses the rule,
-  `(app/toggle … @name :app.todo/flip)`.
-- An `induce` with a name and no `:on` is taken with a warning, as before: its
-  name is stored now, and no revoke finds it by it, as a revoke asks for the
-  trigger first.
-- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
-  `Error::NameWithin` is a new case to match.
-- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
-  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
-  write `(retract rule:…)`, which takes both.
-
-Why: a name points at a definition, and is changed without changing what it
-points at. As part of the body, one effect under two names was two rules, and
-both fired.
-
-#### Compatibility and migration
-
-- No release stored an effect with a name, so nothing a release wrote moves.
-- A branch written by an unreleased build holds each named effect under
-  another entity than it has now. Until it is upgraded such an effect does
-  not fire, is reported under `dialog.rule/invalid`, and is still found by its
-  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
-  A stored name that no keyword spells, which only a peer can have written, is
-  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
-- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
-  with any rule it moves. A fact of a relation of your own about the rule,
-  `@my/tag`, stays on the entity it was written on.
 
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
@@ -3635,6 +3651,27 @@ bare branch left a stack that could not open; a document or a rule
 forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
+
+### Breaking: an effect on an entry of a collection is refused as one
+
+[#1553](https://github.com/dialog-db/dialog-db/pull/1553), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
+
+`(effect (?x :todo/tags* {"home" ?v}) …)` was refused with `no premise under
+:when reads it`, which its head does. The refusal says now that an effect
+cannot fire on an entry of a collection yet, and what to write instead.
+
+What this changes for you:
+
+- The refusal is `Error::EntryTrigger`, of the kind `entry-trigger`, where it
+  was `Error::Untriggered`. It is new, so a `match` over every `Error` has to
+  name it.
+- It is the same for an entry named in full, `:on :app.todo.tags/home`.
+- Written with no trigger, `(induce {:when #{(?x :todo/tags* {"home" ?v})}
+  :assert #{(?x :todo/home ?v)}})`, the rule is taken as before. It fires on a
+  write of any relation its premises read.
+- An effect on a trigger no premise reads is refused as before.
+
+Why: a refusal has to say something its author can act on.
 
 ### A window over a keyed collection read by its entries reads a window's worth too
 
@@ -4034,6 +4071,56 @@ What this changes for you:
 - Such a select answers. Before, the check accepted it and every row failed as "the row of a/t says no value of it": its report looked for the first read's field by position, while beside a read that may be missing the select merges the subject's reads into one read whose fields are named by attribute. The report now finds the field bound to the first read's variable, whatever the variable or the claim's attribute is called.
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
+
+### Breaking: what a `coalesce` gives is held to the claim it is written into
+
+[#1564](https://github.com/dialog-db/dialog-db/pull/1564), for
+[#1316](https://github.com/dialog-db/dialog-db/issues/1316).
+
+A `coalesce` gives its source or its fallback. The check of a write looked at
+the source alone, and not at whether it is a listed case. So a rule could store
+`:huge` under a claim that lists `[:done :todo]`.
+
+What this changes for you:
+
+- A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
+  into a claim of `[:done :todo]` is refused at the check, with
+  `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
+  fallback that is a variable, a member of a record, written in place or by an
+  equality, an entry of a keyed collection, a retraction and a command a page
+  sends.
+- A record given whole is held to the members its claim declares: `"none"` or
+  `{:b 2}` as the fallback of a `{:a text}` is refused with `Error::Mistyped`.
+  So is a record with a member read as `any`, and a value read as `any`: the
+  engine does not narrow a record given whole to the claim's members. Read the
+  members by name, with their types. A member written by its name is taken and
+  narrowed, but for one a pattern takes out of a plain `any`
+  ([#1580](https://github.com/dialog-db/dialog-db/issues/1580)).
+- A key that names no member of the record, `{:a "s" "k" 1}`, and a set are
+  refused there too.
+- Where `coalesce`s give each other in a ring, what else gives any of them is
+  held to the claim.
+- A source read as `any` or `keyword` is refused there too, as it is when it is
+  written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
+  ?u))`.
+- A fallback of another type, `"none"` where the claim is a `natural`, is
+  refused with `Error::Mistyped`.
+- A fallback that does not fit is refused also where the source is always there,
+  so that it is never given. Such a rule ran before. One that a peer stored
+  still does.
+- The error names the source or the fallback that does not fit, and what to
+  write. It is in the new field `given` of `Unlisted` and `Mistyped`.
+- The error for an unlisted value says to type the variable where it is read,
+  `([:done :todo] ?v)`. That is now taken in a premise of a view and of an
+  `(induce {:when …})` too, where it was refused as not built.
+
+Why: what a claim lists is all it holds, whichever way a value comes in.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity moves and there is nothing to run. A
+  rule stored before is not checked again, and answers what it answered. Its
+  text is refused where it is submitted anew.
 
 ### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
 
