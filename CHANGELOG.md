@@ -2333,7 +2333,8 @@ Why: an identity follows what a thing means, never how it is written.
 
 ### Breaking: a variable is checked by everything `=` ties it to, at any distance
 
-Fixes [#1288](https://github.com/dialog-db/dialog-db/issues/1288).
+[#1438](https://github.com/dialog-db/dialog-db/pull/1438), fixes
+[#1288](https://github.com/dialog-db/dialog-db/issues/1288).
 
 A write of `?n`, by a select's head, a page's event or a rule, was checked by
 what binds `?n` nearest. A tie one `=` farther said nothing of it, though
@@ -2357,7 +2358,7 @@ What this changes for you:
   already; these were accepted and matched nothing:
   - a count, `(?c :c/title ?n) (?c :c/tag* (count ?n))` of a text `:c/title`;
   - arithmetic, `({:of ?q :with 1} math/sum ?a) (?c :c/title ?b) (?a = ?b)`;
-  - a value written out, `(?c :c/title ?n) (?n = 1)`.
+  - a value written out, `(?c :c/title ?n) (?n = 1)`;
   - a count of a value whose read is given a type,
     `(?c :c/any (text ?n)) (?c :c/tag* (count ?n))`.
 - Each refusal rests on the rule's own text (arithmetic, a count, a written
