@@ -2973,10 +2973,7 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             return Ok(self.continuing(&concept, bundle));
         }
         let first_read = self.shared.reads().len();
-        // Boxed: a warm read finds its rules above, and what assembling them
-        // takes is a large future, moved with this one otherwise.
-        let assembling = Box::pin(self.assemble_bundle(&input, &key, under));
-        let (bundle, skipped) = assembling.await?;
+        let (bundle, skipped) = self.assemble_bundle(&input, &key, under).await?;
         let skipped = LeftOut::of(skipped);
         if let Some(skipped) = &skipped {
             Box::pin(self.report_skipped(skipped)).await;
@@ -3076,8 +3073,7 @@ impl Provider<SetAside> for QueryEnv<'_> {
             let (held, other) = cache.bundles_of(concept, &key);
             bundles.extend(held);
             if let Some(descriptor) = other {
-                let assembling = Box::pin(self.assemble_bundle(&descriptor, &key, under));
-                bundles.push(assembling.await?.0);
+                bundles.push(self.assemble_bundle(&descriptor, &key, under).await?.0);
             }
         }
         let learned = cache.learned(&key);
@@ -3377,12 +3373,14 @@ impl QueryEnv<'_> {
         // the lookup. A larger tree has them in many, and none is guessed.
         let bodies = Selector::new().of_starting_with("rule:");
         let ahead = self.foretell(bodies, Extent::Together).await;
+        // Boxed, as a set that stands is assembled once: what assembling
+        // takes is a large future, which every read would carry otherwise.
+        let assembled = Box::pin(self.assemble(input, plan_cache, key, at));
         if ahead {
-            let assembled = self.assemble(input, plan_cache, key, at);
             let foretold = async { Box::pin(self.foretell_rules(input)).await };
             return once_asked(&crate::Routes::of(self.env), assembled, foretold).await;
         }
-        self.assemble(input, plan_cache, key, at).await
+        assembled.await
     }
 
     /// [`assemble_bundle`](Self::assemble_bundle), of what its reads answer.

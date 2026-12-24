@@ -1283,8 +1283,8 @@ impl TransactionCommit<TransactionBatch> {
 /// Each run but the last left out one claim more of the layers' pointers, or
 /// kept what a lookup that had failed read when it was made again.
 struct Remint {
-    changes: Staged,
-    transients: Changes,
+    /// None once taken by the only run there can be.
+    link: Option<(Staged, Changes)>,
     /// Whether the stack reads a durable layer, so there is one to leave
     /// out: the transients are kept only then. The changes are shared.
     layered: bool,
@@ -1297,8 +1297,7 @@ impl Remint {
             .flat_map(|stack| &stack.durables)
             .any(|durable| durable.revision.is_some());
         Self {
-            changes,
-            transients,
+            link: Some((changes, transients)),
             layered,
         }
     }
@@ -1310,11 +1309,11 @@ impl Remint {
 
     /// What the next run mints.
     fn take(&mut self) -> (Staged, Changes) {
-        if self.layered {
-            (self.changes.clone(), self.transients.clone())
-        } else {
-            (take(&mut self.changes), take(&mut self.transients))
-        }
+        let link = match self.layered {
+            true => self.link.clone(),
+            false => self.link.take(),
+        };
+        link.unwrap_or_default()
     }
 }
 

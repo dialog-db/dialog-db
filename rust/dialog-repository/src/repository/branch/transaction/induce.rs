@@ -108,6 +108,7 @@ use futures_util::{StreamExt as _, TryStreamExt, join, stream};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
+use crate::Routes;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
@@ -586,7 +587,7 @@ where
         // Close the touched set over derivation: a base-fact write
         // reaches inductive rules premised on the derived concepts it
         // (transitively) supports through deductive rules.
-        dispatch
+        let keys = dispatch
             .expand_through_deduction(&mut touched, &mut derived, &overlay, env)
             .await?;
 
@@ -594,11 +595,7 @@ where
         // touched attribute, kept across commits. Nothing ever
         // enumerates all rules.
         let mut candidates: BTreeSet<Entity> = BTreeSet::new();
-        candidates.extend(
-            dispatch
-                .filed(Watch::On, &probes(&touched), &overlay, env)
-                .await?,
-        );
+        candidates.extend(dispatch.filed(Watch::On, &keys, &overlay, env).await?);
         candidates.extend(installed.iter().cloned());
 
         // Attributes that changed derivedly: a candidate premised on
@@ -1564,7 +1561,11 @@ impl<'a> Dispatch<'a> {
         if !missing.is_empty() {
             // Boxed, as most commits find every key remembered: what reading
             // takes is a large future, moved with this one otherwise.
-            let read = Box::pin(self.look_up_missing(trigger, missing, env)).await?;
+            let read = if Routes::of(env).fetches(self.view.subject().did()) {
+                Box::pin(self.look_up_missing(trigger, missing, env)).await?
+            } else {
+                Box::pin(self.look_up_held(trigger, missing, env)).await?
+            };
             for (key, entities) in read {
                 found.extend(entities.iter().cloned());
                 cache.record_triggered(trigger, key, rules, entities);
@@ -1573,7 +1574,23 @@ impl<'a> Dispatch<'a> {
         Ok(found)
     }
 
-    /// The rules filed under each of `missing`, read from the tree.
+    /// The rules filed under each of `missing`, read from a tree this replica
+    /// holds: one after another, as no fetch is waited for and the next
+    /// finds the blocks the one before it read.
+    async fn look_up_held<Env: TreeEnv>(
+        &self,
+        trigger: Watch,
+        missing: Vec<Entity>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, Arc<[Entity]>)>, DialogCorpusError> {
+        let mut read = Vec::with_capacity(missing.len());
+        for key in missing {
+            read.push(self.read_filed(trigger, key, env).await?);
+        }
+        Ok(read)
+    }
+
+    /// The rules filed under each of `missing`, read from the tree at once.
     async fn look_up_missing<Env: TreeEnv>(
         &self,
         trigger: Watch,
@@ -1625,18 +1642,31 @@ impl<'a> Dispatch<'a> {
     /// late-installed deductive rules are picked up automatically.
     /// Polarity is deliberately ignored across derived edges: through
     /// negation, an assertion of a base fact can retract a derived one.
+    ///
+    /// Returns the trigger-index entities of all that is `touched` then, and
+    /// none where no rule is held that one could name.
     async fn expand_through_deduction<Env: RuleEnv>(
         &self,
         touched: &mut BTreeSet<Reach>,
         derived: &mut BTreeSet<Reach>,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<(), Halted> {
+    ) -> Result<Vec<Entity>, Halted> {
+        let mut keys = Vec::new();
+        if !self.holds_rules(overlay) {
+            return Ok(keys);
+        }
         let mut frontier: BTreeSet<Reach> = touched.clone();
         let mut followed: BTreeSet<Entity> = BTreeSet::new();
         while !frontier.is_empty() {
+            let asked = keys.len();
+            for key in probes(&frontier) {
+                if !keys[..asked].contains(&key) {
+                    keys.push(key);
+                }
+            }
             let readers = self
-                .filed(Watch::Reads, &probes(&frontier), overlay, env)
+                .filed(Watch::Reads, &keys[asked..], overlay, env)
                 .await?;
             frontier.clear();
             // The bodies of a level at once: none of them says which other
@@ -1669,7 +1699,17 @@ impl<'a> Dispatch<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(keys)
+    }
+
+    /// Whether any rule fact is held that names a rule by what it watches or
+    /// reads: in a line's tree, as far as is known without reading it, in a
+    /// session layer or in the overlay.
+    fn holds_rules(&self, overlay: &OverlayTriggers) -> bool {
+        self.lines().any(|line| line.rules.is_some())
+            || [&self.held, overlay]
+                .iter()
+                .any(|slice| !slice.on.is_empty() || !slice.reads.is_empty())
     }
 
     /// Hydrate a deductive body: content-addressed cache, then overlay
