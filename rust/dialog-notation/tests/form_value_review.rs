@@ -2,7 +2,9 @@
 //! `design/macros/claim-stored-form.md`, at `b86868e7`: the cases their
 //! prototype (`tests/form_value.rs`) does not run, or prints and does not
 //! assert. The findings are in `design/macros/reviews/form-value-review.md`;
-//! each names its test here.
+//! each names its test here. The last five tests are a second pass, of
+//! the document at `1c17e0aa`; the copied helpers are still the
+//! prototype's at `b86868e7`.
 //!
 //! Nothing in the crates is changed. The helpers down to [`pattern`] are
 //! the prototype's own, copied, since a test file cannot use another's
@@ -1961,5 +1963,65 @@ fn rule_one_holds_at_a_run_and_has_no_spelling_at_a_key() -> Result<()> {
         refused.to_string().contains("no map holds one"),
         "{refused}"
     );
+    Ok(())
+}
+
+/// Rule 1 where it holds: a datum inside a datum, and a datum that is
+/// itself a quote (a map under `()` whose operator is `quote`, which a
+/// peer can store). Each is built under one more quote, no variable of
+/// it stands outside a quote, and what the outer quote holds is the
+/// datum again.
+#[test]
+fn rule_one_holds_for_a_datum_inside_a_datum_and_a_datum_that_is_a_quote() -> Result<()> {
+    let template = guarded("(assert (thing:1 :app/default ?p))", &BTreeSet::new())?;
+    let template = pattern(&template, Layout::Proposed, &mut Made::default())?;
+    let nested = list([
+        list([symbol("?t")?])?,
+        composite(Composite::map([(
+            Value::from("k".to_string()),
+            symbol("_")?,
+        )]))?,
+    ])?;
+    let quote = composite(Composite::map([(
+        mark(),
+        list([symbol("quote")?, symbol("?t")?])?,
+    )]))?;
+    for datum in [nested, quote] {
+        let mut row = Match::new();
+        assert!(Pattern::Term(variable("p")).unify(&datum, &mut row)?);
+        let built = template
+            .build(&row)
+            .ok_or_else(|| anyhow!("the template builds a value"))?;
+        let expansion = back(&built);
+        let mut outside = BTreeSet::new();
+        loose(&expansion, &mut outside);
+        assert!(outside.is_empty(), "{}", shown(&built));
+        let Node::Apply(parts) = &expansion else {
+            bail!("an expansion is a form");
+        };
+        let Some(Node::Apply(fact)) = parts.get(1) else {
+            bail!("the expansion asserts a fact");
+        };
+        let Some(Node::Apply(held)) = fact.get(2) else {
+            bail!("the fact's value is a quote");
+        };
+        let held = held.get(1).ok_or_else(|| anyhow!("a quote holds a form"))?;
+        assert_eq!(plain(held, Layout::Proposed)?, datum);
+    }
+    Ok(())
+}
+
+/// What choice 3's leaning binds with it. The entity of a rule is to be
+/// the hash of its canonical core form's value, and that value is laid
+/// out by part 4: the ordinary rule's core form under the two layouts of
+/// choice 2 is two values, so two entities. Choosing the leaning in 0.6
+/// chooses the layout of a call for every rule, with or without a quote
+/// in it.
+#[test]
+fn the_canonical_core_form_under_the_two_layouts_of_a_call_is_two_values() -> Result<()> {
+    let proposed = canonical_core(&core("(?x :thing/size ?n) (?x :thing/kind :small)"))?;
+    let other = plain(&back(&proposed), Layout::CallIsList)?;
+    assert_ne!(Syntax::entity_of(&proposed)?, Syntax::entity_of(&other)?);
+    assert!(bytes(&other)?.len() < bytes(&proposed)?.len());
     Ok(())
 }

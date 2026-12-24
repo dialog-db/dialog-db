@@ -3,10 +3,11 @@
 **Verdict: holds with named changes.** The value of part 4 can be kept, with
 three rules it lacks (findings 5, 6, 8). The leaning of choice 3, the core
 form's hash as the entity in 0.6, does not hold as argued (finding 1). Part 1
-is still wrong in one row and short of two (2, 3, 4). Reviewed at `b86868e7`.
+is still wrong in one row and short of two (2, 3, 4). Reviewed at `b86868e7`;
+the last section, "Second pass", is of `1c17e0aa` and stands where they differ.
 
 - **Verified**: a test in `rust/dialog-notation/tests/form_value_review.rs`
-  asserts it (26 tests, all pass). Run
+  asserts it (31 tests, all pass). Run
   `CARGO_INCREMENTAL=0 cargo test -p dialog-notation --test form_value_review`.
   A test that documents a fault asserts the faulty behaviour.
 - **Read**: the code at the file and line given. **Reasoned**: argued here.
@@ -296,3 +297,104 @@ entity is not the hash of its value.
 - `statement.rs` and `upgrade_rules` were read at their heads only.
 - #1480 and #1460 were not read in full. R54 was read at its source; R66 only
   as the claim's document quotes it.
+
+## Second pass, of the document at `1c17e0aa` (its tests at `2e85c1b6`)
+
+**Verdict unchanged: holds with named changes.** The author's 17 tests pass
+(run), and the engine's column of part 6 is now asserted. The finding numbers
+in this section are the first review's, at `d0d7ae71`, as the author uses them.
+
+### Where the author disagrees
+
+- **Finding 6, third item: the author is right and I was wrong.** Verified,
+  `a_keyword_tied_inside_a_pattern_is_lifted_and_a_number_is_not`: `{:a :open}`
+  against `{:a ?a} (?a = :open)`, the same with a text, and `[:open ?b]`
+  against `[?a ?b] (?a = :open)` are one entity each; with `1` they are two.
+  Read, `phase/closure.rs`, `closed_deduce`: the number is kept on purpose
+  (#1145). Part 6's row for a number is right as put.
+- **Finding 4: right that the value is no fault in itself; rule 1 as worded
+  does not close it.** Rule 2 passes its own test and was not attacked. It
+  costs part 4's "a form that is data is its own value": by that test the form
+  `[/?t /_]`, which is data, is not the value it is as data. Verified:
+  - It holds for a datum inside a datum, for a datum that is itself a quote
+    (`rule_one_holds_for_a_datum_inside_a_datum_and_a_datum_that_is_a_quote`),
+    and at a run, each member under a quote of its own.
+  - **An expansion expanded again breaks it**,
+    `a_rule_that_takes_any_call_takes_a_quote_and_builds_what_it_holds_bare`.
+    A quote is a call. A rule with the pattern `(assert (?s ?r (?op ?x)))` and
+    the template `(assert (?s ?r ?x))` takes the first expansion, `(assert
+    (thing:1 :app/default '[?t]))`; `?x` is bound by a pattern over the form,
+    so rule 1 adds nothing; it builds `[?t]` bare, and `?t` is the second
+    expansion's variable. Its author wrote no `quote`, and `(?op ... ?rest)` is
+    the pattern part 4 gives for "a rule that takes any call". The document
+    should add a third rule, of the kind it already gives the mark: **a pattern
+    that does not write `quote` does not take a quote.** That makes `quote` a
+    construct the engine knows, in 0.6 if the value is.
+  - **It has no spelling at a key**,
+    `rule_one_holds_at_a_run_and_has_no_spelling_at_a_key`: for `{?k 1}` with
+    `?k` bound to data, the quote is a map and no map is a key. Say: such a
+    template is refused where it is defined.
+  - A variable bound by a pattern over the form and by a fact both is no
+    breach (reasoned): what is built is what the document held. But "a pattern
+    over the form" has to be told from any other premise, and part 7 proposes
+    that a rule about syntax is an ordinary rule over claimed relations. A
+    fact a peer stores under `syntax.form/value` is then "the form". Not run:
+    this branch stores no such rule. Say that the relation is read from the
+    temporary layer only.
+- **Finding 2: right about the case, and part 1's row is wrong because of
+  it.** Two claims, two rules, is R54. By the same sentence the fault is where
+  today gives **one** rule under two claims, verified in the first review,
+  `what_a_stored_rule_does_not_hold_of_the_claim_it_was_checked_against`: a
+  constant where the typed part stands, a record the rule writes, the members
+  a premise does not read, the cases of an enum. Part 1 says the type staying
+  moves "nothing". To stay by R54 it has to be written in those places, which
+  moves the entity of every such rule: 0.6, or R54 holds for a variable only.
+
+### Part 1 and choices 1 to 3
+
+- **Choice 1 is not the whole choice.** Read on the integration branch at
+  `890e3395`: only a quote stores a form's value (`compile.rs:2258`); no rule
+  about syntax exists there, and a rule holding `syntax/read` is refused when
+  compiled (`supplied_tests.rs`, head). Three public surfaces hand today's
+  value to an embedder, who can store it: the `tree` cell of `syntax/read` in
+  a select (`supplied.rs:152`), `Syntax::entity`, `form:` and the value's
+  reference (`syntax.rs:1125`), and `Syntax::encode` (`syntax.rs:1135`). The
+  refusal leaves all three. Say what 0.6 promises of them.
+- **Choice 3's leaning decides choice 1, and the document does not say so.**
+  Verified, `the_canonical_core_form_under_the_two_layouts_of_a_call_is_two_values`:
+  the ordinary rule's core form under choice 2's two layouts is two entities.
+  With the leaning, the mark, the text keys and every spelling of part 4 are in
+  every rule's entity, quote or none, so "refuses the quote, and the value
+  stays free to change" is not on offer. Choices 1 to 3 are one choice of two
+  answers: (A) part 4's value, its three rules and the writer, all in 0.6; (B)
+  the refusal, and a name that does not pass through a form's value. Put them
+  so: A's cost is the sum, and choice 1 says of it "none of it is started".
+- **The leaning is coherent, and narrower than "only the writer".** Reasoned.
+  A writer with no reader can exist: `reference.rs` is one today, and `judge`
+  needs only rule to name. Three things the document should then say:
+  - The writer prints the engine's canonical rule. Choice 3 says "with the
+    four rules of part 7"; `judge` holds a body, not text, and the four rules
+    give two values where the engine names one rule (section 7 above).
+  - What pins it: bytes for each construct, as #1526 asks; and, over every
+    rule of the fixtures and tests, that rules equal by the new entity are the
+    rules equal by today's reference, but for part 6's listed rows. That can be
+    asserted now. That two rules never print one value only a reader proves.
+  - So shipping the reader is not 0.6's, but every spelling it needs is,
+    being in the hashed bytes. One is already owed by part 7's own words: a
+    constant symbol `_` or `?x` inside a pattern has none
+    (`no_pattern_takes_only_a_blank_or_only_one_variable`). The writer prints
+    it as the blank, two rules under one entity, or refuses a rule the engine
+    holds. Unwritten too: formulas, `reduce`, `induce`, layers, a variable
+    whose type no relation gives.
+- **My middle answer is put fairly but for one clause.** "A second canonical
+  form, one that only names" is as true of the leaning in 0.6: both are hashed
+  and never read there. What differs is that the leaning's structure can be
+  stored later, and the middle's does not depend on part 4. That is the trade.
+
+### Not got to in this pass
+
+Nothing ran on the integration branch this time: it was read. The assertion
+over all fixtures that would pin the writer is described, not written. The
+review's helpers are the prototype's at `b86868e7`, so its `form` does not
+apply rule 2. The claim document's changed paragraph was read; it adds nothing
+to test.
