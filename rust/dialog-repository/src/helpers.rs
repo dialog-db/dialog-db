@@ -463,12 +463,27 @@ struct Rounds {
     answered: u64,
     /// The fetches of the round not answered yet.
     open: Vec<Arc<InTransit>>,
+    /// The blocks of the round not answered yet that are here. Whoever
+    /// else asks for one waits for the round with its first reader.
+    landed: Vec<Blake3Hash>,
+    /// The blocks of the rounds answered. A reader that missed one in the
+    /// local store just before it was written there still asks to hydrate
+    /// it, and is answered by the store: that is no fetch, and opens no
+    /// round.
+    arrived: HashSet<Blake3Hash>,
 }
 
 impl Rounds {
     /// Whether the block of every fetch of the round is here.
     fn full(&self) -> bool {
         self.open.iter().all(|fetch| fetch.here())
+    }
+
+    /// End the round: what landed in it has arrived.
+    fn answer(&mut self) {
+        self.answered += 1;
+        self.open.clear();
+        self.arrived.extend(self.landed.drain(..));
     }
 }
 
@@ -581,8 +596,7 @@ impl<'a> InRound<'a> {
                     (settled, joined) = (0, state.open.len());
                 }
                 if settled == SETTLED {
-                    state.answered += 1;
-                    state.open.clear();
+                    state.answer();
                     return;
                 }
             }
@@ -723,7 +737,11 @@ impl<P> Counting<P> {
     /// Clear the tally, the observed concurrency, the fetched blocks and
     /// the rounds. No fetch may be in flight.
     pub fn reset(&self) {
-        self.rounds.lock().answered = 0;
+        {
+            let mut rounds = self.rounds.lock();
+            rounds.answer();
+            rounds.answered = 0;
+        }
         self.fetched.lock().clear();
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
@@ -833,9 +851,14 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
-        let round = match name == type_name::<crate::Hydrate>() {
-            true => InRound::open(&self.rounds),
-            false => None,
+        let wanted = (&input as &dyn Any)
+            .downcast_ref::<crate::HydrationRequest>()
+            .map(|request| request.digest.clone());
+        let round = match &wanted {
+            Some(digest) if !self.rounds.lock().arrived.contains(digest) => {
+                InRound::open(&self.rounds)
+            }
+            _ => None,
         };
         // A block is noted as it arrives, not as its reader goes on after
         // the round: the reader may be gone by then, and the block has been
@@ -846,6 +869,9 @@ impl<P> Counting<P> {
                 && let Some(Ok(Some(block))) =
                     (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
             {
+                if let Some(digest) = wanted {
+                    self.rounds.lock().landed.push(digest);
+                }
                 let mut fetched = self.fetched.lock();
                 if !fetched.iter().any(|held| held == block) {
                     fetched.push(block.clone());

@@ -280,7 +280,8 @@ async fn hydrate_through<Env>(
 where
     Env: Provider<Hydrate> + Holds + ConditionalSync + ?Sized,
 {
-    let routes = Routes::of(env).to(catalog.subject());
+    let held = Routes::of(env);
+    let routes = held.to(catalog.subject());
     let mut unavailable = None;
     let mut failure = None;
     for route in routes {
@@ -303,6 +304,7 @@ where
             lane,
             priority,
         };
+        held.note_asked();
         match Provider::<Hydrate>::execute(env, request).await {
             Ok(Some(bytes)) => return Ok(Some(Buffer::from(bytes.as_ref().clone()))),
             Ok(None) => {}

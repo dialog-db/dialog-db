@@ -1,7 +1,8 @@
 //! What a commit does with a durable layer whose tree does not read where
 //! the commit looks rules up: a tree a peer wrote and this replica took.
 //! The commit is one into the primary, which the layer must not hold up:
-//! it lands without the layer, and the layer is reported.
+//! it lands without the layer, and the layer is reported. Only a failure of
+//! this replica's own storage fails it.
 //!
 //! A commit looks up the relations it touches and no other, a round of its
 //! induction at a time, so the block that does not read is met at the
@@ -224,9 +225,27 @@ enum Met {
     Never,
 }
 
+/// Whether `error` says that this replica's own storage did not answer, or
+/// answered with bytes that are not the block, as `fault` says.
+fn storage_failed(error: &CommitError, fault: Fault) -> bool {
+    let CommitError::Fact(error) = error else {
+        return false;
+    };
+    match fault {
+        Fault::Fails => {
+            matches!(error, DialogCorpusError::Storage(why) if why.contains("the disk failed"))
+        }
+        _ => {
+            matches!(error, DialogCorpusError::Tree(why) if why.contains("did not match the provided hash"))
+        }
+    }
+}
+
 /// `a` holds a tree `b` wrote in which one block does not read, as `fault`
 /// says. A commit of `a`'s into the primary lands whatever block it is,
-/// once, as one commit, with what its rules derive. The layer is reported
+/// once, as one commit, with what its rules derive, unless it is `a`'s own
+/// storage that fails where the commit reads: that fails the commit, which
+/// writes nothing and lands when it is made again. The layer is reported
 /// if the commit looked up a rule there and not if it did not, with a
 /// reason that says what is wrong with the block. It is read again by the
 /// next sync once the block reads.
@@ -269,6 +288,29 @@ async fn lands<S: PeerSpace>(replicas: Vec<Apart<S>>, met: Met, fault: Fault) ->
     let stack = branch.stack().perform(&failing).await?;
     failing.fault(block.clone(), fault);
     let before = branch.revision().context("a head")?;
+    // This replica's own storage: the commit fails and nothing is written,
+    // and the same commit lands once the storage answers.
+    if met != Met::Never && matches!(fault, Fault::Fails | Fault::Corrupt) {
+        let refused = stack
+            .transaction()
+            .assert(ping("one"))
+            .commit()
+            .publish()
+            .perform(&failing)
+            .await
+            .unwrap_err();
+        assert!(failing.failed() > 0, "the commit asked for the block");
+        assert!(
+            storage_failed(&refused, fault),
+            "{met:?}, {fault:?}: {refused:?}"
+        );
+        branch.refresh(&failing).await?;
+        assert_eq!(branch.revision().as_ref(), Some(&before), "no commit");
+        assert_eq!(claimed(&a, &stack, PING, "memory:").await?, 0);
+        assert_eq!(claimed(&a, &stack, &relation, TAB).await?, 0);
+        assert_eq!(reasons(&stack, &notes()), Vec::<String>::new());
+        failing.heal();
+    }
     stack
         .transaction()
         .assert(ping("one"))
@@ -292,8 +334,10 @@ async fn lands<S: PeerSpace>(replicas: Vec<Apart<S>>, met: Met, fault: Fault) ->
     );
 
     let reported = reasons(&stack, &notes());
-    if met == Met::Never {
-        assert_eq!(failing.failed(), 0, "the commit never asked for the block");
+    if met == Met::Never || matches!(fault, Fault::Fails | Fault::Corrupt) {
+        if met == Met::Never {
+            assert_eq!(failing.failed(), 0, "the commit never asked for the block");
+        }
         assert_eq!(reported, Vec::<String>::new());
         assert_eq!(read(&stack, &a.operator).await?, ids(&["a1", "b1"]));
         return Ok(());
@@ -302,8 +346,8 @@ async fn lands<S: PeerSpace>(replicas: Vec<Apart<S>>, met: Met, fault: Fault) ->
     assert!(stands_unread(&reported, &theirs), "{reported:?}");
     // What a person does about it differs, so the reason says which.
     let says = match fault {
-        Fault::Fails => "the disk failed",
-        Fault::Corrupt | Fault::Tampered => "did not match the provided hash",
+        Fault::Fails | Fault::Corrupt => unreachable!("the commit fails"),
+        Fault::Tampered => "did not match the provided hash",
         Fault::Absent => "not found",
         Fault::Away => "the remote did not answer",
     };

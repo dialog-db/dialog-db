@@ -112,8 +112,8 @@ where
     }
 
     /// The record of `version` among the ops still buffered on the route
-    /// to it, when one there verifies: read from what this replica holds,
-    /// never from a leaf ([`PersistentTree::first_buffered`]).
+    /// to it, when one there verifies: read without the nodes below the
+    /// buffer that holds it ([`PersistentTree::first_buffered`]).
     ///
     /// Only the newest buffered op of each key is considered, so a record
     /// a newer op retracted is not found here. A candidate that does not
@@ -321,7 +321,9 @@ where
         // writes its record there, and only a flush pushes it down into a
         // leaf (which the flush then holds). One there that verifies is
         // the record of this version, since two valid records cannot share
-        // one, so the leaf need not be read.
+        // one, so the leaf need not be read. The nodes above it are read as
+        // the walk to the leaf would, so what this fetches does not depend
+        // on which of them another read brought first.
         if let Some(record) = self.buffered_record(version).await? {
             self.records.insert(*version, record.clone());
             return Ok(Some(record));

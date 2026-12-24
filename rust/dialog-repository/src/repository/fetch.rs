@@ -350,6 +350,8 @@ async fn warm_source(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use anyhow::Result;
     use dialog_effects::archive::ArchiveError;
     use dialog_effects::archive::Load as ArchiveLoad;
@@ -1463,6 +1465,37 @@ mod tests {
             ],
             "the blocks fetched of a range that takes many leaves, and of one \
              that lies in one, the root counted"
+        );
+        Ok(())
+    }
+
+    /// A guess at a range takes all of it where [`Extent::TOGETHER`]
+    /// blocks or fewer hold it, and nothing past the nodes above it where
+    /// one more does.
+    #[dialog_common::test]
+    async fn it_takes_a_guess_whole_or_not_at_all() -> Result<()> {
+        let root = 1;
+        let mut met = BTreeSet::new();
+        for entities in [60, 80, 100, 120, 400] {
+            let seed = Seed::new(COLD_SEED);
+            let origin = Origin::holding(Some(&seed), None, entities).await?;
+            for of in ["", "id:1", "id:2", "id:3", "id:4", "id:5"] {
+                let range = || Selector::new().of_starting_with(of);
+                let whole = fetched_by(&origin, range(), Extent::Whole).await? - root;
+                let guessed = fetched_by(&origin, range(), Extent::Together).await? - root;
+                let short = whole <= Extent::TOGETHER as u64;
+                assert_eq!(
+                    guessed,
+                    if short { whole } else { 0 },
+                    "of the {whole} blocks that hold what starts with {of:?}"
+                );
+                met.insert(whole);
+            }
+        }
+        let most = Extent::TOGETHER as u64;
+        assert!(
+            met.contains(&most) && met.iter().any(|&whole| whole > most),
+            "fixture: a range at the bound and one past it, of {met:?}"
         );
         Ok(())
     }

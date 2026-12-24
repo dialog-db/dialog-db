@@ -622,7 +622,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{on_entities, reads_entities};
+    use super::{attribute_on, on_entities, on_entity, reads_entities};
     use crate::attribute::Relation;
     use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
@@ -651,6 +651,24 @@ mod tests {
             Term::blank(),
             Some(Cardinality::Many),
         )
+    }
+
+    /// The entity a relation is filed under says which relation it is, and
+    /// one that stands for half a domain, or for nothing, says none.
+    #[dialog_common::test]
+    fn it_tells_the_relation_an_entity_files_rules_under() {
+        let relation = the!("thing/color").into();
+        let on = on_entity(&relation).expect("a relation has an entity");
+        assert_eq!(attribute_on(&on), Some(relation));
+        for other in [
+            "on:thing/_position",
+            "on:thing/_symbol",
+            "on:thing",
+            "rule:thing/color",
+        ] {
+            let entity: Entity = other.parse().expect("an entity");
+            assert_eq!(attribute_on(&entity), None, "{other}");
+        }
     }
 
     /// `thing/color` read into `?out`, `thing/size` read optionally and

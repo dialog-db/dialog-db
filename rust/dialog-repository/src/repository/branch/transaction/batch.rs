@@ -27,6 +27,7 @@ use super::{Line, Machinery, Transaction, TransactionCommit, carry_revocations, 
 use crate::Channel;
 use crate::Ephemeral;
 use crate::Moment;
+use crate::Routes;
 use crate::placement::{
     Observed, Recorded, Scheme, channel_layer, discovered, is_channel, is_discovery, is_session,
     memory_layer, refuse_layered_declarations, refuse_unbuildable_layers, session_layer,
@@ -976,13 +977,14 @@ impl TransactionCommit<&Branch> {
         let written = written_layers(stack.as_ref(), &self.changes);
         let root = base.as_ref().map(|head| head.tree.clone());
         // What the commit reads of the primary whatever it finds there is
-        // asked for at once, beside the commit.
-        let ahead = Ahead {
+        // asked for at once, beside the commit. Without a remote nothing
+        // is, and what the commit writes is not shared with anything.
+        let ahead = Routes::of(env).fetches(branch.of()).then(|| Ahead {
             view: View::at(Live::Branch(branch), base.as_ref()),
             changes: self.changes.clone(),
             transients: self.transients.clone(),
             origin,
-        };
+        });
         let minting = async {
             // A durable layer whose tree does not read where this commit's own
             // writes look its rules up is taken out of the layers the commit
@@ -1010,18 +1012,23 @@ impl TransactionCommit<&Branch> {
                     env,
                 ))
                 .await;
-                let (Err(Halted::Unread { layer, error }), Some(held)) = (&minted, stack.as_mut())
-                else {
-                    break minted.map_err(Halted::into_error);
+                let halted = match minted {
+                    Ok(minted) => break Ok(minted),
+                    Err(halted) => halted,
                 };
-                if !remint.can()
-                    || !Box::pin(held.leave_out(layer, error, root.as_ref(), &[], env)).await?
-                {
-                    break minted.map_err(Halted::into_error);
+                let (Some(held), true) = (stack.as_mut(), remint.can()) else {
+                    break Err(halted.into_error());
+                };
+                let left = Box::pin(held.leave_out_halted(halted, root.as_ref(), &[], env)).await;
+                if let Err(error) = left {
+                    break Err(error);
                 }
             })
         };
-        let minted = ahead.beside(minting, env).await?;
+        let minted = match ahead {
+            Some(ahead) => ahead.beside(minting, env).await?,
+            None => minting.await?,
+        };
         let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
             Ok(minted) => minted,
             Err(error) => {
@@ -1184,16 +1191,21 @@ impl TransactionCommit<TransactionBatch> {
                 env,
             ))
             .await;
-            let (Err(Halted::Unread { layer, error }), Some(link)) = (&minted, stack.as_mut())
-            else {
-                break minted.map_err(Halted::into_error);
+            let halted = match minted {
+                Ok(minted) => break Ok(minted),
+                Err(halted) => halted,
+            };
+            let (Some(link), true) = (stack.as_mut(), remint.can()) else {
+                break Err(halted.into_error());
             };
             let root = batch.base.as_ref();
-            if !remint.can() || !Box::pin(link.leave_out(layer, error, root, &staged, env)).await? {
-                break minted.map_err(Halted::into_error);
-            }
-            if let Some(held) = batch.stack.as_mut() {
-                Box::pin(held.leave_out(layer, error, root, &staged, env)).await?;
+            let left = Box::pin(link.leave_out_halted(halted, root, &staged, env)).await;
+            match (left, batch.stack.as_mut()) {
+                (Err(error), _) => break Err(error),
+                (Ok(Some((layer, why))), Some(held)) => {
+                    Box::pin(held.leave_out(&layer, &why, root, &staged, env)).await?;
+                }
+                _ => {}
             }
         };
         let (outcome, induced, shares, durables, dispatched, ticks, declared) = match minted {
@@ -1264,8 +1276,8 @@ impl TransactionCommit<TransactionBatch> {
 /// The link draws nothing before then either: its revision, its instant
 /// and the trees of its layers are minted once, by the run that ends.
 ///
-/// Each run leaves out one claim more of the layers' pointers, so the runs
-/// are at most as many as the claims, and one.
+/// Each run but the last left out one claim more of the layers' pointers, or
+/// kept what a lookup that had failed read when it was made again.
 struct Remint {
     changes: Staged,
     transients: Changes,

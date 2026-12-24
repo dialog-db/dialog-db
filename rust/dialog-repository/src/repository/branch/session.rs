@@ -37,11 +37,10 @@ use dialog_query::source::{
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::{Either, join_all, select};
+use futures_util::future::join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
-use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -53,6 +52,7 @@ use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
+use crate::repository::archive::routes::once_asked;
 use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
 use crate::repository::branch::transaction::DurableLayer;
@@ -2794,7 +2794,7 @@ impl<'a> QueryEnv<'a> {
 /// them ([`QueryEnv::foretell_rules`]). Past any program written by hand,
 /// and a bound on what a rule filed as reading everything makes a read
 /// fetch.
-const FORETOLD: usize = 256;
+pub(crate) const FORETOLD: usize = 256;
 
 /// What `read` answers of each of `sources`, in their order, read
 /// together: a stack of cold lines waits for the slowest and not for each
@@ -3299,12 +3299,9 @@ impl QueryEnv<'_> {
         let bodies = Selector::new().of_starting_with("rule:");
         let ahead = self.foretell(bodies, Extent::Together).await;
         if ahead {
-            let assembled = pin!(self.assemble(input, plan_cache, key, at));
-            let foretold = pin!(self.foretell_rules(input));
-            return match select(assembled, foretold).await {
-                Either::Left((assembled, _)) => assembled,
-                Either::Right((_, assembled)) => assembled.await,
-            };
+            let assembled = self.assemble(input, plan_cache, key, at);
+            let foretold = async { Box::pin(self.foretell_rules(input)).await };
+            return once_asked(&crate::Routes::of(self.env), assembled, foretold).await;
         }
         self.assemble(input, plan_cache, key, at).await
     }

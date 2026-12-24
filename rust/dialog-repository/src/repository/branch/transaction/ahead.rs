@@ -12,24 +12,29 @@
 //! commit that changes nothing ends before it reads the record, and one
 //! refused may end before any of it.
 //!
-//! A replica with no remote reads nothing here: every block it lacks it
-//! lacks for good.
-
-use std::pin::pin;
+//! It starts when the commit first asks a remote for a block, and not
+//! before. A replica that holds what the commit reads, however slowly its
+//! own store answers, reads nothing twice, and one with no remote reads
+//! nothing here: every block it lacks it lacks for good.
 
 use dialog_capability::history::Origin;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, region_entry};
 use dialog_corpus::{Changes, Selector};
-use futures_util::future::{Either, select};
 use futures_util::{StreamExt as _, join, stream};
 
 use super::batch::{elected_keys, written_keys};
 use super::induce::{Dispatch, LOOKUPS, RuleEnv, committed, derives};
 use crate::repository::archive::erased;
+use crate::repository::archive::routes::once_asked;
 use crate::repository::source::View;
 use crate::rules::Trigger;
 use crate::{Index, Routes, Staged};
+
+/// An environment that holds anything under this key has its commits read
+/// nothing ahead.
+#[cfg(test)]
+pub(crate) const ALONE: &str = "dialog.test.commit-alone";
 
 /// The reads of one commit on the line at `view`.
 pub(super) struct Ahead<'a> {
@@ -45,32 +50,29 @@ pub(super) struct Ahead<'a> {
 impl Ahead<'_> {
     /// Drive `commit` to its end, with these reads beside it.
     ///
-    /// The commit is polled first, so one that waits for nothing reads
-    /// nothing here, and its end ends the reads: they are never waited
-    /// for, and what one fails with is dropped, since the commit's own
-    /// read of the same thing answers for it.
+    /// The reads start with the first block the replica asks a remote for
+    /// after this is called ([`once_asked`]), and the commit's end ends
+    /// them: they are never waited for, and what one fails with is dropped,
+    /// since the commit's own read of the same thing answers for it.
     pub(super) async fn beside<Env: RuleEnv, Commit: Future>(
         self,
         commit: Commit,
         env: &Env,
     ) -> Commit::Output {
-        let commit = pin!(commit);
-        // Boxed as it is first polled, which most commits never do.
-        let reads = pin!(async { Box::pin(self.read(env)).await });
-        match select(commit, reads).await {
-            Either::Left((landed, _)) => landed,
-            Either::Right((_, commit)) => commit.await,
+        // A test compares what a commit reads with this and without.
+        #[cfg(test)]
+        if env.held(ALONE).is_some() {
+            return commit.await;
         }
+        // Boxed as it is first polled, which most commits never do.
+        let reads = async { Box::pin(self.read(env)).await };
+        once_asked(&Routes::of(env), commit, reads).await
     }
 
     async fn read<Env: RuleEnv>(&self, env: &Env) {
         let Some(head) = self.view.revision() else {
             return;
         };
-        // With no remote to fetch from, nothing here is a round trip.
-        if !Routes::of(env).fetches(self.view.subject().did()) {
-            return;
-        }
         let keys = written_keys(&self.changes, &self.transients);
         let elected = elected_keys(&self.changes);
         let dispatch = Dispatch::resolve(self.view.clone());

@@ -11,14 +11,15 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::iter::once;
 use std::mem::take;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
-use dialog_common::Blake3Hash;
 use dialog_common::helpers::entropy;
+use dialog_common::{Blake3Hash, Holds as _};
 use dialog_corpus::{
-    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Speculation, Statement as _,
-    Update as _, Value,
+    AttributeKey, Cardinality, Changes, Datum, Entity, EntityKey, Fact, FetchBudget, Instruction,
+    Key, Selector, Speculation, State, Statement as _, Update as _, Value, ValueKey,
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -28,16 +29,20 @@ use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term};
 use dialog_remote_fs::FsAddress;
+use dialog_search_tree::Manifest;
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
+use futures_util::{TryStreamExt as _, stream};
 use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Failing, arrive, connect, reachable_blocks};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
-use crate::rules::{derives_attr, source_attr};
+use crate::repository::branch::session::FORETOLD;
+use crate::repository::branch::transaction::ahead::ALONE;
+use crate::rules::{derives_attr, reads_attr, source_attr};
 use crate::{
     Branch, Download, Entry, LayerDeclaration, LayerType, RepositoryExt as _, RuleError,
     SiteAddress,
@@ -755,19 +760,19 @@ impl Origin {
 /// the round trips it takes over one.
 ///
 /// On demand it takes two for a stored relation, and two for each rule on
-/// the way to one. Fetching ahead it takes one less: it asks for the facts
-/// beside the rules, and not once it knows that none derives them.
+/// the way to one. Fetching ahead it asks for the facts beside the rules,
+/// and not once it knows that none derives them, and for a chain of rules
+/// by what each is filed as reading.
 #[dialog_common::test]
 async fn it_reads_every_layer_at_once() -> Result<()> {
     let one = Origin::layered(&LAYERS[..1]).await?;
     let three = Origin::layered(&LAYERS).await?;
-    for (the, expected) in [
-        ("plain/name".to_string(), 2),
-        (link(1), 4),
-        (link(CHAIN), 6),
+    for (the, on_demand, foretold) in [
+        ("plain/name".to_string(), 2, 1),
+        (link(1), 4, 3),
+        (link(CHAIN), 6, 3),
     ] {
-        for ahead in [false, true] {
-            let expected = expected - u64::from(ahead);
+        for (ahead, expected) in [(false, on_demand), (true, foretold)] {
             let mut rounds = Vec::new();
             for origin in [&one, &three] {
                 let peers = test_session_with_peer().await;
@@ -1004,14 +1009,16 @@ async fn cost(origin: &Origin, the: &str, ahead: bool) -> Result<(u64, usize)> {
 }
 
 /// A cold read on a branch with no layer asks at once for what it is known
-/// to need: the facts beside the rules, and, where the bodies of all the
-/// rules lie in one block, that block beside the lookup that tells which is
-/// wanted. So it takes a round trip less than one on demand.
+/// to need: the facts beside the rules, and the bodies of all the rules
+/// beside the lookup that tells which are wanted, where they lie in
+/// [`Extent::TOGETHER`](dialog_corpus::Extent::TOGETHER) blocks or fewer.
+/// Beside that it follows its rules by the relations each is filed as
+/// reading, which many rules share a block of, and has the bodies of a
+/// chain asked for before the first of them is read.
 ///
-/// The body block is a guess, and the one price of it: a read that no rule
-/// derives fetches that block and does not use it. Where the bodies lie in
-/// several blocks nothing is guessed, and reading ahead fetches the blocks
-/// that reading on demand does.
+/// The bodies are a guess, and a read that no rule derives does not use
+/// them. What the rules are filed as reading is a block or two more, for the
+/// rules the read reaches and not for those held.
 #[dialog_common::test]
 async fn it_reads_ahead_what_a_read_is_known_to_need() -> Result<()> {
     let relations = ["plain/name".to_string(), link(1), link(CHAIN)];
@@ -1027,20 +1034,24 @@ async fn it_reads_ahead_what_a_read_is_known_to_need() -> Result<()> {
         (
             HELD,
             Bodies::Inline,
-            [[(3, 3), (2, 3)], [(5, 5), (4, 5)], [(6, 6), (5, 6)]],
+            [[(3, 3), (2, 3)], [(5, 5), (4, 6)], [(6, 6), (5, 8)]],
         ),
         (
             HELD,
             Bodies::Spilled,
-            [[(3, 3), (2, 3)], [(5, 5), (4, 5)], [(6, 6), (5, 6)]],
+            [[(3, 3), (2, 3)], [(5, 5), (3, 5)], [(6, 6), (3, 6)]],
         ),
     ] {
         let origin = Origin::holding(unused, bodies).await?;
-        for (the, [on_demand, ahead]) in relations.iter().zip(expected) {
-            let read = format!("a cold read of {the} beside {unused} unused rules, {bodies:?}");
-            assert_eq!(cost(&origin, the, false).await?, on_demand, "{read}");
-            assert_eq!(cost(&origin, the, true).await?, ahead, "{read}, ahead");
+        let mut costs = Vec::new();
+        for the in &relations {
+            let on_demand = cost(&origin, the, false).await?;
+            costs.push([on_demand, cost(&origin, the, true).await?]);
         }
+        assert_eq!(
+            costs, expected,
+            "cold reads of {relations:?} beside {unused} unused rules, {bodies:?}"
+        );
     }
     Ok(())
 }
@@ -1199,6 +1210,202 @@ async fn it_fetches_no_more_for_more_rules_an_operation_does_not_concern() -> Re
                  {more_bytes} with 3,000"
             );
         }
+    }
+    Ok(())
+}
+
+/// What a peer, or an older release, did to the facts that file which
+/// relations each rule reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filed {
+    /// Nothing: they are as this release writes them.
+    AsWritten,
+    /// None is there.
+    Not,
+    /// Every rule of the chain is filed as reading a thousand relations it
+    /// does not read, and a rule that is not there as deriving the last.
+    Falsely,
+}
+
+/// A read follows its rules ahead by the relations each is filed as
+/// reading, and answers by their bodies. So where those facts are missing,
+/// as a release that did not write them leaves a branch, or are a peer's
+/// forgery, the read answers the same: it is no slower than one on demand,
+/// and a forgery costs it the fetches of [`FORETOLD`] relations at most.
+#[dialog_common::test]
+async fn it_answers_the_same_whatever_a_rule_is_filed_as_reading() -> Result<()> {
+    let the = link(CHAIN);
+    let mut answers = Vec::new();
+    let mut spent = Vec::new();
+    for filed in [Filed::AsWritten, Filed::Not, Filed::Falsely] {
+        let origin = Origin::holding(HELD, Bodies::Inline).await?;
+        let (operator, branch) = (&origin.operator, &origin.branch);
+        let fact = |the, of: Entity, is: Entity| Fact {
+            the,
+            of,
+            is: Value::Entity(is),
+        };
+        let written: Vec<Fact> = branch
+            .claims()
+            .select(Selector::new().the(reads_attr()))
+            .to_owned()
+            .perform(operator)
+            .await?
+            .try_collect()
+            .await?;
+        assert!(written.len() >= HELD, "fixture: every rule files its reads");
+        let mut entries = Vec::new();
+        match filed {
+            Filed::AsWritten => {}
+            Filed::Not => {
+                for fact in &written {
+                    entries.extend(entries_of(fact, State::Removed));
+                }
+            }
+            Filed::Falsely => {
+                for index in 1..=CHAIN {
+                    let rule = copy(&link(index - 1), &link(index))?.this();
+                    for other in 0..1000 {
+                        let on = format!("on:forged-{other}/name").parse()?;
+                        let forged = fact(reads_attr(), rule.clone(), on);
+                        entries.extend(entries_of(&forged, State::Added(Datum::for_fact(&forged))));
+                    }
+                }
+                let on = format!("on:{the}").parse()?;
+                let forged = fact(derives_attr(), "rule:forged".parse()?, on);
+                entries.extend(entries_of(&forged, State::Added(Datum::for_fact(&forged))));
+            }
+        }
+        if !entries.is_empty() {
+            let nothing = stream::iter(Vec::<Instruction>::new());
+            branch
+                .commit(nothing)
+                .with_entries(entries)
+                .perform(operator)
+                .await?;
+            branch.refresh(operator).await?;
+            branch
+                .push()
+                .perform(operator)
+                .await?
+                .context("the push ships what was filed")?;
+        }
+        for ahead in [false, true] {
+            let (env, _, branch) = origin
+                .replica(test_session_with_peer().await, ahead)
+                .await?;
+            let env = env.in_rounds();
+            env.reset();
+            let rows = branch.select(query(&the)?).perform(&env).try_vec().await?;
+            let mut rows: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let name = row.source().value_of("name").cloned();
+                    (row.entity().clone(), name)
+                })
+                .collect();
+            rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+            answers.push(rows);
+            spent.push((filed, ahead, env.rounds(), env.fetched().len()));
+        }
+    }
+    assert_eq!(answers[0].len(), 40, "fixture: a row an entity");
+    assert!(
+        answers.iter().all(|rows| rows == &answers[0]),
+        "the answers differ: {spent:?}"
+    );
+    for pair in spent.chunks(2) {
+        let [(filed, _, on_demand, wanted), (_, _, ahead, fetched)] = pair else {
+            unreachable!("two replicas of each");
+        };
+        assert!(
+            ahead <= on_demand && *fetched <= wanted + 2 * FORETOLD,
+            "{filed:?}: {spent:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The raw index entries of `fact`, as a peer's data brings them.
+fn entries_of(fact: &Fact, state: State<Datum>) -> [(Key, State<Datum>); 3] {
+    let manifest = Manifest::default();
+    [
+        EntityKey::from_fact(fact, &manifest).into_key(),
+        AttributeKey::from_fact(fact, &manifest).into_key(),
+        ValueKey::from_fact(fact, &manifest).into_key(),
+    ]
+    .map(|key| (key, state.clone()))
+}
+
+/// What a commit reads ahead is what it reads itself: beside the same
+/// commit with nothing read ahead it brings the same blocks, whatever it
+/// writes, and takes no more round trips.
+#[dialog_common::test]
+async fn it_reads_ahead_of_a_commit_what_the_commit_reads() -> Result<()> {
+    let origin = Origin::holding(HELD, Bodies::Inline).await?;
+    // The record of a small commit lies in a buffer near the root, where the
+    // next one finds it without the leaf it is on its way to.
+    let small = text("plain/name", "id:theirs", "theirs")?;
+    let theirs = origin.branch.transaction();
+    origin.moves_on(theirs.integrate(changes(small))).await?;
+    let retraction = || -> Result<Instruction> {
+        let Instruction::Assert(fact, _) = text("plain/name", "id:7", "7")? else {
+            unreachable!("an assertion");
+        };
+        Ok(Instruction::Retract(fact))
+    };
+    let many = || -> Result<Instruction> {
+        let Instruction::Assert(fact, _) = text("plain/name", "id:7", "more")? else {
+            unreachable!("an assertion");
+        };
+        Ok(Instruction::Assert(fact, Cardinality::Many))
+    };
+    for (what, writes) in [
+        (
+            "a fact of one value",
+            vec![text("plain/name", "id:7", "new")?],
+        ),
+        ("a new entity", vec![text("plain/name", "id:ours", "ours")?]),
+        ("a fact of many", vec![many()?]),
+        ("a retraction", vec![retraction()?]),
+        (
+            "a fact rules read",
+            vec![text("stuff/name", "id:7", "new")?],
+        ),
+        (
+            "all of them",
+            vec![text("stuff/name", "id:3", "new")?, many()?, retraction()?],
+        ),
+    ] {
+        let mut costs = Vec::new();
+        for alone in [true, false] {
+            let peers = Seed::new(SEED + 1).session_with_peer().await;
+            let (env, _, branch) = origin.replica(peers, true).await?;
+            let env = env.in_rounds();
+            if alone {
+                env.hold(ALONE.into(), Arc::new(()));
+            }
+            env.reset();
+            branch
+                .transaction()
+                .integrate(writes.clone().into_iter().collect::<Changes>())
+                .commit()
+                .publish()
+                .perform(&env)
+                .await?;
+            let blocks: BTreeSet<_> = env
+                .fetched()
+                .iter()
+                .map(|block| Blake3Hash::hash(block))
+                .collect();
+            costs.push((env.rounds(), blocks));
+        }
+        let [(rounds, needed), (ahead, brought)] = &costs[..] else {
+            unreachable!("with and without");
+        };
+        assert!(ahead <= rounds, "{what}: {ahead} round trips, not {rounds}");
+        assert_eq!(brought.len(), needed.len(), "{what}");
+        assert_eq!(brought, needed, "{what}");
     }
     Ok(())
 }

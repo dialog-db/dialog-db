@@ -638,7 +638,8 @@ async fn buffered_record(
     let tree = Index::at(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*pointed.tree.hash()),
-    );
+    )
+    .locally();
     let start = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::min()
         .set_attribute(AttributeKeyPart::from(the))
         .set_entity(EntityKeyPart::from(entity))

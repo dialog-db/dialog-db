@@ -426,8 +426,8 @@ where
     }
 
     /// The first answer `accept` gives to an op still buffered on the route
-    /// to `start`, for a key from `start` to `end`, read from what this
-    /// replica holds and from no leaf.
+    /// to `start`, for a key from `start` to `end`, before anything below
+    /// the buffer that holds it is read.
     ///
     /// A write lands in a buffer of the index node nearest the root and
     /// reaches a leaf only when a flush pushes it down, so a key written a
@@ -447,10 +447,11 @@ where
     ///   so a key in the range that routes elsewhere is never offered. A
     ///   `None` says nothing about the range, only that no op on the route
     ///   was taken.
-    /// - Reads: every node is read [locally](Reading::locally), so nothing is
-    ///   fetched. The descent stops at the first node the replica does not
-    ///   hold and at the first leaf, and answers `None` there, so a caller
-    ///   falls back to its walk exactly where this could not answer.
+    /// - Reads: the nodes a walk to `start` reads, in its order, and none
+    ///   past the one that answers. The descent stops at the first leaf and
+    ///   at the first node that is not to be had, and answers `None` there,
+    ///   so a caller falls back to its walk, which finds the nodes read here
+    ///   held. A tree that reads [locally](Self::locally) fetches none.
     pub async fn first_buffered<Env, T>(
         &self,
         start: &Key,
@@ -465,7 +466,7 @@ where
             return Ok(None);
         };
         let (start, end) = (start.as_ref(), end.as_ref());
-        let reading = self.reading.clone().locally();
+        let reading = &self.reading;
         let mut offered: Vec<Vec<u8>> = Vec::new();
         let mut at = root.clone();
         loop {

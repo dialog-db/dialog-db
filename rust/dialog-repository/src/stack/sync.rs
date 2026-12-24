@@ -214,7 +214,7 @@ impl SyncStack<'_> {
         // the sync began: a sync that pulls nothing, of a stack that
         // doubted no tree, reads nothing for this.
         if (moved || doubted)
-            && Box::pin(probe_lines(&durables, &durables.lines(&after), env)).await
+            && Box::pin(probe_lines(&durables, &durables.lines(&after), env)).await?
         {
             after = durables.resolve(primary.revision().as_ref(), env).await?;
             if durables.adopt(&after) {

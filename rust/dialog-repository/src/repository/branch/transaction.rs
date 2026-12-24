@@ -1,4 +1,4 @@
-mod ahead;
+pub(crate) mod ahead;
 mod batch;
 mod induce;
 #[cfg(test)]

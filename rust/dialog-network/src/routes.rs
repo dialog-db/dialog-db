@@ -80,6 +80,8 @@ struct Registry {
 #[derive(Clone, Default)]
 pub struct Routes {
     inner: Arc<Mutex<Registry>>,
+    /// The blocks asked of a remote so far (see [`asked`](Self::asked)).
+    asked: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for Routes {
@@ -130,6 +132,18 @@ impl Routes {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn hold<Env: Holds + ?Sized>(&self, env: &Env) {
         env.hold(key().to_string(), Arc::new(self.clone()));
+    }
+
+    /// How many blocks reads through these routes have asked a remote for,
+    /// of any subject: it moves as a read is about to wait for one, and not
+    /// when the local store answers, however long that takes.
+    pub fn asked(&self) -> u64 {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    /// Note that a block is about to be asked of a remote.
+    pub fn note_asked(&self) {
+        self.asked.fetch_add(1, Ordering::Relaxed);
     }
 
     fn lock(&self) -> MutexGuard<'_, Registry> {
@@ -253,6 +267,16 @@ mod tests {
         fn routes(&self) -> Vec<Route> {
             self.1.clone()
         }
+    }
+
+    /// Clones share the count of what was asked of a remote.
+    #[dialog_common::test]
+    fn it_counts_what_was_asked_of_a_remote() {
+        let routes = Routes::new();
+        let clone = routes.clone();
+        assert_eq!(routes.asked(), 0);
+        clone.note_asked();
+        assert_eq!(routes.asked(), 1);
     }
 
     fn unavailable(name: &str) -> Route {

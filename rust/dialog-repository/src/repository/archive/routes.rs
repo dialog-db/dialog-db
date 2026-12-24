@@ -22,7 +22,10 @@
 //! to re-register. They are worked out only on a local miss, which already
 //! costs a round trip; a read the local archive answers asks nothing here.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, Weak};
+use std::task::Poll;
 
 use dialog_capability::{Did, Subject};
 use dialog_effects::memory::Version;
@@ -110,6 +113,34 @@ impl Routing for Registered {
     }
 }
 
+/// Drive `read` to its end, and `ahead` beside it once a block has been
+/// asked of a remote through `routes` ([`Routes::asked`]): by `read`, or by
+/// another read of the replica meanwhile, which this cannot tell apart.
+///
+/// A replica that holds what `read` reads never drives `ahead`, however
+/// slowly its own store answers. `read` is polled first and its end ends
+/// `ahead`, which is never waited for.
+pub(crate) async fn once_asked<Read: Future>(
+    routes: &Routes,
+    read: Read,
+    ahead: impl Future<Output = ()>,
+) -> Read::Output {
+    let before = routes.asked();
+    let (mut read, mut ahead) = (pin!(read), pin!(ahead));
+    let (mut asked, mut ended) = (false, false);
+    poll_fn(|context| {
+        if let Poll::Ready(answer) = read.as_mut().poll(context) {
+            return Poll::Ready(answer);
+        }
+        asked |= routes.asked() != before;
+        if asked && !ended {
+            ended = ahead.as_mut().poll(context).is_ready();
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 /// Register `branch` on `routes`: while a handle of it is open, a local
 /// miss of its subject's blocks hydrates from what it tracks. Registering a
 /// branch again (another handle of it, opened again) keeps its place.
@@ -151,4 +182,76 @@ pub(crate) fn route_of(fallback: &RemoteFallback) -> Option<HydrationRoute> {
 /// [`Routes::lend`]).
 pub(crate) fn lend(routes: &Routes, subject: &Did, fallback: &RemoteFallback) -> Loan {
     routes.lend(subject, route_of(fallback))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::*;
+    use std::cell::Cell as Kept;
+    use std::future::pending;
+
+    /// Wait for `turns` turns of the store, and say what was read.
+    async fn stored(turns: usize) -> &'static str {
+        let mut left = turns;
+        poll_fn(|context| match left {
+            0 => Poll::Ready(()),
+            _ => {
+                left -= 1;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+        "read"
+    }
+
+    /// A read that waits on the replica's own store, however long, starts
+    /// nothing beside it.
+    #[dialog_common::test]
+    async fn it_starts_nothing_beside_a_read_of_the_local_store() {
+        let started = Kept::new(false);
+        let ahead = async { started.set(true) };
+        let read = once_asked(&Routes::new(), stored(100), ahead).await;
+        assert_eq!(read, "read");
+        assert!(!started.get(), "nothing was asked of a remote");
+    }
+
+    /// What is read ahead starts in the turn the read asks a remote for a
+    /// block, so that both leave together.
+    #[dialog_common::test]
+    async fn it_starts_what_is_ahead_as_a_remote_is_asked() {
+        let routes = Routes::new();
+        let started = Kept::new(None);
+        let turn = Kept::new(0);
+        let read = async {
+            stored(3).await;
+            routes.note_asked();
+            poll_fn(|context| {
+                turn.set(turn.get() + 1);
+                context.waker().wake_by_ref();
+                match turn.get() {
+                    5 => Poll::Ready(()),
+                    _ => Poll::Pending,
+                }
+            })
+            .await;
+        };
+        let ahead = async { started.set(Some(turn.get())) };
+        once_asked(&routes, read, ahead).await;
+        assert_eq!(started.get(), Some(1), "beside the fetch, not after it");
+    }
+
+    /// A read that ends takes what is ahead with it.
+    #[dialog_common::test]
+    async fn it_does_not_wait_for_what_is_ahead() {
+        let routes = Routes::new();
+        let read = async {
+            routes.note_asked();
+            stored(1).await
+        };
+        assert_eq!(once_asked(&routes, read, pending()).await, "read");
+    }
 }

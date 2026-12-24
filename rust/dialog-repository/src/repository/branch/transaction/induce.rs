@@ -102,14 +102,14 @@ use crate::Moment;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
-use crate::repository::archive::erased;
+use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::{Trigger, derives_selector, on_attr, reads_attr, source_attr, transient_attr};
-use crate::stack::durable::{Durables, Stood, Unread, read_failure};
+use crate::stack::durable::{Durables, Local, Stood, Unread, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Staged, TreeReference};
 use dormancy::Dormancy;
@@ -131,6 +131,14 @@ pub(crate) type Induced = (
     Vec<Derived>,
 );
 
+/// Rules looked up in the committed tree of one line: those filed under
+/// any of `keys` in the index `trigger`.
+#[derive(Debug)]
+pub(crate) struct Lookup {
+    trigger: Trigger,
+    keys: Vec<Entity>,
+}
+
 /// Why the mint of a link ended without one.
 #[derive(Debug)]
 pub(crate) enum Halted {
@@ -141,8 +149,10 @@ pub(crate) enum Halted {
     Unread {
         /// The layer.
         layer: Entity,
-        /// What the lookup failed with.
-        error: CommitError,
+        /// The lookup that did not read.
+        lookup: Lookup,
+        /// What it failed with.
+        error: DialogCorpusError,
     },
     /// The commit fails.
     Failed(CommitError),
@@ -152,7 +162,8 @@ impl Halted {
     /// The error the commit fails with, when nothing is left out.
     pub(crate) fn into_error(self) -> CommitError {
         match self {
-            Halted::Unread { error, .. } | Halted::Failed(error) => error,
+            Halted::Unread { error, .. } => unprobed(error),
+            Halted::Failed(error) => error,
         }
     }
 }
@@ -554,6 +565,7 @@ where
             if dormancy.sleeps(&rule, &dispatch.view, env).await? {
                 continue;
             }
+            let transient_head = transient_head?;
             // A rule needing a relation derived that no rule here
             // derives, a fold rule a peer removed, is set aside rather
             // than fired as if the relation held nothing, and says so.
@@ -1044,23 +1056,94 @@ impl StackContext {
                         // Read by the settlement next, which answers for it.
                         derives(&view, elected, env),
                     );
-                    let error = reads.and(on).err()?;
-                    Some((durable.layer.clone(), error))
+                    let (trigger, error) = match (reads, on) {
+                        (Err(error), _) => (Trigger::Reads, error),
+                        (_, Err(error)) => (Trigger::On, error),
+                        _ => return None,
+                    };
+                    Some((durable.layer.clone(), trigger, error))
                 });
             }
             let looked = join_all(looking).await;
-            let Some((layer, error)) = looked.into_iter().flatten().next() else {
+            let Some((layer, trigger, error)) = looked.into_iter().flatten().next() else {
                 return Ok(());
             };
-            if !self.leave_out(&layer, &error, base, &[], env).await? {
-                return Err(error);
+            let keys = keys.to_vec();
+            let lookup = Lookup { trigger, keys };
+            let Some(why) = self.unread(&layer, &lookup, error, env).await? else {
+                continue;
+            };
+            if !self.leave_out(&layer, &why, base, &[], env).await? {
+                return Err(unprobed_for(&why));
             }
+        }
+    }
+
+    /// Why the tree of `layer` did not read where `lookup` looked rules up
+    /// and failed with `error`; `None` when it reads there after all, and
+    /// the answer is kept, so that the lookup made again does not fail.
+    ///
+    /// The lookup is made again of the local archive alone ([`judge`]). A
+    /// block no store holds and one its remote does not answer for now are
+    /// the layer's. A storage of this replica that fails to answer, or
+    /// answers with bytes that are not the block, fails the commit: the
+    /// fault may pass and the commit can be made again, where one landed
+    /// without the layer would never run the layer's effects.
+    pub(super) async fn unread<Env: RuleEnv>(
+        &self,
+        layer: &Entity,
+        lookup: &Lookup,
+        error: DialogCorpusError,
+        env: &Env,
+    ) -> Result<Option<Unread>, CommitError> {
+        let standing = self.durables.iter().find(|held| held.layer == *layer);
+        let Some(durable) = standing else {
+            return Err(unprobed(error));
+        };
+        let line = Dispatch::resolve(durable.view_at(durable.revision.as_ref()));
+        let local = Local(erased(env));
+        let locally = async {
+            line.look_up(lookup.trigger, &lookup.keys, &local).await?;
+            Ok(())
+        };
+        Ok(judge(error.into(), locally).await?.err())
+    }
+
+    /// Leave the layer out in which a round of a mint that `halted` could
+    /// not look rules up, so that the link can be minted again: the layer
+    /// and why, or nothing when the lookup reads after all. Fails when the
+    /// mint did for another reason, or there is no claim to leave out.
+    pub(super) async fn leave_out_halted<Env: RuleEnv>(
+        &mut self,
+        halted: Halted,
+        base: Option<&TreeReference>,
+        staged: &[Stood],
+        env: &Env,
+    ) -> Result<Option<(Entity, Unread)>, CommitError> {
+        let (layer, lookup, error) = match halted {
+            Halted::Unread {
+                layer,
+                lookup,
+                error,
+            } => (layer, lookup, error),
+            Halted::Failed(error) => return Err(error),
+        };
+        // The chain's own tree, which no claim names yet.
+        if staged.iter().any(|stood| stood.layer == layer) {
+            return Err(unprobed(error));
+        }
+        let Some(why) = self.unread(&layer, &lookup, error, env).await? else {
+            return Ok(None);
+        };
+        match self.leave_out(&layer, &why, base, staged, env).await? {
+            true => Ok(Some((layer, why))),
+            false => Err(unprobed_for(&why)),
         }
     }
 
     /// Leave `layer` out of what the transaction reads and builds on,
     /// because its tree did not read where a dispatch looked rules up, for
-    /// `error`.
+    /// the reason `why` ([`unread`](Self::unread)).
     ///
     /// The tree is held as one that does not read through
     /// ([`Durables::fault`]), and the layers are read again at `base`, the
@@ -1069,11 +1152,8 @@ impl StackContext {
     /// it standing at one that does not, and the commit goes on. The next
     /// sync reads the tree again.
     ///
-    /// Every failure leaves the layer out alike: a block no store holds, a
-    /// remote that does not answer now, bytes that are not the block, and
-    /// a local storage that fails. The commit is one into the primary or
-    /// into another layer, which this layer's rules must not hold up, and
-    /// the report names the reason.
+    /// The commit is one into the primary or into another layer, which a
+    /// peer's tree must not hold up, and the report names the reason.
     ///
     /// `false`, and nothing done, when there is no claim to leave out: a
     /// layer that stands nowhere, or that a link of `staged`, the chain
@@ -1081,7 +1161,7 @@ impl StackContext {
     pub(super) async fn leave_out<Env: RuleEnv>(
         &mut self,
         layer: &Entity,
-        error: &CommitError,
+        why: &Unread,
         base: Option<&TreeReference>,
         staged: &[Stood],
         env: &Env,
@@ -1093,7 +1173,7 @@ impl StackContext {
         let Some(revision) = standing.and_then(|held| held.revision.as_ref()) else {
             return Ok(false);
         };
-        self.state.fault(&revision.tree, unread(error));
+        self.state.fault(&revision.tree, why.clone());
         let pinned = self.state.repin(base, erased(env)).await?;
         // A layer the chain withdrew stays out of the link.
         let held: Vec<Entity> = take(&mut self.durables)
@@ -1111,20 +1191,23 @@ impl StackContext {
     }
 }
 
-/// Why a tree in which rules could not be looked up, for `error`, is held
-/// as one that does not read through.
-fn unread(error: &CommitError) -> Unread {
-    Unread {
-        reason: read_failure(error),
-        later: false,
-    }
+/// The error a commit fails with when rules could not be looked up, for
+/// `error`.
+fn unprobed(error: DialogCorpusError) -> CommitError {
+    CommitError::Induction(format!("committed probe: {error}"))
+}
+
+/// [`unprobed`], for a tree judged not to read through.
+fn unprobed_for(why: &Unread) -> CommitError {
+    CommitError::Induction(format!("committed probe: {}", why.reason))
 }
 
 /// Read the whole rule trigger index of the tree of each of `lines`,
 /// unless a sync read it before, and hold a tree that does not read there
 /// as one that does not read through ([`Durables::fault`]). Answers
 /// whether one was found: the layers are then to be read again, without
-/// the claims naming it.
+/// the claims naming it. A read this replica's own storage fails to answer,
+/// or answers with bytes that are not the block, fails.
 ///
 /// For a sync, which merges the claims of a layer and leaves out one whose
 /// triggers do not read: it cannot know which of them a later commit will
@@ -1134,7 +1217,7 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
     state: &Durables,
     lines: &[DurableLayer],
     env: &Env,
-) -> bool {
+) -> Result<bool, CommitError> {
     let mut faulted = false;
     for durable in lines {
         let Some(revision) = &durable.revision else {
@@ -1146,21 +1229,29 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         if cache.probed(&tree) {
             continue;
         }
-        let read = async {
-            for trigger in [Trigger::On, Trigger::Reads] {
-                committed(&view, Selector::new().the(trigger.attribute()), env).await?;
-            }
-            Ok::<_, CommitError>(())
+        let Err(error) = read_triggers(&view, env).await else {
+            cache.record_probed(tree);
+            continue;
         };
-        match read.await {
+        let local = Local(erased(env));
+        let locally = async { Ok(read_triggers(&view, &local).await?) };
+        match judge(error.into(), locally).await? {
             Ok(()) => cache.record_probed(tree),
-            Err(error) => {
-                state.fault(&revision.tree, unread(&error));
+            Err(why) => {
+                state.fault(&revision.tree, why);
                 faulted = true;
             }
         }
     }
-    faulted
+    Ok(faulted)
+}
+
+/// Read both rule trigger indexes of the committed tree at `view`, whole.
+async fn read_triggers<Env: TreeEnv>(view: &View<'_>, env: &Env) -> Result<(), DialogCorpusError> {
+    for trigger in [Trigger::On, Trigger::Reads] {
+        read_committed(view, Selector::new().the(trigger.attribute()), env).await?;
+    }
+    Ok(())
 }
 
 /// The trigger-index attributes, built once.
@@ -1232,13 +1323,18 @@ impl<'a> Dispatch<'a> {
             layers.push(line.look_up(trigger, keys, env));
         }
         let (primary, layers) = join!(self.look_up(trigger, keys, env), join_all(layers));
-        let mut entities: Vec<Entity> = primary?
+        let mut entities: Vec<Entity> = primary
+            .map_err(unprobed)?
             .into_iter()
             .filter(|entity| !overlay.removes(&None, entity))
             .collect();
         for ((layer, _), found) in self.layers.iter().zip(layers) {
             let found = found.map_err(|error| Halted::Unread {
                 layer: layer.clone(),
+                lookup: Lookup {
+                    trigger,
+                    keys: keys.to_vec(),
+                },
                 error,
             })?;
             let holder = Some(layer.clone());
@@ -1265,12 +1361,12 @@ impl<'a> Dispatch<'a> {
     /// facts last changed is read, each key's one short range and as many
     /// at once as [`LOOKUPS`], so a commit that touches many relations
     /// waits as long as one that touches one.
-    pub(super) async fn look_up<Env: RuleEnv>(
+    pub(super) async fn look_up<Env: TreeEnv>(
         &self,
         trigger: Trigger,
         keys: &[Entity],
         env: &Env,
-    ) -> Result<Vec<Entity>, CommitError> {
+    ) -> Result<Vec<Entity>, DialogCorpusError> {
         let Some(rules) = &self.rules else {
             return Ok(Vec::new());
         };
@@ -1321,16 +1417,16 @@ impl<'a> Dispatch<'a> {
 
     /// The rules filed under `key` in the index `trigger` of this line's
     /// committed tree, read.
-    async fn read_filed<Env: RuleEnv>(
+    async fn read_filed<Env: TreeEnv>(
         &self,
         trigger: Trigger,
         key: Entity,
         env: &Env,
-    ) -> Result<(Entity, Arc<[Entity]>), CommitError> {
+    ) -> Result<(Entity, Arc<[Entity]>), DialogCorpusError> {
         let selector = Selector::new()
             .the(trigger.attribute())
             .is(Value::Entity(key.clone()));
-        let filed = committed(&self.view, selector, env).await?;
+        let filed = read_committed(&self.view, selector, env).await?;
         Ok((key, filed.into_iter().map(|claim| claim.of).collect()))
     }
 
@@ -1442,19 +1538,21 @@ impl<'a> Dispatch<'a> {
 
     /// The inductive rule at `entity`, as [`load`](Self::load) reads it,
     /// and whether the concept it concludes is a command
-    /// ([`is_transient`](Self::is_transient)).
+    /// ([`is_transient`](Self::is_transient)). What that fails with is the
+    /// caller's to raise when it takes the rule up: a dormant one, which it
+    /// does not, fails nothing.
     async fn candidate<Env: RuleEnv>(
         &self,
         entity: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<(InductiveRule, bool)>, CommitError> {
+    ) -> Result<Option<(InductiveRule, Result<bool, CommitError>)>, CommitError> {
         let Some(rule) = self.load(entity, overlay, env).await? else {
             return Ok(None);
         };
         let transient = self
             .is_transient(&rule.conclusion().this(), overlay, env)
-            .await?;
+            .await;
         Ok(Some((rule, transient)))
     }
 
@@ -1822,39 +1920,27 @@ pub(super) async fn derives<Env: RuleEnv>(view: &View<'_>, keys: &[Entity], env:
 
 /// Collect the facts a selector matches on the line's committed
 /// tree (no overlay — the cacheable slice).
-pub(super) async fn committed<Env>(
+pub(super) async fn committed<Env: RuleEnv>(
     view: &View<'_>,
     selector: Selector<Constrained>,
     env: &Env,
-) -> Result<Vec<Fact>, CommitError>
-where
-    Env: Provider<BlobRead>
-        + Provider<Get>
-        + Provider<Put>
-        + Provider<Resolve>
-        + Provider<ArchiveLoad>
-        + Provider<nodes::Write<CorpusNode>>
-        + ConditionalSync
-        + Provider<nodes::Read<CorpusNode>>
-        + Provider<nodes::Preload<CorpusNode>>
-        + ConditionalSync
-        + Provider<BlobLoad>
-        + Provider<dialog_corpus::Preload>
-        + Provider<dialog_corpus::Speculation>
-        + Provider<Fork<RemoteSite, Resolve>>
-        + dialog_common::Holds
-        + ConditionalSync
-        + 'static,
-{
+) -> Result<Vec<Fact>, CommitError> {
+    read_committed(view, selector, env).await.map_err(unprobed)
+}
+
+/// [`committed`], failing with what the read failed with.
+async fn read_committed<Env: TreeEnv>(
+    view: &View<'_>,
+    selector: Selector<Constrained>,
+    env: &Env,
+) -> Result<Vec<Fact>, DialogCorpusError> {
     let stream = crate::Select::from_view(view.clone(), selector)
         .perform(env)
-        .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+        .await?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))
 }
 
 /// Collect the facts a selector matches in the layered view.
