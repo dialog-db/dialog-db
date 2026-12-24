@@ -2055,7 +2055,7 @@ mod tests {
                 .await?;
             assert_eq!(
                 stored(&branch, &operator, &alice).await?,
-                vec![u64::from(written)]
+                vec![u128::from(written)]
             );
             read.push(read_last(&branch, &operator, &alice).await?);
         }
