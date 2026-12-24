@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a concept or a view is not named by a `!` name
+
+[#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
+
+`(:x/y! …)` is the claim `:x/y` in the channel, and a deduction is in no
+channel. A definition of such a name is refused at the check, as a `deduce`
+into it already was.
+
+What this changes for you:
+
+- `(concept (?t :x/y! {…}) …)` and `(view/html (?t :x/y! …) …)` are refused,
+  `Error::Concluded`, also where no claim of `:x/y` is declared. They were
+  taken, and beside `(claim (:x/y …))` the command could then not be sent,
+  while an effect on `:x/y!` fired for what the concept answered. Give the
+  concept a name of its own.
+
+Why: a definition that was taken stopped a command that worked.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+A concept of such a name that a replica already holds goes on deriving; a
+document that defines it is refused when it is read again. An effect stored
+while the concept was there goes on firing for what the concept answers, and
+storing it again under its name does not replace it.
+
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
 [#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
