@@ -951,6 +951,11 @@ Several values of a relation on a form, decided, Irakli (2026-12-24). His words:
 - Not chosen: a group in parentheses, `@doc/tag* (:greeting :lobby)`, his proposal before it; a list that stands for several facts.
 - Nothing is built.
 
+A comma elsewhere, Irakli (2026-12-24). His words: "We could also ignore , in the map and list so most clojure uses will not run into iths"
+- Taken as his direction, in place of the session's condition that a comma be refused everywhere else: inside a map and a list a comma is a blank, as in EDN.
+- The session's reading, to confirm: the innermost bracket decides. Inside `{…}` and `[…]`, and a set `#{…}` with them, a comma is a blank; inside `(…)` it is a mark that gives the `@key* value` before it another value, and is refused anywhere else there. So `@doc/tag* [:a, :b], [:c]` is two values, each a list.
+- Filed: #1497.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
