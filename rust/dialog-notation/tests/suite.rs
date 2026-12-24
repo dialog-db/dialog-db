@@ -274,6 +274,8 @@ mod ties_any_order;
 mod transaction;
 #[path = "type_hole.rs"]
 mod type_hole;
+#[path = "typed_blanks.rs"]
+mod typed_blanks;
 #[path = "typed_constants.rs"]
 mod typed_constants;
 #[path = "typed_listings.rs"]
