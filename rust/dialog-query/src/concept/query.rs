@@ -2918,6 +2918,12 @@ struct Reading {
     exact: Option<Arc<ConceptNarrowing>>,
 }
 
+/// The values of some candidates, as [`distinct`] tells them apart.
+type Distinct = HashSet<Vec<u8>>;
+
+/// A candidate that holds within every layer, and what it leaves open.
+type Opened = (Candidate, Open);
+
 /// One value a source offers for an attribute of an entity.
 #[derive(Clone)]
 struct Candidate {
@@ -3397,7 +3403,7 @@ where
         nowhere: Vec<Candidate>,
         rule: impl Fn(usize) -> Option<Entity>,
         relation: &str,
-    ) -> Result<(Vec<Candidate>, Vec<(Candidate, Open)>), EvaluationError> {
+    ) -> Result<(Vec<Candidate>, Vec<Opened>), EvaluationError> {
         #[derive(Default)]
         struct Cell {
             bound: Vec<Candidate>,
@@ -3424,7 +3430,7 @@ where
                 }
             }
             // Of each layer some fact of its own is in, what is kept there.
-            let mut kept: Vec<(Entity, HashSet<Vec<u8>>, HashSet<Vec<u8>>)> = Vec::new();
+            let mut kept: Vec<(Entity, Distinct, Distinct)> = Vec::new();
             for layer in layers {
                 let within: Vec<Candidate> = bound
                     .iter()

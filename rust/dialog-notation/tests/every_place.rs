@@ -1054,6 +1054,117 @@ async fn it_answers_a_shared_layer_alike_however_a_read_is_written() -> Result<(
     Ok(())
 }
 
+/// A read that shares a layer, as the first a replica makes: it holds
+/// nothing of the tree but the head, so whether the definition holds within
+/// every layer is known only once its rules are fetched, which the plan
+/// waits for.
+///
+/// Native only, since its peers sync through a local S3 server; the same
+/// reads over a replica that holds its tree are covered on the web by
+/// `it_answers_a_shared_layer_alike_however_a_read_is_written`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[dialog_common::test]
+async fn it_answers_a_shared_layer_on_a_replica_that_holds_no_rule(
+    s3: dialog_remote_s3::helpers::S3Address,
+) -> Result<()> {
+    let (operator, branch, subject) = support::s3::joined(&s3, None).await?;
+    let text = format!("{PINNED}\n(assert (e:4 :g/f* 9 :in memory:a))");
+    let first = Replica::over(operator, branch, &text).await?;
+    synced(&first).await?;
+    for body in orders(&["(?x :g/f* ?w :in ?l)", "(?x :d/f* ?v :in ?l)"]) {
+        let select = format!("(select {})", body.join(" "));
+        for live in [false, true] {
+            let (operator, branch, _) = support::s3::joined(&s3, Some(subject.clone())).await?;
+            branch
+                .pull(Download::QueriedRanges)
+                .perform(&operator)
+                .await?;
+            let cold = Replica {
+                stack: branch.stack().perform(&operator).await?,
+                operator,
+                branch,
+                analyzer: first.analyzer.clone(),
+            };
+            cold.stack
+                .sync(Download::QueriedRanges)
+                .perform(&cold.operator)
+                .await?;
+            let rows = if live {
+                let mut kept = cold.keep(&select)?;
+                let rows = kept.poll(&cold.operator).await?.context("it answers")?;
+                rows.len()
+            } else {
+                cold.rows(&select).await?.len()
+            };
+            assert_eq!(rows, 1, "{select}, live {live}");
+        }
+    }
+    Ok(())
+}
+
+/// A standing read that shares a layer follows the rules of the relation it
+/// reads: one that holds within every layer comes beside one that does not,
+/// and goes again.
+#[dialog_common::test]
+async fn it_follows_the_rules_of_a_relation_read_in_a_shared_layer() -> Result<()> {
+    let every = "(deduce (?x :d/f* ?v) (?x :g/f* ?v :in _))";
+    let other = "(deduce (?x :d/f* ?v) (?x :g/m* ?v))";
+    let mut replica = Replica::open(&PINNED.replace(every, other)).await?;
+    let selects: Vec<String> = orders(&["(?x :g/f* ?w :in ?l)", "(?x :d/f* ?v :in ?l)"])
+        .iter()
+        .map(|body| format!("(select {})", body.join(" ")))
+        .collect();
+    let mut kept = Vec::new();
+    for select in &selects {
+        let mut standing = replica.keep(select)?;
+        standing.poll(&replica.operator).await?;
+        kept.push((standing, 0));
+    }
+    replica.write("(assert (e:4 :g/f* 9 :in memory:a))").await?;
+    let rule = check(&mut replica.analyzer.clone(), every)
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some((**rule).clone()),
+            _ => None,
+        })
+        .context("a rule")?;
+    for (write, rows) in [
+        ("nothing", 0),
+        ("the rule", 1),
+        ("its end", 0),
+        ("it again", 1),
+    ] {
+        match write {
+            "nothing" => {}
+            "its end" => {
+                replica
+                    .branch
+                    .transact(|transaction| {
+                        let staged = transaction.retract(rule.clone());
+                        async move { Ok::<_, CommitError>(staged) }
+                    })
+                    .perform(&replica.operator)
+                    .await?;
+                replica.branch.refresh(&replica.operator).await?;
+            }
+            _ => replica.write(every).await?,
+        }
+        for (select, (standing, held)) in selects.iter().zip(&mut kept) {
+            if let Some(rows) = standing.poll(&replica.operator).await? {
+                *held = rows.len();
+            }
+            assert_eq!(*held, rows, "live, after {write}: {select}");
+            assert_eq!(
+                replica.rows(select).await?.len(),
+                rows,
+                "after {write}: {select}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Definitions that read every layer and share one nothing else binds are
 /// placed by all the layers they were read from: in the one they have in
 /// common, or left out (#1423, the maintainer to confirm).

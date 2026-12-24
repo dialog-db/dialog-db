@@ -103,9 +103,12 @@ struct Shared {
 
 impl Sharing {
     /// The layers more than one of `premises` can bind, one of them a read
-    /// `:in` it, that `scope` does not bind.
-    /// `None` where there is none, which most plans find without allocating.
-    pub(crate) fn of(premises: &[Premise], scope: &Environment) -> Option<Self> {
+    /// `:in` it, that `scope` does not bind; `None` where there is none,
+    /// which most plans find without allocating.
+    pub(crate) fn of(premises: &[Premise], scope: &Environment) -> Option<Box<Self>> {
+        if premises.len() < 2 {
+            return None;
+        }
         let reads = || {
             premises
                 .iter()
@@ -130,9 +133,11 @@ impl Sharing {
                 settled: false,
             });
         }
-        (!layers.is_empty()).then_some(Sharing {
-            layers,
-            settles: Vec::new(),
+        (!layers.is_empty()).then(|| {
+            Box::new(Sharing {
+                layers,
+                settles: Vec::new(),
+            })
         })
     }
 
@@ -314,7 +319,7 @@ where
             }
             let opens: Vec<Open> = opens
                 .into_iter()
-                .map(|held| serde_json::from_slice(held))
+                .map(serde_json::from_slice)
                 .collect::<Result<_, _>>()
                 .map_err(|error| EvaluationError::Store(error.to_string()))?;
             row.forget(&prefix);
