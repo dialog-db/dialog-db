@@ -39,6 +39,8 @@ pub(crate) struct Phased {
     /// laid over that select alone and never stored: a repeat of the
     /// select is a repeat of them.
     pub laid: BTreeSet<usize>,
+    /// What to say of each tree that does not refuse it.
+    pub warned: BTreeMap<usize, Vec<String>>,
 }
 
 impl Phased {
@@ -458,7 +460,7 @@ fn declare_with(
     refused
 }
 
-/// Find what a read of each concept binds, for the check of a write
+/// Find what a read of each concept binds, for the warning on a write
 /// ([`Claim::reads`]), from every definition held, this document's and
 /// the ones before it, whatever order they came in: a concept is what its
 /// definitions are between them ([`super::claim::either`]).
@@ -718,8 +720,8 @@ fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relat
             let Some(head) = core.assert.first() else {
                 return;
             };
-            let members = members_of(name, &head.form, &when, &core.when, relations);
-            match relations.concept_claim(name, &Type::Record(members)) {
+            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            match relations.concept_claim(name, &value) {
                 Some(claim) => claim.the.clone(),
                 None => return,
             }
@@ -763,8 +765,7 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
-    let members = members_of(name, &head.form, &when, &core.when, relations);
-    let read_as = resolve::members_read_as(&head.form, &core.when, relations);
+    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
     if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
@@ -772,75 +773,52 @@ fn declare_concept(
     }
     match declared {
         Some(claim) => Relations::concept(&claim, &members)
-            .map(|mut claim| {
-                claim.read_as = read_as;
-                Some(claim)
-            })
+            .map(Some)
             .map_err(|(_, error)| error),
         // No claim declares its name: it infers its own.
         None if relations.declared(name).iter().all(|claim| claim.concept) => {
-            let mut claim = Claim::inferred(
+            // What it says to the rules that read it is the shape of its
+            // head: a type its body gives a variable, or a constant its head
+            // concludes has, is its own, and one another definition has is
+            // none of a reader's.
+            let value = match super::fact_parts(&head.form) {
+                Some((_, _, Syntax::Map(_))) => Type::Record(
+                    members
+                        .into_iter()
+                        .map(|(name, mut field)| {
+                            field.kind = Type::Any;
+                            (name, field)
+                        })
+                        .collect(),
+                ),
+                _ => Type::Any,
+            };
+            let claim = Claim::inferred(
                 name,
-                Type::Record(members),
+                value,
                 match name.ends_with('*') {
                     true => Cardinality::Many,
                     false => Cardinality::One,
                 },
             );
-            claim.read_as = read_as;
             super::claim::validate_attribute(&claim.the)?;
             Ok(Some(claim))
         }
-        None if !relations.has_concept(name, &Type::Record(members.clone())) => {
+        None => {
+            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            if relations.has_concept(name, &value) {
+                return Ok(None);
+            }
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
                  declared: declare a claim for it, `(claim (:{name} {}) \
                  :domain.name/{})`, or write the relation in full in its head, \
                  `:domain.name/{}`",
-                Type::Record(members.clone()).form(),
+                value.form(),
                 name.rsplit('/').next().unwrap_or(name),
                 name.rsplit('/').next().unwrap_or(name)
             )))
         }
-        None => Ok(None),
-    }
-}
-
-/// The members of the record `head` concludes for the concept `name`
-/// ([`resolve::concept_members`]). One that derives into a claim the
-/// document declares, `(option any)` a member of it, is taken as well where
-/// only its first read of that member says it may be missing, as it was
-/// before reads of several types were met.
-fn members_of(
-    name: &str,
-    head: &Syntax,
-    when: &[super::Premise],
-    written: &[super::Member],
-    relations: &Relations,
-) -> Vec<(String, super::claim::Field)> {
-    let members = |missing| resolve::concept_members(head, when, written, relations, missing);
-    let every = members(resolve::Missing::Every);
-    if relations.declared(name).iter().all(|claim| claim.concept)
-        || relations.has_concept(name, &Type::Record(every.clone()))
-    {
-        return every;
-    }
-    let first = members(resolve::Missing::First);
-    // Only a claim of `any` was derived into so before.
-    let taken = relations
-        .concept_claim(name, &Type::Record(first.clone()))
-        .is_some_and(|claim| match &claim.value {
-            Type::Record(fields) => every.iter().zip(&first).all(|((name, one), (_, other))| {
-                one.optional == other.optional
-                    || fields
-                        .iter()
-                        .any(|(field, of)| field == name && of.kind == Type::Any)
-            }),
-            _ => true,
-        });
-    match taken {
-        true => first,
-        false => every,
     }
 }
 
@@ -1395,6 +1373,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 phased.refuse(at, tree, (Path::new(), Error::Unknown(tree.to_string())));
             }
             Ok(resolved) => {
+                let warned = phased.warned.entry(at).or_default();
+                for warning in resolved.iter().flat_map(|resolved| &resolved.warnings) {
+                    if !warned.contains(warning) {
+                        warned.push(warning.clone());
+                    }
+                }
                 phased.primitive.insert(
                     at,
                     resolved
