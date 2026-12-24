@@ -1,10 +1,10 @@
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{Buffer, ConditionalSync, Holds};
-use dialog_corpus::Entity;
 use dialog_corpus::history::Version;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Datum, Key as CorpusKey, ShipmentRef, State, shipment_ref, shipment_refs};
+use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_effects::MethodExt as _;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveExt as _;
@@ -21,6 +21,7 @@ use dialog_search_tree::{
 use dialog_storage::provider::load::{load_spill, read_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use std::collections::HashSet;
+use std::iter::once;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
@@ -285,7 +286,12 @@ fn refuse_rival(
 /// with [`PushError::Unreachable`] saying it could not confirm our head
 /// holds the upstream's, and writes nothing. Once the remote answers, the
 /// same push reads the entry and lands; the read is kept locally, so a
-/// later check of the same entry answers offline. A head minted before heads carried a region is
+/// later check of the same entry answers offline. When the read is
+/// answered and the block is not there (not in this replica's store, not
+/// on the remote that serves the head), the answer is
+/// [`Unconfirmed::Absent`], so that the push can name content no store
+/// holds ([`settle_head`]) before it calls the remote unreachable. A head
+/// minted before heads carried a region is
 /// answered by its full context. The edition answer assumes our origin's revisions form
 /// one chain, which a reset to a head without our last mint followed by a
 /// commit breaks (#682): such a head can pass for holding an upstream head
@@ -297,7 +303,7 @@ async fn holds<Env: ResolveEnv>(
     upstream: &Upstream,
     base: Option<&TreeReference>,
     env: &Env,
-) -> Result<bool, PushError> {
+) -> Result<bool, Unconfirmed> {
     if head.tree == theirs.tree {
         return Ok(true);
     }
@@ -317,7 +323,7 @@ async fn holds<Env: ResolveEnv>(
         Target::Local(name) => format!("branch {name}"),
         Target::Remote(entity) => format!("upstream {entity}"),
     };
-    let observes = async |version: &Version| -> Result<bool, PushError> {
+    let observes = async |version: &Version| -> Result<bool, Unconfirmed> {
         let answer = async {
             if let Some(seen) = head_observes(
                 head,
@@ -336,16 +342,25 @@ async fn holds<Env: ResolveEnv>(
                 full_context(head, &branch.contexts(), &subject, &store, &history).await?;
             Ok::<_, dialog_corpus::DialogCorpusError>(context.observes(version))
         };
-        answer.await.map_err(|error| match &serving {
-            Some(remote) => PushError::Unreachable {
-                upstream: remote.clone(),
-                reason: format!(
-                    "could not confirm that branch {}'s head holds the head of {target}: \
-                     reading what the head holds by reference from {remote} failed: {error}",
-                    branch.name(),
-                ),
-            },
-            None => error.into(),
+        answer.await.map_err(|error| {
+            let absent = unreadable_content(&error);
+            let error = match &serving {
+                Some(remote) => PushError::Unreachable {
+                    upstream: remote.clone(),
+                    reason: format!(
+                        "could not confirm that branch {}'s head holds the head of {target}: \
+                         reading what the head holds by reference from {remote} failed: \
+                         {error}",
+                        branch.name(),
+                    ),
+                },
+                None => error.into(),
+            };
+            if absent {
+                Unconfirmed::Absent(error)
+            } else {
+                Unconfirmed::Failed(error)
+            }
         })
     };
     if observes(&theirs.version()).await? {
@@ -359,6 +374,39 @@ async fn holds<Env: ResolveEnv>(
     match settled {
         Some(held) => observes(&held).await,
         None => Ok(false),
+    }
+}
+
+/// Whether `error`, met reading what our head holds, says that the content
+/// is not there or does not decode, rather than that the read could not be
+/// made now: a storage that failed to answer, an access refused.
+fn unreadable_content(error: &DialogCorpusError) -> bool {
+    !matches!(
+        error,
+        DialogCorpusError::Storage(_)
+            | DialogCorpusError::Authorization(_)
+            | DialogCorpusError::Rejected(_)
+    )
+}
+
+/// Why [`holds`] could not say whether our head holds the upstream's.
+enum Unconfirmed {
+    /// A read of what our head holds was answered, and the content is not
+    /// there: a block this replica does not hold and the store that serves
+    /// the head does not either. It is content this replica minted and
+    /// lost, or content another store holds; [`settle_head`] tells which.
+    /// The error is the one the push fails with when no store is found
+    /// short of the content.
+    Absent(PushError),
+    /// The read could not be made, or failed otherwise.
+    Failed(PushError),
+}
+
+impl From<Unconfirmed> for PushError {
+    fn from(unconfirmed: Unconfirmed) -> Self {
+        match unconfirmed {
+            Unconfirmed::Absent(error) | Unconfirmed::Failed(error) => error,
+        }
     }
 }
 
@@ -489,7 +537,7 @@ where
                 let forward = current == base
                     && match upstream.revision() {
                         Some(theirs) if !landed => {
-                            holds(
+                            match holds(
                                 branch,
                                 &revision,
                                 &theirs,
@@ -497,7 +545,31 @@ where
                                 base.as_ref(),
                                 env,
                             )
-                            .await?
+                            .await
+                            {
+                                Ok(holds) => holds,
+                                // The check met a block of our head that
+                                // neither this replica nor the store that
+                                // serves the head holds. Content this
+                                // replica minted and lost is refused as
+                                // the upload would refuse it, naming it,
+                                // whichever step meets it first; only
+                                // when some store holds every block the
+                                // upload would need is the read's failure
+                                // the push's answer.
+                                Err(Unconfirmed::Absent(error)) => {
+                                    Box::pin(settle_head(
+                                        branch,
+                                        remote,
+                                        base.as_ref(),
+                                        &revision.tree,
+                                        env,
+                                    ))
+                                    .await?;
+                                    return Err(error);
+                                }
+                                Err(Unconfirmed::Failed(error)) => return Err(error),
+                            }
                         }
                         _ => true,
                     };
@@ -979,6 +1051,63 @@ where
         .buffer_unordered(SHIPMENT_CONCURRENCY)
         .try_collect::<()>()
         .await
+}
+
+/// Make sure some store this push can reach holds every subtree root
+/// that an upload of `tree` over `base` would need and this replica does
+/// not hold: the frontier [`upload_tree`] settles, probed on `target` and
+/// then on every other tracked remote, writing nothing. A root no store
+/// holds refuses the push with [`PushError::Unheld`] naming it. For a
+/// step before the upload that met a block of the head missing
+/// ([`holds`]), so that content this replica minted and lost is refused
+/// as the upload refuses it, whichever step meets it first.
+async fn settle_head<Env>(
+    branch: &Branch,
+    target: &ConnectedReplica,
+    base: Option<&TreeReference>,
+    tree: &TreeReference,
+    env: &Env,
+) -> Result<(), PushError>
+where
+    Env: ResolveEnv + Provider<Fork<RemoteSite, Get>>,
+{
+    let missing = MissingPolicy {
+        source: MissingBlocks::Boundary,
+        target: MissingBlocks::Boundary,
+    };
+    let subject = branch.subject();
+    let base_tree = match base {
+        Some(base) => Index::at(subject.clone(), NodeHash::from(*base.hash())),
+        None => Index::empty_in(subject.clone()),
+    };
+    let current_tree = Index::at(subject.clone(), NodeHash::from(*tree.hash()));
+    let tree_store = erased(env);
+    let difference =
+        TreeDifference::compute_with(&base_tree, &current_tree, &tree_store, &tree_store, missing)
+            .await?;
+    let frontier: Vec<NodeHash> = difference
+        .unresolved_target()
+        .iter()
+        .filter(|link| !difference.source_names(&link.node))
+        .map(|link| link.node.clone())
+        .collect();
+    if frontier.is_empty() {
+        return Ok(());
+    }
+    let tracked = tracked_remotes(branch, env).await?;
+    let sources = source_remotes(&tracked, target);
+    'roots: for root in frontier {
+        for store in once(target).chain(sources.iter()) {
+            if remote_has_block(&root, store, env).await? {
+                continue 'roots;
+            }
+        }
+        return Err(PushError::Unheld {
+            branch: branch.name().to_string(),
+            missing: Unheld::Node(root),
+        });
+    }
+    Ok(())
 }
 
 /// The direct children of a tree node, by hash. A segment has none.

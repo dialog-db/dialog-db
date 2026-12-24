@@ -91,6 +91,13 @@ What this changes for you:
   returns `PushError::Unheld` too. Before, it returned
   `PushError::Tree` (a node or a spilled value) or `PushError::Blob`
   (`BlobError::NotFound`), with the same condition in the message.
+- A push whose check that its head holds the remote's head reads a
+  block of the head that neither this replica nor the remote serving the
+  head holds returns `PushError::Unheld` naming it when no store holds
+  it, as the upload would. Before, it returned `PushError::Unreachable`
+  ("could not confirm that branch … holds the head of …"), though every
+  remote had answered. A read that could not be made still returns
+  `Unreachable`.
 - New: `TreeDifference::source_names` in `dialog-search-tree`, whether
   the source tree names a block.
 - Requests: a push from a replica that holds its head, and from one that

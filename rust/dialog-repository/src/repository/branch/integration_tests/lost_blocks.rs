@@ -733,14 +733,20 @@ where
     Ok(minted)
 }
 
-/// A replica that adopted the remote's head by root (a lazy pull that
-/// reads none of it), wrote two batches on it and lost one node it minted
-/// (a leaf), pushes to its sole remote: the push is refused with
-/// [`Unheld::Node`] naming the lost node, the remote keeps its head, and
-/// the head's root is not on the remote.
-async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
-    let seed = Seed::new(seed);
-    let _entropy = seed.entropy();
+/// The author of [`lost_under_an_adopted_head`]: a repository on the
+/// remote whose head it published.
+struct Author {
+    operator: Peer<VolatileSpace, dialog_peer::Session>,
+    /// The profile the author's spaces are kept under, held for the test.
+    _profile: Peer<VolatileSpace>,
+    origin: crate::ConnectedReplica,
+    subject: Did,
+    published: Revision,
+    batches: usize,
+}
+
+/// Publish a repository of four batches to the remote at `s3`.
+async fn author(s3: &S3Address, seed: &Seed) -> Result<Author> {
     let site = s3_site_address(s3);
     let (author_operator, author_profile) = seed.session_with_peer().await;
     author_profile
@@ -784,6 +790,50 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
         .await?
         .context("the author publishes")?;
 
+    Ok(Author {
+        operator: author_operator,
+        _profile: author_profile,
+        origin: author_origin,
+        subject,
+        published,
+        batches,
+    })
+}
+
+/// Which node the follower of [`lost_under_an_adopted_head`] loses, of
+/// those it minted below its head's root, sorted by digest.
+#[derive(Clone, Copy, Debug)]
+enum Pick {
+    /// The first leaf.
+    Leaf,
+    /// The node at this place, leaf or index, counted round from the
+    /// first when the follower minted fewer.
+    At(usize),
+}
+
+/// A replica that adopted the remote's head by root (a lazy pull that
+/// reads none of it), wrote two batches on it and lost one node it minted
+/// (`pick`), pushes to its sole remote: the push is refused with
+/// [`Unheld::Node`] naming the lost node, the remote keeps its head, and
+/// the head's root is not on the remote. Answers how many nodes the
+/// follower minted below the root.
+async fn lost_under_an_adopted_head(
+    s3: &S3Address,
+    seed: &Seed,
+    author: &Author,
+    pick: Pick,
+) -> Result<usize> {
+    let site = s3_site_address(s3);
+    let Author {
+        operator: author_operator,
+        origin: author_origin,
+        subject,
+        published,
+        batches,
+        ..
+    } = author;
+    let batches = *batches;
+
     // The follower, on a store this test can reach to lose a block.
     let storage = test_storage().await;
     let location = Location::profile(seed.name("adopted-follower"));
@@ -823,11 +873,19 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
         &NodeHash::from(*published.tree.hash()),
     )
     .await?;
-    let digest = minted
-        .iter()
-        .find(|(_, index)| !index)
-        .map(|(digest, _)| digest.clone())
-        .context(format!("the write minted a leaf: {minted:?}"))?;
+    let digest = match pick {
+        Pick::Leaf => minted
+            .iter()
+            .find(|(_, index)| !index)
+            .map(|(digest, _)| digest.clone())
+            .context(format!("the write minted a leaf: {minted:?}"))?,
+        Pick::At(at) => minted
+            .get(at % minted.len().max(1))
+            .map(|(digest, _)| digest.clone())
+            .context(format!(
+                "the write minted a node below the root: {minted:?}"
+            ))?,
+    };
     drop(operator);
     drop(profile);
     let lost = HashSet::from([digest]);
@@ -847,10 +905,10 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
     let served = author_origin
         .branch("main")
         .open()
-        .perform(&author_operator)
+        .perform(author_operator)
         .await?
         .fetch()
-        .perform(&author_operator)
+        .perform(author_operator)
         .await?
         .map(|revision| revision.tree);
     let root_on_remote: Option<Vec<u8>> = Subject::from(author_origin.did())
@@ -858,7 +916,7 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
         .archive()
         .catalog("index")
         .get(root)
-        .perform(&author_origin.connection(&author_operator))
+        .perform(&author_origin.connection(author_operator))
         .await?;
     assert!(
         matches!(
@@ -866,26 +924,54 @@ async fn lost_under_an_adopted_head(s3: &S3Address, seed: u64) -> Result<()> {
             Err(PushError::Unheld { missing: Unheld::Node(hash), .. })
                 if lost.contains(&hash.as_bytes().as_slice().to_base58())
         ),
-        "the push from a follower that lost a minted leaf is refused for it: \
+        "the push from a follower that lost {pick:?} of {minted:?} is refused for it: \
          {pushed:?}"
     );
     assert_eq!(
         served,
-        Some(published.tree),
+        Some(published.tree.clone()),
         "the remote keeps the author's head"
     );
     assert!(
         root_on_remote.is_none(),
         "the refused push uploaded the head's root"
     );
-    Ok(())
+    Ok(minted.len())
 }
 
 /// A follower that adopted the remote's head by root and lost a leaf it
 /// minted on it does not publish above the leaf.
 #[dialog_common::test]
 async fn it_refuses_a_lost_leaf_under_an_adopted_head(s3: S3Address) -> Result<()> {
-    lost_under_an_adopted_head(&s3, 1301).await
+    let seed = Seed::new(1301);
+    let _entropy = seed.entropy();
+    let author = author(&s3, &seed).await?;
+    lost_under_an_adopted_head(&s3, &seed, &author, Pick::Leaf).await?;
+    Ok(())
+}
+
+/// [`it_refuses_a_lost_leaf_under_an_adopted_head`] for every place of
+/// the nodes a follower mints, one follower a place: whichever step of
+/// the push meets the lost node first (the check that the head holds the
+/// remote's, which reads the head's context region, or the upload's
+/// closure check), the push is refused with [`Unheld::Node`] naming it,
+/// not as a remote it could not read. Each follower draws identifiers of
+/// its own, so the trees they mint differ. Natively, one of them loses
+/// the leaf the check reads before the upload: the case the wasm run of
+/// `it_refuses_a_lost_leaf_under_an_adopted_head` met, where the push
+/// answered with `PushError::Unreachable`.
+#[dialog_common::test]
+async fn it_refuses_each_lost_node_under_an_adopted_head(s3: S3Address) -> Result<()> {
+    let seed = Seed::new(1302);
+    let _entropy = seed.entropy();
+    let author = author(&s3, &seed).await?;
+    let (mut at, mut places) = (0, 1);
+    while at < places {
+        let minted = lost_under_an_adopted_head(&s3, &seed, &author, Pick::At(at)).await?;
+        places = places.max(minted);
+        at += 1;
+    }
+    Ok(())
 }
 
 /// A writer that pushed to two remotes (the second a bucket of its own)
