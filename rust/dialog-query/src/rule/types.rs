@@ -28,7 +28,7 @@ use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
-use crate::corpus::Type as ValueType;
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::pattern::Pattern;
@@ -191,6 +191,10 @@ impl TypeEnv {
         // every premise has contributed so premise order never decides
         // which side narrows the other.
         let mut equalities: Vec<(VarId, VarId)> = Vec::new();
+        // Variables a positive equality ties to a constant, with the kind
+        // the constant is of, settled once every premise has contributed
+        // (see [`Self::settle_constants`]).
+        let mut constants: Vec<(VarId, Primitive)> = Vec::new();
         // The variables a pattern makes hold composites: what an equality
         // sets equal to a map or a list, a rest and a run.
         // Checked once every premise has contributed (see
@@ -319,6 +323,17 @@ impl TypeEnv {
                     let vb = ctx.var_for_name(b);
                     equalities.push((va, vb));
                 }
+                for (side, other) in [
+                    (&equality.this, &equality.is),
+                    (&equality.is, &equality.this),
+                ] {
+                    if let (Pattern::Term(side), Pattern::Term(Term::Constant(value))) =
+                        (side, other)
+                        && let Some(name) = side.name()
+                    {
+                        constants.push((ctx.var_for_name(name), Self::kin(value)));
+                    }
+                }
             }
 
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
@@ -396,6 +411,13 @@ impl TypeEnv {
         }
         Self::settle_signed(&mut ctx, &signed)?;
         Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        // Last, so a type the head gives has reached every variable tied to
+        // its own: a constant narrows what the types leave open, and
+        // conflicts with none.
+        if !constants.is_empty() {
+            Self::settle_constants(&mut ctx, &constants);
+            Self::settle_equalities(&mut ctx, &equalities, &signed)?;
+        }
 
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
@@ -445,6 +467,46 @@ impl TypeEnv {
             Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
         }
         .normalized()
+    }
+
+    /// The types a value equal to `value` may be of: its own, or for a
+    /// number those of every number, as an equality compares two numbers by
+    /// their value whatever types they are of.
+    fn kin(value: &Value) -> Primitive {
+        let own = Primitive::singleton(value.data_type());
+        match own.intersect(Primitive::NUMBERS) {
+            Some(_) => Primitive::NUMBERS,
+            None => own,
+        }
+    }
+
+    /// Narrow each variable tied to a constant to what a value equal to it
+    /// may be ([`Self::kin`]), so a read of the variable elects among those,
+    /// as a read with the constant written in it does. A variable whose
+    /// type holds some of them keeps only those, and may be missing where
+    /// it might have been. One whose type holds none is left as it is: the
+    /// equality holds of no row, and refuses none.
+    fn settle_constants(ctx: &mut Context, constants: &[(VarId, Primitive)]) {
+        for (var, kin) in constants {
+            let open = match ctx.resolve(&Inferred::Variable(*var)) {
+                Inferred::Static(kind) => kind,
+                Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
+            };
+            let membership = open.primitive_part();
+            let Some(narrowed) = membership
+                .intersect(*kin)
+                .filter(|kept| *kept != membership)
+            else {
+                continue;
+            };
+            let target = match open.is_optional() {
+                true => Kind::from(narrowed).optional(),
+                false => Kind::from(narrowed),
+            };
+            // The target is of the types the variable holds, so the two
+            // meet.
+            let _ = ctx.unify(&Inferred::Variable(*var), &Inferred::Static(target));
+        }
     }
 
     /// Type each signed formula output from what its scheme has
