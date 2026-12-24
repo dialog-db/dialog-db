@@ -870,6 +870,33 @@ fn members_and_keys_in_either_order_are_one_body() -> Result<()> {
     Ok(())
 }
 
+const OWN: &str = r#"(deduce (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax/form `(app/memo-kind ?name)))"#;
+const OWN_RENAMED: &str = r#"(deduce (?form :syntax/expansion* `(concept (?todo ?kind ?text) (?todo :memo/text ?text)))
+  (?form :syntax/form `(app/memo-kind ?kind)))"#;
+const OWN_SWAPPED: &str = r#"(deduce (?f :syntax/expansion* `(concept (?x ?name ?t) (?x :memo/text ?t)))
+  (?f :syntax/form `(app/memo-kind ?name)))"#;
+const OWN_OTHER: &str = r#"(deduce (?f :syntax/expansion* `(concept (?t ?name ?x) (?x :memo/text ?t)))
+  (?f :syntax/form `(app/memo-kind ?name)))"#;
+
+/// A template's own variables, which no pattern binds (specification
+/// 001, "Variables an expansion introduces"): they are named by the
+/// labelling like any other, so a rule written with other names for
+/// them is one body, and the stored name of each is the same in every
+/// spelling.
+#[test]
+fn a_templates_own_variables() -> Result<()> {
+    let own = report("own", OWN)?;
+    assert_eq!(own, report("own-renamed", OWN_RENAMED)?);
+    assert_eq!(own, report("own-swapped", OWN_SWAPPED)?);
+    assert_ne!(
+        own,
+        report("own-other", OWN_OTHER)?,
+        "own variables that stand elsewhere are another rule"
+    );
+    Ok(())
+}
+
 /// A pattern of `count` members alike but for their variables, and a
 /// template that is a set of them, written in the order `order` gives.
 fn alike(count: usize, order: impl Fn(usize) -> usize) -> String {

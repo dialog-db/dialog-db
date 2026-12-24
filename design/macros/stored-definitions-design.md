@@ -366,6 +366,7 @@ Measured, each pair one body byte for byte (asserted by
 | (c) with other names and its struct's entries in another order | one body, 485 bytes |
 | `#{(first ?a) (second ?b)}` and `#{(second ?y) (first ?x)}` | one body (`set-order`). Under the lowered rules these are two entities (#1480) |
 | `{:when ?w :effect ?e}` and `{:effect ?effect :when ?when}` | one body (`key-order`) |
+| a template's own variables under other names | one body, 381 bytes (`own`, below) |
 
 **Two members alike but for their variables.** Three cases, all
 measured:
@@ -390,6 +391,44 @@ template tells the members apart it spells none (2.4 ms at 64). The
 labelling refuses a rule past 1,024 spellings (`SEARCH_BOUND`,
 `canonical.rs:73`), alike in every spelling of it; no rule tried here
 came near. A refused rule is refused at the check (R1).
+
+**A template's own variables.** Specification 001, "Variables an
+expansion introduces": "A variable in an expansion that the pattern
+binds is replaced by what it bound. Any other variable in an expansion
+is the expansion's own." Both are stored as variables of the body, and
+nothing marks which is which: a reader tells them apart as the
+specification does, by whether a premise binds it. They are named by the
+same labelling. Measured (`a_templates_own_variables`): the
+specification's rule
+
+```clj
+(deduce
+  (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax/form `(app/memo-kind ?name)))
+```
+
+written with `?todo ?kind ?text`, and written with its own `?t` and `?x`
+exchanged throughout, is one body of 381 bytes, in which `?t` is `~3`
+and `?x` is `~0` (`DESIGN own`). With `?t` and `?x` exchanged in the
+second part only, it is another rule and another body.
+
+A blank in a template is the blank its author wrote, "a part where any
+value will do". The specification refuses a template's own variable that
+is named once, so rule 1 above never makes a blank of one in a rule a
+check accepted.
+
+The specification derives the name each use gives such a variable from
+"the entity of the form being expanded, the path of that form in the
+top-level form, and the name that the rule gives the variable", and
+leaves open: "renaming a variable in a rule changes the name that each
+use derives, and so the identity of every rule that the expansion gave."
+**Proposed**: the name the rule gives is the stored name, `~3`, and not
+the written one. It is the same in every spelling of the rule, so
+renaming a variable in a rule about syntax changes nothing that a use
+derives. It changes only when the rule is another rule, or when a format
+labels otherwise, which part 2.3 makes a new format. The alternative
+keeps the written name, from the map, and then what a compile gives
+depends on the map, which part 3 forbids.
 
 ### 2.6 Data, not strings, and reading into a definition
 
