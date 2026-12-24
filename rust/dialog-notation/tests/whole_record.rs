@@ -90,6 +90,35 @@ async fn it_refuses_a_whole_record_of_a_concept_with_no_written_claim() -> Resul
     Ok(())
 }
 
+/// The claim the refusal says to write is one that has the record taken.
+#[dialog_common::test]
+async fn it_takes_the_record_once_the_claim_it_names_is_written() -> Result<()> {
+    let concept = "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v))";
+    let write = "(deduce (?t :out/r* ?v) (?t :k/w* ?v))";
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let error = notebook
+        .submit(&format!("{concept} {write}"))
+        .await
+        .expect_err("no claim is written for the concept");
+    let Some(Error::Mistyped(misfit)) = error.downcast_ref::<Error>() else {
+        panic!("{error:#}");
+    };
+    let why = misfit.whole.as_deref().expect("a record is written whole");
+    let claim = why
+        .split('`')
+        .find(|part| part.starts_with("(claim "))
+        .expect("the claim to write");
+    notebook
+        .submit(&format!(
+            "{claim} {concept} {write} (assert (c:1 :in/t \"t\"))"
+        ))
+        .await?;
+    let (rows, _) = notebook.submit("(select (?t :out/r* {:a ?v}))").await?;
+    assert_eq!(rows.len(), 1, "{claim}: {rows:?}");
+    Ok(())
+}
+
 /// A record every value of which the claim takes is written whole: of the same
 /// members, with a required one the claim makes optional, and with one
 /// claimed `any`.

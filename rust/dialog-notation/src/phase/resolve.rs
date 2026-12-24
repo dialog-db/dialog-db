@@ -600,8 +600,8 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             let bound = types.get(name);
             let whole = match bound {
                 None | Some(super::view::Bound::Typed(Type::Any)) => {
-                    match unclaimed(name, &[], &premises, relations) {
-                        Some(claim) => unknown_record(name, claim),
+                    match read_through(name, &premises, relations) {
+                        Some(claim) => unknown_record(name, &claim),
                         None => continue,
                     }
                 }
@@ -772,14 +772,41 @@ fn other_record(
     }
 }
 
+/// The claim to write for a concept no claim is written for that `variable`,
+/// or one tied to it by an equality, is read through: the first by its text
+/// where there are several, whatever order the premises are in. `None` where
+/// it is read through none.
+fn read_through(variable: &str, premises: &[Syntax], relations: &Relations) -> Option<String> {
+    let tied = tied_to(variable, premises);
+    let mut claims = std::collections::BTreeSet::new();
+    for premise in premises {
+        let premise = super::view::unelected(premise);
+        let Some((Some(subject), relation, value)) = fact_parts(&premise) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
+            .filter(|claim| claim.concept)
+        else {
+            continue;
+        };
+        let mut found = Vec::new();
+        kinds(&value, claim.written(), &mut found);
+        if found.iter().any(|(name, _)| tied.contains(name.as_str())) {
+            claims.insert(claim.to_write());
+        }
+    }
+    claims.pop_first()
+}
+
 /// Why `?name`, a record read whole through a concept no claim is written
-/// for, is not taken, and both ways to have it taken. `claim` is the claim
-/// to write, where the concept's definitions known here say one.
-fn unknown_record(name: &str, claim: Option<String>) -> String {
-    let claim = claim.map_or_else(String::new, |claim| format!(", `{claim}`"));
+/// for, is not taken, and both ways to have it taken: by its members, or
+/// with `claim` written.
+fn unknown_record(name: &str, claim: &str) -> String {
     format!(
         "no claim says which members the concept ?{name} is read through gives it; read the \
-         members by name and write them so, or write a claim for the concept before it{claim}"
+         members by name and write them so, or write a claim for the concept before it, `{claim}`"
     )
 }
 
