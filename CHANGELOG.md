@@ -11448,7 +11448,7 @@ as well.
 
 ### Breaking: a report says which retracted facts were not stored
 
-(#1137)
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1137](https://github.com/dialog-db/dialog-db/issues/1137).
 
 A retract of a fact only a rule derives was reported as retracted, and the
 fact went on being read.
@@ -11471,7 +11471,7 @@ Compatibility: nothing stored changes.
 
 ### Breaking: a retract of a name alone is refused
 
-(#1343)
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1343](https://github.com/dialog-db/dialog-db/issues/1343).
 
 `(retract :todo/open)` of a concept was accepted and did nothing: a name is no
 rule's entity, and the concept went on answering.
@@ -11491,7 +11491,7 @@ Compatibility: nothing stored changes.
 
 ### A commit can tell which retracted facts it found stored
 
-(#1137)
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1137](https://github.com/dialog-db/dialog-db/issues/1137).
 
 A retraction of a fact that is not stored takes nothing: a rule derives it,
 another writer took it, or another layer holds it. The commit saw that and
