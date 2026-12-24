@@ -3475,6 +3475,35 @@ What this changes for you:
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
+### Breaking: what a `coalesce` gives is held to the claim it is written into
+
+[#1316](https://github.com/dialog-db/dialog-db/issues/1316).
+
+A `coalesce` gives its source or its fallback. The check of a write looked at
+the source alone, and not at whether it is a listed case. So a rule could store
+`:huge` under a claim that lists `[:done :todo]`.
+
+What this changes for you:
+
+- A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
+  into a claim of `[:done :todo]` is refused at the check, with
+  `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
+  fallback that is a variable, a member of a record, an entry of a keyed
+  collection, a retraction and a command a page sends.
+- A source read as `any` or `keyword` is refused there too, as it is when it is
+  written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
+  ?u))`.
+- A fallback of another type, `"none"` where the claim is a `natural`, is
+  refused with `Error::Mistyped`.
+
+Why: what a claim lists is all it holds, whichever way a value comes in.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity moves and there is nothing to run. A
+  rule stored before is not checked again, and answers what it answered. Its
+  text is refused where it is submitted anew.
+
 ### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
 
 [#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
@@ -9718,30 +9747,6 @@ What this changes for you:
   the refinement, so a rule that lists nothing does not pay for the new field.
 
 Why: what a claim may declare, a read has to be able to name.
-
-### What a `coalesce` gives is held to the claim it is written into
-
-[#1316](https://github.com/dialog-db/dialog-db/issues/1316).
-
-A `coalesce` gives its source or its fallback. The check of a write looked at
-the source alone, and not at whether it is a listed case. So a rule could store
-`:huge` under a claim that lists `[:done :todo]`.
-
-What this changes for you:
-
-- A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
-  into a claim of `[:done :todo]` is refused at the check, with
-  `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
-  fallback that is a variable, a member of a record, an entry of a keyed
-  collection, a retraction and a command a page sends.
-- A source read as `any` or `keyword` is refused there too, as it is when it is
-  written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
-  ?u))`.
-- A fallback of another type, `"none"` where the claim is a `natural`, is
-  refused with `Error::Mistyped`.
-- A rule stored before is not checked again, and answers what it answered.
-
-Why: what a claim lists is all it holds, whichever way a value comes in.
 
 ### The greatest keys of a collection are read from its end
 
