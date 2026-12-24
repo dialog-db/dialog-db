@@ -1300,7 +1300,7 @@ impl<'a> QueryEnv<'a> {
                 unshared: Vec::new(),
                 without: self.without(),
             };
-            Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
+            Box::pin(settlement.advance(&composite, &self.overlay, layer, None, self.env))
                 .await
                 .map_err(failed)?;
             let settlements: Vec<CellSettlement> = cells

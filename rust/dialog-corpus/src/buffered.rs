@@ -49,9 +49,8 @@ use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::Fact;
 use crate::history::{RecordEntries, Version};
-use crate::tree::{Corpus, Stamp, WriteScope, write_instructions_telling};
+use crate::tree::{Corpus, Stamp, Told, WriteScope, write_instructions_telling};
 use crate::{Datum, DialogCorpusError, Instruction, Key, State};
 
 /// The buffered counterpart of [`Corpus`].
@@ -448,7 +447,16 @@ impl BufferedBatch {
             + Clone,
         I: Stream<Item = Instruction> + ConditionalSend,
     {
-        Self::open_batch(tree, store, version.into(), instructions, scope, None, None).await
+        Self::open_batch(
+            tree,
+            store,
+            version.into(),
+            instructions,
+            scope,
+            None,
+            Told::default(),
+        )
+        .await
     }
 
     /// [`apply`](Self::apply) with a live spine carried across commits.
@@ -485,7 +493,7 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
-            None,
+            Told::default(),
         )
         .await
     }
@@ -523,7 +531,7 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
-            None,
+            Told::default(),
         )
         .await
     }
@@ -541,7 +549,7 @@ impl BufferedBatch {
         stamp: Stamp,
         instructions: I,
         scope: WriteScope,
-        told: &mut Vec<(Fact, bool)>,
+        told: Told<'_>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -558,7 +566,7 @@ impl BufferedBatch {
             instructions,
             scope,
             Some(slot.clone()),
-            Some(told),
+            told,
         )
         .await
     }
@@ -570,7 +578,7 @@ impl BufferedBatch {
         instructions: I,
         scope: WriteScope,
         slot: Option<SpineSlot>,
-        told: Option<&mut Vec<(Fact, bool)>>,
+        told: Told<'_>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -648,7 +656,7 @@ impl BufferedBatch {
             &self.manifest,
             instructions,
             scope,
-            None,
+            Told::default(),
         )
         .await?;
         Ok(Self {
@@ -974,7 +982,10 @@ mod tests {
                 Stamp::Fresh(edition),
                 writes(),
                 WriteScope::Application,
-                &mut told,
+                Told {
+                    retracted: Some(&mut told),
+                    unchanged: None,
+                },
             )
             .await?;
             let telling = telling

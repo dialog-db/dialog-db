@@ -3,6 +3,7 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
+use crate::repository::branch::transaction::succession::Deferred;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -432,6 +433,7 @@ where
             canonicalize: self.canonicalize,
             amend: None,
             told: None,
+            deferred: None,
             rebuild: self.rebuild,
         }
         .perform(env, |profile, issuer| {
@@ -572,6 +574,7 @@ where
             canonicalize: self.canonicalize,
             amend: None,
             told: None,
+            deferred: None,
             rebuild: self.rebuild,
         }
         .perform(env, |_, issuer| {
@@ -667,6 +670,9 @@ pub(crate) struct Mint<'a, Changes> {
     /// held it: what a transaction asked with
     /// [`Transaction::tell`](crate::Transaction::tell) is answered from.
     pub(crate) told: Option<&'a mut Vec<(Fact, bool)>>,
+    /// The writes left to the tree, asked of those it did nothing for, and
+    /// where the rules set aside in finding out go.
+    pub(crate) deferred: Option<(&'a Deferred<'a>, &'a mut Vec<(Entity, String)>)>,
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
@@ -829,11 +835,16 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
+        let mut unchanged = Vec::new();
         let batch = match (self.told, &self.amend) {
-            (Some(told), amend) => {
+            (told, amend) if told.is_some() || self.deferred.is_some() => {
                 let stamp = match amend {
                     Some(_) => Stamp::Amend(version),
                     None => Stamp::Fresh(version),
+                };
+                let told = dialog_corpus::tree::Told {
+                    retracted: told,
+                    unchanged: self.deferred.is_some().then_some(&mut unchanged),
                 };
                 dialog_corpus::BufferedBatch::apply_telling(
                     source.spine(),
@@ -846,7 +857,7 @@ where
                 )
                 .await?
             }
-            (None, Some(_)) => {
+            (_, Some(_)) => {
                 dialog_corpus::BufferedBatch::amend_reusing(
                     source.spine(),
                     &tree,
@@ -857,7 +868,7 @@ where
                 )
                 .await?
             }
-            (None, None) => {
+            (_, None) => {
                 dialog_corpus::BufferedBatch::apply_reusing(
                     source.spine(),
                     &tree,
@@ -868,6 +879,28 @@ where
                 )
                 .await?
             }
+        };
+        // What the tree did nothing for is a change after all where a rule
+        // concludes another value over the one stored: it lands in this
+        // batch, under its version.
+        let batch = match self.deferred {
+            Some((deferred, aside)) if !unchanged.is_empty() => {
+                let (landing, without) = Box::pin(deferred.judge(unchanged)).await?;
+                aside.extend(without);
+                match landing.is_empty() {
+                    true => batch,
+                    false => {
+                        Box::pin(batch.then_apply(
+                            &store,
+                            Stamp::Amend(version),
+                            stream::iter(landing),
+                            self.scope,
+                        ))
+                        .await?
+                    }
+                }
+            }
+            _ => batch,
         };
         let batch = if self.machinery.is_empty() {
             batch

@@ -40,8 +40,8 @@ use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation as CorpusRelation, Select,
-    Selector, Value,
+    Change, Changes, DialogCorpusError, Entity, Fact, FactView, Instruction,
+    Relation as CorpusRelation, Select, Selector, Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Keyed, Relation, The};
@@ -77,19 +77,16 @@ use std::slice::from_ref;
 /// one that raises an error where a write is settled against what it
 /// concludes stops no write, which lands (see [`Concluded`]).
 #[tracing::instrument(skip_all, name = "settle")]
-pub(crate) async fn settle(
+pub(crate) async fn settle<'a>(
     composite: Composite,
     overlay: Ephemeral,
-    staged: &Staged,
-    env: &Erased,
-) -> Result<(Changes, Vec<(Entity, String)>), CommitError> {
+    staged: &'a Staged,
+    env: &'a Erased,
+) -> Result<(Changes, Vec<(Entity, String)>, Option<Deferred<'a>>), CommitError> {
     if !staged.has_successions() {
-        return Ok((staged.export(), Vec::new()));
+        return Ok((staged.export(), Vec::new(), None));
     }
 
-    // What every write observed of the line: its claims, read once per
-    // cell a succession writes.
-    let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
     // A commit leaves a cell to the tree unless the tree cannot see
     // every candidate the read elects among: a rule derives the
     // relation (one the line knows, or one this transaction installs,
@@ -97,32 +94,48 @@ pub(crate) async fn settle(
     // through the writes before each succession), or the session
     // overlay holds the cell.
     if !staged.holds_rules() {
-        let mut relations: Vec<&CorpusRelation> = Vec::new();
-        let mut unseen = false;
-        for (the, of, change) in staged.log() {
-            if !change.elects() {
-                continue;
-            }
-            if !relations.contains(&the) {
-                relations.push(the);
-            }
-            if overlay_holds(&composite, the, of) {
-                unseen = true;
-                break;
-            }
-        }
+        let unseen = staged
+            .log()
+            .iter()
+            .any(|(the, of, change)| change.elects() && overlay_holds(&composite, the, of));
         if !unseen {
-            for the in relations {
-                if rules_derive(&line, the).await? {
-                    unseen = true;
-                    break;
-                }
-            }
-        }
-        if !unseen {
-            return Ok((staged.export(), Vec::new()));
+            let deferred = Deferred {
+                composite,
+                overlay,
+                staged,
+                env,
+                open: true,
+            };
+            return Ok((staged.export(), Vec::new(), Some(deferred)));
         }
     }
+    let (cells, aside) = settle_whole(&composite, &overlay, staged, env).await?;
+    // The settled cells replace the writes the export passes through.
+    let mut settled = staged.export();
+    replace(&mut settled, cells);
+    Ok((settled, aside, None))
+}
+
+/// What a cell's writes settled to.
+type Settled = Vec<((CorpusRelation, Entity), Vec<Change>)>;
+
+/// Put what `cells` settled to in place of their writes in `changes`.
+pub(crate) fn replace(changes: &mut Changes, cells: Settled) {
+    for ((the, of), settled) in cells {
+        changes.take_cell(&the, &of);
+        changes.put_cell(the, of, settled);
+    }
+}
+
+/// Every cell of `staged` some write under one wrote, settled over the line
+/// and the writes before each, and the rules set aside.
+async fn settle_whole(
+    composite: &Composite,
+    overlay: &Ephemeral,
+    staged: &Staged,
+    env: &Erased,
+) -> Result<(Settled, Vec<(Entity, String)>), CommitError> {
+    let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
     // Some write needs the transactor: the settlement a read of the
     // transaction keeps, advanced over the whole log. A read under the
     // same observation of the lines has settled a prefix of it already.
@@ -131,17 +144,119 @@ pub(crate) async fn settle(
         .take_settlement(&observed)
         .unwrap_or_else(|| ReadSettlement::new(line.pending_edition()));
     settlement
-        .advance(&composite, &overlay, staged, env)
+        .advance(composite, overlay, staged, None, env)
         .await?;
-    // The settled cells replace the writes the export passes through.
-    let mut settled = staged.export();
-    for ((the, of), cell) in &settlement.cells {
-        settled.take_cell(the, of);
-        settled.put_cell(the.clone(), of.clone(), cell.clone().squashed());
-    }
+    let cells = settlement
+        .cells
+        .iter()
+        .map(|(key, cell)| (key.clone(), cell.clone().squashed()))
+        .collect();
     let aside = settlement.aside.clone();
     staged.put_settlement(&observed, settlement);
-    Ok((settled, aside))
+    Ok((cells, aside))
+}
+
+/// The writes of a commit left to the tree: a write under one replaces the
+/// newest value stored, which the tree finds as it lands it. What a read
+/// answers matters to one alone that writes the value stored already, which
+/// is a change where a rule concludes another over it.
+///
+/// So no rule is looked up for a write until the tree says it did nothing
+/// for it ([`judge`](Self::judge)), or a rule the commit fires reads what
+/// the writes leave ([`settle`](Self::settle)).
+pub(crate) struct Deferred<'a> {
+    composite: Composite,
+    overlay: Ephemeral,
+    staged: &'a Staged,
+    env: &'a Erased,
+    /// Whether the writes are still the tree's to settle.
+    open: bool,
+}
+
+impl Deferred<'_> {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Settle every write now, where a rule concludes some relation written.
+    /// Answers nothing where none does: the writes stand as they are.
+    pub(crate) async fn settle(
+        &mut self,
+    ) -> Result<Option<(Settled, Vec<(Entity, String)>)>, CommitError> {
+        let env = self.env;
+        self.open = false;
+        let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), env);
+        let mut asked: Vec<&CorpusRelation> = Vec::new();
+        for (the, _, change) in self.staged.log() {
+            if !change.elects() || asked.contains(&the) {
+                continue;
+            }
+            asked.push(the);
+            if rules_derive(&line, the).await? {
+                let settled = settle_whole(&self.composite, &self.overlay, self.staged, env);
+                return Ok(Some(settled.await?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Of `unchanged`, the writes the tree did nothing for, those to land
+    /// after all, as a rule concludes another value over the one stored; and
+    /// the rules set aside in finding out.
+    pub(crate) async fn judge(
+        &self,
+        unchanged: Vec<Fact>,
+    ) -> Result<(Vec<Instruction>, Vec<(Entity, String)>), CommitError> {
+        let env = self.env;
+        let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), env);
+        let mut derived: HashMap<CorpusRelation, bool> = HashMap::new();
+        let mut asked = Vec::new();
+        for fact in unchanged {
+            let known = match derived.get(&fact.the) {
+                Some(known) => *known,
+                None => {
+                    let known = rules_derive(&line, &fact.the).await?;
+                    derived.insert(fact.the.clone(), known);
+                    known
+                }
+            };
+            if known {
+                asked.push(fact);
+            }
+        }
+        if asked.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let cells: HashSet<(CorpusRelation, Entity)> = asked
+            .iter()
+            .map(|fact| (fact.the.clone(), fact.of.clone()))
+            .collect();
+        let mut settlement = ReadSettlement::new(line.pending_edition());
+        settlement
+            .advance(
+                &self.composite,
+                &self.overlay,
+                self.staged,
+                Some(&cells),
+                env,
+            )
+            .await?;
+        let mut landing = Vec::new();
+        for fact in asked {
+            let Some(cell) = settlement.cells.get(&(fact.the.clone(), fact.of.clone())) else {
+                continue;
+            };
+            let lands = cell
+                .clone()
+                .squashed()
+                .iter()
+                .any(|change| matches!(change, Change::Assert(value, _) if *value == fact.is));
+            if lands {
+                landing.push(Instruction::Assert(fact, dialog_corpus::Cardinality::Many));
+            }
+        }
+        Ok((landing, settlement.aside))
+    }
 }
 
 /// A transaction's writes settled in the order it made them, as far as
@@ -184,13 +299,15 @@ impl ReadSettlement {
     }
 
     /// Settle the writes `layer` logs past [`upto`](Self::upto), against
-    /// the lines read with `overlay`.
+    /// the lines read with `overlay`: of the cells `only` names, where it
+    /// names any. Another's writes then settle to themselves.
     #[tracing::instrument(skip_all, name = "settle_cell")]
     pub(crate) async fn advance(
         &mut self,
         composite: &Composite,
         overlay: &Ephemeral,
         layer: &Staged,
+        only: Option<&HashSet<(CorpusRelation, Entity)>>,
         env: &Erased,
     ) -> Result<(), CommitError> {
         let log = layer.log();
@@ -207,7 +324,7 @@ impl ReadSettlement {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
             let fresh = !self.cells.contains_key(&key);
-            if fresh && !change.elects() {
+            if fresh && (!change.elects() || only.is_some_and(|only| !only.contains(&key))) {
                 // A cell no cardinality one write has written yet: the
                 // write settles to itself.
                 self.derives.gained(the, change);
@@ -684,7 +801,12 @@ impl Derives {
 /// the relation's bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
     let keys = Keys::of(the);
-    Ok(rules_under(view, &keys.own).await? || rules_under(view, &keys.entries).await?)
+    let (own, entries) = try_join(
+        rules_under(view, &keys.own),
+        rules_under(view, &keys.entries),
+    )
+    .await?;
+    Ok(own || entries)
 }
 
 /// Whether some rule `view` knows is filed under the `derives` key `on`.

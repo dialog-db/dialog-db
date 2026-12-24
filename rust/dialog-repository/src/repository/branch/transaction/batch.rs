@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Reads, induce};
+use super::induce::{Induction, Reads, induce};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -1814,7 +1814,7 @@ where
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
     }
-    let (mut changes, mut aside) = Box::pin(succession::settle(
+    let (mut changes, mut aside, mut deferred) = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
         &written,
@@ -1838,7 +1838,7 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let (induced, rounds, ran, induced_aside, asserted) = induce(
+    let mut induction = induce(
         &view,
         Reads {
             composite: &composite,
@@ -1852,9 +1852,35 @@ where
             durable: &durable,
         }),
         written.declarations(),
+        deferred.as_mut(),
         env,
     )
     .await?;
+    if let Induction::Settled(start, without) = induction {
+        aside.extend(without);
+        induction = Box::pin(induce(
+            &view,
+            Reads {
+                composite: &composite,
+                durables: stack.map_or(&[], |stack| &stack.durables),
+            },
+            &mut changes,
+            start,
+            Some(Held {
+                layers: &held,
+                creates: through_stack,
+                durable: &durable,
+            }),
+            written.declarations(),
+            None,
+            env,
+        ))
+        .await?;
+    }
+    let Induction::Ran(ran) = induction else {
+        unreachable!("writes settled once are not settled again");
+    };
+    let (induced, rounds, ran, induced_aside, asserted) = *ran;
     aside.extend(induced_aside);
     // What the rules derived is not checked against the place limit. A
     // rule can copy a peer's decimal past it, and refusing the commit
@@ -1971,23 +1997,6 @@ where
         }
         None => staged,
     };
-    // What a rule derived and was set aside, and a rule a write was settled
-    // without, is reported in `session:`,
-    // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
-    // commit said of the rule: the stack's own layer, or a branch alone's
-    // overlay. It lands with the commit, a query sees it once the commit
-    // lands, and it is read by no rule of this commit.
-    if !aside.is_empty() {
-        let source = view.to_source();
-        let session = match stack {
-            Some(stack) => &stack.own,
-            None => source.overlay(),
-        };
-        let report = set_aside_report(aside, session);
-        if !report.is_empty() {
-            ticks.push(vec![(session_layer(), report)]);
-        }
-    }
     let Machinery {
         triggers: touches,
         rules: touches_rule_facts,
@@ -2031,6 +2040,7 @@ where
         WriteScope::Application
     };
     let rule_cache = view.rule_cache();
+    let overlay = view.to_source();
     let mut told = Vec::new();
     let outcome = Mint {
         view,
@@ -2042,10 +2052,30 @@ where
         canonicalize,
         amend,
         told: asked.is_some().then_some(&mut told),
+        deferred: deferred
+            .as_ref()
+            .filter(|deferred| deferred.is_open())
+            .map(|deferred| (deferred, &mut aside)),
         rebuild: None,
     }
     .perform(env, line)
     .await?;
+    // What a rule derived and was set aside, and a rule a write was settled
+    // without, is reported in `session:`,
+    // `dialog.rule/set-aside` of the rule, why, replacing what an earlier
+    // commit said of the rule: the stack's own layer, or a branch alone's
+    // overlay. It lands with the commit, a query sees it once the commit
+    // lands, and it is read by no rule of this commit.
+    if !aside.is_empty() {
+        let session = match stack {
+            Some(stack) => &stack.own,
+            None => overlay.overlay(),
+        };
+        let report = set_aside_report(aside, session);
+        if !report.is_empty() {
+            ticks.push(vec![(session_layer(), report)]);
+        }
+    }
     if let Some(mut asked) = asked {
         for (fact, held) in told {
             asked.found(&memory, fact, held);
@@ -2594,13 +2624,20 @@ where
     }
     let minting = async {
         let view = durable.view_at(base.as_ref());
-        let (settled, without) = Box::pin(succession::settle(
+        let share = Staged::from(share.clone());
+        let (mut settled, mut without, deferred) = Box::pin(succession::settle(
             Composite::of(view.to_source()),
             shared_metadata(from_ref(&view), operator),
-            &Staged::from(share.clone()),
+            &share,
             env,
         ))
         .await?;
+        if let Some(mut deferred) = deferred
+            && let Some((cells, more)) = Box::pin(deferred.settle()).await?
+        {
+            succession::replace(&mut settled, cells);
+            without.extend(more);
+        }
         drop(view);
         let minted = Box::pin(durable.mint(base.as_ref(), settled, lineage, told, env)).await?;
         Ok((minted, without))

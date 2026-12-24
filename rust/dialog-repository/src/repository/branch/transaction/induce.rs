@@ -106,7 +106,7 @@ use dialog_query::{
 use futures_util::future::try_join_all;
 use futures_util::{StreamExt as _, TryStreamExt};
 
-use super::succession::Derives;
+use super::succession::{Deferred, Derives, replace};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
@@ -143,6 +143,17 @@ pub(crate) type Induced = (
     Vec<(Entity, String)>,
     Vec<Derived>,
 );
+
+/// How [`induce`] ended.
+pub(crate) enum Induction {
+    /// The rounds ran.
+    Ran(Box<Induced>),
+    /// A rule was about to read what the commit's writes leave, and settling
+    /// them changed what they are: nothing was fired, and the rounds start
+    /// over from the settled writes and these transients. With the rules set
+    /// aside in settling them.
+    Settled(Changes, Vec<(Entity, String)>),
+}
 
 /// Round bound for the induction loop: a cascade still emitting
 /// transients or novelty after this many rounds does not diverge. The
@@ -189,8 +200,9 @@ pub(crate) async fn induce<Env>(
     mut transients: Changes,
     layers: Option<Held<'_>>,
     declarations: &Declarations,
+    mut deferred: Option<&mut Deferred<'_>>,
     env: &Env,
-) -> Result<Induced, CommitError>
+) -> Result<Induction, CommitError>
 where
     Env: Provider<BlobRead>
         + Provider<Get>
@@ -218,6 +230,10 @@ where
     transients.merge(dispatched);
     let dispatched = take_dispatched(changes);
     transients.merge(dispatched);
+    let start = deferred
+        .as_ref()
+        .filter(|deferred| deferred.is_open())
+        .map(|_| transients.clone());
 
     // Transients never commit, so an asset among them would be dropped:
     // refuse the commit before anything is written instead.
@@ -278,7 +294,9 @@ where
     let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
     if stimulus.is_empty() {
-        return Ok((induced, ticks, 0, aside, asserted));
+        return Ok(Induction::Ran(Box::new((
+            induced, ticks, 0, aside, asserted,
+        ))));
     }
     // What a run that does not settle starts again from: the first
     // round's stimulus and transients, kept once a first round derived
@@ -686,6 +704,16 @@ where
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                 continue;
             }
+            // The rule reads what the commit's writes leave: they are settled
+            // now, unless no rule concludes any of what they write. This is
+            // the first firing of the first round, so nothing was derived.
+            if let Some(deferred) = deferred.as_deref_mut()
+                && deferred.is_open()
+                && let Some((cells, without)) = Box::pin(deferred.settle()).await?
+            {
+                replace(changes, cells);
+                return Ok(Induction::Settled(start.unwrap_or_default(), without));
+            }
             // Each firing derives apart, and each of its matches is judged
             // apart: a match deriving what a commit would refuse is set
             // aside whole, and the rule's other matches land.
@@ -824,7 +852,9 @@ where
         let rule = unplaced.rule.clone()?;
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
-    Ok((induced, ticks, round, aside, asserted))
+    Ok(Induction::Ran(Box::new((
+        induced, ticks, round, aside, asserted,
+    ))))
 }
 
 /// Merge one firing's `firing` into the round's `round`. A round where
@@ -5458,6 +5488,7 @@ mod tests {
             transients,
             None,
             &super::Declarations::none(),
+            None,
             &operator,
         )
         .await?;

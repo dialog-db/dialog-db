@@ -1692,6 +1692,7 @@ impl DurableLayer {
             canonicalize: false,
             amend: None,
             told,
+            deferred: None,
             rebuild: None,
         }
         .perform(env, |_, issuer| {

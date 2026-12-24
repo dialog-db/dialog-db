@@ -1911,9 +1911,21 @@ where
         manifest,
         instructions,
         scope,
-        None,
+        Told::default(),
     )
     .await
+}
+
+/// Where a batch puts what it finds of the facts it writes. It reads each to
+/// write it, so nothing is read for this.
+#[derive(Debug, Default)]
+pub struct Told<'a> {
+    /// Each fact the batch retracts, in order, with whether it was there.
+    pub retracted: Option<&'a mut Vec<(Fact, bool)>>,
+    /// Each fact asserted under cardinality one that the tree reads as
+    /// already, from a commit before this one: the batch wrote nothing for
+    /// it.
+    pub unchanged: Option<&'a mut Vec<Fact>>,
 }
 
 /// [`write_instructions`], putting each fact it is told to retract in
@@ -1929,7 +1941,7 @@ pub(crate) async fn write_instructions_telling<W, S, I>(
     manifest: &Manifest,
     instructions: I,
     scope: WriteScope,
-    mut told: Option<&mut Vec<(Fact, bool)>>,
+    mut told: Told<'_>,
 ) -> Result<(W, bool), DialogCorpusError>
 where
     W: CorpusWriter + ConditionalSend,
@@ -2150,7 +2162,16 @@ where
                 // alone: an integer 4 asserted over an elected 4.3 is what
                 // the cell already reads as, and a 4.3 standing beside an
                 // elected 4 says nothing of either.
-                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
+                if let Some(index) = elected
+                    && priors[index].2.reads_as(&fact.is)
+                {
+                    // A claim the batch made itself stands at the batch's
+                    // own version, which writing it again would not raise.
+                    if let Some(unchanged) = told.unchanged.as_deref_mut()
+                        && !version.is_some_and(|version| priors[index].1.contains(&version))
+                    {
+                        unchanged.push(fact);
+                    }
                     continue;
                 }
                 changed = true;
@@ -2260,7 +2281,7 @@ where
                 // and the record fold nets their lineage.)
                 let Some(State::Added(standing)) = transient.read(&entity_key, storage).await?
                 else {
-                    if let Some(told) = told.as_deref_mut() {
+                    if let Some(told) = told.retracted.as_deref_mut() {
                         told.push((fact, false));
                     }
                     continue;
@@ -2304,7 +2325,7 @@ where
                 transient = transient.erase(&entity_key, storage).await?;
                 transient = transient.erase(&attribute_key, storage).await?;
                 transient = transient.erase(&value_key, storage).await?;
-                if let Some(told) = told.as_deref_mut() {
+                if let Some(told) = told.retracted.as_deref_mut() {
                     told.push((fact, true));
                 }
             }

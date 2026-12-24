@@ -15,7 +15,7 @@ mod refuse_tests;
 pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
 mod retractions;
-mod succession;
+pub(crate) mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
