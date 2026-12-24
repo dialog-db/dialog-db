@@ -148,7 +148,7 @@ differently, and the one without dropped a condition the author wrote.
 
 ### `(max ?v)` and `(min ?v)` read a relation that is derived from itself
 
-Pull request pending, for [#1378](https://github.com/dialog-db/dialog-db/issues/1378).
+[#1477](https://github.com/dialog-db/dialog-db/pull/1477), for [#1378](https://github.com/dialog-db/dialog-db/issues/1378).
 
 `(?x :k/r* (max ?v))` in a rule's body, where a rule of `:k/r*` reads `:k/r*`,
 picks among every value the rules derive for `?x`, stored values included, as

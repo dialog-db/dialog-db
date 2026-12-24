@@ -79,17 +79,19 @@ async fn it_picks_of_a_concept_that_reads_itself_in_any_order() -> Result<()> {
 }
 
 /// Values stored under the relation itself are ranked with those derived, in
-/// whichever order they were written: by a rule, a concept and in a head.
+/// whichever order they were written: by a rule, and in a concept's head. The
+/// relation is a `deduce`'s, since nothing is stored under a concept.
 #[dialog_common::test]
 async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
     for (recursive, _) in DEFINITIONS {
+        let recursive = recursive.replace("(concept", "(deduce");
         for order in ORDERS {
             for (pick, expected) in [("max", 9), ("min", 0)] {
                 let mut notebook = Notebook::open().await?;
                 notebook
                     .submit(&format!(
                         "{CLAIMS}
-                         (concept (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
+                         (deduce (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
                          (deduce (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
                          (concept (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
                          (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"
