@@ -2302,6 +2302,61 @@ in").
   written; it answers a deduced read `:in` a layer as it did, the one
   value elected across every layer, filtered by the layer.
 
+### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
+
+[#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).
+
+A relation written among a form's parts, `@key value`, is a fact about each
+definition the form gives, and no part of the form:
+
+```clj
+(deduce (?t :todo/loud ?x) (?t :todo/title ?x)
+  @name :todo/loudly
+  @doc/tag* :greeting, :lobby)
+```
+
+What this changes for you:
+
+- `@name v` gives `dialog.meta/name`, and a key with a domain, `@my/name v`,
+  gives `my/name`. The fact is on the entity of each rule, concept or claim
+  the form gives. The definition is the same with it and without it, so two
+  forms that differ in it alone are one rule, with what both say.
+- `@name :app/greet`, a keyword, and `@description "…"`, a text, are the only
+  keys with no domain. Any other, `@nmae`, is refused (`Error::UnknownSaid`), as
+  is a value of another type (`Error::SaidType`).
+- A key of several values is starred, and the values stand with a comma
+  between them. A key with no star and two values is refused,
+  `Error::SaidTwice`; a key with no value, `Error::Unsaid`; one on a form
+  that defines nothing, or on a form inside another, `Error::MisplacedSaid`.
+- `@my/name` is checked as an `assert` of the fact is: its claim has to be
+  there, and the value has to be of its type. `dialog.meta/` is the engine's
+  to write: an `assert` or a rule of it is refused as before. Retracting a
+  rule takes what is said of it under `dialog.meta/` with it.
+- A document says all of it at once: a rule it names, retracts, and writes
+  again without a name keeps the name. Sent as three documents, the last
+  leaves the rule without one.
+- A comma inside `[…]`, `{…}` and `#{…}` is a blank. Anywhere else but
+  between the values of a starred key it is refused, `Error::StrayComma`. It
+  was read as part of the word beside it, so `[1, 2]` was refused and
+  `[:a, :b]` read as other names.
+- A document that prints gives back its commas and its keys as written.
+- For an embedder: `Step::Relate`, `Did::Related`, `Syntax::Said` and
+  `Segment::Said` are new cases to match.
+
+Why: what is said about a definition had no place in the notation but its
+labels, which are part of what a form is.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. An older release
+  reads the new facts as it reads any fact.
+- What is said of a claim is on the entity of its attribute for now, and moves
+  to an entity of the claim's own with
+  [#1484](https://github.com/dialog-db/dialog-db/issues/1484), before a
+  release. Do not rely on where it is.
+- An entity with a comma in it, `geo:1,2`, stays stored and is answered, and
+  can no longer be written as a word.
+
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
 
 [#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
