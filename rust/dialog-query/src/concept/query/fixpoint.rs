@@ -51,7 +51,9 @@
 //! afterwards.
 
 use super::ConceptQuery;
-use super::growth::{Body, Counting, Growing, MAX_SPENT, Made, Read, growing};
+use super::growth::{
+    Body, Counting, Growing, Limit, MAX_STOPPED, Made, Read, Site, Step, growing, opened,
+};
 use super::nesting::Descent;
 use super::rules::Installed;
 use crate::attribute::{Relation, The};
@@ -76,7 +78,7 @@ use core::{iter, mem};
 use dialog_capability::Provider;
 use futures_util::TryStreamExt;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// One derived conclusion: operand name to value. Operands resolved
@@ -401,19 +403,14 @@ impl InMemoryAnswerTable {
         true
     }
 
-    /// Whether the recursion through `members` made more rows than a read
-    /// may. What decides is the rows held, whatever order they came in and
-    /// whether at once or as facts did, so a table changes were worked into
-    /// is judged as one evaluated anew.
-    ///
-    /// Counting names the place of every row, so it begins once there are
-    /// more than `from` rows, which are too few to be too many.
-    fn made_too_many(&mut self, members: &HashMap<Entity, Member>, from: usize) -> bool {
-        if self.made.is_none() {
-            let rows: usize = self.total.values().map(BTreeMap::len).sum();
-            if rows <= from {
-                return false;
-            }
+    fn held(&self) -> usize {
+        self.total.values().map(BTreeMap::len).sum()
+    }
+
+    /// Begins to count the rows once there are more than `from`, which are too
+    /// few to be too many: counting names the place of every row.
+    fn count(&mut self, members: &HashMap<Entity, Member>, from: usize) {
+        if self.made.is_none() && self.held() > from {
             let mut made = Made::new(counting(members));
             for (concept, rows) in &self.total {
                 for places in rows.values() {
@@ -422,8 +419,77 @@ impl InMemoryAnswerTable {
             }
             self.made = Some(made);
         }
-        self.made.as_ref().is_some_and(Made::too_many)
     }
+
+    /// Works out which rows count ([`Made::recount`]).
+    fn recount(&mut self, open: &[(Entity, BTreeSet<String>)]) {
+        if let Some(made) = &mut self.made {
+            let rows = self.total.iter().flat_map(|(concept, rows)| {
+                rows.values()
+                    .map(move |places| (concept, &places.first.row, places.given))
+            });
+            made.recount(rows, open);
+        }
+    }
+}
+
+/// The operands `terms` bind to a value of their own.
+fn bound(terms: &Parameters) -> BTreeSet<String> {
+    let bound = terms
+        .iter()
+        .filter(|(_, term)| term.name().is_some() || term.as_constant().is_some());
+    bound.map(|(operand, _)| operand.to_string()).collect()
+}
+
+/// The reads of the recursion that leave open an operand that does not grow,
+/// each with those it binds.
+fn open_reads(members: &HashMap<Entity, Member>, made: &Made) -> Vec<(Entity, BTreeSet<String>)> {
+    let mut open = Vec::new();
+    for split in members.values().flat_map(|member| &member.rules) {
+        for read in &split.occurrences {
+            let concept = ProgramAnalysis::node(&read.predicate);
+            let binds = bound(&read.terms);
+            if leaves_open(read, &concept, &binds, made) {
+                open.push((concept, binds));
+            }
+        }
+    }
+    open.sort();
+    open.dedup();
+    open
+}
+
+fn leaves_open(
+    read: &ConceptQuery,
+    concept: &Entity,
+    binds: &BTreeSet<String>,
+    made: &Made,
+) -> bool {
+    read.predicate
+        .operands()
+        .any(|operand| !made.grows(concept, &operand) && !binds.contains(&operand))
+}
+
+/// The place `read` found its row at, as `matched` binds it.
+fn read_at(read: &ConceptQuery, matched: &Match, made: &Made) -> Site {
+    let concept = ProgramAnalysis::node(&read.predicate);
+    let binds = bound(&read.terms);
+    let row: Row = read
+        .terms
+        .iter()
+        .filter_map(|(operand, term)| match term.as_constant() {
+            Some(value) => Some((operand.to_string(), value.clone())),
+            None => match matched.lookup(term) {
+                Ok(Binding::Present(value)) => Some((operand.to_string(), value)),
+                _ => None,
+            },
+        })
+        .collect();
+    let place = match leaves_open(read, &concept, &binds, made) {
+        true => opened(&binds, &row),
+        false => made.place(&concept, &row),
+    };
+    (concept, place)
 }
 
 impl AnswerTable for InMemoryAnswerTable {
@@ -1368,12 +1434,18 @@ async fn delta_rounds<'a, Env>(
     root: &Entity,
     members: &HashMap<Entity, Member>,
     table: &mut InMemoryAnswerTable,
+    limit: Limit,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<(), EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
+    let making: BTreeSet<Option<Entity>> = grown(members)
+        .2
+        .iter()
+        .map(|(_, split)| split.rule.compiled_identity())
+        .collect();
     if let Some(made) = &table.made
         && !made.is_by(&counting(members))
     {
@@ -1385,13 +1457,48 @@ where
         .map(|split| split.occurrences.len());
     let from = Made::counted_from(reads.max().unwrap_or(0));
     let mut rounds = 0;
-    while table.advance() {
+    loop {
+        let more = table.advance();
         rounds += 1;
-        if table.made_too_many(members, from) {
+        table.count(members, from);
+        if table
+            .made
+            .as_ref()
+            .is_some_and(|made| made.wants_links(limit))
+        {
+            // So many rows: find which places lead to which, and count those
+            // alone that a cycle of them leads to. One row of each place
+            // nearly always tells, and each step found is one there is, so
+            // where those are too many no more are looked at.
+            for all in [false, true] {
+                let steps = find_links(members, &making, table, all, env, descent).await?;
+                if let Some(made) = &mut table.made {
+                    if !all {
+                        made.unlink();
+                    }
+                    steps.into_iter().for_each(|step| made.step(step));
+                    let open = open_reads(members, made);
+                    table.recount(&open);
+                }
+                if table.made.as_ref().is_some_and(|made| made.too_many(limit)) {
+                    break;
+                }
+            }
+        }
+        if let Some(made) = &table.made
+            && made.outgrown(table.held(), !more)
+        {
+            let open = open_reads(members, made);
+            table.recount(&open);
+        }
+        if table.made.as_ref().is_some_and(|made| made.too_many(limit)) {
             return Err(EvaluationError::FixpointDivergence {
                 concept: root.to_string(),
                 rounds,
             });
+        }
+        if !more {
+            break;
         }
 
         for member in members.values() {
@@ -1404,6 +1511,12 @@ where
                 // round left either way, and they are borrowed while it
                 // fires.
                 let mut derived = Vec::with_capacity(split.occurrences.len());
+                let mut steps = HashSet::new();
+                let linked = table
+                    .made
+                    .as_ref()
+                    .filter(|made| made.links().is_some())
+                    .map(|made| (made, making.contains(&split.rule.compiled_identity())));
                 // One occurrence alone reads the delta, and no total. The
                 // totals grow with the rounds, so a long recursion would
                 // gather every row it holds once for each of its rounds.
@@ -1424,9 +1537,22 @@ where
                         continue;
                     }
                     derived.push(
-                        fire_occurrence(member, split, delta_index, &delta, &totals, env, descent)
-                            .await?,
+                        fire_occurrence(
+                            member,
+                            split,
+                            delta_index,
+                            &delta,
+                            &totals,
+                            linked,
+                            &mut steps,
+                            env,
+                            descent,
+                        )
+                        .await?,
                     );
+                }
+                if let Some(made) = &mut table.made {
+                    steps.into_iter().for_each(|step| made.step(step));
                 }
                 let node = ProgramAnalysis::node(&member.descriptor);
                 for answer in derived.into_iter().flatten() {
@@ -1438,15 +1564,61 @@ where
     Ok(())
 }
 
+/// The steps by which the rules of `members` lead from the rows `table` holds
+/// to others: of one row of each place, or of `all`.
+async fn find_links<'a, Env>(
+    members: &HashMap<Entity, Member>,
+    making: &BTreeSet<Option<Entity>>,
+    table: &InMemoryAnswerTable,
+    all: bool,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<HashSet<Step>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut steps = HashSet::new();
+    let Some(made) = &table.made else {
+        return Ok(steps);
+    };
+    let rows = |read: &ConceptQuery| -> Vec<&Answer> {
+        let concept = ProgramAnalysis::node(&read.predicate);
+        let mut rows = table.total_rows(&concept);
+        if !all {
+            let mut places = HashSet::new();
+            rows.retain(|answer| places.insert(made.place(&concept, &answer.row)));
+        }
+        rows
+    };
+    for member in members.values() {
+        for split in &member.rules {
+            if split.occurrences.is_empty() {
+                continue;
+            }
+            let totals: Vec<Vec<&Answer>> = split.occurrences.iter().map(rows).collect();
+            let makes = making.contains(&split.rule.compiled_identity());
+            let linked = Some((made, makes));
+            fire_occurrence(
+                member, split, 0, &totals[0], &totals, linked, &mut steps, env, descent,
+            )
+            .await?;
+        }
+    }
+    Ok(steps)
+}
+
 /// Fire `split` once per row of `delta` standing in its `delta_index`th
 /// recursive occurrence, returning the rows it derives. The row is bound
 /// first; the rest of the body joins through [`join_rest`].
+#[allow(clippy::too_many_arguments)]
 async fn fire_occurrence<'a, Env>(
     member: &Member,
     split: &SplitRule,
     delta_index: usize,
     delta: &[&Answer],
     totals: &[Vec<&Answer>],
+    linked: Option<(&Made, bool)>,
+    steps: &mut HashSet<Step>,
     env: &'a Env,
     descent: &Descent<'a>,
 ) -> Result<Vec<Answer>, EvaluationError>
@@ -1488,11 +1660,19 @@ where
             descent,
         )
         .await?;
-        derived.extend(
-            complete
-                .iter()
-                .filter_map(|complete| answer_complete(member, split, complete)),
-        );
+        for complete in &complete {
+            let Some(answer) = answer_complete(member, split, complete) else {
+                continue;
+            };
+            if let Some((made, makes)) = linked {
+                let reads = split.occurrences.iter();
+                let reads = reads.map(|read| read_at(read, complete, made)).collect();
+                let node = ProgramAnalysis::node(&member.descriptor);
+                let place = made.place(&node, &answer.row);
+                steps.insert((reads, (node, place), makes));
+            }
+            derived.push(answer);
+        }
     }
     Ok(derived)
 }
@@ -1597,7 +1777,7 @@ where
 {
     let (nodes, _, makers) = grown(&members);
     if makers.is_empty() {
-        return delta_rounds(root, &members, table, env, descent).await;
+        return delta_rounds(root, &members, table, Limit::LARGE, env, descent).await;
     }
     let component: Vec<Entity> = nodes.into_iter().cloned().collect();
     // Each rule once, though it may conclude several members.
@@ -1617,7 +1797,14 @@ where
         }
     }
     let staged = table.clone();
-    match delta_rounds(root, &members, table, env, descent).await {
+    // Several are run together within the small limit only: each may derive
+    // every row of the others again, and which is at fault is found one by one.
+    let alone = suspects.len() == 1 || unnamed;
+    let limit = match alone {
+        true => Limit::LARGE,
+        false => Limit::small(None),
+    };
+    match delta_rounds(root, &members, table, limit, env, descent).await {
         Err(EvaluationError::FixpointDivergence { .. }) if !unnamed => {}
         ended => {
             ended?;
@@ -1647,75 +1834,45 @@ where
         }
     }
     *table = staged.clone();
-    delta_rounds(root, &members, table, env, descent).await?;
+    delta_rounds(root, &members, table, Limit::LARGE, env, descent).await?;
 
+    // Each rule in turn beside those kept: with few more rows, kept. Else it
+    // may have no end.
+    let mut over = Vec::new();
+    for (at, rule) in waiting.iter_mut().enumerate() {
+        let limit = Limit::small(table.made.as_ref());
+        match alone {
+            true => over.push(at),
+            false => match attempt(root, &mut members, rule, table, limit, env, descent).await? {
+                Some(with) => *table = with,
+                None => over.push(at),
+            },
+        }
+    }
     let mut rules = Vec::new();
-    let mut spent = 0;
-    let mut from = 0;
-    // Beside the rules kept, those from `from` on make too many rows.
-    loop {
-        let (mut ends, mut fails) = (from, suspects.len());
-        while fails - ends > 1 {
-            let at = ends + (fails - ends) / 2;
-            match attempt(
-                root,
-                &mut members,
-                &mut waiting[from..at],
-                &staged,
-                env,
-                descent,
-            )
-            .await?
-            {
-                Attempt::Ended(with) => {
+    let mut stopped = 0;
+    for at in &over {
+        let judged = alone || stopped < MAX_STOPPED;
+        if !alone && judged {
+            let rule = &mut waiting[*at];
+            let limit = Limit::LARGE;
+            match attempt(root, &mut members, rule, table, limit, env, descent).await? {
+                Some(with) => {
                     *table = with;
-                    ends = at;
+                    continue;
                 }
-                Attempt::Stopped(made) => {
-                    spent += made;
-                    fails = at;
-                }
+                None => stopped += 1,
             }
         }
-        for (node, split) in waiting[from..ends].iter_mut().flat_map(mem::take) {
-            member_of(&mut members, &node).rules.push(split);
-        }
-        let mut leave = |at: usize, judged: bool| {
-            let (_, rule, concept) = &suspects[at];
-            rules.push(Quarantine {
-                rule: rule.clone(),
-                concept: concept.clone(),
-                reason: QuarantineReason::Unsettled {
-                    cycle: component.clone(),
-                    judged,
-                },
-            });
-        };
-        leave(ends, true);
-        from = ends + 1;
-        if from == suspects.len() {
-            break;
-        }
-        match attempt(
-            root,
-            &mut members,
-            &mut waiting[from..],
-            &staged,
-            env,
-            descent,
-        )
-        .await?
-        {
-            Attempt::Ended(with) => {
-                *table = with;
-                break;
-            }
-            Attempt::Stopped(made) => spent += made,
-        }
-        if spent >= MAX_SPENT {
-            (from..suspects.len()).for_each(|at| leave(at, false));
-            break;
-        }
+        let (_, rule, concept) = &suspects[*at];
+        rules.push(Quarantine {
+            rule: rule.clone(),
+            concept: concept.clone(),
+            reason: QuarantineReason::Unsettled {
+                cycle: component.clone(),
+                judged,
+            },
+        });
     }
     table.left_out = LeftOut {
         unjudged: rules.iter().any(|left| {
@@ -1730,48 +1887,54 @@ where
     Ok(())
 }
 
-/// What came of a recursion evaluated with some of its rules.
-enum Attempt {
-    Ended(InMemoryAnswerTable),
-    /// It made too many rows: this many.
-    Stopped(usize),
-}
-
-/// Runs the recursion through `members` with `waiting` beside its rules, and
-/// takes them out again.
+/// Works `rule`, a rule for each member it concludes, into what `table` holds
+/// of the recursion through `members`. The rule stays among them if that ends
+/// within `limit`, and is put back if it does not.
 async fn attempt<'a, Env>(
     root: &Entity,
     members: &mut HashMap<Entity, Member>,
-    waiting: &mut [Vec<(Entity, SplitRule)>],
-    staged: &InMemoryAnswerTable,
+    rule: &mut Vec<(Entity, SplitRule)>,
+    table: &InMemoryAnswerTable,
+    limit: Limit,
     env: &'a Env,
     descent: &Descent<'a>,
-) -> Result<Attempt, EvaluationError>
+) -> Result<Option<InMemoryAnswerTable>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
-    let mut from: Vec<Vec<Entity>> = Vec::with_capacity(waiting.len());
-    for rule in waiting.iter_mut() {
-        let mut nodes = Vec::with_capacity(rule.len());
-        for (node, split) in mem::take(rule) {
-            member_of(members, &node).rules.push(split);
-            nodes.push(node);
+    let mut with = table.clone();
+    let mut nodes = Vec::with_capacity(rule.len());
+    for (node, split) in mem::take(rule) {
+        let member = member_of(members, &node);
+        let totals: Vec<Vec<&Answer>> = split
+            .occurrences
+            .iter()
+            .map(|read| table.total_rows(&ProgramAnalysis::node(&read.predicate)))
+            .collect();
+        let none = &mut HashSet::new();
+        let derived = fire_occurrence(
+            member, &split, 0, &totals[0], &totals, None, none, env, descent,
+        )
+        .await?;
+        for answer in derived {
+            with.insert(&node, answer);
         }
-        from.push(nodes);
+        member.rules.push(split);
+        nodes.push(node);
     }
-    let mut with = staged.clone();
-    let ended = delta_rounds(root, members, &mut with, env, descent).await;
-    for (rule, nodes) in waiting.iter_mut().zip(from).rev() {
-        for node in nodes.into_iter().rev() {
-            let split = member_of(members, &node).rules.pop();
-            rule.push((node, split.expect("a rule put in last")));
-        }
-        rule.reverse();
+    // The links it adds among rows already held are not known.
+    if let Some(made) = &mut with.made {
+        made.relink();
     }
-    match ended {
-        Ok(()) => Ok(Attempt::Ended(with)),
+    match delta_rounds(root, members, &mut with, limit, env, descent).await {
+        Ok(()) => Ok(Some(with)),
         Err(EvaluationError::FixpointDivergence { .. }) => {
-            Ok(Attempt::Stopped(with.made.as_ref().map_or(0, Made::spent)))
+            for node in nodes.into_iter().rev() {
+                let split = member_of(members, &node).rules.pop();
+                rule.push((node, split.expect("a rule put in last")));
+            }
+            rule.reverse();
+            Ok(None)
         }
         Err(error) => Err(error),
     }
@@ -2172,7 +2335,7 @@ where
         }
     }
 
-    delta_rounds(&root_entity, &members, table, env, descent).await?;
+    delta_rounds(&root_entity, &members, table, Limit::LARGE, env, descent).await?;
     Ok(Some(table.total(&root_entity)))
 }
 
@@ -2440,7 +2603,7 @@ where
     }
 
     // Phase 3: propagate anything the re-insertions enable.
-    delta_rounds(&root_entity, &members, table, env, descent).await?;
+    delta_rounds(&root_entity, &members, table, Limit::LARGE, env, descent).await?;
     Ok(Some(()))
 }
 
