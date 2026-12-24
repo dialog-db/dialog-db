@@ -9,8 +9,8 @@
 //! commit finds them held, or joins the request under way.
 //!
 //! It reads nothing the commit does not read itself, with one exception: a
-//! commit that changes nothing ends before it reads the record, and one
-//! refused may end before any of it.
+//! commit that writes what is there already ends before it reads the record,
+//! and one refused may end before any of it.
 //!
 //! It starts when the commit first asks a remote for a block, and not
 //! before. A replica that holds what the commit reads, however slowly its
@@ -25,6 +25,7 @@ use futures_util::{StreamExt as _, join, stream};
 
 use super::batch::{elected_keys, written_keys};
 use super::induce::{Dispatch, LOOKUPS, RuleEnv, committed, derives};
+use crate::placement::{is_channel, is_session};
 use crate::repository::archive::erased;
 use crate::repository::archive::routes::once_asked;
 use crate::repository::source::View;
@@ -83,14 +84,27 @@ impl Ahead<'_> {
                 derives(&self.view, &elected, env),
             )
         };
+        // A commit that writes into the session or a channel alone lands
+        // nothing here, and mints no revision.
+        let durable = |layer| !is_session(layer) && !is_channel(layer);
+        let mints = !self.changes.log().is_empty()
+            || self
+                .changes
+                .shares()
+                .iter()
+                .any(|(layer, _)| durable(layer));
         let record = async {
-            self.view
+            if !mints {
+                return;
+            }
+            let _ = self
+                .view
                 .history(env)
                 .revision_record(&head.version())
-                .await
+                .await;
         };
         let count = async {
-            if head.region && head.origin() != self.origin {
+            if mints && head.region && head.origin() != self.origin {
                 let tree = Index::at(self.view.subject(), NodeHash::from(*head.tree.hash()));
                 let _ = region_entry(&tree, &self.origin, &erased(env)).await;
             }

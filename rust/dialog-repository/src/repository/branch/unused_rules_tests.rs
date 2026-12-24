@@ -43,7 +43,9 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Failing, arrive, connect, reachable_blocks};
-use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
+use crate::placement::{
+    branch_revision_attr, branch_tree_attr, revision_entity, session_layer, tree_value,
+};
 use crate::repository::branch::session::FORETOLD;
 use crate::repository::branch::transaction::ahead::ALONE;
 use crate::rules::{derives_attr, reads_attr, source_attr};
@@ -1014,6 +1016,9 @@ async fn it_reports_the_rules_left_out_in_the_order_of_their_layers() -> Result<
 /// lie in one block, and enough that the tree is more than its root.
 const FEW: usize = 20;
 
+/// More rules than the bodies of can lie in a guess.
+const MANY: usize = 1000;
+
 /// How many round trips and blocks a cold read of `the` takes on a branch
 /// with no layer, which holds `held` rules it does not use, on a fresh
 /// replica fetching ahead or not.
@@ -1053,12 +1058,17 @@ async fn it_reads_ahead_what_a_read_is_known_to_need() -> Result<()> {
         (
             HELD,
             Bodies::Inline,
-            [[(3, 3), (2, 3)], [(5, 5), (4, 6)], [(6, 6), (5, 8)]],
+            [[(3, 3), (2, 3)], [(5, 5), (4, 6)], [(6, 6), (4, 8)]],
         ),
         (
             HELD,
             Bodies::Spilled,
             [[(3, 3), (2, 3)], [(5, 5), (3, 5)], [(6, 6), (3, 6)]],
+        ),
+        (
+            MANY,
+            Bodies::Inline,
+            [[(3, 3), (2, 3)], [(6, 6), (4, 7)], [(8, 8), (4, 10)]],
         ),
     ] {
         let origin = Origin::holding(unused, bodies).await?;
@@ -1157,6 +1167,32 @@ async fn it_commits_through_every_layer_at_once() -> Result<()> {
             "the rounds of a cold commit into {the} over one layer and over three"
         );
     }
+    Ok(())
+}
+
+/// The members of a cycle: `ring-0/name` is a copy of `stuff/name` and of the
+/// last, and each other one of the one before it.
+const RING: usize = 6;
+
+/// Rules whose relations are filed in one block are followed at once. The
+/// block that names the rules of the relation asked for tells what they
+/// read, and what the rules of that read, so a program that goes round six
+/// rules is asked for with its first rule, where on demand each body names
+/// the next.
+#[dialog_common::test]
+async fn it_follows_the_rules_one_block_names_at_once() -> Result<()> {
+    let origin = Origin::holding(HELD, Bodies::Spilled).await?;
+    let ring = |index: usize| format!("ring-{index}/name");
+    let mut program = origin.branch.transaction();
+    program = program.assert(copy("stuff/name", &ring(0))?);
+    for index in 0..RING {
+        program = program.assert(copy(&ring(index), &ring((index + 1) % RING))?);
+    }
+    origin.moves_on(program).await?;
+    // The trips and the blocks on demand, and then fetching ahead.
+    let on_demand = cost(&origin, &ring(3), false).await?;
+    let ahead = cost(&origin, &ring(3), true).await?;
+    assert_eq!([on_demand, ahead], [(6, 7), (3, 8)]);
     Ok(())
 }
 
@@ -1395,6 +1431,8 @@ async fn it_reads_ahead_of_a_commit_what_the_commit_reads() -> Result<()> {
             "all of them",
             vec![text("stuff/name", "id:3", "new")?, many()?, retraction()?],
         ),
+        // The session alone is written, below.
+        ("nothing here", Vec::new()),
     ] {
         let mut costs = Vec::new();
         for alone in [true, false] {
@@ -1407,7 +1445,12 @@ async fn it_reads_ahead_of_a_commit_what_the_commit_reads() -> Result<()> {
             env.reset();
             branch
                 .transaction()
-                .integrate(writes.clone().into_iter().collect::<Changes>())
+                .integrate(match writes.is_empty() {
+                    true => {
+                        changes(text("stuff/name", "id:7", "mine")?).into_layer(session_layer())
+                    }
+                    false => writes.clone().into_iter().collect(),
+                })
                 .commit()
                 .publish()
                 .perform(&env)
