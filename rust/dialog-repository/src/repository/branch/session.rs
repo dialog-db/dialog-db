@@ -37,8 +37,8 @@ use dialog_query::type_system::reads_concluded;
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::{Either, join_all, select, try_join, try_join_all};
-use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
+use futures_util::future::{join, join_all, try_join, try_join_all};
+use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, poll, stream};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
@@ -46,6 +46,7 @@ use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
+use std::task::Poll;
 use tokio::sync::OnceCell;
 
 use crate::CommitError;
@@ -3504,9 +3505,13 @@ impl QueryEnv<'_> {
     /// Asks [`derives_key`](Self::derives_key) of those keys alone, so
     /// what it fetches does not grow with the rules held. Two keys are
     /// asked at once, so that they share the round trips where they lie in
-    /// two leaves, and the first yes answers: a relation with a rule of its
-    /// own never waits for its collection's key. It records no demand: a
-    /// caller whose answer depends on it records the keys.
+    /// two leaves, and a yes from either answers, whether or not the other
+    /// could be read. A yes known in memory asks nothing of the collection's
+    /// key. Any other waits for the lookup already on its way: whoever is
+    /// told yes reads the rules of both keys next ([`derives_keys`]), and a
+    /// lookup dropped here would drop what it has asked of every line, to be
+    /// asked for again. It records no demand: a caller whose answer depends
+    /// on it records the keys.
     pub(crate) async fn derives(&self, reach: &Reach) -> Result<bool, EvaluationError> {
         let cover = collection_name(reach);
         let Reach::Relation(relation) = reach else {
@@ -3519,13 +3524,13 @@ impl QueryEnv<'_> {
             return self.derives_key(relation.as_str()).await;
         };
         self.approach_derives(relation.as_str(), &cover).await?;
-        // The relation's own key is polled first, so a yes known in memory
-        // asks nothing of the other.
-        let own = pin!(self.derives_key(relation.as_str()));
-        let cover = pin!(self.derives_key(&cover));
-        match select(own, cover).await {
-            Either::Left((first, rest)) => Ok(first? || rest.await?),
-            Either::Right((first, rest)) => Ok(first? || rest.await?),
+        let mut own = pin!(self.derives_key(relation.as_str()));
+        if let Poll::Ready(own) = poll!(own.as_mut()) {
+            return Ok(own? || self.derives_key(&cover).await?);
+        }
+        match join(own, self.derives_key(&cover)).await {
+            (Ok(true), _) | (_, Ok(true)) => Ok(true),
+            (own, cover) => Ok(own? || cover?),
         }
     }
 

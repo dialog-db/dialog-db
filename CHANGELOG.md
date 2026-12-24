@@ -33,7 +33,7 @@ What this changes for you:
   it reaches it: 7 round trips over 8 layers, where it took 20.
 - After a pull that moved every layer, a commit whose write triggers a derived
   head takes 6 round trips. It took 7, 9 and 16 with 1, 3 and 10 layers.
-- The same blocks are fetched, and the answers are the same. Where several
+- No read fetches more blocks, and the answers are the same. Where several
   layers do not read, the error is that of the first of them.
 
 Why: no layer's answer depends on another's, so a stack this replica has not

@@ -130,8 +130,13 @@ struct Site {
 
 /// A served repository whose stack is of `layers` layers, the primary among
 /// them, each holding every document, of a kind the layer has alone.
-async fn site(layers: usize) -> Result<Site> {
-    let seed = Seed::new(1_600 + layers as u64);
+///
+/// With `others`, the rule that derives the labels is in the primary alone,
+/// and each layer holds that many rules of other relations: the leaves a
+/// lookup of one relation's rules reads are then not the ones its
+/// collection's are in.
+async fn site(layers: usize, others: usize) -> Result<Site> {
+    let seed = Seed::new(1_600 + (100 * others + layers) as u64);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
     let repository = profile
@@ -163,7 +168,10 @@ async fn site(layers: usize) -> Result<Site> {
         LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
     }
     write(&mut own, 0)?;
-    label_rule()?.assert(&mut own);
+    rule("doc/label")?.assert(&mut own);
+    for other in 0..others {
+        rule(&format!("other.at-0/r{other}"))?.assert(&mut own);
+    }
     upstream
         .transact(async |transaction| Ok::<_, CommitError>(transaction.integrate(own.clone())))
         .perform(&operator)
@@ -174,7 +182,14 @@ async fn site(layers: usize) -> Result<Site> {
         let mut changes = Changes::new();
         for at in 1..layers {
             write(&mut changes, at)?;
-            label_rule()?.at(layer(at)?).assert(&mut changes);
+            if others == 0 {
+                rule("doc/label")?.at(layer(at)?).assert(&mut changes);
+            }
+            for other in 0..others {
+                rule(&format!("other.at-{at}/r{other}"))?
+                    .at(layer(at)?)
+                    .assert(&mut changes);
+            }
         }
         stack.assert(changes).perform(&operator).await?;
     }
@@ -211,11 +226,11 @@ fn write(changes: &mut Changes, at: usize) -> Result<()> {
     Ok(())
 }
 
-/// `doc/label` of a document is each kind of it.
-fn label_rule() -> Result<DeductiveRule> {
+/// `the` of a document is each kind of it.
+fn rule(the: &str) -> Result<DeductiveRule> {
     let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": {
-            "with": { "label": { "the": "doc/label", "as": "text:", "cardinality": "many" } }
+            "with": { "label": { "the": the, "as": "text:", "cardinality": "many" } }
         },
         "when": [{
             "assert": {
@@ -414,13 +429,28 @@ fn most(read: Read, layers: u64) -> (u64, u64) {
     }
 }
 
+/// The layers of a stack, the other rules each holds, and the round trips and
+/// requests a read takes of it, not reading ahead and reading ahead.
+type Others = (usize, usize, [(u64, u64); 2]);
+
+/// The layers of a stack, the rules of other relations each holds, and the
+/// most round trips and requests a cold read of what a rule derives takes of
+/// it, reading what it asks for alone and reading ahead. Asked in turn it took
+/// as many requests, and 33 where it takes 25.
+const OTHERS: [Others; 4] = [
+    (1, 60, [(3, 3), (3, 4)]),
+    (2, 10, [(3, 4), (3, 4)]),
+    (8, 10, [(3, 14), (4, 16)]),
+    (8, 60, [(4, 18), (5, 25)]),
+];
+
 /// The round trips of a cold read do not follow how many layers the stack
 /// has, and it asks for no more than it did when it asked them in turn.
 #[tokio::test(start_paused = true)]
 async fn it_reads_its_layers_together() -> Result<()> {
     let mut over = Vec::new();
     for layers in [1, 2, 3, 8] {
-        let site = site(layers).await?;
+        let site = site(layers, 0).await?;
         for read in READS {
             let (trips, requests) = most(read, layers as u64);
             for ahead in [false, true] {
@@ -432,6 +462,20 @@ async fn it_reads_its_layers_together() -> Result<()> {
                 if cost.trips > trips || cost.requests > requests || cost.blocks > requests {
                     over.push(format!("{case}, at most {trips} and {requests}"));
                 }
+            }
+        }
+    }
+    // A lookup of a relation's rules that is found is not dropped while its
+    // collection's is on its way to every layer: what that one fetches is
+    // read next, and would be fetched again.
+    for (layers, others, most) in OTHERS {
+        let site = site(layers, others).await?;
+        for (ahead, (trips, requests)) in [false, true].into_iter().zip(most) {
+            let cost = cost(&site, layers, Read::Derived, ahead).await?;
+            let case = format!("{layers} layers of {others} other rules, ahead {ahead}: {cost:?}");
+            println!("{case}");
+            if cost.trips > trips || cost.requests > requests {
+                over.push(format!("{case}, at most {trips} and {requests}"));
             }
         }
     }
