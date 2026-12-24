@@ -14,12 +14,14 @@ mod quarantine;
 mod refuse_tests;
 pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
+mod retractions;
 mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
 use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
+pub use retractions::{Retraction, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
 pub(crate) use succession::{RAISED, settle, stored_claims};
@@ -109,6 +111,9 @@ pub struct Transaction<L: Line> {
     /// which its reads and its induction see, and which take the writes
     /// named for them.
     stack: Option<StackContext>,
+    /// Where the commit puts what it found of the facts this transaction
+    /// retracts, if asked ([`tell`](Self::tell)).
+    tell: Option<Retractions>,
 }
 
 /// What a transaction through a [`Stack`](crate::Stack) carries: the
@@ -223,6 +228,7 @@ impl<L: Line> Transaction<L> {
             changes: Staged::default(),
             transients: Staged::default(),
             stack: None,
+            tell: None,
         }
     }
 
@@ -243,6 +249,41 @@ impl<L: Line> Transaction<L> {
     /// Retract a claim from this transaction.
     pub fn retract<C: Statement>(mut self, claim: C) -> Self {
         self.changes.retract(claim);
+        self
+    }
+
+    /// Have the commit put in `retractions` which of the facts this
+    /// transaction retracts it found stored, and which it did not: the
+    /// commit reads each one to take it out, so this reads nothing more.
+    /// What `retractions` held is dropped now, so a transaction built again
+    /// for another try ([`Branch::transact`]) starts it afresh. A later
+    /// transaction on the same chain is asked for itself, with a
+    /// [`Retractions`] of its own.
+    ///
+    /// ```no_run
+    /// # use dialog_repository::{Branch, Retractions};
+    /// # use dialog_corpus::Changes;
+    /// # async fn example<Env>(branch: &Branch, env: &Env, retract: Changes) -> anyhow::Result<()>
+    /// # where Env: dialog_repository::StackEnv {
+    /// let retractions = Retractions::new();
+    /// branch
+    ///     .transact(|transaction| {
+    ///         let transaction = transaction.integrate(retract.clone()).tell(&retractions);
+    ///         async move { Ok::<_, dialog_repository::CommitError>(transaction) }
+    ///     })
+    ///     .perform(env)
+    ///     .await?;
+    /// for retraction in retractions.take() {
+    ///     if !retraction.held {
+    ///         println!("{:?} was not stored", retraction.fact);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn tell(mut self, retractions: &Retractions) -> Self {
+        retractions.take();
+        self.tell = Some(retractions.clone());
         self
     }
 
@@ -289,6 +330,7 @@ impl<L: Line> Transaction<L> {
             canonicalize: false,
             amend: false,
             stack: self.stack,
+            tell: self.tell,
         }
     }
 }
@@ -435,6 +477,7 @@ pub struct TransactionCommit<L: Line> {
     pub(super) canonicalize: bool,
     pub(super) amend: bool,
     pub(super) stack: Option<StackContext>,
+    pub(super) tell: Option<Retractions>,
 }
 
 impl<L: Line> TransactionCommit<L> {
@@ -530,6 +573,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
+            self.tell,
             env,
         ))
         .await?;
