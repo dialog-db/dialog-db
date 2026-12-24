@@ -286,6 +286,11 @@ not in format 7. When the engine gains it, it enters a later format
 (part 7). So for every release: if it reads format N, it evaluates every
 body in a format up to N.
 
+The canonical spelling of part 2.5 is part of the format too. A release
+that would spell a rule of format 7 otherwise (keep a variable written
+once, sort members another way) would give one rule two bodies, so such
+a change is a new format and never a new way to write an old one.
+
 ### 2.4 What the hash is taken over
 
 Today a rule's identity is the reference, under `RULE`, of a map: its
@@ -675,7 +680,7 @@ there). It holds one thing today, the variable of a head's layer.
 | `order` | the premises as written, as places in the stored body; the same for each set and each struct whose order as written differs from the stored order | R66 "the order of parameters and premises as written" |
 | `refers` | each name written short, with the entity it resolved to | R66 "the entities they resolved to"; criterion 2 |
 | `spans` | for the conclusion, each premise and each node the check can refuse: its place in the stored body, with `line`, `start-column`, `end-column` | R66; criteria 1 and 4 |
-| `expands` | each rule about syntax that was applied to give this definition, outermost first: its entity, and the form it was applied to, in the nodes of part 2.3 | R66 "every macro expansion"; criterion 7 |
+| `expands` | each rule about syntax that was applied to give this definition, outermost first: its entity, and the form it was applied to, in the nodes of part 2.3 with the definition's variables by their stored names | R66 "every macro expansion"; criterion 7 |
 
 A place in the stored body is the path of keys and indexes from `rule`,
 such as `when/0/where/is/items/1`.
@@ -769,6 +774,13 @@ wrong: if anything runs an effect once for each name it has, the name is
 meaning and belongs in the identity. This was a call accepted by a
 coordinator and not by him, so it is his (part 12, choice 6).
 
+**What holds a definition.** R67: "a definition goes when its last name
+does". This design stores the name facts that rule needs and builds no
+collection. A rule with no name stays until it is retracted by its
+entity, as today (`(retract rule:<hash>)`). When collection is built it
+has to say what holds a rule that was never named. Most rules about
+syntax are named; an ordinary `deduce` seldom is.
+
 **How a conflict names its rules.** By entity. A report shows
 `<name>#<hash segment>` where a name fact exists and `#<hash segment>`
 where none does. Two rules that conclude different expansions of one
@@ -809,8 +821,26 @@ if its index fact says so and its body bears it out. A reader that finds
 an index fact reads the body, checks it against its entity
 (`stored_as`), and checks that a premise's form pattern has that word.
 An index fact with no body, or one the body does not bear out, is not
-used and is reported. A body with no index fact is not found by a
-compile on any replica, the author's included, so all replicas agree.
+used and is reported. A body with no index fact is found on the branch
+by no compile on any replica, so all replicas agree. (A source text's
+own rules are in force for that text whatever the branch holds, as
+specification 001 says.)
+
+**What ordinary queries pay for stored rules about syntax.** A rule
+about syntax has `derives` and `reads` facts like any rule, so that the
+engine's analysis of rules sees it (a premise beside its pattern may
+read a relation another rule derives). Every rule about syntax derives
+one of a handful of relations, so `derives` finds nothing by word. And
+today a session's first read of a derived relation reads the whole
+`dialog.rule/derives` range, whatever the relation
+(`gather_derivations`,
+`rust/dialog-repository/src/repository/branch/session.rs:3179-3201`:
+"One range read of the index per line"). With 4,000 rules about syntax
+stored, that read is 4,000 facts longer for every session, though no
+body is fetched. #1410 names this read. It has to be fixed, by reading
+`derives` for the relation asked, before a branch holds many rules
+about syntax. This is a cost of storing rules about syntax as rules
+under any of the three vocabularies.
 
 **Where a body lies.** On its own entity, `rule:<hash>`, as today. All
 rules are then one region of the tree in the order by entity, and
@@ -1152,12 +1182,34 @@ stored before a release is owed a migration (R3).
 | 9 | **Reading into a definition.** `dialog.rule/form`, answered from the body | a query that takes a stored rule apart with a form pattern | step 6 | no |
 | 10 | **Bodies under the word**, if chosen | the fetch test of part 5 on the real store | choice 9 | no |
 
+Where each open issue lands:
+
+- #1189 is this whole table. #1410 is step 1's finding and the read of
+  `derives` (part 5). #1480 closes at step 2 and #1481 at step 3.
+- #1464 gates the rules of step 2 that write a pair outside braces.
+  #1408 gates what the reader gives step 2, not what is stored.
+- #1407, #1465, #1466 and #1421 gate step 6 and nothing before it.
+- #1461, the expander's tests on the driver and the expander removed, is
+  stage A and independent of every step here: steps 1 to 5 use the
+  driver that exists.
+- #1462, what reading rules and a first compile cost, is where part 9's
+  load cost is judged. A rule loaded from the branch is not read from
+  text, so its numbers have to be taken again on stored rules at step 2.
+- #1055, a stored rule that concludes a fold's helper relation, applies
+  to a rule about syntax with `distinct` beside its pattern as to any
+  rule: the fold is stored as format 6 stores it today. It goes with
+  step 5, as the milestone puts it with the source map.
+- #1235 decides what step 3's conflict gives. #1198 and #1185 are step
+  5's. #1167 is step 7's.
+
 **Step 1 is the first thing to build, and is a day or two.** It is small
 because the engine does not have to evaluate a form pattern yet: the
 notation's driver evaluates the rule, as it evaluates every rule about
 syntax today, and the engine stores it, hashes it, checks it and syncs
 it. Until step 6 a rule that holds a form pattern is run by a compile
-and by nothing else. An ordinary query cannot read what it derives,
+and by nothing else: where the engine loads rules for a query it passes
+over such a rule and reports that it did (which report is step 1's to
+name; a silent pass is not acceptable, R2). An ordinary query cannot read what it derives,
 since the relations of syntax are reserved and "Only the reader writes
 `:syntax/form`, into the layer that is dropped when compilation ends"
 (specification 001, "The relations of syntax are reserved"). A rule
@@ -1279,7 +1331,10 @@ Versions and migration:
    rule's bytes and identity change and an install builds a composite.
 2. **The engine knows what a form is.** Chosen: the nine nodes of part
    2.3 are part of the engine's body format, and the engine owns what a
-   form pattern means. The alternative: the notation supplies the
+   form pattern means. From step 6 it also knows how a form is laid out
+   as a value, to match one and to build one; that layout is the
+   engine's and the notation's to keep in step, and is in no stored
+   rule. The alternative: the notation supplies the
    meaning, which is the formula refused inside a stored rule today, or
    choice 1 goes to engine patterns over values. What changes: a new
    kind of node in the notation is then a new body format.
