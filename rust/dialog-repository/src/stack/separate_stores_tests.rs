@@ -95,6 +95,8 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod rewritten_fact_tests;
+
 /// One replica: a peer with a store of its own, its repository, and the
 /// stack on the branch it syncs with the remote.
 struct Apart<S: PeerSpace> {
@@ -2561,19 +2563,19 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
     retraction_through(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
-/// One block of a replica's own claim, the layer's newest, is on no
-/// store: an interior block under the root, which the stack reads
-/// nowhere on its own account, so it opens with nothing reported, and
-/// which an assertion into the layer, a retraction from it and a rule
-/// reading it all read. Each is refused with its own error, naming the
-/// layer, the tree and the block, whatever order they run in, on the
+/// The blocks of a replica's own claim, the layer's newest, are on no
+/// store but for the ones the stack reads on its own account, so it opens
+/// with nothing reported. An assertion into the layer, a retraction from
+/// it and a rule reading it each read one that is missing. Each is refused
+/// with its own error, naming the layer, the tree and a missing block,
+/// whatever order they run in, on the
 /// first run of each and the run after it: the assertion and the
 /// retraction with `LayerUnread`, the commit whose rule reads the layer,
 /// writing nothing into it, with `Fact(UnreadLayer)`. None writes
 /// anything, and after the first the layer stands at the tree and is
-/// reported. The assertion and the retraction write the attribute the
-/// rule reads, so each fires the rule, whose read meets the block before
-/// the write does: the write is refused as a write all the same.
+/// reported. The assertion writes the attribute the rule reads, so it
+/// fires the rule, whose read may meet a block before the write does: the
+/// write is refused as a write all the same.
 ///
 /// Before the layers re-review of round 5, one cause had up to four
 /// outcomes, by what ran before: a write gave `LayerUnread`, or
@@ -2581,7 +2583,7 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
 /// first run and `Fact(UnreadLayer)` after it; a retraction gave
 /// `RetractionUnread`, which did not hold the tree as unread, so what
 /// ran after it saw nothing.
-async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     #[derive(Debug, Clone, Copy)]
     enum Write {
         Assertion,
@@ -2673,35 +2675,34 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         }
     };
 
-    // The block: the first of the tree's blocks the stack does not read
-    // on its own account that each of the three meets, the same for all.
-    let mut met = Vec::new();
+    // The blocks each of the three meets: every one the stack does not read
+    // on its own account is missing, and each write is refused at one. They
+    // need not meet the same one: a retraction and a rule's read share none.
+    let missing = |shown: &str| {
+        beyond
+            .iter()
+            .filter(|block| shown.contains(&block.as_bytes().to_base58()))
+            .count()
+            == 1
+    };
     for write in [Assertion, Retraction, RuleRead] {
         let (failing, _, stack) = open(beyond.clone()).await?;
         let refused = run(stack, failing, write).await;
-        let named: Vec<&Blake3Hash> = beyond
-            .iter()
-            .filter(|block| shown(&refused).contains(&block.as_bytes().to_base58()))
-            .collect();
-        assert!(named.len() == 1, "{write:?} names one block: {refused:?}");
-        met.push(named[0].clone());
+        assert!(
+            missing(&shown(&refused)),
+            "{write:?} names one block: {refused:?}"
+        );
     }
-    assert!(
-        met.iter().all(|block| *block == met[0]),
-        "the three meet one block first: {met:?}"
-    );
-    let block = met[0].clone();
 
     let refused_as = |write: Write, outcome: &Result<(), CommitError>| match write {
-        Assertion | Retraction => unwritable_layer_at(outcome, &own.tree, block.as_bytes()),
-        RuleRead => {
-            let block = block.as_bytes().to_base58();
-            matches!(
-                outcome,
-                Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
-                    if *layer == notes() && *tree == own.tree.to_string() && reason.contains(&block)
-            )
-        }
+        Assertion | Retraction => beyond
+            .iter()
+            .any(|block| unwritable_layer_at(outcome, &own.tree, block.as_bytes())),
+        RuleRead => matches!(
+            outcome,
+            Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
+                if *layer == notes() && *tree == own.tree.to_string() && missing(reason)
+        ),
     };
     let variant = |outcome: &Result<(), CommitError>| match outcome {
         Ok(()) => "landed".to_string(),
@@ -2721,7 +2722,7 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         [RuleRead, Assertion, Retraction],
         [RuleRead, Retraction, Assertion],
     ] {
-        let (failing, branch, stack) = open(vec![block.clone()]).await?;
+        let (failing, branch, stack) = open(beyond.clone()).await?;
         assert_eq!(reports(&stack), Vec::<String>::new(), "{order:?}: opens");
         let head = branch.revision();
         for write in order {
@@ -2752,19 +2753,19 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order() -> Result<()> {
+async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order() -> Result<()> {
     let seed = Seed::new(4171);
     let _entropy = seed.entropy();
-    one_cause(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+    missing_blocks(apart(&seed, volatile_peers(&seed, 2).await).await?).await
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order_on_the_filesystem()
+async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order_on_the_filesystem()
 -> Result<()> {
     let seed = Seed::new(4172);
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
-    one_cause(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+    missing_blocks(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
 /// [`quiesce`], for replicas of which one published a head without the

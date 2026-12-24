@@ -53,7 +53,9 @@ pub fn induces_attr() -> CorpusRelation {
 
 /// The `dialog.rule/on` trigger-index attribute: one claim per attribute an
 /// inductive rule's premises read, valued `on:<domain>/<name>`.
-/// This is the index commit-time dispatch probes by touched attribute.
+/// This is the index commit-time dispatch probes by touched attribute. An
+/// effect is under every attribute it reads, as any rule is, and fires on
+/// its [trigger](trigger_attr) alone, which dispatch reads from its body.
 pub fn on_attr() -> CorpusRelation {
     the!("dialog.rule/on").into()
 }
@@ -297,7 +299,9 @@ fn premise_trigger_entities<'p>(
 /// any premise reads, through a concept or directly, `when` and
 /// `unless` alike. `unless`
 /// premises are indexed because a *retraction* can newly enable a rule
-/// (the guard it failed on clears).
+/// (the guard it failed on clears). A rule written with a trigger is
+/// indexed alike: what it fires on is decided where it is dispatched, so
+/// an index an older release or a peer wrote decides nothing.
 pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
     let descriptor = rule.descriptor().induce;
     premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
