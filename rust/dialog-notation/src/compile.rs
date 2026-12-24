@@ -4056,14 +4056,17 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
         // named as written, not by the rule's identity.
         dialog_query::error::TypeError::RequiredHeadFromOptional { variable, .. } => {
             let name = variable.trim_start_matches('?');
-            let written = match crate::syntax::unwritten(name) {
-                true => "a value its head concludes".to_string(),
-                false => format!("?{name}"),
+            let (written, instead) = match crate::syntax::unwritten(name) {
+                true => (
+                    "a value its head concludes".to_string(),
+                    "a variable".to_string(),
+                ),
+                false => (format!("?{name}"), format!("`?{name}`")),
             };
             Error::Refused(format!(
-                "the rule's head says {written}, which only an optional premise binds: where \
-                 the value is absent the rule would conclude nothing; bind it from a premise \
-                 that holds a value, or read it through a concept, which keeps the answer"
+                "the rule's head says {written}, which only an optional premise binds, by an \
+                 `(option …)`: where the value is absent the rule would conclude nothing; write \
+                 {instead} in place of that `(option …)`, to read only what holds a value"
             ))
         }
         error => refused("the rule", error),

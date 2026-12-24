@@ -297,7 +297,21 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
                     .contains("the rule's head says ?y, which only an optional premise binds"),
                 "{rule}: {refusals:?}"
             );
+            assert!(
+                refusals[0].contains("write `?y` in place of that `(option …)`"),
+                "{rule}: {refusals:?}"
+            );
             assert!(notebook.submit(&rule).await.is_err(), "{rule}");
+            // What the refusal says to write is taken.
+            let advised = rule
+                .replace("(option ?y)", "?y")
+                .replace("(option (text ?y))", "?y");
+            let refusals: Vec<String> = notebook
+                .check(&advised)
+                .refusals()
+                .map(|refused| refused.message.clone())
+                .collect();
+            assert!(refusals.is_empty(), "{advised}: {refusals:?}");
         }
     }
     assert_eq!(notebook.branch.revision(), before);
