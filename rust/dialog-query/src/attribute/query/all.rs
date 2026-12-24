@@ -1750,9 +1750,8 @@ mod tests {
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::the;
-    use crate::type_system::{Interval, IntervalBound, NameShape, Refinement, Views};
+    use crate::type_system::{Conformance, Interval, IntervalBound, NameShape, Refinement, Views};
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
-    use std::collections::BTreeSet;
 
     /// A prefix refinement stamped onto a variable term becomes a
     /// range bound on the selector — the end of the
@@ -2031,9 +2030,10 @@ mod tests {
             Primitive::STRING_LIKE,
             Refinement {
                 prefix: None,
-                conforms: BTreeSet::default(),
+                conforms: Conformance::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {
@@ -2079,9 +2079,10 @@ mod tests {
             Primitive::from(Type::Symbol),
             Refinement {
                 prefix: None,
-                conforms: BTreeSet::default(),
+                conforms: Conformance::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {

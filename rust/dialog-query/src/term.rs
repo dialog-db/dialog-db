@@ -602,6 +602,12 @@ impl<U: Scalar> UnwrapOr<U> {
 
 /// Methods specific to `Term<Any>`: the dynamically-typed term.
 impl Term<Any> {
+    /// Whether this term is a blank that may be left out: one typed by a
+    /// listing of entities says which values it is of.
+    pub(crate) fn says_nothing(&self) -> bool {
+        self.is_blank() && !self.kind().is_some_and(|kind| kind.lists())
+    }
+
     /// Create a named variable with a specific type kind.
     ///
     /// Use `Term::<Any>::var("x")` for an untyped variable

@@ -129,6 +129,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
 mod cold_merge_tests;
 #[cfg(test)]
 mod concept_layer_tests;
@@ -143,7 +145,11 @@ mod dormancy_tests;
 #[cfg(test)]
 mod effect_label_tests;
 #[cfg(test)]
+mod elected_number_tests;
+#[cfg(test)]
 mod entity_column_tests;
+#[cfg(test)]
+mod first_fact_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
