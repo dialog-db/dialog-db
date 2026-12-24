@@ -14,7 +14,8 @@ use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::io::AsyncReadExt as _;
+use tokio::sync::{watch, Semaphore, SemaphorePermit};
 
 /// Stable module name for generated assets, so every binary serves
 /// `wbg-test.js` + `wbg-test_bg.wasm` under its own `/a/<id>/` prefix.
@@ -46,6 +47,7 @@ pub fn fingerprint(path: &Path) -> Result<String> {
 pub struct Room {
     free: Semaphore,
     size: u32,
+    closed: watch::Sender<bool>,
 }
 
 impl Room {
@@ -63,7 +65,23 @@ impl Room {
         Room {
             free: Semaphore::new(size as usize),
             size,
+            closed: watch::Sender::new(false),
         }
+    }
+
+    /// Ends what runs and what waits, and returns once all have ended. They
+    /// would outlive the daemon, with their memory.
+    pub async fn close(&self) {
+        self.closed.send_replace(true);
+        // Each holds its part of the room until its process is gone.
+        let _ = self.free.acquire_many(self.size).await;
+    }
+
+    /// Returns once the room is closed.
+    async fn closed(&self) {
+        let mut closed = self.closed.subscribe();
+        // An error means that the room is gone, and with it who waits here.
+        let _ = closed.wait_for(|closed| *closed).await;
     }
 
     /// Waits until there is room for a binary of so many bytes. One that
@@ -98,20 +116,36 @@ pub async fn generate(wasm_path: &Path, out_dir: &Path, room: &Room) -> Result<B
     tokio::fs::create_dir_all(&dir).await?;
 
     let _taken = room.take(size).await?;
-    let output = tokio::process::Command::new(this_program()?)
+    if *room.closed.borrow() {
+        bail!("the daemon is shutting down");
+    }
+    let mut child = tokio::process::Command::new(this_program()?)
         .arg("codegen")
         .args([wasm_path, &dir])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output()
-        .await
+        .spawn()
         .context("failed to start code generation")?;
-    if !output.status.success() {
+    let mut said = Vec::new();
+    let mut stderr = child.stderr.take().context("stderr is piped")?;
+    let ended = tokio::select! {
+        ended = async {
+            stderr.read_to_end(&mut said).await?;
+            child.wait().await
+        } => Some(ended?),
+        () = room.closed() => None,
+    };
+    let Some(status) = ended else {
+        child.kill().await?;
+        bail!("the daemon is shutting down");
+    };
+    if !status.success() {
         bail!(
-            "code generation for {} failed ({}): {}",
+            "code generation for {} failed ({status}): {}",
             wasm_path.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&said).trim()
         );
     }
     Ok(Binary { id, suite })
@@ -189,5 +223,17 @@ mod test {
             assert_eq!(room.free.available_permits(), 0);
             drop(taken);
         }
+    }
+
+    #[tokio::test]
+    async fn it_closes_once_all_that_ran_has_ended() {
+        let room = Room::new(1_000);
+        let running = room.take(1_000_000).await.unwrap();
+        let mut closing = std::pin::pin!(room.close());
+        let waits = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(waits, &mut closing).await.is_err());
+        room.closed().await;
+        drop(running);
+        closing.await;
     }
 }

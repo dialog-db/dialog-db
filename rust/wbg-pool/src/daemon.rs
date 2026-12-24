@@ -217,6 +217,7 @@ pub async fn shutdown(daemon: &Daemon) -> ! {
         std::process::exit(0);
     });
     daemon.browser.kill().await;
+    daemon.room.close().await;
     remove_state_file_if_ours(&daemon.state_dir);
     let _ = std::fs::remove_dir_all(&daemon.work_dir);
     std::process::exit(0)
