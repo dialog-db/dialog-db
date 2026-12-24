@@ -1,0 +1,298 @@
+//! What is said of a form, `@key value`, as facts about each definition
+//! the form gives (#1464).
+
+use anyhow::Result;
+use dialog_notation::apply::Writer;
+use dialog_notation::{
+    Analyzer, ApplyError, Error, Step, apply, check, check_forms, compile, parse,
+};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_repository::Branch;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// What the documents write and read.
+const CLAIMS: &str = r#"
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/loud text) :xyz.todo.loud/title)
+    (claim (:todo/seen text) :xyz.todo.seen/title)
+    (claim (:my/tag* entity) :xyz.my/tag)
+    (claim (:my/rank natural) :xyz.my/rank)
+    (claim (:said/name* any) :dialog.meta/name)"#;
+
+const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x)";
+
+/// What reads every name, and what reads every tag.
+const NAMES: &str = "(select (?d :said/name* ?n))";
+const TAGS: &str = "(select (?d :my/tag* ?v))";
+
+/// `text` applied to `branch`, and its answers as text, sorted.
+async fn submit<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+    text: &str,
+) -> Result<Vec<String>, ApplyError> {
+    let checked = check(analyzer, text);
+    let applied = apply(branch, &checked, operator).await?;
+    let mut rows = Vec::new();
+    for form in applied.answers.forms {
+        if let Ok(answered) = form.answered {
+            rows.extend(answered.iter().map(ToString::to_string));
+        }
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// An analyzer that read [`CLAIMS`].
+fn analyzer() -> Result<Analyzer> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&mut analyzer, CLAIMS);
+    assert_eq!(checked.refusals().next(), None);
+    Ok(analyzer)
+}
+
+/// The rules `text` installs, as a row names each.
+fn rules(text: &str) -> Result<Vec<String>> {
+    Ok(check(&mut analyzer()?, text)
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect())
+}
+
+/// The refusals of `text`, each with the text it is said at.
+fn refused(text: &str) -> Result<Vec<(Error, String)>> {
+    let checked = check(&mut analyzer()?, text);
+    assert!(checked.steps().is_empty(), "nothing of it is kept");
+    Ok(checked
+        .refusals()
+        .filter_map(|said| {
+            let at = said.span.and_then(|span| span.text(text)).unwrap_or("");
+            Some((said.refusal.clone()?, at.to_string()))
+        })
+        .collect())
+}
+
+/// A rule goes by the same entity whatever is said of it, and what is
+/// said is there to read, on a branch and under a relation of one's own.
+#[dialog_common::test]
+async fn it_writes_what_is_said_of_a_rule_on_its_entity() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = analyzer()?;
+    let said = format!("{DEDUCE} @name :todo/loudly @my/tag* :a/b, :c/d)");
+    let [rule] = rules(&said)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("one"))?;
+    assert_eq!(rules(&format!("{DEDUCE})"))?, [rule.clone()]);
+    submit(&mut analyzer, &branch, &operator, &said).await?;
+    assert_eq!(
+        submit(&mut analyzer, &branch, &operator, NAMES).await?,
+        [format!("({rule} :said/name* :todo/loudly)")]
+    );
+    assert_eq!(
+        submit(&mut analyzer, &branch, &operator, TAGS).await?,
+        [
+            format!("({rule} :my/tag* :a/b)"),
+            format!("({rule} :my/tag* :c/d)")
+        ]
+    );
+    Ok(())
+}
+
+/// Each definition a form gives has the fact: both rules an `induce` of
+/// two heads comes to, a concept and the rule that derives it, and a
+/// claim.
+#[dialog_common::test]
+async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
+    let two = "(induce {:when   #{(?t :todo/title ?x)}
+                        :assert #{(?t :todo/seen ?x) (?t :todo/loud ?x)}} @name :todo/both)";
+    let count = |text: &str| -> Result<usize> {
+        let checked = check(&mut analyzer()?, text);
+        assert_eq!(checked.refusals().next(), None);
+        Ok(checked
+            .steps()
+            .iter()
+            .filter(|step| matches!(step, Step::Relate(_)))
+            .count())
+    };
+    let installed = rules(two)?.len();
+    assert!(installed > 0);
+    assert_eq!(count(two)?, installed);
+    let concept = "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
+    let checked = check(&mut analyzer()?, concept);
+    let mut of: Vec<String> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Relate(meta) => Some(meta.of.to_string()),
+            _ => None,
+        })
+        .collect();
+    of.sort();
+    let [Step::Deduce(rule), ..] = checked.steps() else {
+        anyhow::bail!("a concept is derived by a rule: {:?}", checked.steps());
+    };
+    let concluded = rule.conclusion().this().to_string();
+    assert_eq!(of, [concluded, rule.this().to_string()]);
+    assert_eq!(
+        count("(claim (:todo/due text) :xyz.todo/due @name :todo/due)")?,
+        1
+    );
+    Ok(())
+}
+
+/// Two forms that differ in what is said of them are one rule, and it has
+/// what both say, in one document and across documents; a rule retracted
+/// leaves no name behind.
+#[dialog_common::test]
+async fn it_keeps_what_two_forms_say_of_one_rule_and_drops_it_with_the_rule() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = analyzer()?;
+    let named = |name: &str| format!("{DEDUCE} @name :{name})");
+    let [rule] = rules(&named("n/a"))?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("one"))?;
+    let both = format!("{} {}", named("n/a"), named("n/b"));
+    submit(&mut analyzer, &branch, &operator, &both).await?;
+    submit(&mut analyzer, &branch, &operator, &named("n/c")).await?;
+    let row = |name: &str| format!("({rule} :said/name* :{name})");
+    assert_eq!(
+        submit(&mut analyzer, &branch, &operator, NAMES).await?,
+        [row("n/a"), row("n/b"), row("n/c")]
+    );
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    assert_eq!(
+        submit(&mut analyzer, &branch, &operator, NAMES).await?,
+        Vec::<String>::new()
+    );
+    let and_gone = format!("{} (retract {rule})", named("n/a"));
+    submit(&mut analyzer, &branch, &operator, &and_gone).await?;
+    assert_eq!(
+        submit(&mut analyzer, &branch, &operator, NAMES).await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// A peer that named the same rule otherwise is no error: a claim of
+/// several names reads both, and one of a single name the elected one.
+#[dialog_common::test]
+async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let here = repo.branch("main").open().perform(&operator).await?;
+    let there = repo.branch("other").open().perform(&operator).await?;
+    here.set_upstream(&there).perform(&operator).await?;
+    let (mut ours, mut theirs) = (analyzer()?, analyzer()?);
+    let named = |name: &str| format!("{DEDUCE} @name :{name})");
+    submit(&mut ours, &here, &operator, &named("n/ours")).await?;
+    submit(&mut theirs, &there, &operator, &named("n/theirs")).await?;
+    here.pull(dialog_repository::Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    let rows = submit(&mut ours, &here, &operator, NAMES).await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let mut single = Analyzer::new()?.with_policies(dialog_html::policies());
+    let one = submit(
+        &mut single,
+        &here,
+        &operator,
+        "(claim (:said/one any) :dialog.meta/name) (select (?d :said/one ?n))",
+    )
+    .await?;
+    assert_eq!(one.len(), 1, "{one:?}");
+    Ok(())
+}
+
+/// What cannot be said is refused at the check, at what is wrong: said of
+/// a form that defines nothing or of one inside another, of a value that
+/// is none or not of the relation's type, of a relation nothing claims,
+/// or of one the engine keeps.
+#[dialog_common::test]
+fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
+    let said = |key: &str| Error::MisplacedSaid(format!("@{key}"));
+    for (text, error) in [
+        ("(assert (x:1 :todo/title \"a\") @name :a/b)", said("name")),
+        ("(select (?t :todo/title ?x) @name :a/b)", said("name")),
+        (
+            "(deduce (?t :todo/loud ?x) (?t :todo/title ?x @my/tag* :a/b))",
+            said("my/tag*"),
+        ),
+    ] {
+        let refusals = refused(text)?;
+        assert_eq!(refusals.len(), 1, "{text}: {refusals:?}");
+        assert_eq!(refusals[0].0, error, "{text}");
+    }
+    for (said, at) in [
+        ("@name ?x", "?x"),
+        ("@my/rank \"high\"", "\"high\""),
+        ("@my/unclaimed 1", "1"),
+        ("@dialog.rule/name :a/b", ":a/b"),
+    ] {
+        let text = format!("{DEDUCE} {said})");
+        let refusals = refused(&text)?;
+        assert_eq!(refusals.len(), 1, "{text}: {refusals:?}");
+        assert_eq!(refusals[0].1, at, "{text}: {refusals:?}");
+    }
+    // Nor does a claim of one's own reach what the engine keeps.
+    assert!(matches!(
+        refused(&format!("{DEDUCE} @said/name* :a/b)"))?.as_slice(),
+        [(Error::DialogOwned(_), _)]
+    ));
+    Ok(())
+}
+
+/// Checked form by form, a form with a relation that is refused is left
+/// out, and every other form keeps what is said of it.
+#[dialog_common::test]
+fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
+    let text = format!(
+        "{DEDUCE} @my/tag* :a/b)
+         (deduce (?t :todo/seen ?x) (?t :todo/title ?x) @my/unclaimed 1)"
+    );
+    let checked = check_forms(&mut analyzer()?, &text);
+    assert_eq!(checked.refusals().count(), 1);
+    assert_eq!(checked.step_forms(), [0, 0]);
+    assert!(matches!(
+        checked.steps(),
+        [Step::Deduce(_), Step::Assert(_)]
+    ));
+    Ok(())
+}
+
+/// `dialog.meta/` stays closed to what a document writes: a fact and a
+/// rule's head of it are refused, as every name under `dialog.` is.
+#[dialog_common::test]
+fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
+    for text in [
+        "(assert (x:1 :said/name* :a/b))",
+        "(deduce (?t :said/name* ?x) (?t :todo/title ?x))",
+    ] {
+        assert!(
+            matches!(refused(text)?.as_slice(), [(Error::DialogOwned(_), _)]),
+            "{text}: {:?}",
+            refused(text)?
+        );
+    }
+    // A tree handed past the check says so and does not lose it.
+    let trees = parse("(assert (x:1 :todo/title \"a\") @name :a/b)")?;
+    assert!(compile(&trees[0]).is_err());
+    Ok(())
+}

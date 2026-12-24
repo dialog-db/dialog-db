@@ -56,6 +56,9 @@ pub struct Checked {
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
+/// What is said of each form, by the form.
+type Relations = BTreeMap<usize, Vec<crate::syntax::Said>>;
+
 impl Checked {
     /// The analyzed trees the document came to, each with what the
     /// comments about the form it came of say as its `description:`.
@@ -115,7 +118,9 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    fn of(parsed: crate::parse::Parsed) -> (Checked, Vec<Syntax>) {
+    fn of(mut parsed: crate::parse::Parsed) -> (Checked, Vec<Syntax>, Relations) {
+        let (relations, misplaced) = crate::relate::take(&mut parsed.trees);
+        parsed.diagnostics.extend(misplaced);
         (
             Checked {
                 analyzed: Vec::new(),
@@ -129,7 +134,35 @@ impl Checked {
                 diagnostics: parsed.diagnostics,
             },
             parsed.trees,
+            relations,
         )
+    }
+
+    /// The definitions the forms gave, by the form: the rules `installed`
+    /// of each, the concepts and claims declared, and for a form of
+    /// `repeats` those of the form it repeats.
+    fn defined(
+        &self,
+        installed: BTreeMap<usize, BTreeSet<dialog_corpus::Entity>>,
+        repeats: &[(usize, usize)],
+    ) -> BTreeMap<usize, BTreeSet<dialog_corpus::Entity>> {
+        let mut defined = installed;
+        for (declaration, at) in self.declarations.iter().zip(&self.declaration_forms) {
+            let entities = defined.entry(*at).or_default();
+            match declaration {
+                Declaration::Claim(claim) => {
+                    entities.extend(claim.descriptor.to_uri().parse::<dialog_corpus::Entity>());
+                }
+                Declaration::Concept(concept) => {
+                    entities.extend(concept.descriptors.iter().map(|concept| concept.this()));
+                }
+            }
+        }
+        for (at, earlier) in repeats {
+            let same = defined.get(earlier).cloned().unwrap_or_default();
+            defined.entry(*at).or_default().extend(same);
+        }
+        defined
     }
 
     /// The declarations of the forms `trees` analyzed to, a form in
@@ -230,7 +263,7 @@ fn checked_leaving(
     leaving: BTreeSet<Concept>,
 ) -> Checked {
     let again = parsed.clone();
-    let (mut checked, trees) = Checked::of(parsed);
+    let (mut checked, trees, relations) = Checked::of(parsed);
     if checked.refusals().next().is_some() {
         return checked;
     }
@@ -248,6 +281,7 @@ fn checked_leaving(
     let mut steps = Vec::new();
     let mut forms = Vec::new();
     let mut analyzed = Vec::new();
+    let mut rules: BTreeMap<usize, BTreeSet<dialog_corpus::Entity>> = BTreeMap::new();
     let mut failed: BTreeSet<usize> = BTreeSet::new();
     let described_trees: Vec<Syntax> = analysis
         .analyzed
@@ -270,6 +304,10 @@ fn checked_leaving(
         analyzed.push(tree.clone());
         match compiled {
             Ok(compiled) => {
+                rules
+                    .entry(*origin)
+                    .or_default()
+                    .extend(crate::relate::rules(&compiled));
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
@@ -302,6 +340,14 @@ fn checked_leaving(
             vec![Segment::Item(origin)],
             error,
         ));
+    }
+    // What is said of a form is judged once the forms themselves stand.
+    if !relations.is_empty() && checked.refusals().next().is_none() {
+        let defined = checked.defined(rules, &analysis.repeats);
+        let (facts, refused) =
+            crate::relate::relate(&relations, &defined, &BTreeSet::new(), &trial);
+        checked.diagnostics.extend(refused);
+        crate::relate::place(&mut steps, &mut forms, facts);
     }
     for diagnostic in &mut checked.diagnostics {
         diagnostic.span = diagnostic.place(&checked.written);
@@ -752,7 +798,7 @@ fn check_forms_leaving(
     if left {
         analyzer.leave(leaving);
     }
-    let (mut checked, trees) = Checked::of(parse_document(text));
+    let (mut checked, trees, relations) = Checked::of(parse_document(text));
     checked.whole = false;
     let analysis = analyzer.analyze_forms(&trees);
     checked
@@ -765,6 +811,15 @@ fn check_forms_leaving(
             _ => None,
         })
         .collect();
+    // A form with a relation said of a form inside it is refused too.
+    refused.extend(
+        checked
+            .refusals()
+            .filter_map(|refusal| match refusal.path.first() {
+                Some(Segment::Item(at)) => Some(*at),
+                _ => None,
+            }),
+    );
     let failed = checked.declare(&trees, analyzer, &refused);
     refused.extend(failed);
     let mut compiled: Vec<(usize, Syntax, Vec<Step>)> = Vec::new();
@@ -799,6 +854,23 @@ fn check_forms_leaving(
                     .diagnostics
                     .push(compile_refusal(error, &shown, &trees, *origin));
             }
+        }
+    }
+    let mut facts = Vec::new();
+    if !relations.is_empty() {
+        let mut rules: BTreeMap<usize, BTreeSet<dialog_corpus::Entity>> = BTreeMap::new();
+        for (origin, _, steps) in &compiled {
+            let of = rules.entry(*origin).or_default();
+            of.extend(crate::relate::rules(steps));
+        }
+        let defined = checked.defined(rules, &analysis.repeats);
+        let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
+        facts = said;
+        for diagnostic in diagnostics {
+            if let Some(Segment::Item(at)) = diagnostic.path.first() {
+                refused.insert(*at);
+            }
+            checked.diagnostics.push(diagnostic);
         }
     }
     let kept = compiled
@@ -923,6 +995,8 @@ fn check_forms_leaving(
         &mut checked.step_forms,
         analyzer.folded(),
     );
+    facts.retain(|(at, _)| !refused.contains(at));
+    crate::relate::place(&mut checked.steps, &mut checked.step_forms, facts);
     said(&mut checked.steps, &checked.step_forms, &trees);
     checked.repeats = analysis
         .repeats
@@ -1313,6 +1387,10 @@ mod tests {
     fn error_kind(error: &Error) -> &'static str {
         match error {
             Error::Read(_) => "read",
+            Error::StrayComma => "stray-comma",
+            Error::Unsaid(_) => "unsaid",
+            Error::SaidTwice(_) => "said-twice",
+            Error::MisplacedSaid(_) => "misplaced-said",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
             Error::Unfitting(..) => "unfitting",

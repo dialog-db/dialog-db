@@ -290,6 +290,7 @@ fn way(path: &[Segment]) -> Value {
         Segment::Term(label) => Value::String(format!("{label}:")),
         Segment::Key(at) => Value::String(format!("key {at}")),
         Segment::Value(at) => Value::String(format!("value {at}")),
+        Segment::Said(at, of) => Value::String(format!("said {at} {of}")),
     });
     // A list of naturals and text always encodes.
     Composite::list(segments).map_or(Value::String(String::new()), Value::Composite)
@@ -307,6 +308,10 @@ fn word(error: &Error) -> &str {
     match error {
         Error::Coded(code, _) => code,
         Error::Read(_) => "read",
+        Error::StrayComma => "stray-comma",
+        Error::Unsaid(_) => "unsaid",
+        Error::SaidTwice(_) => "said-twice",
+        Error::MisplacedSaid(_) => "misplaced-said",
         Error::Unknown(_) => "unknown",
         Error::Undeclared(_) => "undeclared",
         Error::Unfitting(..) => "unfitting",

@@ -214,6 +214,7 @@ mod pattern;
 pub mod phase;
 mod primitive;
 mod print;
+mod relate;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -235,7 +236,8 @@ pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
-pub use syntax::{Parameters, Syntax};
+pub use relate::Meta;
+pub use syntax::{Parameters, Said, Syntax};
 pub use view::plan::Layered;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
@@ -302,6 +304,11 @@ impl Error {
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Error {
         match self {
             Error::Read(a) => Error::Read(say(&a)),
+            Error::StrayComma => Error::StrayComma,
+            // A key is shown as written.
+            Error::Unsaid(key) => Error::Unsaid(key),
+            Error::SaidTwice(key) => Error::SaidTwice(key),
+            Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -749,6 +756,34 @@ pub enum Error {
     /// The text is not forms.
     #[error("cannot read: {0}")]
     Read(String),
+    /// A comma where it is no blank and gives no value: between forms or
+    /// among the parts of a call.
+    #[error(
+        "a comma stands between the values of a relation said of a form, `@doc/tag* :a, :b`, \
+         and is a blank inside `[…]`, `{{…}}` and `#{{…}}`; among the parts of a call, and \
+         between forms, write a space"
+    )]
+    StrayComma,
+    /// A relation said of a form, its key as written without its `@`,
+    /// that says nothing: no value follows it, or it has no name.
+    #[error("`@{0}` says nothing: a relation is said of a form with its value, `@name :app/greet`")]
+    Unsaid(String),
+    /// A second value of a relation said of a form whose key, as written
+    /// without its `@`, has no star.
+    #[error(
+        "`@{0}` is given a second value, and holds one: a relation that holds several is \
+         starred, `@{0}* …, …`"
+    )]
+    SaidTwice(String),
+    /// A relation, `@key` as written, that is said of no definition: it is
+    /// among the parts of no form, its form is inside another, or its form
+    /// gives nothing a store keeps under an entity: a write, a read, or a
+    /// view kept as a shape.
+    #[error(
+        "`{0}` is said of no definition: a relation is written among the parts of the form it \
+         is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
+    )]
+    MisplacedSaid(String),
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),

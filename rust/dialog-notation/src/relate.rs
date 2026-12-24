@@ -1,0 +1,267 @@
+//! What is said of a form, `@key value` among its parts, as facts about
+//! each definition the form gives ([`relate`]).
+//!
+//! A form is analyzed without it: what is said of a form is no part of
+//! what the form is, so two forms that differ in it alone are one
+//! definition ([`take`]). Once the form is compiled, a fact is written
+//! for each value and each definition the form came to, on the entity the
+//! definition goes by: a rule's, a concept's, or a claim's attribute's.
+//!
+//! `@my/name v` is a fact a document may write, and is checked and
+//! compiled as `(assert (<definition> :my/name v))` is. `@name v` is a
+//! fact of `dialog.meta/name`, which the engine alone writes
+//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dialog_corpus::tree::META;
+use dialog_corpus::{Cardinality, Entity, Relation, Value};
+use dialog_query::{Statement, Update};
+
+use crate::analyze::Analyzer;
+use crate::diagnostic::Diagnostic;
+use crate::syntax::{Parameters, Said};
+use crate::written::{Path, Segment};
+use crate::{Error, Step, Syntax};
+
+/// A fact of the relations [`META`] holds, about a definition: what a key
+/// with no namespace says, `@name :todo/card`. Written as the engine's
+/// own ([`Update::record`]), and kept beside every other value of the
+/// relation, so two forms that give one rule two names leave it both.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Meta {
+    /// The relation, `dialog.meta/name`.
+    pub the: Relation,
+    /// The definition.
+    pub of: Entity,
+    /// What is said of it.
+    pub is: Value,
+}
+
+impl Statement for Meta {
+    fn assert(self, update: &mut impl Update) {
+        update.record(self.the, self.of, self.is, Cardinality::Many);
+    }
+
+    fn retract(self, update: &mut impl Update) {
+        update.unrecord(self.the, self.of, self.is);
+    }
+}
+
+/// What is said of each of the forms `trees`, by the form, taken off it;
+/// and a refusal of each relation said of a form inside another, which
+/// gives no definition of its own.
+pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Diagnostic>) {
+    let mut relations = BTreeMap::new();
+    let mut misplaced = Vec::new();
+    for (at, tree) in trees.iter_mut().enumerate() {
+        if let Syntax::Said(form, said) = tree {
+            relations.insert(at, std::mem::take(said));
+            *tree = std::mem::replace(&mut **form, Syntax::Blank);
+        }
+        let mut open = vec![&*tree];
+        let said = relations.get(&at).into_iter().flatten();
+        open.extend(said.flat_map(|said: &Said| &said.values));
+        while let Some(part) = open.pop() {
+            match part {
+                Syntax::Said(form, said) => {
+                    for said in said {
+                        misplaced.push(Diagnostic::refused(
+                            Some(part.clone()),
+                            way(at, tree, relations.get(&at), part),
+                            Error::MisplacedSaid(format!("@{}", said.key)),
+                        ));
+                        open.extend(&said.values);
+                    }
+                    open.push(form);
+                }
+                Syntax::Application(operator, operand) => {
+                    open.push(operator);
+                    open.extend(&operand.items);
+                    open.extend(operand.terms.values());
+                }
+                Syntax::Map(entries) => {
+                    open.extend(entries.iter().flat_map(|(key, value)| [key, value]));
+                }
+                Syntax::Tuple(items) => open.extend(items),
+                _ => {}
+            }
+        }
+    }
+    (relations, misplaced)
+}
+
+/// The way to the first node alike `part` in the form `tree` at `at` or among
+/// the values said of it.
+fn way(at: usize, tree: &Syntax, said: Option<&Vec<Said>>, part: &Syntax) -> Path {
+    let within = |mut path: Path, inside: Path| {
+        path.extend(inside);
+        path
+    };
+    if let Some(inside) = tree.locate(part) {
+        return within(vec![Segment::Item(at)], inside);
+    }
+    said.into_iter()
+        .flatten()
+        .enumerate()
+        .find_map(|(relation, said)| {
+            said.values.iter().enumerate().find_map(|(of, value)| {
+                let start = vec![Segment::Item(at), Segment::Said(relation, of)];
+                value.locate(part).map(|inside| within(start, inside))
+            })
+        })
+        .unwrap_or_else(|| vec![Segment::Item(at)])
+}
+
+/// The rules of the document's own that `steps` install, by the form of
+/// each: none a fold is derived by, which the notation adds.
+pub(crate) fn rules(steps: &[Step]) -> impl Iterator<Item = Entity> + '_ {
+    let folded = format!("{}.", crate::phase::fold::FOLDED);
+    steps.iter().filter_map(move |step| match step {
+        Step::Deduce(rule) => {
+            let derived = rule
+                .conclusion()
+                .with()
+                .iter()
+                .any(|(_, field)| field.the().to_string().starts_with(&folded));
+            (!derived).then(|| rule.this())
+        }
+        Step::Induce(rule) => Some(rule.this()),
+        _ => None,
+    })
+}
+
+/// The facts `relations` say of the definitions the forms gave, `defined`,
+/// each with the form it is of, and a refusal of each that cannot be
+/// written: a relation said of a form that gives no definition, a value
+/// that is none, and whatever an `assert` of the fact is refused for,
+/// with the definitions `analyzer` has. A form in `refused` is left out.
+pub(crate) fn relate(
+    relations: &BTreeMap<usize, Vec<Said>>,
+    defined: &BTreeMap<usize, BTreeSet<Entity>>,
+    refused: &BTreeSet<usize>,
+    analyzer: &Analyzer,
+) -> (Vec<(usize, Step)>, Vec<Diagnostic>) {
+    let mut steps = Vec::new();
+    let mut diagnostics = Vec::new();
+    // The facts an `assert` writes, and the value each is of.
+    let mut asserts = Vec::new();
+    let mut origins: Vec<(usize, Path)> = Vec::new();
+    for (&at, said) in relations {
+        if refused.contains(&at) {
+            continue;
+        }
+        let entities = defined.get(&at);
+        for (relation, said) in said.iter().enumerate() {
+            let path = |of| vec![Segment::Item(at), Segment::Said(relation, of)];
+            let Some(entities) = entities.filter(|entities| !entities.is_empty()) else {
+                diagnostics.push(Diagnostic::refused(
+                    said.values.first().cloned(),
+                    path(0),
+                    Error::MisplacedSaid(format!("@{}", said.key)),
+                ));
+                continue;
+            };
+            let the = said.relation();
+            for (of, value) in said.values.iter().enumerate() {
+                if !the.starts_with(META) {
+                    for entity in entities {
+                        origins.push((at, path(of)));
+                        // A claim of several values is named with its star.
+                        asserts.push(assert(entity, &said.key, value));
+                    }
+                    continue;
+                }
+                match constant(value).and_then(|is| Ok((relation_of(&the)?, is))) {
+                    Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
+                        let the = the.clone();
+                        let (of, is) = (entity.clone(), is.clone());
+                        (at, Step::Relate(Meta { the, of, is }))
+                    })),
+                    Err(error) => {
+                        diagnostics.push(Diagnostic::refused(Some(value.clone()), path(of), error));
+                    }
+                }
+            }
+        }
+    }
+    if asserts.is_empty() {
+        return (steps, diagnostics);
+    }
+    // A copy judges them: they define nothing, and nothing of them is
+    // kept.
+    let mut judge = analyzer.clone();
+    let analysis = judge.analyze_forms(&asserts);
+    let origin = |at: usize| origins.get(at).cloned();
+    for diagnostic in analysis.refusals() {
+        let (Some(Segment::Item(of)), Some(error)) =
+            (diagnostic.path.first(), diagnostic.refusal.clone())
+        else {
+            continue;
+        };
+        if let Some((_, path)) = origin(*of)
+            && !diagnostics.iter().any(|said| said.path == path)
+        {
+            diagnostics.push(Diagnostic::refused(diagnostic.form.clone(), path, error));
+        }
+    }
+    for (tree, of) in analysis.analyzed.iter().zip(&analysis.origin) {
+        let Some((at, path)) = origin(*of) else {
+            continue;
+        };
+        match crate::compile::compiled_with(tree, judge.shapes(), &judge.functional()) {
+            Ok(compiled) => steps.extend(compiled.into_iter().map(|step| (at, step))),
+            Err(error) if !diagnostics.iter().any(|said| said.path == path) => {
+                diagnostics.push(Diagnostic::refused(Some(tree.clone()), path, error));
+            }
+            Err(_) => {}
+        }
+    }
+    (steps, diagnostics)
+}
+
+/// Put each of `facts` among `steps`, whose forms `forms` are, after what
+/// its form came to: a rule the document defines and then retracts leaves
+/// nothing said of it.
+pub(crate) fn place(steps: &mut Vec<Step>, forms: &mut Vec<usize>, facts: Vec<(usize, Step)>) {
+    for (at, step) in facts {
+        let to = forms
+            .iter()
+            .rposition(|form| *form == at)
+            .map(|last| last + 1)
+            .or_else(|| forms.iter().position(|form| *form > at))
+            .unwrap_or(forms.len());
+        steps.insert(to, step);
+        forms.insert(to, at);
+    }
+}
+
+/// `(assert (entity :the value))`.
+fn assert(entity: &Entity, the: &str, value: &Syntax) -> Syntax {
+    let applied = |operator, items| {
+        let terms = BTreeMap::new();
+        Syntax::Application(Box::new(operator), Parameters { items, terms })
+    };
+    let fact = applied(
+        Syntax::Constant(Value::Entity(entity.clone())),
+        vec![crate::phase::keyword(the), value.clone()],
+    );
+    applied(Syntax::Reference("assert".into()), vec![fact])
+}
+
+fn relation_of(the: &str) -> Result<Relation, Error> {
+    the.parse()
+        .map_err(|error: dialog_corpus::DialogCorpusError| {
+            Error::InvalidRelation(error.to_string())
+        })
+}
+
+/// The value `node` is: nothing binds a variable here.
+fn constant(node: &Syntax) -> Result<Value, Error> {
+    crate::compile::value(&crate::primitive::term(node)?, None)?.ok_or_else(|| {
+        Error::Refused(format!(
+            "{node} is no value: what is said of a form is written whole, and nothing binds a \
+             variable in it"
+        ))
+    })
+}
