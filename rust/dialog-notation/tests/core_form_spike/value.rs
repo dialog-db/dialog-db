@@ -1,19 +1,26 @@
-//! The plain value a core form is, as `form-value-design.md` part 4 has
-//! it, with the one switch the design leaves open: which of `( )` and
-//! `[ ]` is the plain list.
+//! The plain value a core form is, under the two layouts measured:
+//! the one `form-value-design.md` part 4 proposed, and the one decided
+//! on 2026-12-24 (#1573), a list and a tuple as two kinds of value.
 
 use std::str::FromStr;
 
 use anyhow::{Result, anyhow, bail};
 use dialog_corpus::{Composite, Relation, Value};
 
-/// Which of the two sequences the notation writes is the plain list.
+/// What a call `(f a)` and a tuple `[a b]` are as values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Layout {
-    /// Proposed: `[a b]` is the list; `(f a)` is `{() [f a]}`.
+    /// The design's part 4: `[a b]` is the one kind of sequence; `(f a)`
+    /// is the map `{() [f a]}`.
     Proposed,
-    /// The other choice: `(f a)` is the list; `[a b]` is `{[] [a b]}`.
-    CallIsList,
+    /// Decided: `(f a)` is a list and `[a b]` is a tuple, two kinds of
+    /// value, and neither holds a mark. `dialog-corpus` has one kind of
+    /// sequence today, so here the list is that kind and a tuple is
+    /// modelled as `{[] [a b]}`, a stand-in no other value is. What is
+    /// one value and what is two is as a fourth kind would have it; the
+    /// references themselves are not those a fourth kind would give,
+    /// and [`weight`] counts a tuple as the sequence it would be.
+    TwoKinds,
 }
 
 /// The symbol a word is: itself where it has a domain, of the empty
@@ -84,7 +91,7 @@ pub fn list(items: Vec<Value>) -> Result<Value> {
 pub fn call(layout: Layout, parts: Vec<Value>) -> Result<Value> {
     match layout {
         Layout::Proposed => map(vec![(sym("()")?, list(parts)?)]),
-        Layout::CallIsList => list(parts),
+        Layout::TwoKinds => list(parts),
     }
 }
 
@@ -92,7 +99,7 @@ pub fn call(layout: Layout, parts: Vec<Value>) -> Result<Value> {
 pub fn tuple(layout: Layout, items: Vec<Value>) -> Result<Value> {
     match layout {
         Layout::Proposed => list(items),
-        Layout::CallIsList => map(vec![(sym("[]")?, list(items)?)]),
+        Layout::TwoKinds => map(vec![(sym("[]")?, list(items)?)]),
     }
 }
 
@@ -114,7 +121,7 @@ pub fn form(layout: Layout, value: &Value) -> Form {
         let items = composite.items().collect();
         return match layout {
             Layout::Proposed => Form::Tuple(items),
-            Layout::CallIsList => Form::Call(items),
+            Layout::TwoKinds => Form::Call(items),
         };
     }
     if composite.is_set() {
@@ -126,13 +133,13 @@ pub fn form(layout: Layout, value: &Value) -> Form {
     {
         let mark = match layout {
             Layout::Proposed => "()",
-            Layout::CallIsList => "[]",
+            Layout::TwoKinds => "[]",
         };
         if word(key) == Some(mark) {
             let items = parts.items().collect();
             return match layout {
                 Layout::Proposed => Form::Call(items),
-                Layout::CallIsList => Form::Tuple(items),
+                Layout::TwoKinds => Form::Tuple(items),
             };
         }
     }
@@ -144,6 +151,44 @@ pub fn bytes(value: &Value) -> Vec<u8> {
     match value {
         Value::Composite(composite) => composite.to_bytes().into_owned(),
         other => other.to_bytes(),
+    }
+}
+
+/// The bytes a value would be stored as under `layout`: its own, but
+/// under [`Layout::TwoKinds`] with each tuple counted as the plain
+/// sequence of its items, which is what a kind of its own would cost
+/// if it is framed as today's list is.
+pub fn weight(layout: Layout, value: &Value) -> Result<usize> {
+    Ok(match layout {
+        Layout::Proposed => bytes(value).len(),
+        Layout::TwoKinds => bytes(&unmarked(value)?).len(),
+    })
+}
+
+/// `value` with each stand-in for a tuple replaced by the sequence it
+/// stands for.
+fn unmarked(value: &Value) -> Result<Value> {
+    match form(Layout::TwoKinds, value) {
+        Form::Call(items) | Form::Tuple(items) => {
+            list(items.iter().map(unmarked).collect::<Result<_>>()?)
+        }
+        Form::Set(members) => {
+            // Two members that differ only as a list and a tuple of the
+            // same items would be one here; the measure keeps both by
+            // not building the set.
+            let mut unique: Vec<Value> = Vec::new();
+            for member in members.iter().map(unmarked).collect::<Result<Vec<_>>>()? {
+                if !unique.contains(&member) {
+                    unique.push(member);
+                }
+            }
+            set(unique)
+        }
+        Form::Map(entries) => map(entries
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), unmarked(value)?)))
+            .collect::<Result<_>>()?),
+        Form::Scalar(value) => Ok(value),
     }
 }
 

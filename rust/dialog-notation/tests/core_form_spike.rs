@@ -29,6 +29,8 @@ mod pairs;
 mod read;
 #[path = "core_form_spike/value.rs"]
 mod value;
+#[path = "core_form_spike/version.rs"]
+mod version;
 #[path = "core_form_spike/write.rs"]
 mod write;
 
@@ -45,7 +47,7 @@ use dialog_query::{DeductiveRule, InductiveRule};
 use ipld_core::ipld::Ipld;
 
 use read::Reader;
-use value::{Layout, bytes, shown};
+use value::{Layout, bytes, shown, weight};
 use write::Writer;
 
 /// The entities of the corpus the engine gives several bodies: 3 for a
@@ -55,6 +57,11 @@ const SEVERAL_BODIES: usize = 4;
 /// The bodies read back as another rule that are the same value as the
 /// body encoded, once both are named from their values alone.
 const RENUMBERED: usize = 1323;
+
+/// Rules, bytes of their stored bodies, bytes of their values with a
+/// list and a tuple as two kinds, the same as modelled here, and bytes
+/// under the design's mark of a call.
+const BYTES: (usize, usize, usize, usize, usize) = (24896, 9056111, 6638223, 6682112, 7622961);
 
 /// One rule of the corpus: what kind it is, the entity the engine names
 /// it by today, and its stored body.
@@ -101,8 +108,9 @@ fn harvested() -> Result<BTreeSet<Stored>> {
     Ok(rules)
 }
 
-/// Where the engine was when each rule of nine of the notation's test
-/// files was recorded (`chat`, `concept_layer`, `default_layer`,
+/// Where the engine was when each rule was recorded, for the library
+/// tests of `dialog-query` and `dialog-repository` and nine of the
+/// notation's test files (`chat`, `concept_layer`, `default_layer`,
 /// `determined`, `election`, `gaps`, `keyed_chain_probes`, `levels`,
 /// `shared_reads`), from a harvest that marks it: the entity, and each
 /// `site@spelled` it was recorded at. `from_analysis` is where a rule is
@@ -318,7 +326,7 @@ fn outcome(rule: &Stored, layout: Layout) -> Outcome {
 #[test]
 fn every_rule_round_trips() -> Result<()> {
     let corpus = corpus()?;
-    for layout in [Layout::Proposed, Layout::CallIsList] {
+    for layout in [Layout::Proposed, Layout::TwoKinds] {
         let mut kept = 0;
         let mut other_body = 0;
         let mut failed: BTreeMap<String, (usize, String)> = BTreeMap::new();
@@ -401,7 +409,7 @@ fn differ_in_a_conformed_layer(bodies: &BTreeSet<Vec<u8>>) -> bool {
 #[test]
 fn one_value_exactly_where_one_rule() -> Result<()> {
     let corpus = corpus()?;
-    for layout in [Layout::Proposed, Layout::CallIsList] {
+    for layout in [Layout::Proposed, Layout::TwoKinds] {
         let mut by_today: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_value: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut bodies: BTreeMap<String, BTreeSet<Vec<u8>>> = BTreeMap::new();
@@ -477,25 +485,29 @@ fn bytes_and_times() -> Result<()> {
     }
     let mut stored = 0;
     let mut proposed = 0;
-    let mut listed = 0;
+    let mut kinds = 0;
+    let mut modelled = 0;
+    let mut decided = Vec::new();
     for (rule, value) in &kept {
         stored += rule.body.len();
         proposed += bytes(value).len();
-        listed += bytes(
-            &(Writer {
-                layout: Layout::CallIsList,
-            })
-            .rule(&rule.body)?,
-        )
-        .len();
+        let value = (Writer {
+            layout: Layout::TwoKinds,
+        })
+        .rule(&rule.body)?;
+        kinds += weight(Layout::TwoKinds, &value)?;
+        modelled += bytes(&value).len();
+        decided.push(value);
     }
     println!(
-        "SPIKE bytes over {} rules: stored bodies {stored}, the value {proposed} ({}%), \
-         with a call as the plain list {listed} ({}%)",
+        "SPIKE bytes over {} rules: stored bodies {stored}; a list and a tuple as two kinds \
+         {kinds} ({}%), {modelled} as modelled here with a tuple's stand-in; the design's mark \
+         of a call {proposed} ({}%)",
         kept.len(),
+        kinds * 100 / stored.max(1),
         proposed * 100 / stored.max(1),
-        listed * 100 / stored.max(1),
     );
+    assert_eq!((kept.len(), stored, kinds, modelled, proposed), BYTES);
     let rounds = 5;
     let time = |work: &dyn Fn() -> Result<()>| -> Result<u128> {
         let mut best = u128::MAX;
@@ -508,8 +520,9 @@ fn bytes_and_times() -> Result<()> {
     };
     let decoded: Vec<_> = kept
         .iter()
-        .filter(|(rule, _)| rule.kind == "deduce")
-        .map(|(rule, value)| {
+        .zip(&decided)
+        .filter(|((rule, _), _)| rule.kind == "deduce")
+        .map(|((rule, _), value)| {
             Ok((
                 DeductiveRule::decode(&rule.body).map_err(|e| anyhow!(e))?,
                 rule,
@@ -534,7 +547,7 @@ fn bytes_and_times() -> Result<()> {
         for (_, rule, _) in &decoded {
             std::hint::black_box(
                 (Writer {
-                    layout: Layout::Proposed,
+                    layout: Layout::TwoKinds,
                 })
                 .rule(&rule.body)?,
             );
@@ -547,7 +560,7 @@ fn bytes_and_times() -> Result<()> {
             let value = Value::from(
                 dialog_corpus::Composite::from_bytes(bytes).map_err(|e| anyhow!("{e}"))?,
             );
-            std::hint::black_box(Reader::new(Layout::Proposed).rule(&value)?);
+            std::hint::black_box(Reader::new(Layout::TwoKinds).rule(&value)?);
         }
         Ok(())
     })?;
@@ -556,7 +569,7 @@ fn bytes_and_times() -> Result<()> {
             let value = Value::from(
                 dialog_corpus::Composite::from_bytes(bytes).map_err(|e| anyhow!("{e}"))?,
             );
-            let read = Reader::new(Layout::Proposed).rule(&value)?;
+            let read = Reader::new(Layout::TwoKinds).rule(&value)?;
             DeductiveRule::decode(&read.body).map_err(|e| anyhow!(e))?;
         }
         Ok(())
@@ -567,10 +580,24 @@ fn bytes_and_times() -> Result<()> {
         }
         Ok(())
     })?;
+    // Today's `this()`, asked of a rule that was not asked before: the
+    // rules are decoded afresh for each pass, outside the clock.
+    let mut today = u128::MAX;
+    for _ in 0..rounds {
+        let fresh: Vec<DeductiveRule> = decoded
+            .iter()
+            .map(|(_, rule, _)| DeductiveRule::decode(&rule.body).map_err(|e| anyhow!(e)))
+            .collect::<Result<_>>()?;
+        let started = Instant::now();
+        for rule in &fresh {
+            std::hint::black_box(rule.this());
+        }
+        today = today.min(started.elapsed().as_micros());
+    }
     println!(
         "SPIKE times over {} deductive rules, a rule, in microseconds (best of {rounds}): \
          engine decode {}, engine encode {}, write body to value {}, \
-         read value to body {}, read value to rule {}, hash the value {}",
+         read value to body {}, read value to rule {}, hash the value {}, today's this() {}",
         decoded.len(),
         decode / count,
         encode / count,
@@ -578,8 +605,8 @@ fn bytes_and_times() -> Result<()> {
         read / count,
         read_and_decode / count,
         hash / count,
+        today / count,
     );
-    assert!(proposed > 0 && stored > 0);
     Ok(())
 }
 
@@ -592,7 +619,7 @@ fn every_named_construct_is_in_a_rule_that_round_trips() -> Result<()> {
     assert_eq!(wanted.len(), 37, "the formulas a rule can hold");
     wanted.extend(constructs::CONSTRAINTS.map(String::from));
     wanted.extend(constructs::RESOLVERS.map(String::from));
-    for layout in [Layout::Proposed, Layout::CallIsList] {
+    for layout in [Layout::Proposed, Layout::TwoKinds] {
         let mut found = BTreeSet::new();
         for rule in &corpus {
             if let Outcome::Kept(..) = outcome(rule, layout) {
@@ -662,7 +689,7 @@ fn a_folding_rule_round_trips_to_its_body() -> Result<()> {
             named(&rule.kind, &rule.body).is_err() || rule.kind != "deduce",
             "the engine reads a folding rule back: check it with the others"
         );
-        for layout in [Layout::Proposed, Layout::CallIsList] {
+        for layout in [Layout::Proposed, Layout::TwoKinds] {
             let value = Writer { layout }.rule(&rule.body)?;
             let read = Reader::new(layout).rule(&value)?;
             assert_eq!(
@@ -686,7 +713,7 @@ fn a_folding_rule_round_trips_to_its_body() -> Result<()> {
 #[test]
 fn named_from_the_value_alone_the_corpus_parts_as_it_does_today() -> Result<()> {
     let corpus = corpus()?;
-    for layout in [Layout::Proposed, Layout::CallIsList] {
+    for layout in [Layout::Proposed, Layout::TwoKinds] {
         let mut by_today: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_value: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let (mut rules, mut moved, mut refused) = (0, 0, 0);
@@ -755,8 +782,15 @@ fn named_from_the_value_alone_the_corpus_parts_as_it_does_today() -> Result<()> 
 /// of another entity, and some do not read back. Every one of the first
 /// kind that is traced ([`traced`]) is a rule the engine wrote for
 /// itself (`deferred`) and never asked for an entity or a body: it was
-/// recorded where it was built and nowhere else. No traced rule that
-/// holds its spelling from its compiling reads back as another.
+/// recorded where it was built and nowhere else. Of the traced rules
+/// that hold their spelling from their compiling one reads back as
+/// another, recorded only where it was built too
+/// ([`a_write_about_a_variable_compiles_to_the_entity_it_reads_back_as`]).
+/// And every traced body that does not read back at all is of a rule
+/// the engine built and never asked for an entity or a body: a rule
+/// that folds, which `DeductiveRule::decode` refuses on purpose ("a
+/// deductive rule an author writes admits no `reduce`"), and rules
+/// rewritten for a layer.
 ///
 /// So the corpus takes each rule as the engine reads its body back
 /// ([`settled`]), which is the way a stored body is named, and read back
@@ -768,18 +802,39 @@ fn named_from_the_value_alone_the_corpus_parts_as_it_does_today() -> Result<()> 
 fn rules_only_the_harvest_named_read_back_as_another_rule() -> Result<()> {
     let traced = traced()?;
     let (mut same, mut moved, mut unread, mut renumbered) = (0, 0, 0, 0);
-    let (mut moved_traced, mut compiled_traced) = (0, 0);
+    let (mut moved_traced, mut compiled_traced, mut unread_traced) = (0, 0, 0);
+    let mut compiled_moved = 0;
     for rule in harvested()? {
         let sites = traced.get(&rule.entity);
         let compiled =
             sites.is_some_and(|sites| sites.iter().any(|site| site.ends_with("@compiled")));
         let Ok((entity, body)) = named(&rule.kind, &rule.body) else {
             unread += 1;
+            // A body that does not read back is one the engine never
+            // made: where traced, the rule was built and never asked
+            // for an entity or a body.
+            if let Some(sites) = sites {
+                unread_traced += 1;
+                assert!(
+                    sites.iter().all(|site| site.starts_with("from_analysis@")),
+                    "{}: {sites:?}",
+                    rule.entity
+                );
+            }
             continue;
         };
         if compiled {
             compiled_traced += 1;
-            assert_eq!(entity, rule.entity, "a compiled rule reads back as itself");
+            if entity != rule.entity {
+                compiled_moved += 1;
+                println!(
+                    "SPIKE   compiled, and read back as another: {} {:?}\nSPIKE     encoded: {}\nSPIKE     read back: {}",
+                    rule.entity,
+                    sites,
+                    json(&rule.body),
+                    json(&body)
+                );
+            }
         }
         if entity == rule.entity {
             assert_eq!(body, rule.body, "one entity, one body read back");
@@ -789,10 +844,9 @@ fn rules_only_the_harvest_named_read_back_as_another_rule() -> Result<()> {
         moved += 1;
         if let Some(sites) = sites {
             moved_traced += 1;
-            assert_eq!(
-                sites.iter().map(String::as_str).collect::<Vec<_>>(),
-                ["from_analysis@deferred"],
-                "{}",
+            assert!(
+                sites.iter().all(|site| site.starts_with("from_analysis@")),
+                "{}: {sites:?}",
                 rule.entity
             );
         }
@@ -824,11 +878,153 @@ fn rules_only_the_harvest_named_read_back_as_another_rule() -> Result<()> {
         "SPIKE harvested: {same} read back as themselves, {moved} as another rule \
          ({renumbered} of them the same value once named from the value alone; {moved_traced} \
          traced, each built by the engine for itself and never named by it), {unread} not read; \
-         {compiled_traced} traced compiled rules read back as themselves"
+         {compiled_traced} traced compiled rules read back as themselves; {unread_traced} of \
+         those not read are traced, none ever named by the engine"
     );
     assert_eq!((same, moved, unread), (23438, 1412, 30));
     assert_eq!(renumbered, RENUMBERED);
-    assert_eq!((moved_traced, compiled_traced), (1267, 4580));
+    assert_eq!(
+        (moved_traced, compiled_traced, unread_traced),
+        (1268, 8966, 13)
+    );
+    assert_eq!(compiled_moved, 1);
+    Ok(())
+}
+
+/// A rule written directly in the core form is not always its own
+/// canonical form, and the reader does not make it so: the engine does.
+/// Each value of the corpus, its variables named otherwise, is read,
+/// decoded by the engine and written again, and comes back as the value
+/// it was before the renaming, but for one rule. So the writer's values
+/// are fixed points, a value that names its variables another way is a
+/// spelling of the same rule and no fixed point, and whether a value is
+/// canonical is found only by naming it again.
+#[test]
+fn a_value_named_otherwise_reads_back_as_the_canonical_value() -> Result<()> {
+    let layout = Layout::TwoKinds;
+    let (mut rules, mut renamed, mut astray) = (0, 0, 0);
+    for rule in corpus()? {
+        let Outcome::Kept(_, value, _) = outcome(&rule, layout) else {
+            continue;
+        };
+        rules += 1;
+        let other = label::scrambled(layout, &value, 1)?;
+        if other == value {
+            continue;
+        }
+        renamed += 1;
+        let read = Reader::new(layout).rule(&other)?;
+        let (entity, body) = named(&read.kind, &read.body)?;
+        let back = (Writer { layout }).rule(&body)?;
+        if entity != rule.entity || back != value {
+            astray += 1;
+            // The one rule that goes astray holds a variable inside the
+            // concept a field conforms to (the layer that concept reads
+            // in), where the engine's labelling does not reach: the
+            // author's name for it stays in the body, and so in the
+            // value. The entity is the same, since today's reference
+            // leaves a conformed concept's layer out altogether.
+            assert_eq!(entity, rule.entity);
+            assert!(shown(&value).contains(":conforms"), "{}", shown(&value));
+            if astray <= 3 {
+                println!(
+                    "SPIKE   astray ({}):\nSPIKE     was   {}\nSPIKE     given {}\nSPIKE     back  {}",
+                    entity == rule.entity,
+                    shown(&value),
+                    shown(&other),
+                    shown(&back)
+                );
+            }
+        }
+    }
+    println!(
+        "SPIKE fixed point: {renamed} of {rules} rules renamed, {astray} not read back as they were"
+    );
+    assert_eq!((rules, renamed, astray), (24896, 24895, 1));
+    Ok(())
+}
+
+/// A second place today's entity leaves out what the body holds
+/// (`engine-gaps.md` on `feat/syntax-rule-told-by-entity`, "Found, and
+/// left"): a constant `deduced` on a read whose value is a pattern.
+/// Three rules alike but for `deduced` left out, `true` and `false` are
+/// one entity today and three values.
+#[test]
+fn a_constant_deduced_on_a_pattern_read_is_in_the_value_and_not_in_todays_entity() -> Result<()> {
+    let layout = Layout::TwoKinds;
+    let (mut entities, mut values) = (BTreeSet::new(), BTreeSet::new());
+    for deduced in [None, Some(true), Some(false)] {
+        let mut cells = serde_json::json!({
+            "of": { "?": { "name": "this" } },
+            "is": { "match": { "map": [[{ "text:": "v" }, { "?": { "name": "found" } }]] } }
+        });
+        if let Some(deduced) = deduced {
+            cells["deduced"] = serde_json::json!({ "boolean:": deduced });
+        }
+        let body = version::body(serde_json::json!({
+            "deduce": { "found": { "the": "x.doc/found" } },
+            "when": [{
+                "assert": { "the": { "symbol:": "x.doc/meta" }, "cardinality": "one" },
+                "where": cells
+            }]
+        }))?;
+        let (entity, body) = named("deduce", &body)?;
+        let value = (Writer { layout }).rule(&body)?;
+        let back = Reader::new(layout).rule(&value)?;
+        assert_eq!(named(&back.kind, &back.body)?.1, body);
+        entities.insert(entity);
+        values.insert(entity_of(&value));
+    }
+    assert_eq!((entities.len(), values.len()), (1, 3));
+    Ok(())
+}
+
+/// One compiled rule of the traced harvest does read back as another
+/// entity (`rule:FUbAbeZe…`, recorded only where it was built, in
+/// `dialog-query`'s `rule/write/tests.rs`): a deduction whose one write
+/// is spelled about `~0` where the body read back names it `this`. An
+/// author's spelling of that rule, about `this` or about a variable of
+/// another name, compiles to the entity its body reads back as, and the
+/// harvested body reads back as that entity too. So what the harvest
+/// met is a spelling the engine held in passing (a head split from a
+/// rule of several writes is the likely one; not traced), not a rule an
+/// author can store under two entities.
+#[test]
+fn a_write_about_a_variable_compiles_to_the_entity_it_reads_back_as() -> Result<()> {
+    let read = |the: &str, kind: &str, of: &str, is: &str| {
+        serde_json::json!({
+            "assert": { "with": { "value": { "the": the, "as": kind } } },
+            "where": { "this": { "?": { "name": of } }, "value": { "?": { "name": is } } }
+        })
+    };
+    let harvested = version::body(serde_json::json!({
+        "deduce": [{
+            "attribute": { "as": "text:", "the": "org/label" },
+            "is": { "?": { "name": "~1" } },
+            "of": { "?": { "name": "~0" } }
+        }],
+        "when": [
+            { "assert": { "with": { "#0": { "as": "entity:", "the": "org/other" } } },
+              "where": { "#0": { "?": {} }, "this": { "?": { "name": "~0" } } } },
+            { "assert": { "with": { "#0": { "as": "text:", "the": "org/name" } } },
+              "where": { "#0": { "?": { "name": "~1" } }, "this": { "?": { "name": "~0" } } } }
+        ]
+    }))?;
+    let mut entities = BTreeSet::from([named("deduce", &harvested)?.0]);
+    for of in ["this", "person"] {
+        let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": [{
+                "attribute": { "the": "org/label", "as": "text:" },
+                "of": { "?": { "name": of } },
+                "is": { "?": { "name": "name" } }
+            }],
+            "when": [read("org/name", "text:", of, "name"), read("org/other", "entity:", of, "other")]
+        }))?;
+        let (entity, body) = (rule.this().to_string(), rule.encode());
+        assert_eq!(named("deduce", &body)?, (entity.clone(), body));
+        entities.insert(entity);
+    }
+    assert_eq!(entities.len(), 1);
     Ok(())
 }
 
@@ -921,7 +1117,7 @@ fn a_name_is_one_entry_of_the_value_and_all_that_parts_the_two_rules() -> Result
         let (unnamed_entity, unnamed_body) =
             named(&rule.kind, &serde_ipld_dagcbor::to_vec(&ipld)?)?;
         assert_ne!(unnamed_entity, rule.entity, "two rules today");
-        for layout in [Layout::Proposed, Layout::CallIsList] {
+        for layout in [Layout::Proposed, Layout::TwoKinds] {
             let with = Writer { layout }.rule(&rule.body)?;
             let without = Writer { layout }.rule(&unnamed_body)?;
             let value::Form::Call(parts) = value::form(layout, &with) else {

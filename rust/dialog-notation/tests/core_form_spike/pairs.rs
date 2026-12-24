@@ -99,7 +99,7 @@ fn names(rules: &[Stored]) -> Result<Names> {
     Ok(Names {
         today: rules.iter().map(|rule| rule.entity.clone()).collect(),
         proposed: by(Layout::Proposed)?,
-        listed: by(Layout::CallIsList)?,
+        listed: by(Layout::TwoKinds)?,
     })
 }
 
@@ -380,7 +380,7 @@ fn one_text_under_two_claims_is_two_values_exactly_where_it_is_two_rules() -> Re
         (
             typed.body.len(),
             weighed(Layout::Proposed)?,
-            weighed(Layout::CallIsList)?
+            weighed(Layout::TwoKinds)?
         ),
         (333, 219, 183)
     );
