@@ -362,6 +362,85 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
     Ok(())
 }
 
+/// Documents checked apart that give one concept other members, or retract
+/// what gave it some, leave in force what the definitions left would alone,
+/// in whichever order they land: a retraction takes its members with it,
+/// though another document was checked while they were there, and one that
+/// writes the definition again after retracting it keeps it.
+#[dialog_common::test]
+async fn it_reads_a_concept_by_the_definitions_left_in_whatever_order_they_land() -> Result<()> {
+    let wide = "(concept (?t :task/part {:name ?n :also ?n}) (?t :task/name ?n))";
+    let one = "(concept (?t :task/part {:name ?n}) (?t :task/name ?n) (?t :task/done true))";
+    let other =
+        "(concept (?t :task/part {:name ?n :done ?d}) (?t :task/name ?n) (?t :task/done ?d))";
+    let mut base = analyzer()?;
+    base.applied(&taken(check(&base, CLAIMS))?);
+    let mut held = base.clone();
+    let checked = taken(check(&held, wide))?;
+    held.applied(&checked);
+    let rule = checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .context("the rule")?;
+    let retract = format!("(retract {rule})");
+    let says = |analyzer: &Analyzer| -> Vec<String> {
+        [
+            "(select (?t :task/part {:name ?n}))",
+            "(select (?t :task/part {:name ?n :also ?a}))",
+            "(select (?t :task/part {:name ?n :done ?d}))",
+            "(select (?t :task/part ?p))",
+            "(concept (?t :task/whole {:all ?p}) (?t :task/part ?p))",
+            r#"(assert (t:1 :task/part {:name "x"}))"#,
+        ]
+        .into_iter()
+        .map(|text| {
+            let checked = check(analyzer, text);
+            let said: Vec<_> = checked
+                .diagnostics()
+                .iter()
+                .map(|said| &said.message)
+                .collect();
+            format!("{text}: {said:?} {:?}", checked.analyzed())
+        })
+        .collect()
+    };
+    let again = format!("{retract} {wide}");
+    let anew = format!("{retract} {one}");
+    for (from, documents, left) in [
+        (&base, [wide, one], vec![wide, one]),
+        (&base, [one, other], vec![one, other]),
+        (&held, [retract.as_str(), one], vec![one]),
+        (&held, [retract.as_str(), other], vec![other]),
+        (&held, [anew.as_str(), other], vec![one, other]),
+        (&held, [again.as_str(), one], vec![wide, one]),
+    ] {
+        let mut expected = base.clone();
+        for document in &left {
+            let checked = taken(check(&expected, document))?;
+            expected.applied(&checked);
+        }
+        for by_form in [false, true] {
+            let read = |text: &str| match by_form {
+                true => taken(check_forms(from, text)),
+                false => taken(check(from, text)),
+            };
+            let apart = [read(documents[0])?, read(documents[1])?];
+            for order in [[0, 1], [1, 0]] {
+                let mut told = from.clone();
+                for at in order {
+                    told.applied(&apart[at]);
+                }
+                assert_eq!(says(&told), says(&expected), "{documents:?} {order:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An analyzer opened over a branch that holds the documents already knows
 /// them once it is told so, as the one that applied them does, and a
 /// document said to have landed twice is in force once: its rule retracted

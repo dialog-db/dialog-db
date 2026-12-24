@@ -69,7 +69,10 @@ pub fn leaks(message: &str) -> Vec<String> {
                 .chars()
                 .take_while(char::is_ascii_alphanumeric)
                 .collect();
-            if id.len() >= 32 {
+            // A rule is retracted by its identity, `(retract rule:…)`, and by
+            // nothing else, so a message may say that form.
+            let retracted = marker == "rule:" && rest[..at].ends_with("(retract ");
+            if id.len() >= 32 && !retracted {
                 found.push(format!("{marker}{id}"));
             }
             rest = &tail[id.len()..];

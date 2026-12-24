@@ -180,8 +180,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
 
 /// The second definition of (d): the label for the browser says the
 /// thing is sized, a keyword as the terminal's label is, so the two
-/// definitions give one record (`Error::Unlike` refuses two that type
-/// `:label` apart).
+/// definitions give one record.
 const GUI: &str = r#"
     (concept (?x :thing/label* {:display :gui :label ?l})
       (?x :thing/size _)
