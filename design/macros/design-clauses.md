@@ -956,6 +956,12 @@ A comma elsewhere, Irakli (2026-12-24). His words: "We could also ignore , in th
 - The session's reading, to confirm: the innermost bracket decides. Inside `{…}` and `[…]`, and a set `#{…}` with them, a comma is a blank; inside `(…)` it is a mark that gives the `@key* value` before it another value, and is refused anywhere else there. So `@doc/tag* [:a, :b], [:c]` is two values, each a list.
 - Filed: #1497.
 
+A relation on a form that gives several definitions, decided, Irakli (2026-12-24). His words: "On each definition".
+- Decided: when one form gives more than one definition, as `app/do` with both `:assert` and `:deduce` gives an `induce` and a `deduce`, a relation written on the form with `@key value` is a fact about each definition it gives: `(rule:<induce> dialog.meta/name :todo/finish)` and `(rule:<deduce> dialog.meta/name :todo/finish)`.
+- The question put to him: "When a form gives two definitions, does the relation land on each of them or on the form?" Not chosen: a stored entity for the form with each definition pointing at it; refusing a name on such a form.
+- Follows, the session's reading, to confirm: the core writes the facts after expansion, since the definitions do not exist before, and no rule about syntax takes part; a name may hold several definitions, so nothing may assume that one name is one rule.
+- Not decided by it: whether a rule about syntax can read a form's `@key value` as a fact about the form; a form that gives no definition, or only claims.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:

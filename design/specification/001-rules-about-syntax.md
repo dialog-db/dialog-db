@@ -638,10 +638,14 @@ a list a comma is a blank, his direction of the same day. To confirm: a set
 with them; inside a call a comma anywhere else is refused, where today it
 reads as part of a word; a key with no star given two values is refused.
 
-Open: who takes `@key value` out of a form's parts, the reader or the core
-before a rule reads the form, and whether a rule can read it as a fact about
-the form. Open: which entity it is about when a form ends at more than one
-definition. Open: whether `:name` in the core form is written `@name`.
+When a form gives more than one definition, the relation is a fact about each
+of them, decided on 2026-12-24: `(app/do @name :todo/finish {…})` that gives
+an `induce` and a `deduce` names both. So the facts are written after
+expansion, by the core and by no rule.
+
+Open: whether a rule can read a form's `@key value` as a fact about the form.
+Open: whether `:name` in the core form is written `@name`, and whether a name
+so written is outside the definition's identity.
 
 As built, an interim to be removed: the reader is unchanged, and each form a
 rule reads is kept with a second fact that holds its keyword pairs as named
