@@ -293,6 +293,38 @@ can replace. One author's later definition is an edit, and replaces.
   pull request 4), which sets such a definition aside and reports it
   rather than refusing what a peer has already written.
 
+### Two rules writing one cell in one round leave the same in every layer
+
+For [#1391](https://github.com/dialog-db/dialog-db/issues/1391).
+
+The rules of one round fire at one instant, so neither of two writes into one
+cell comes last. The primary keeps both and a single-valued read answers one of
+them by the hash of the value. A durable layer, a session layer and a channel
+applied the writes one after another instead, so what was left followed the
+order the rules fired in, which follows their identities: renaming a variable
+or a relation could change it. They now settle a round as the primary does.
+
+What this changes for you:
+
+- Two rules that each write their own value under cardinality one into one cell
+  of a layer other than the primary leave both. A many-valued read answers both,
+  a single-valued one the same one whatever the rules are named. Before, one of
+  the two was gone.
+- A write under cardinality one takes out the value a read of the layer answered
+  before the round, and nothing another rule writes in the round.
+- A retraction takes out nothing another rule of the round asserts, in a channel
+  too.
+- What the primary answers does not change.
+
+Why: a program meant one thing in `:memory` and another elsewhere, and its answer
+followed a name.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A durable layer may hold two values of a cell
+  where an older release would have left one; an older release reads them as any
+  two values written at one time.
+
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
 [#1300](https://github.com/dialog-db/dialog-db/pull/1300).

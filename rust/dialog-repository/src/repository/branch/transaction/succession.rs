@@ -397,6 +397,44 @@ pub(crate) async fn resolve_against(
     Ok(news)
 }
 
+/// What a write under cardinality one into a layer other than the primary
+/// settles to, against the rows the layer holds as the round view reads it.
+pub(crate) enum SettledIn {
+    /// A read of the layer returns this row, which reads as the value
+    /// written already: the write is no news.
+    Kept(Value),
+    /// The write stands beside what else the round writes.
+    Written {
+        /// The row a read of the layer returned before, which the write
+        /// takes out.
+        replaces: Option<Value>,
+        /// Whether the layer holds the value already, under that row.
+        held: bool,
+    },
+}
+
+/// Settle a write of `fact` under cardinality one into `layer` as
+/// [`Cell::write`] settles one bound for the primary, among the rows of that
+/// layer alone. Every write of a round settles against the view the round
+/// started from, so what is left depends on no order among them.
+pub(crate) async fn settle_in(
+    view: &QueryEnv<'_>,
+    fact: &Fact,
+    layer: &Entity,
+) -> Result<SettledIn, CommitError> {
+    let stratum = fact.is.stratum();
+    let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
+    claims.retain(|claim| claim.value.stratum() == stratum);
+    let replaces = elected(claims.iter()).map(|claim| claim.value.clone());
+    Ok(match replaces {
+        Some(kept) if kept.reads_as(&fact.is) => SettledIn::Kept(kept),
+        replaces => SettledIn::Written {
+            replaces,
+            held: claims.iter().any(|claim| claim.value == fact.is),
+        },
+    })
+}
+
 /// The candidate a read returns of `pool`: the newest.
 fn elected<'a>(pool: impl Iterator<Item = &'a Candidate>) -> Option<&'a Candidate> {
     let pool: Vec<&Candidate> = pool.collect();

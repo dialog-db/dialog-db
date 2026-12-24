@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::iter;
 use std::mem::take;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -1207,6 +1208,49 @@ impl Changes {
                 if facts.is_empty() {
                     self.layers.remove(layer);
                 }
+            }
+        }
+    }
+
+    /// This batch with each assertion under cardinality one made one under
+    /// many: what is left of a cell is every value the batch asserts of it,
+    /// and merged with another batch, neither takes the other's out.
+    pub fn standing_apart(mut self) -> Self {
+        for cell in iter::once(&mut self.facts)
+            .chain(self.layers.values_mut())
+            .flat_map(|facts| facts.values_mut())
+            .flat_map(|cells| cells.values_mut())
+        {
+            for change in cell {
+                if let Change::Assert(_, cardinality) = change {
+                    *cardinality = Cardinality::Many;
+                }
+            }
+        }
+        self
+    }
+
+    /// Drop every retraction of a claim this batch asserts too, wherever in
+    /// the cell either stands: asserted and retracted at one instant, the
+    /// claim holds.
+    pub fn withdraw_answered_retractions(&mut self) {
+        for cell in iter::once(&mut self.facts)
+            .chain(self.layers.values_mut())
+            .flat_map(|facts| facts.values_mut())
+            .flat_map(|cells| cells.values_mut())
+        {
+            let asserted: Vec<Value> = cell
+                .iter()
+                .filter_map(|change| match change {
+                    Change::Assert(value, _) => Some(value.clone()),
+                    Change::Retract(_) => None,
+                })
+                .collect();
+            if asserted.len() < cell.len() {
+                cell.retain(|change| match change {
+                    Change::Retract(value) => !asserted.contains(value),
+                    Change::Assert(..) => true,
+                });
             }
         }
     }

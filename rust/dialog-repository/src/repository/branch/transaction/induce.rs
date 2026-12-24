@@ -97,7 +97,7 @@ use dialog_query::{
 };
 use futures_util::{StreamExt as _, TryStreamExt};
 
-use super::succession::Derives;
+use super::succession::{Derives, SettledIn};
 use super::{DurableLayer, StackContext};
 use crate::Ephemeral;
 use crate::Moment;
@@ -648,6 +648,9 @@ where
         if !held_claims.is_empty() {
             novelty.withdraw_retractions(&held_claims);
         }
+        // The same of a channel, which holds nothing but what the round
+        // writes into it.
+        emitted_transients.withdraw_answered_retractions();
 
         // Fold durable novelty into the commit; promote this round's
         // emissions to the next round's stimulus. The incoming
@@ -2484,6 +2487,19 @@ async fn emit_matches<'a>(
                     shared.push((layer, Instruction::Retract(fact), Polarity::Retract));
                 }
                 (Some(layer), Polarity::Assert) => {
+                    // Of two writes of one match into one cell under one,
+                    // the later takes the earlier's place, as in the
+                    // primary.
+                    if cardinality.elects() {
+                        shared.retain(|(at, earlier, _)| {
+                            !matches!(earlier, Instruction::Assert(before, policy)
+                                if policy.elects()
+                                    && *at == layer
+                                    && before.the == fact.the
+                                    && before.of == fact.of
+                                    && before.is.stratum() == fact.is.stratum())
+                        });
+                    }
                     shared.push((
                         layer,
                         Instruction::Assert(fact, cardinality),
@@ -2541,32 +2557,64 @@ async fn emit_matches<'a>(
             Err(error) => return Err(error),
         };
         absorb(emits.held_claims, kept);
-        dispatched.assert(emits.transients);
+        // Every match of the round fires at one instant, so what each
+        // writes into a channel stands beside the others'.
+        emits.transients.merge(dispatched.standing_apart());
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
         }
         let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
         for (layer, instruction, polarity) in shared {
+            use dialog_corpus::Update as _;
+            // A write under one takes out the row a read of the layer
+            // returned when the round began, and stands beside what else
+            // the round writes there, as in the primary.
+            if let Instruction::Assert(fact, cardinality) = &instruction
+                && cardinality.elects()
+            {
+                let mut note = |instruction: &Instruction, novel: bool| {
+                    note_held_claim(held_claims, Some(&layer), instruction, novel, polarity)
+                };
+                let of_value = |is: Value| Fact {
+                    the: fact.the.clone(),
+                    of: fact.of.clone(),
+                    is,
+                };
+                match super::succession::settle_in(view, fact, &layer).await? {
+                    SettledIn::Kept(is) => {
+                        note(&Instruction::Assert(of_value(is), *cardinality), false);
+                    }
+                    SettledIn::Written { replaces, held } => {
+                        if let Some(is) = replaces {
+                            let taken = of_value(is);
+                            novelty.dissociate_in(
+                                layer.clone(),
+                                taken.the.clone(),
+                                taken.of.clone(),
+                                taken.is.clone(),
+                            );
+                            note(&Instruction::Retract(taken), true);
+                        }
+                        note(&instruction, !held);
+                        novelty.associate_in(
+                            layer.clone(),
+                            fact.the.clone(),
+                            fact.of.clone(),
+                            fact.is.clone(),
+                            dialog_corpus::Cardinality::Many,
+                        );
+                    }
+                }
+                continue;
+            }
             let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
-            // A write under one of a value the layer holds under a newer
-            // one is news, and asserts the held claim again all the same:
-            // no retraction in the round takes it out.
-            let first = novel
-                && !matches!(&instruction, Instruction::Assert(_, cardinality) if cardinality.elects());
-            note_held_claim(held_claims, Some(&layer), &instruction, first, polarity);
+            note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
             if novel {
                 match instruction {
-                    Instruction::Assert(a, cardinality) => dialog_corpus::Update::associate_in(
-                        novelty,
-                        layer,
-                        a.the,
-                        a.of,
-                        a.is,
-                        cardinality,
-                    ),
-                    Instruction::Retract(a) => {
-                        dialog_corpus::Update::dissociate_in(novelty, layer, a.the, a.of, a.is)
+                    Instruction::Assert(a, cardinality) => {
+                        novelty.associate_in(layer, a.the, a.of, a.is, cardinality)
                     }
+                    Instruction::Retract(a) => novelty.dissociate_in(layer, a.the, a.of, a.is),
                 }
             }
         }
