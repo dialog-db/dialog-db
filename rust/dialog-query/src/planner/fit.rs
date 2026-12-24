@@ -105,10 +105,7 @@ impl PlanChecks {
         checks: Option<Arc<Self>>,
         opens: Vec<Settle>,
         shared: Option<Conjunction>,
-    ) -> Option<Arc<Self>> {
-        if opens.is_empty() && shared.is_none() {
-            return checks;
-        }
+    ) -> Arc<Self> {
         let mut checks = checks.map_or_else(
             || PlanChecks {
                 steps: Vec::new(),
@@ -121,7 +118,7 @@ impl PlanChecks {
         );
         checks.opens = opens;
         checks.shared = shared;
-        Some(Arc::new(checks))
+        Arc::new(checks)
     }
 
     /// The plan to run where a read leaves a shared layer open.

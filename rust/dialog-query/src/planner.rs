@@ -191,17 +191,10 @@ impl Planner {
         // Narrow the premises to their rule-level inferred kinds once,
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
-        let mut sharing = Sharing::of(&self.premises, scope);
-        let shared_layers = match sharing.is_empty() || self.opens {
-            true => None,
-            false => {
-                sharing = Sharing::default();
-                let planner = Planner {
-                    opens: true,
-                    ..self.clone()
-                };
-                Some(planner.plan_about(scope, given, concludes)?)
-            }
+        let (mut sharing, opened) = match Sharing::of(&self.premises, scope) {
+            Some(sharing) if self.opens => (Some(sharing), None),
+            Some(_) => (None, Some(self.opening(scope, given, concludes)?)),
+            None => (None, None),
         };
         let types = self.narrow()?;
 
@@ -233,16 +226,10 @@ impl Planner {
             // still needs) is the shared `categorize`; cost is the
             // premise's own estimate over the bound variables.
             let mut best: Option<(usize, usize, Environment)> = None;
-            // Taken only where nothing else can run.
-            let mut waiting: Option<(usize, usize, Environment)> = None;
             for (index, premise) in remaining.iter().enumerate() {
-                if !sharing.is_empty() && sharing.waits(premise, &remaining) {
-                    if waiting.is_none()
-                        && let Ok(binds) = asked[index].0.feasible(&bound)
-                    {
-                        let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
-                        waiting = Some((cost, index, binds));
-                    }
+                if let Some(sharing) = &sharing
+                    && sharing.waits(premise, &remaining)
+                {
                     continue;
                 }
                 let (needs, asked) = &mut asked[index];
@@ -299,7 +286,16 @@ impl Planner {
                 }
             }
 
-            let Some((step_cost, index, binds)) = best.or(waiting) else {
+            // One that waits is taken only where nothing else can run.
+            if best.is_none() && sharing.is_some() {
+                best = remaining.iter().enumerate().find_map(|(index, premise)| {
+                    let binds = asked[index].0.feasible(&bound).ok()?;
+                    let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
+                    Some((cost, index, binds))
+                });
+            }
+
+            let Some((step_cost, index, binds)) = best else {
                 return Self::fail(&remaining, &bound);
             };
 
@@ -321,7 +317,7 @@ impl Planner {
                 _ => None,
             };
             fit.step(&premise, |name| step_env.contains(name));
-            if !sharing.is_empty() {
+            if let Some(sharing) = &mut sharing {
                 sharing.step(&premise, steps.len());
             }
             steps.push(Plan::lower(
@@ -346,15 +342,34 @@ impl Planner {
 
         let placed =
             steps.len() > 1 && steps.iter().filter(|step| step.by_place()).nth(1).is_some();
-        let opens = sharing.finish(steps.len());
+        let mut checks = fit.finish(concludes);
+        if sharing.is_some() || opened.is_some() {
+            let opens = sharing.map_or_else(Vec::new, |sharing| sharing.finish(steps.len()));
+            checks = Some(PlanChecks::opening(checks, opens, opened));
+        }
         Ok(Conjunction {
             steps,
             cost,
             binds,
             env,
-            checks: PlanChecks::opening(fit.finish(concludes), opens, shared_layers),
+            checks,
             placed,
         })
+    }
+
+    /// The plan of these premises whose rows leave a shared layer open.
+    #[cold]
+    fn opening(
+        &self,
+        scope: &Environment,
+        given: Given<'_>,
+        concludes: bool,
+    ) -> Result<Conjunction, TypeError> {
+        let planner = Planner {
+            opens: true,
+            ..self.clone()
+        };
+        planner.plan_about(scope, given, concludes)
     }
 
     /// The cost of a scan whose value a caller narrows by a range, where

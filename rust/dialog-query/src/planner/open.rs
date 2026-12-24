@@ -90,7 +90,6 @@ pub(crate) struct Settle {
 }
 
 /// The layers a body shares while it is planned.
-#[derive(Default)]
 pub(crate) struct Sharing {
     layers: Vec<Shared>,
     /// Where each layer is settled.
@@ -105,39 +104,36 @@ struct Shared {
 impl Sharing {
     /// The layers more than one of `premises` can bind, one of them a read
     /// `:in` it, that `scope` does not bind.
-    pub(crate) fn of(premises: &[Premise], scope: &Environment) -> Self {
-        let mut names: Vec<String> = Vec::new();
-        for premise in premises {
-            if let Some(layer) = read_in(premise)
-                && !scope.contains(&layer)
-                && !names.contains(&layer)
+    /// `None` where there is none, which most plans find without allocating.
+    pub(crate) fn of(premises: &[Premise], scope: &Environment) -> Option<Self> {
+        let reads = || {
+            premises
+                .iter()
+                .filter_map(read_in)
+                .filter(|layer| !scope.contains(layer))
+        };
+        reads().next()?;
+        let mut layers: Vec<Shared> = Vec::new();
+        for layer in reads() {
+            if layers.iter().any(|shared| shared.layer == layer)
+                || premises.iter().any(|premise| names_layer(premise, layer))
+                || premises
+                    .iter()
+                    .filter(|premise| binds(premise, layer))
+                    .nth(1)
+                    .is_none()
             {
-                names.push(layer);
+                continue;
             }
-        }
-        let layers = names
-            .into_iter()
-            .filter(|layer| {
-                !premises.iter().any(|premise| names_layer(premise, layer))
-                    && premises
-                        .iter()
-                        .filter(|premise| binds(premise, layer))
-                        .nth(1)
-                        .is_some()
-            })
-            .map(|layer| Shared {
-                layer,
+            layers.push(Shared {
+                layer: layer.to_string(),
                 settled: false,
-            })
-            .collect();
-        Sharing {
+            });
+        }
+        (!layers.is_empty()).then_some(Sharing {
             layers,
             settles: Vec::new(),
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.layers.is_empty()
+        })
     }
 
     /// Whether `premise` only asks about a layer that one of `remaining`
@@ -181,18 +177,18 @@ impl Sharing {
 }
 
 /// The variable `premise` reads its layer by, if it is a positive read.
-fn read_in(premise: &Premise) -> Option<String> {
+fn read_in(premise: &Premise) -> Option<&str> {
     let Premise::Assert(proposition) = premise else {
         return None;
     };
     match proposition {
-        Proposition::Attribute(query) => query.layer().name().map(str::to_string),
+        Proposition::Attribute(query) => query.layer().name(),
         Proposition::Concept(query) => query
             .predicate
             .with()
             .iter()
             .filter_map(|(_, field)| field.descriptor().layer()?.name())
-            .find_map(|slot| query.terms.get(slot)?.name().map(str::to_string)),
+            .find_map(|slot| query.terms.get(slot)?.name()),
         _ => None,
     }
 }
