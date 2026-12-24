@@ -83,6 +83,10 @@ pub const CARDINALITIES: [&str; 2] = ["one", "many"];
 /// `(:among ?x cases: [:open :done])`.
 pub const AMONG: &str = "among";
 
+/// The wrapper that lists the cases a read's value is one of, whatever
+/// its attribute lists: `(:only ?x cases: [:open :done])`.
+pub const ONLY: &str = "only";
+
 /// The layer a command's claims are on: `(:channel ?x)`. A claim on it
 /// holds for the tick it is asserted in and is gone after it, which is a
 /// command's lifetime.
@@ -210,6 +214,9 @@ pub struct Field {
     /// name of the entity it is: empty unless the term was written under
     /// `(:among …)`.
     pub listed: Vec<String>,
+    /// The cases a read's value is one of, each the name of the entity it
+    /// is: empty unless the term was written under `(:only …)`.
+    pub only: Vec<String>,
     /// The layer, when the term was written on one: the entity of a
     /// layer, `channel:` or `session:`, a variable, which a read binds
     /// to the layer each row is in and a write must have bound, or a
@@ -420,6 +427,8 @@ pub(crate) struct Wrapped<'a> {
     /// The cases of a variant, by name, and as written.
     pub listed: Vec<String>,
     pub cases: Option<Syntax>,
+    /// The cases a read's value is one of, by name.
+    pub only: Vec<String>,
     pub layer: Option<Term>,
     /// The key's term and what a key is, by name and as read.
     pub key: Option<(&'a Syntax, String, Keyed)>,
@@ -442,6 +451,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         cardinality: None,
         listed: Vec::new(),
         cases: None,
+        only: Vec::new(),
         layer: None,
         key: None,
         optional: false,
@@ -487,6 +497,19 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
                 })
                 .collect::<Result<_, Error>>()?;
             wrapped.cases = Some(cases.clone());
+            node = inner;
+            continue;
+        }
+        if let (Some(ONLY), [inner], Some(Syntax::Tuple(cases)), 1) = (
+            operator.as_label(),
+            operand.items.as_slice(),
+            operand.terms.get("cases"),
+            operand.terms.len(),
+        ) {
+            wrapped.only = cases
+                .iter()
+                .filter_map(|case| case.as_label().map(str::to_string))
+                .collect();
             node = inner;
             continue;
         }
@@ -610,6 +633,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         pick: wrapped.pick,
         cardinality: wrapped.cardinality,
         listed: wrapped.listed,
+        only: wrapped.only,
         deduced: wrapped.deduced.map(term).transpose()?,
         layer: wrapped.layer,
         key: wrapped

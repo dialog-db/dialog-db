@@ -477,6 +477,7 @@ where
         env: &'a Env,
     ) -> impl Future<Output = Result<Option<Delta<Q::Conclusion>>, EvaluationError>> + ConditionalSend + 'a
     {
+        self.results.count();
         self.poll(env)
     }
 
@@ -724,7 +725,7 @@ where
         let mut below = Vec::new();
         for _ in 0..ROUNDS {
             let stamp = self.groups.stamp();
-            if let Some(delta) = self.groups.poll(env).await? {
+            if let Some(delta) = self.groups.poll_input(env).await? {
                 reported = true;
                 if let Some(levels) = self.levels.as_mut() {
                     for conclusion in delta.asserted.iter().chain(&delta.retracted) {

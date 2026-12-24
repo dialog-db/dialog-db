@@ -1,0 +1,271 @@
+//! Retracting what a rule derives: the retract takes the stored fact, and
+//! the report says where there is none, `Did::NotStored`.
+
+use anyhow::Result;
+use dialog_corpus::{Cardinality, Changes, Value};
+use dialog_notation::apply::{DocumentReport, Writer};
+use dialog_notation::{Analyzer, Did, apply, check, stage};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_repository::{Branch, Retractions};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
+
+const CLAIMS: &str = r#"(claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/loud text) :xyz.todo/loud)
+    (assert (todo:1 :todo/title "A"))"#;
+const RULE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
+
+/// `text` applied, and what its forms did with facts ([`facts`]): `+` for one
+/// asserted, `-` for one taken, `0` for one not stored.
+async fn did<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    env: &E,
+    text: &str,
+) -> Result<String> {
+    let checked = check(analyzer, text);
+    let applied = apply(branch, &checked, env).await?;
+    Ok(facts(&applied.report))
+}
+
+/// What each form of `report` did with facts, in order.
+fn facts(report: &DocumentReport) -> String {
+    report
+        .forms
+        .iter()
+        .flat_map(|form| &form.did)
+        .flat_map(|did| match did {
+            Did::Asserted(facts) => vec!['+'; facts.with.len()],
+            Did::Retracted(facts) => vec!['-'; facts.with.len()],
+            Did::NotStored(facts) => vec!['0'; facts.with.len()],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// What `:todo/loud` reads as.
+async fn loud<E: Writer>(analyzer: &mut Analyzer, branch: &Branch, env: &E) -> Result<Vec<String>> {
+    let checked = check(analyzer, "(select (?t :todo/loud ?x))");
+    let applied = apply(branch, &checked, env).await?;
+    let mut rows: Vec<String> = Vec::new();
+    for form in applied.answers.forms {
+        rows.extend(form.answered?.iter().map(ToString::to_string));
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// The retracts of #1137: of a fact only a rule derives, nothing is taken,
+/// it is said, no revision is made and the fact is still read; of a stored
+/// one beside a derived one, the stored one is taken.
+async fn says_what_was_stored<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    did(&mut analyzer, branch, env, &format!("{CLAIMS} {RULE}")).await?;
+    let derived = r#"(todo:1 :todo/loud "A")"#;
+    for retract in [
+        r#"(retract (todo:1 :todo/loud "A"))"#,
+        "(retract (todo:1 :todo/loud _))",
+        "(retract (_ :todo/loud _))",
+    ] {
+        let before = branch.revision();
+        assert_eq!(
+            did(&mut analyzer, branch, env, retract).await?,
+            "0",
+            "{retract}"
+        );
+        assert_eq!(branch.revision(), before, "{retract}: nothing is written");
+        assert_eq!(
+            loud(&mut analyzer, branch, env).await?,
+            [derived],
+            "{retract}"
+        );
+    }
+    for (stored, retract) in [
+        (
+            r#"(todo:1 :todo/loud "S")"#,
+            r#"(retract (todo:1 :todo/loud "S"))"#,
+        ),
+        (
+            r#"(todo:1 :todo/loud "S")"#,
+            "(retract (todo:1 :todo/loud _))",
+        ),
+        // Stored and derived alike: the stored one is taken.
+        (derived, r#"(retract (todo:1 :todo/loud "A"))"#),
+    ] {
+        did(&mut analyzer, branch, env, &format!("(assert {stored})")).await?;
+        let said = did(&mut analyzer, branch, env, retract).await?;
+        assert_eq!(said.matches('-').count(), 1, "{retract}: {said}");
+        assert_eq!(
+            loud(&mut analyzer, branch, env).await?,
+            [derived],
+            "{retract}"
+        );
+    }
+    // A form reads what the ones before it in the document staged.
+    assert_eq!(
+        did(
+            &mut analyzer,
+            branch,
+            env,
+            r#"(assert (todo:2 :todo/loud "B")) (retract (todo:2 :todo/loud "B"))
+               (retract (todo:2 :todo/loud "B"))"#
+        )
+        .await?,
+        "+-0"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_what_was_stored_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    says_what_was_stored(&branch, &operator).await
+}
+
+/// On the filesystem provider, the native one; the web runs the volatile
+/// one's, `it_says_what_was_stored_on_a_volatile_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_what_was_stored_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    says_what_was_stored(&branch, &operator).await
+}
+
+/// Staged through a stack, a retract is told by the layer it names: one of
+/// the primary finds nothing where `session:a` holds the fact, and one of
+/// `session:a` takes it. The report is told once the transaction has
+/// committed.
+#[dialog_common::test]
+async fn it_looks_in_the_layer_the_retract_names() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let env = &operator;
+    did(&mut analyzer, &branch, env, CLAIMS).await?;
+    let stack = branch.stack().perform(env).await?;
+    for (text, expected) in [
+        (r#"(assert (todo:1 :todo/loud "S" :in session:a))"#, "+"),
+        (r#"(retract (todo:1 :todo/loud "S"))"#, "0"),
+        // It reads the primary alone, and names no fact there.
+        ("(retract (todo:1 :todo/loud _))", ""),
+        (r#"(retract (todo:1 :todo/loud "S" :in session:a))"#, "-"),
+        (r#"(retract (todo:1 :todo/loud "S" :in session:a))"#, "0"),
+        // It hides what the form before wrote beneath, and leaves what one
+        // wrote into another session layer.
+        (
+            r#"(assert (todo:1 :todo/loud "P")) (retract (todo:1 :todo/loud "P" :in session:a))"#,
+            "+-",
+        ),
+        (
+            r#"(assert (todo:1 :todo/loud "B" :in session:b))
+               (retract (todo:1 :todo/loud "B" :in session:a))"#,
+            "+0",
+        ),
+        (r#"(retract (todo:1 :todo/loud "B" :in session:a))"#, "0"),
+        (r#"(retract (todo:1 :todo/loud "B" :in session:b))"#, "-"),
+    ] {
+        let checked = check(&mut analyzer, text);
+        let refused: Vec<_> = checked.refusals().map(|refused| &refused.message).collect();
+        assert!(refused.is_empty(), "{text}: {refused:?}");
+        let retractions = Retractions::new();
+        let (transaction, mut report) = stage(stack.transaction(), &checked, env).await?;
+        transaction
+            .tell(&retractions)
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        report.told(retractions.take());
+        assert_eq!(facts(&report), expected, "{text}");
+    }
+    Ok(())
+}
+
+/// A form is told by what the forms before it left of the fact: a value
+/// another took the place of is not there, one asserted again is.
+#[dialog_common::test]
+async fn it_reads_what_the_forms_before_it_left() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let env = &operator;
+    did(&mut analyzer, &branch, env, CLAIMS).await?;
+    for (text, expected) in [
+        (
+            r#"(assert (todo:3 :todo/title "x")) (assert (todo:3 :todo/title "y"))
+               (retract (todo:3 :todo/title "x")) (retract (todo:3 :todo/title "y"))"#,
+            "++0-",
+        ),
+        (
+            r#"(retract (todo:3 :todo/title "x")) (assert (todo:3 :todo/title "x"))
+               (retract (todo:3 :todo/title "x"))"#,
+            "0+-",
+        ),
+        // `todo:1` is titled "A" by the setup.
+        (
+            r#"(retract (todo:1 :todo/title "A")) (assert (todo:1 :todo/title "A"))
+               (retract (todo:1 :todo/title "A")) (retract (todo:1 :todo/title "A"))"#,
+            "-+-0",
+        ),
+    ] {
+        assert_eq!(
+            did(&mut analyzer, &branch, env, text).await?,
+            expected,
+            "{text}"
+        );
+    }
+    // A value the branch stored, whose place a form takes, is not there,
+    // also where a rule derives the relation.
+    let rule = "(deduce (?t :todo/title ?x) (?t :todo/loud ?x))";
+    for (setup, stored, new) in [("", "A", "B"), (rule, "C", "D")] {
+        let held = format!(r#"{setup} (assert (todo:1 :todo/title "{stored}"))"#);
+        did(&mut analyzer, &branch, env, &held).await?;
+        let text = format!(
+            r#"(assert (todo:1 :todo/title "{new}")) (retract (todo:1 :todo/title "{stored}"))"#
+        );
+        assert_eq!(
+            did(&mut analyzer, &branch, env, &text).await?,
+            "+0",
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+/// A peer's rule, which this session's check never read, derives the fact:
+/// the report tells it as it tells the session's own.
+#[dialog_common::test]
+async fn it_says_so_of_what_a_peers_rule_derives() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let env = &operator;
+    let mut author = Analyzer::new()?;
+    did(&mut author, &branch, env, &format!("{CLAIMS} {RULE}")).await?;
+    let mut changes = Changes::new();
+    dialog_corpus::Update::record(
+        &mut changes,
+        "xyz.todo/title".parse()?,
+        "todo:9".parse()?,
+        Value::String("P".into()),
+        Cardinality::One,
+    );
+    dialog_repository::helpers::arrive(&branch, env, changes).await?;
+    branch.refresh(env).await?;
+    let mut fresh = Analyzer::new()?;
+    did(&mut fresh, &branch, env, CLAIMS).await?;
+    let retract = r#"(retract (todo:9 :todo/loud "P"))"#;
+    assert_eq!(did(&mut fresh, &branch, env, retract).await?, "0");
+    assert_eq!(loud(&mut fresh, &branch, env).await?.len(), 2);
+    Ok(())
+}
