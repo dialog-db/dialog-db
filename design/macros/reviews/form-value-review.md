@@ -1,293 +1,298 @@
-# Review of `form-value-design.md`
+# Review of `form-value-design.md` and `claim-stored-form.md`
 
-**Verdict: holds with named changes.** The value of part 4 can be kept. Part 1
-does not hold as written: one row of its table is wrong and two are missing, and
-each is something only 0.6 can carry. Part 4 needs three rules it does not have
-(findings 4, 5, 7). Reviewed at `d0d7ae71`, 2026-12-24.
+**Verdict: holds with named changes.** The value of part 4 can be kept, with
+three rules it lacks (findings 5, 6, 8). The leaning of choice 3, the core
+form's hash as the entity in 0.6, does not hold as argued (finding 1). Part 1
+is still wrong in one row and short of two (2, 3, 4). Reviewed at `b86868e7`.
 
 - **Verified**: a test in `rust/dialog-notation/tests/form_value_review.rs`
-  asserts it (19 tests, all pass). Run
+  asserts it (26 tests, all pass). Run
   `CARGO_INCREMENTAL=0 cargo test -p dialog-notation --test form_value_review`.
   A test that documents a fault asserts the faulty behaviour.
-- **Read**: the code at the file and line given, nothing run.
-- **Reasoned**: argued here only.
+- **Read**: the code at the file and line given. **Reasoned**: argued here.
 
-Findings are in order of what it costs to be wrong: first what cannot be changed
-after 0.6, then what makes the value unsound, then what is only put badly.
+Findings are in order of what it costs to be wrong: first what cannot be
+changed after 0.6, then what makes the value unsound, then what is put badly.
+The claim's document is the last section.
 
-## 1. The value a form is, is stored by ordinary rules and facts today
+## 1. Choice 3: the argument for the core form's hash as the entity in 0.6
 
-Part 1, row 4, says the value moves no ordinary rule's bytes and no entity, and
-is "fixed by the first release that stores a rule about syntax". It is fixed by
-the first release that lets a quote stand where a value stands, and that code
-exists: `dialog-notation/src/compile.rs:2309`, `form.value()?`, and the same at
-`compile.rs:2258` on `origin/feat/notation-integration` (read).
+The leaning rests on two sentences. Neither holds.
 
-Verified:
+*"A second change of what an entity is costs a replica nothing more."* True of
+the migration. The cost is elsewhere: the function that names a rule has to be
+complete and final in 0.6. Counted in the engine: 7 kinds of premise
+(`Proposition`), 8 constraints, 37 formulas, 3 kinds of pattern, `unless`,
+`reduce`, `induce`, a write's trigger and needs, layers, picks, optional
+reads; `rule/reference.rs` is 2,725 lines, `canonical.rs` 3,758, `body.rs`
+635, tests included. The prototype writes attribute premises, writes and the
+three patterns: one kind of premise of seven, no constraint but the equality it
+lifts, no formula. Rules built through the Rust API and never written as a
+form need a value too.
 
-- `(deduce (?x :thing/code '(f ?y)) (?x :thing/size ?n))` is an ordinary rule.
-  Its body holds the bytes of today's `Syntax::value` of `(f ?y)`, and
-  `'(f ?y)` against `'(f ?z)` are two entities
+*"Then two things have to agree for good… one stored value has two entities or
+two values one."* The first cannot happen and the second is today's design.
+An entity is computed from the decoded rule, not from what is stored (read,
+`dialog-repository/src/rules/error.rs:315-324`; verified,
+`one_rule_read_from_five_bodies_is_one_entity`). A core form stored later is
+one more body: it decodes to one rule, so one entity, and two values of one
+rule are two bodies under one entity, which #1525 already has to settle. The
+set pattern is not "such a place today": it is a construct not built, and gets
+its reference when it is.
+
+What the value cannot hold and the engine's structure does, verified,
+`the_four_rules_on_the_form_give_two_values_where_the_engine_names_one_rule`:
+
+- two pairs in one premise, `(?x :a ?n :b :small)`, a premise each, and the
+  pairs exchanged: one rule, three values;
+- the premises under one `unless`, exchanged: one rule, two values;
+- a struct pattern in an ordinary premise with and without `... _`: one rule,
+  two values (and the same struct behind a backtick is closed).
+
+Each needs one more rule on the form, and each such rule is a reading of what
+the form means, which is the lowering part 7 says is gone. Read,
+`reference.rs:405-446`: a concept premise is named by its concept's reference
+and its fields by their descriptors, a sameness a form has only after names
+are resolved.
+
+What the value holds and the engine does not (the core form's shape, a number,
+finding 7) are faults of the notation's pass over equalities, not of the naming
+function. They are fixed the same under either answer.
+
+What the smaller answer loses for good, reasoned: that anyone who holds the
+value names the rule by hashing it, and freedom from format 6's serializer as
+the naming function (`reference.rs:248-266`, `613-634`: a premise and a typed
+variable are named by their serde form; `body.rs:42-54`: a type's spelling
+moved identity once). The second is had by a middle answer the document does
+not offer: keep the merkle reference and clean the structure it is taken over
+in 0.6. Storing the core form, the engine reading it, a rule taking a rule
+apart: all can come after 0.6, given finding 4.
+
+The document should say: the second answer, with findings 3 and 4 in 0.6; or
+the first with its cost counted as above and the three pairs decided.
+
+## 2. The value a form is, is stored by ordinary rules and facts today
+
+Part 1, row 4, still says the value moves no ordinary rule's bytes or entity.
+A quote where a value stands is today's `Syntax::value`
+(`dialog-notation/src/compile.rs:2309`). Verified:
+
+- `(deduce (?x :thing/code '(f ?y)) (?x :thing/size ?n))` holds those bytes in
+  its body, and `'(f ?y)` against `'(f ?z)` are two entities
   (`a_quoted_form_in_an_ordinary_rule_is_todays_value_in_its_body_and_its_entity`).
-- `(assert (thing:1 :thing/code '(f ?y)))` stores today's value as a fact
-  (`a_quoted_form_asserted_is_todays_value_in_a_stored_fact`). No
-  `upgrade_rules` rewrites a fact.
-- An ordinary rule takes such a value apart by today's keys, `type`,
-  `operator` (`an_ordinary_rule_reads_todays_value_of_a_form_by_its_keys`), so
-  rules can depend on the layout part 4 replaces.
+  Run on `feat/notation-integration` at `890e3395` too: two entities there.
+- `(assert (thing:1 :thing/code '(f ?y)))` stores it as a fact, which no
+  upgrade rewrites (`a_quoted_form_asserted_is_todays_value_in_a_stored_fact`).
+- An ordinary rule takes it apart by the keys `type` and `operator`
+  (`an_ordinary_rule_reads_todays_value_of_a_form_by_its_keys`).
 
-The document should say: the row reads "any rule or fact that holds a quoted
-form | those rules | 0.6, or 0.6 refuses a quote where a value stands". Those
-are the two answers; the row as written is a third that the code does not
-give. It is a choice for part 8, with more at stake than choice 4.
+The row should read "any rule or fact that holds a quoted form | those rules |
+0.6, or 0.6 refuses a quote where a value stands". It is a choice for part 8.
 
-## 2. A type a claim gives is in the entity, and the table does not list it
+## 3. A type a claim gives is in the entity, and part 1 does not list it
 
-Part 7 says in passing that types "are in a rule's identity today (#1484)".
-Part 1 then says nothing else moves an ordinary rule's entity. Verified,
-`the_type_a_claim_gives_is_in_the_entity_and_the_engine_does_not_derive_it`:
+Verified, `the_type_a_claim_gives_is_in_the_entity_and_the_engine_does_not_derive_it`:
+the ordinary rule under `:thing/size` claimed `integer` and claimed `any` is two
+entities; a body with the `int` taken out decodes to the `any` entity, so the
+engine derives nothing; `entity` on a premise's `of` is derived. One rule text
+under two replicas' claims is two rules, a failure of part 6's requirement that
+part 6 does not list. #1484 decides it for every typed rule: 0.6 or a break.
+Under choice 3's first answer the pass "that writes full names and types" is
+this same decision, not built. Also open, his words (2026-12-24): "perhaps
+entity URI schemes between inductive rule and deductive rule should be
+different also".
 
-- the ordinary rule with `:thing/size` claimed `integer` and claimed `any` is
-  two entities;
-- a body with the `int` taken out decodes, is the `any` entity, and encodes
-  unchanged, so the engine does not derive the type from anything it holds;
-- the `entity` on a premise's `of` is derived (a body without it is the same
-  entity), and a write's `"as"` is not.
+## 4. "The core form can be stored in any later release" needs #1525 in 0.6
 
-So where a claim's type lives (#1484 is open) decides every typed rule's
-entity: one rule text under two replicas' claims is two rules, which is the
-requirement of part 6 failing for a reason part 6 does not list. The table
-needs the row "a type from a claim stays in or leaves identity (#1484) | every
-typed rule | every typed rule | 0.6 or a break".
+Read, `dialog-repository/src/rules.rs:168`: `source_bytes` takes the first body
+stored under an entity. A later format beside format 6, or the attribute
+"beside the one that holds a body" part 7 now proposes, is a second body there
+for a 0.6 replica; one that reads it first and cannot decode it loses the rule.
+Part 1 cites #1525 as asking for this. It is a condition of the second answer
+and has to be in 0.6.
 
-Also missing, reasoned from his words (`design-clauses.md`, 2026-12-24, not
-decided): "perhaps entity URI schemes between inductive rule and deductive rule
-should be different also". If taken it moves every inductive rule's entity.
-It belongs in the table as open.
+## 5. A value cannot tell a form from data, so stored data is read as code
 
-## 3. "The stored bytes alone can come later" needs #1525's reader in 0.6
+Verified: `[/?t /_]` is data the notation accepts and is the proposed value of
+the form `[?t _]`
+(`data_an_author_can_write_is_the_proposed_value_of_a_variable_and_a_blank`).
+A rule about syntax that binds a template's variable from a stored fact is
+accepted today; under the proposal the datum `[/?t]` built into the expansion
+reads back as a variable, and a map under `()`, which a peer can write though
+no text gives it, as the call `(retract ?everything)`
+(`a_stored_value_built_into_an_expansion_reads_back_as_a_variable_and_as_a_call`).
+Today's value does not have this: a variable is a map tagged `type`.
 
-Verified, `one_rule_read_from_five_bodies_is_one_entity`: five respelled bodies
-of one rule decode to one entity and one encoding. Read: `judge` accepts a body
-when `rule.stored_as(entity)` (`dialog-repository/src/rules/error.rs:315-324`).
-So "the entity is not the hash of the stored bytes" holds, and the document's
-own evidence for it is sound.
+Part 7 now says a pattern that means a symbol as data writes `'?x`. That covers
+what a pattern takes, not what a template builds from a bound value. By the
+second design principle the document needs the rule for the build: a variable
+bound by an ordinary premise is built into a template as a quoted constant.
+Under choice 1's other answer every list a fact holds is a call (verified,
+`under_the_call_as_the_plain_list_a_list_of_data_is_a_call`).
 
-What does not follow (read, `dialog-repository/src/rules.rs:168`): `source_bytes`
-takes the first body stored under an entity. A later format written beside
-format 6 under the same entity is a second body there; a 0.6 replica that picks
-it by byte order and cannot decode it loses the rule. Part 1 cites #1525 as
-something that "already asks" for this. The document should say #1525's reader
-is a condition of rows 5 and 6, and has to be in 0.6, or "later" is a break
-for every replica still on 0.6.
+## 6. A struct pattern with a rest takes every call
 
-Reasoned, from `rule/reference.rs:248-266` and `613-634` (a premise that is not
-a concept's, and a typed variable, are named by `wire_reference`, the serde
-form) and `rule/body.rs:42-54` (a type's spelling moved identity once): under
-choice 3's "as today", the format-6 serializer is the naming function for good.
-Part 7 lists "one spelling of a type" (`int`, `integer`) as a cost of the core
-form; applied to that serializer it moves every typed rule's entity. Choice 3
-should state this cost of "as today" beside the cost of the other answer.
+Part 4 argues for a map as the mark that "a pattern for a call and one for a
+tuple never take each other's forms". Verified,
+`a_struct_pattern_with_a_rest_takes_every_call`: `{... ?rest}` takes the value
+of `(f 1)` whole and builds it again. A struct pattern in an ordinary premise
+is open with nothing written (finding 1), so there it needs no `...`. The
+document should say a map pattern never takes a map that holds the key `()`.
 
-## 4. A value cannot tell a form from data, so stored data is read as code
+## 7. "Made from the form alone": what its test asserts, and what is left
 
-Part 4: "no text of the notation gives that map as data". The claim is about
-text; a peer writes values, and one part of it is false of text too. Verified:
+Read, `form_value.rs:2578-2595`: `the_canonical_core_form_by_content_alone`
+asserts the "one value" column. The engine's column is printed, and the row of
+the set pattern is "not asked" where the table says "no (#1480)". "In every
+case run, the value is one where the engine's rule is one" is asserted by
+nothing, and finding 1 has four cases where it is false.
 
-- `[/?t /_]` is data the notation accepts today, and it is the proposed value
-  of the form `[?t _]`
-  (`data_an_author_can_write_is_the_proposed_value_of_a_variable_and_a_blank`).
-- A rule about syntax with an ordinary premise that binds a template's variable
-  from a stored fact is accepted today. Under the proposed value the datum
-  `[/?t]` built into the expansion reads back as a variable, and a map under
-  the symbol `()`, which a peer can write though no text gives it, reads back
-  as the call `(retract ?everything)`
-  (`a_stored_value_built_into_an_expansion_reads_back_as_a_variable_and_as_a_call`).
+The defect it reports is real. Verified here,
+`a_constant_by_an_equality_is_lifted_for_a_text_and_not_for_a_number_or_in_the_core_form`:
+a text tied by an equality is lifted; a number is not, and is three entities
+with the equality's sides exchanged; in the core form's shape a keyword is not
+lifted and two variables tied are not made one. Run on the integration branch
+at `890e3395`: the same, except that an equality's two sides are one rule
+there, so two entities where this branch has three. A number is not lifted
+there.
 
-Today's value does not have this: a variable is a map tagged `type`, which data
-bound from a fact is not unless written so on purpose. The proposal removes the
-tag and puts nothing in its place. By the second design principle no data a
-peer can write may change what unrelated things answer. The document should
-say which holds: a variable bound by an ordinary premise is built into a
-template as a quoted constant (covers peers), or the symbols `?…`, `_`, `...`
-and `()` are refused as data (does not cover peers). "It reads back" should
-then say what reads back as data.
-
-## 5. A struct pattern with a rest takes every call
-
-Part 4 gives as the reason for a map as the mark: "a pattern for a call and
-one for a tuple never take each other's forms". True of a tuple. Verified,
-`a_struct_pattern_with_a_rest_takes_every_call`: the engine's pattern for
-`{... ?rest}` takes the value of `(f 1)`, binds the rest to the whole call and
-builds it again; under choice 1's other answer `{... _}` takes every tuple.
-A struct pattern in an ordinary premise is open with no rest written
-(verified, the one-entity test of finding 6: `{:a _ :b 1}` and
-`{:a ?a :b 1 ... _}` are one rule), so there the case needs no `...`.
-
-The document should say: a map pattern does not take a map that holds the key
-`()` (an engine rule, to be in the first release with the value), or give
-another reason for the map. The argument as written proves less than it says.
-
-## 6. Spellings of one rule that are two entities, and the table that lists them
-
-The part 6 table is "measured, `one_rule_two_spellings_is_one_stored_rule`".
-That test asserts nothing (read, `form_value.rs:2025-2121`: it prints), and
-neither does `the_engine_alone_given_a_constant_in_a_body` (`:1528`). Both
-tables' rows are now asserted:
-`spellings_of_one_rule_that_are_one_entity_today` (names, order, the core
-form, a blank for a once-used variable, a repeated premise, `unless` exchanged,
-an alias by equality, `?this`, `1` and `1.0`, a pattern's field order) and
-`the_engine_alone_given_a_constant_by_an_equality_names_three_rules_today`.
-
-Not in the table, verified two entities today
+Not in either table, verified two entities
 (`spellings_of_one_rule_that_are_two_entities_today_and_the_document_does_not_list`):
+`(?n > 3)` and `(3 < ?n)`; a sum's inputs exchanged; a constant inside a
+pattern, `{:a 1}`, against `{:a ?a} (?a = 1)`. The first and the third were run
+on the integration branch too, and are two there. The one-entity rows of part 6
+are asserted in `spellings_of_one_rule_that_are_one_entity_today`, and his
+requirement is run on two branches that pull each other
+(`one_rule_written_two_ways_on_two_replicas_is_one_stored_rule_after_a_sync`).
 
-- `(?n > 3)` and `(3 < ?n)`;
-- a sum with its inputs exchanged, `{:of ?n :with 1}` and `{:of 1 :with ?n}`;
-- a constant inside a pattern, `{:a 1}`, against the variable tied by an
-  equality, `{:a ?a} (?a = 1)`. The lifting of 2026-12-02 does not reach a
-  variable inside a pattern, which is where a rule about syntax has most of
-  its variables.
+The caveats, weighed. The bound: ten alike parts of three premises are named
+by the engine and from the form (verified,
+`ten_alike_parts_are_labelled_by_the_engine_and_from_the_form_alone`); no legal
+rule it refuses was found, and that is not a proof. The larger one is "no full
+names and no types": until that pass exists the value of a rule is the same
+under two replicas' different claims, so it names nothing, and the figures
+167, 228 and 333 bytes are of a value that cannot be the entity.
 
-The requirement as he put it, which part 9 says was not run, holds for the
-table's first row; verified,
-`one_rule_written_two_ways_on_two_replicas_is_one_stored_rule_after_a_sync`:
-two branches each write the ordinary rule its own way and pull the other, and
-each then stores one body under one entity, the same on both.
+## 8. `:a` and `"a"` differ in meaning today, and one struct can hold both
 
-Each pair above either becomes one entity, which moves entities and so is 0.6,
-or is said to be two rules. The document should list them and say which; "the engine lifts
-too" is not the whole of what is left.
+Verified: `(deduce {"when" … "assert" …})` is refused today, "a key is a
+keyword", and its proposed value is the rule's
+(`a_core_form_with_text_keys_is_refused_today_and_is_the_value_of_the_rule`);
+`{:a 1 "a" 2}` has a value today and becomes a map with one key twice, which
+the bytes round trip and `MapPattern` refuses, as does `{... ?a ... ?b}`
+(`a_struct_of_a_label_and_the_same_text_is_a_map_with_one_key_twice`). The
+reader changes of part 4 should add: both are refused at the read. "A form
+that is data is its own value" fails for a word of no domain: the form `/todo`
+is the symbol `//todo`
+(`a_symbol_of_no_domain_as_a_form_is_not_the_value_it_is_as_data`).
 
-## 7. `:a` and `"a"` differ in meaning today, and one struct can hold both
+## 9. Choice 2 as now put
 
-"`{:a 1}` and `{"a" 1}` are one value; which was written is in the source map."
-That is enough only if the two never mean different things. Verified:
+The three are put fairly, and the third's costs are its real ones. Two cases
+are missing. Verified,
+`a_tagged_form_and_its_bare_twin_in_a_set_are_one_member_told_apart_by_the_order_written`:
+in `#{(note "x" @doc/tag :draft) (note "x")}` the set's value holds one
+member, so the bare twin is gone, and the prototype places the tag by where
+the member was written, so two orders of one set are two forms. By part 5's own
+path through a set, "the member's value", the twin is tagged: inside a set the
+third way is the first. And a quote gives the value alone, so
+`'(note "x" @doc/tag :draft)` drops the tag without a word. Not run by anyone:
+whether a tag travels when `Pattern::build` builds the form into an expansion.
 
-- `(deduce {"when" … "assert" …})` is refused today, "a key is a keyword", and
-  its proposed value is the value of the rule
-  (`a_core_form_with_text_keys_is_refused_today_and_is_the_value_of_the_rule`).
-  A stored core form (part 7) read back cannot be refused for its keys, so the
-  reader has to accept both, which the list of reader changes omits.
-- `{:a 1 "a" 2}` has a value today. Its proposed value is a map with the key
-  `"a"` twice: `Composite::map` keeps both, the bytes round trip them, and the
-  engine's `MapPattern` refuses it. `{... ?a ... ?b}` is the same
-  (`a_struct_of_a_label_and_the_same_text_is_a_map_with_one_key_twice`).
+## 10. Smaller
 
-The document should add to "what the reader changes": a struct that names one
-key twice under two spellings, or holds two `...`, is refused at the read.
-
-"A form that is data is its own value" is false for one kind of data.
-Verified, `a_symbol_of_no_domain_as_a_form_is_not_the_value_it_is_as_data`:
-the form `/todo` is the symbol `//todo` (the prototype doubles the slash
-without saying so), the data `/todo` is the symbol `/todo`, and the form
-`[todo]` has the value the data `[/todo]` has while being refused as data.
-The sentence should except symbols, or the word of no domain needs one spelling.
-
-## 8. No pattern takes only a blank, or only one variable
-
-Part 7 gives as a benefit that "a rule can take a rule apart with an ordinary
-pattern". Verified, `no_pattern_takes_only_a_blank_or_only_one_variable`: in a
-pattern `_` takes anything and `?x` binds anything; `'_` in a pattern is the
-call of `quote`; today's lowering refuses a quote inside a pattern
-(`syntax_rules/lower/whole.rs:1315`). The engine can hold the symbol as a
-constant, and no spelling reaches it. A rule over stored rules cannot ask for
-"a premise whose value is a blank". The document should give the spelling, or
-drop the benefit until there is one. Part 9 notes unquote was not run; this is
-the same gap from the pattern's side.
-
-## 9. `?0` and the working spelling's tilde
-
-Sound, with one correction. Read, `rule/canonical.rs:81` and the two loops at
-`394-399` and `636-641`: the prefix is lengthened by appending `PREFIX` while a
-head name is the prefix and digits. With `PREFIX` empty and a head name of
-digits the loop does not end; the document's "has nothing to lengthen"
-understates it. The change is two constants, an empty one for the stored
-spelling and the tilde for the working one, not an edit of `PREFIX`. Verified:
-an author's `?1 ?0` and `?~1 ?~0` are names like any other (same test as the
-one-entity rows). A concept premise's fields are `#0`, `#1` (read,
-`reference.rs`), so digits do not meet them. Not run: a rule evaluated in a
-session under the working spelling with a head field named `0`; nothing in
-this branch changes `PREFIX`, so there was nothing to run it against.
-
-## 10. What "measured" covers in part 4
-
-Read, `form_value.rs:611-634`: `a_value_reads_back_as_its_form` compares the
-prototype's own `Node` after `ordered()`, and asserts only `read > 100`, not
-351. `fixture_forms` (`:488`) skips a form it cannot read without counting it.
-So "reads back" is outside: which of `:a` and `"a"` was written, `@` relations,
-a number's kind, `#{}` against `#{_}`. Verified,
-`what_the_proposed_value_drops_or_refuses_that_todays_does_not`: `#{?a ?a}` is
-refused by today's value and is a set of one under the proposal; a variable's
-name is capped at 62 bytes where today it is not; `1.0` reads back `1`. The
-document should say "reads back equal" means equal as the value orders and
-spells it, and list these three.
-
-## 11. Part 5: what breaks under each of three ways
-
-Verified, `a_form_at_two_places_with_a_relation_on_one_is_one_entity_by_content`:
-the tagged and the bare `(note "x")` are one `form:` entity. The rest is
-reasoned.
-
-- **By content** (proposed). Agrees with "rest should be shared" and "On each
-  definition", and a relation survives a form being carried through a template.
-  It breaks locality: a tag written in one file changes how an untagged equal
-  form elsewhere expands, and how far "elsewhere" reaches (a document, a
-  compile, a branch) is not stated. Two places giving two values to a relation
-  that holds one are a conflict though each line is legal alone; the document
-  does not say what the author is told. Small forms are the likeliest to be
-  equal by accident, and `(note "x")` is one.
-- **By place.** Decorators act where written. It breaks sharing: one form at
-  two places expands twice, and a relation is lost when a template moves the
-  form, since the built form has no place.
-- **A third way, not in the document.** What a rule reads is told by the value
-  together with what is written on it with `@`, at any depth, and a
-  definition's identity leaves `@` out. `(note "x" @doc/tag :draft)` and
-  `(note "x")` are then two forms to a rule and still share nothing wrongly,
-  and "Outside identity" holds because identity is taken after stripping. It
-  costs: `@` has to be carried in or beside the value through `Pattern::build`
-  (a second key in the mark's map breaks "a map of one entry"), and a pattern
-  has to pass over it. It is the only one of the three where his "almost like
-  decorators" needs no rule about scope.
-
-Choice 2 should offer the three, with the conflict case and the scope.
-
-## 12. Where part 8 leans
-
-- **Choice 1.** The cost of the call as the plain list is stated as "a quoted
-  `[1 2]` is not the list". The larger cost is unstated; verified,
-  `under_the_call_as_the_plain_list_a_list_of_data_is_a_call`: every list of
-  data is then the value of a call, `[1 2]` of `(1 2)`, which is finding 4
-  for every list a fact holds. Against the proposal: its own "wrong if" test
-  is answered by its own count, 1,373 calls to 85 tuples, and it does not say
-  so. The read back was run for the proposed layout only. Put both.
-- **Choice 2.** Only the answer not proposed has costs listed. See finding 11.
-- **Choice 3.** "As today" is put as carrying nothing. See finding 3. A middle
-  answer is absent: keep the merkle reference, and clean the structure it is
-  taken over in 0.6 (one spelling of a type, no wire tags), so that the naming
-  function is not whatever format 6's serializer happens to give.
-- **Choice 4.** The proposed answer is the one whose cost the document says is
-  not measured. A pattern such as `(?op ?x)` has no first word to stand for the
-  premise. Reasoned: dropping the premise also changes the entity of every
-  rule about syntax, so it is settled by the first release that stores one.
-  Put it as open, with the measure owed.
+- **`?0` and the tilde.** Sound. Read, `canonical.rs:81`, `394-399`, `636-641`:
+  with `PREFIX` empty and a head name of digits the loop does not end; "has
+  nothing to lengthen" understates it. Two constants, not an edit of one.
+  Verified: `?1 ?0` and `?~1 ?~0` are names like any other.
+- **No pattern takes only a blank** (verified,
+  `no_pattern_takes_only_a_blank_or_only_one_variable`): `'_` in a pattern is
+  the call of `quote`, and today's lowering refuses a quote in a pattern
+  (`syntax_rules/lower/whole.rs:1315`). Part 7 now names the spelling; it is
+  not built.
+- **What "reads back" covers.** Read, `form_value.rs:611-634`: it compares the
+  prototype's `Node` after ordering and asserts `read > 100`, not 351. Verified,
+  `what_the_proposed_value_drops_or_refuses_that_todays_does_not`: `#{?a ?a}`
+  becomes a set of one, a variable's name is capped at 62 bytes, `1.0` reads
+  back `1`.
+- **Choice 1** is now "the first to answer", which is right. Its own "wrong if"
+  is answered against the proposal by its own count, 1,373 calls to 85 tuples,
+  and it does not say so; finding 5's last sentence is the cost of the other.
+- **Choice 4** proposes the answer whose cost it says is not measured, and
+  `(?op ?x)` has no word to stand for the premise.
 - **"To confirm with less at stake"** holds "a field's name is text" and "the
-  variables of a form behind a plain quote are data". Findings 7 and 4 are
-  about those two. They are not small.
+  variables of a form behind a plain quote are data": findings 8 and 5.
+
+## `claim-stored-form.md`
+
+**Holds with named changes.** The canonical form is sound. Two of its
+arguments are not, and one thing it says 0.6 fixes need not be fixed.
+
+**Is the layout fixed for good by a claim's entity?** Only because the form
+was chosen to be a call. Reasoned: a claim has no variables and no order, so
+it can be stored as plain data, a map such as
+`{"the" :xyz.chat/say "many" false "type" {"at" natural "text" text}}`. A map
+of data is one value under both answers of choice 1 and its text keys are
+data's own, so the entity depends on neither open choice. It costs a converter
+and the sentence "it is the claim form's own value"; a merkle reference, as a
+rule has, costs a naming function and a check on every read. Offer the map, or
+say why a claim has to be a form.
+
+**"A stored rule holds the claim it was checked against."** The test asserts
+that one text read twice is equal (`form_value.rs:2278-2286`) and looks at no
+rule. Verified,
+`what_a_stored_rule_does_not_hold_of_the_claim_it_was_checked_against`:
+
+- a scalar's type is held at a variable or a blank, not at a constant:
+  `entity` and `any` are one rule;
+- of a record a rule writes, nothing: `{:size integer}` and `{:size any}` are
+  one rule, the head being `{"attribute": {"the": …}}`;
+- of a record a premise reads, the type of each member read, nothing of the
+  others: one member and two are one rule;
+- of an enum, nothing: `[:todo :done]`, other cases and `entity` are one rule.
+
+The conclusion stands, a name fact changes nothing a stored rule means; the
+premise does not. R54's "the type is part of the attribute" and "the compiled
+form inlines the choice" are true in a stored rule of a scalar at a variable
+only; two record claims are, to a rule that writes one, the same attribute.
+
+**R54's cases**, verified as the check answers today,
+`r54s_cases_as_the_check_answers_them_today`: two types under one relation and
+two short names are taken; under one short name the read is refused until its
+value is typed; one short name over two relations is refused at the second
+claim; one claim under two short names is one rule by either. **Many against
+one is the case the document gets wrong**: `:xyz.badge/tag*` and
+`:xyz.badge/tag` are "two claims", each good alone, and today the pair is
+refused, "one attribute is one value a subject or many". R54 makes two types
+two attributes, not two cardinalities. Two replicas can each store one; step 3
+has to say which is set aside, by a rule every replica computes alike.
+
+**Does every type have a value?** Verified,
+`the_types_a_claim_can_write_as_proposed_values`. An enum's cases in two orders
+are two claims where a stored rule is one: say whether the order means
+anything, and sort if not. A keyed collection `{text entity}` and a record of a
+member named `text` are one value inside a claim's head, today's reader folding
+a call's one struct into labels: the value needs the reader change of part 4
+that is not built. A claim of one part is refused today ("is no claim").
+
+**A peer with name facts alone**, reasoned. I agree a name outside the content
+gives a writer no power a second claim would not. The exposure is step 2: one
+name fact tying a short name to a second claim stops every document that uses
+the name without its own claim from compiling, on every replica it reaches.
+The remedy, the document's own claim first, is written into each document; say
+so. If a peer's retraction of a name fact is honoured, new text compiles
+against the peer's claim unrefused. Step 3 should also set aside a claim whose
+entity is not the hash of its value.
 
 ## What was not got to
 
-- The second half of the requirement as he put it, two source maps of one
-  rule: this branch stores no source map of a rule, so there is nothing to
-  run. The first half is run (finding 6) on two branches of one repository
-  over volatile storage, not two peers over a network or the filesystem.
-- The round trip of the core form for formulas, `unless`, concept premises,
-  optional fields, `reduce`, `induce` and layers. The document says so too.
-- Whether the type the core form prints on a relation is the type each
-  occurrence carries when two premises of one variable have claims that differ.
+- Two source maps of one rule: this branch stores none. The sync is two
+  branches of one repository on volatile storage, not two peers.
+- The core form's round trip for formulas, concept premises, `reduce`,
+  `induce` and layers; `unless` and several pairs were run for sameness only.
 - A rule evaluated in a session; the working spelling with a head field `0`.
-- `statement.rs` and `upgrade_rules` were read at their heads only: that a
-  0.5 rule is installed again under a `?0` entity is the module's own
-  description (`branch/upgrade.rs:281-286`), not run.
-- The prototype's canonical form of a form alone, with data symbols in it.
-- #1480 and #1460 were not read in full; #1525, #1526, #1484, #1481 were.
+- Whether a relation written on a form survives `Pattern::build`.
+- Anything of a claim stored, synced or resolved: there is nothing to run.
+- `statement.rs` and `upgrade_rules` were read at their heads only.
+- #1480 and #1460 were not read in full. R54 was read at its source; R66 only
+  as the claim's document quotes it.

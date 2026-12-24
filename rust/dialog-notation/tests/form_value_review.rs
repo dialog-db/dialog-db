@@ -1290,9 +1290,6 @@ struct Canonical {
     /// The form with its variables named by where they stand, or none
     /// where the labelling refused it.
     value: Option<Value>,
-    atoms: usize,
-    /// How many spellings the search compared.
-    spelled: usize,
 }
 
 /// The canonical form of `node`: its variables named `0`, `1`, … by the
@@ -1320,7 +1317,6 @@ fn canonical(node: &Node) -> Result<Canonical> {
             other => format!("{other:?}").into_bytes(),
         })
     };
-    let mut spelled = 0;
     let names = labelling(
         &locals,
         &atoms.atoms,
@@ -1335,17 +1331,12 @@ fn canonical(node: &Node) -> Result<Canonical> {
             }
             Ok(names)
         },
-        |names| {
-            spelled += 1;
-            spell(names)
-        },
+        spell,
     )?;
     Ok(Canonical {
         value: names
             .map(|names| plain(&renamed(node, &names), Layout::Proposed))
             .transpose()?,
-        atoms: atoms.atoms.len(),
-        spelled,
     })
 }
 
