@@ -69,8 +69,8 @@ const READS: [(&str, &[&str]); 14] = [
 /// The refusals of `document`, checked whole after [`CLAIMS`]. A refused
 /// document keeps nothing.
 fn refusals(document: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{document}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{document}"));
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|said| said.refusal.clone())
@@ -120,7 +120,7 @@ fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
         matches!(
             refused.as_slice(),
             [Error::Refused(why)]
-                if why.contains("reads ?x as text, and another premise reads it as natural")
+                if why.contains("(?r :a/t ?x) reads ?x as text, and (?p :a/n8 ?x) reads it as natural8")
                     && why.contains("no value is both")
         ),
         "{refused:?}"
