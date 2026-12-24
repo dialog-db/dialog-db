@@ -1404,8 +1404,10 @@ impl Declared {
     }
 
     /// Whether it changes only the relations the notation makes for the
-    /// folds a document reads, each named by what it folds. No document
-    /// writes one, and another that reads the same fold declares the same.
+    /// folds a document reads, each named by what it folds, so that another
+    /// that reads the same fold declares the same. A document may write a
+    /// rule under such a name: that is more than declaring it, and is told
+    /// by the rule it keeps.
     pub(crate) fn is_generated(&self) -> bool {
         self.claims
             .values()

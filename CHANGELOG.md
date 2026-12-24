@@ -7362,8 +7362,9 @@ What this changes for you:
   check it again. Each of two documents checked by the same definitions is
   accepted, and one may be what the other is refused with: a view kept as a
   shape, and a rule reading it as stored, which would answer nothing. A
-  document that only writes facts and asks makes no other out of date; a
-  macro, a policy or a command given to the analyzer makes every one.
+  document that only writes facts and asks makes no other out of date, but for
+  a fold of a relation kept as a shape, `(select (?t :task/view (count ?x)))`;
+  a macro, a policy or a command given to the analyzer makes every one.
   `analyzer.is_current(&checked)` tells before applying.
 - `apply` holds the analyzer until it is done. To answer several selects at
   once, use `answer`, which does not take it.
