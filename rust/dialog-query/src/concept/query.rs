@@ -94,13 +94,13 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
 }
 
 /// The type the caller's value term reads through, when it is a typed
-/// variable. An attribute's type is part of which attribute it is, so
+/// variable, a blank included. An attribute's type is part of which attribute it is, so
 /// to a variable of a type a value of another type is a fact of
 /// another attribute: it takes no part in an election and does not
 /// make the entity one that has a value. `None` reads every value.
 fn lens(terms: &Parameters) -> Option<Kind> {
     match terms.get(ConceptDescriptor::VALUE) {
-        Some(term @ Term::Variable { name: Some(_), .. }) => term.kind(),
+        Some(term @ Term::Variable { .. }) => term.kind(),
         _ => None,
     }
 }
@@ -173,13 +173,15 @@ fn took(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 }
 
 /// Plan-time narrowing for a [`ConceptQuery`] step: undeclared fields whose
-/// caller-narrowed variable carries a narrower type, and declared fields whose
+/// caller-narrowed variable carries a narrower type, fields of any type whose
+/// caller variable is of a listing of entities, and declared fields whose
 /// caller variable carries a kind that can round or truncate a numeric value
 /// read through the field's declared lens. Computed once when the plan step is
 /// built so evaluation pays only a pointer check in the common (`None`) case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConceptNarrowing {
-    /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, keyed
+    /// Undeclared fields narrowed by the surrounding rule's `TypeEnv`, and
+    /// fields read as one of the entities listed, keyed
     /// by the canonical field name (`ConceptDescriptor::VALUE` for an
     /// attribute concept).
     pub(crate) fields: Vec<(String, Kind)>,
@@ -449,7 +451,7 @@ fn blank() -> Pattern {
 }
 
 fn is_blank(pattern: &Pattern) -> bool {
-    matches!(pattern, Pattern::Term(term) if term.is_blank())
+    matches!(pattern, Pattern::Term(term) if term.says_nothing())
 }
 
 #[derive(Serialize)]
@@ -740,7 +742,39 @@ impl ConceptQuery {
                 this.requirement = Requirement::Required(None);
             }
         }
+        // No field declares a listing of entities, so the variable of a
+        // premise written with one is typed by its term: left out, the
+        // rule's inference would type it by the field and lose the cases.
+        for (name, kind) in self.listed() {
+            if let Some(field) = schema.get_mut(name) {
+                field.content_type = Some(match field.content_type.take() {
+                    Some(declared) if declared.is_optional() => {
+                        let kind = kind.clone().optional();
+                        declared.intersect(&kind).unwrap_or(kind)
+                    }
+                    Some(declared) => declared.intersect(kind).unwrap_or_else(|| kind.clone()),
+                    None => kind.clone(),
+                });
+            }
+        }
         schema
+    }
+
+    /// Whether a term of this read is typed by a listing of entities.
+    pub(crate) fn lists(&self) -> bool {
+        self.listed().next().is_some()
+    }
+
+    /// Each parameter whose variable is typed by a listing of entities
+    /// ([`Kind::lists`]), with its type.
+    fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
+        self.terms.iter().filter_map(|(name, term)| match term {
+            Term::Variable {
+                descriptor: Any(Some(kind)),
+                ..
+            } if kind.lists() => Some((name.as_str(), kind)),
+            _ => None,
+        })
     }
 
     /// What this read polls its rows under ([`Identity`]): its concept,
@@ -796,7 +830,14 @@ impl ConceptQuery {
         // generic over the stream handed the next level a type that held
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
-        self.evaluate_proved(selection, env, None, None, Descent::default())
+        //
+        // No relation declares a listing of entities, so a term of one
+        // narrows this read here, as a rule's plan narrows its premises.
+        let narrowing = match self.lists() {
+            true => self.narrowing(),
+            false => None,
+        };
+        self.evaluate_proved(selection, env, None, narrowing, Descent::default())
     }
 
     /// [`evaluate_application`](Self::evaluate_application), as a step of a
@@ -1704,11 +1745,7 @@ impl ConceptQuery {
                         // asking for one layer, or binding each, evaluates the
                         // rules within that layer.
                         let asked = reads.as_deref().map(|reads| reads.asked(&input));
-                        let reading = asked.as_ref().and_then(|asked| match &asked.named {
-                            Some(layer) => Some(Within::Layer(layer.clone())),
-                            None if asked.by_place => Some(Within::Places),
-                            None => asked.by_layer.then_some(Within::Each),
-                        });
+                        let reading = asked.as_ref().and_then(Asked::within);
                         let in_layer = !matches!(reading, None | Some(Within::Places));
                         let (planned, conjunctions) = match reading {
                             Some(reading) => {
@@ -2266,16 +2303,16 @@ impl ConceptQuery {
     /// only a pointer check.
     pub(crate) fn narrowing(&self) -> Option<Arc<ConceptNarrowing>> {
         // Only a variable the surrounding rule typed narrows a field or
-        // asks for an exact one: with none, nothing below is looked up.
-        if !self.terms.iter().any(|(_, term)| {
-            matches!(
-                term,
-                Term::Variable {
-                    name: Some(_),
-                    descriptor: Any(Some(_)),
-                }
-            )
-        }) {
+        // asks for an exact one, and one of a listing, which its own term
+        // types, named or not: with none, nothing below is looked up.
+        let typed = |term: &Term<Any>| match term {
+            Term::Variable {
+                name,
+                descriptor: Any(Some(kind)),
+            } => name.is_some() || kind.lists(),
+            _ => false,
+        };
+        if !self.terms.iter().any(|(_, term)| typed(term)) {
             return None;
         }
         let is_attribute = || self.predicate.attribute_field().is_some();
@@ -2284,13 +2321,21 @@ impl ConceptQuery {
         let mut unseeded = Vec::new();
         for (name, field) in self.predicate.with().iter() {
             let Some(Term::Variable {
-                name: Some(_),
+                name: named,
                 descriptor: Any(Some(kind)),
             }) = self.terms.get(name)
             else {
                 continue;
             };
-            if let Some(declared) = field.content_type() {
+            if named.is_none() && !kind.lists() {
+                continue;
+            }
+            // A listing is of fewer values than any type a field declares,
+            // so it narrows a declared field as it does an undeclared one:
+            // what it does not list is passed over before the election.
+            if let Some(declared) = field.content_type()
+                && !kind.lists()
+            {
                 if !declared.is_number() {
                     continue;
                 }
@@ -3213,6 +3258,18 @@ impl Reads {
     }
 }
 
+/// The layer the rules of `query`'s concept are evaluated within for a read
+/// made by a body evaluated within `outer`, or made by no body: the one it
+/// names, each where it binds one, which a body may have bound before it.
+pub(crate) fn read_within(query: &ConceptQuery, outer: Option<&Within>) -> Option<Within> {
+    let mut input = Match::new();
+    if let Some(Within::Layer(layer)) = outer {
+        let bound = input.bind(&Term::<Any>::var(LAYER), Value::Entity(layer.clone()));
+        debug_assert!(bound.is_ok(), "an empty row binds a variable");
+    }
+    Reads::of(query)?.asked(&input).within()
+}
+
 /// The layer a head's row evaluated within a layer lies in: the layer its
 /// members were read in ([`LAYER`]), whatever layer a member naming its
 /// own cites. `None` for a row of a rule not so evaluated, or one whose
@@ -3247,6 +3304,16 @@ struct Asked {
 }
 
 impl Asked {
+    /// The layer the rules are evaluated within for this read, `None` where
+    /// they are evaluated as they are.
+    fn within(&self) -> Option<Within> {
+        match &self.named {
+            Some(layer) => Some(Within::Layer(layer.clone())),
+            None if self.by_place => Some(Within::Places),
+            None => self.by_layer.then_some(Within::Each),
+        }
+    }
+
     /// What a read asking for no layer and no kind of fact asks: every
     /// candidate, elected by its cell alone.
     const NOTHING: Asked = Asked {
