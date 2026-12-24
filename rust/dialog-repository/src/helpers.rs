@@ -12,8 +12,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
+use std::time::Duration;
 
 use dialog_capability::{Command, Provider, Resume, Subject};
+use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
@@ -313,6 +315,8 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    /// How long each remote fetch waits before it is performed.
+    delay: Option<Duration>,
     loads: Loads<P>,
 }
 
@@ -445,6 +449,9 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// How many came one after another, at the most, among those answered:
+    /// what one that begins now waited for.
+    answered: usize,
 }
 
 /// Yields to the executor exactly once, so work polled alongside the
@@ -471,6 +478,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            delay: None,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -483,6 +491,21 @@ impl<P: CountedLoads> Counting<P> {
 }
 
 impl<P> Counting<P> {
+    /// Hold each remote fetch back for `delay`, so that those that do not
+    /// wait for one another are in flight together however quickly the
+    /// remote answers: [`round_trips`](Self::round_trips) then counts what a
+    /// slow network would make one wait for.
+    pub fn delayed(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
+        self
+    }
+
+    /// The longest chain of remote fetches each of which began after the
+    /// one before it was answered: the round trips one waits for.
+    pub fn round_trips(&self) -> usize {
+        self.forks.lock().answered
+    }
+
     /// The greatest number of block reads ever in flight at once since
     /// the last [`reset`](Self::reset).
     ///
@@ -631,7 +654,7 @@ impl<P> Counting<P> {
             return self.inner.execute(input).await;
         };
 
-        {
+        let level = {
             let mut open = gauge.lock();
             open.current += 1;
             open.peak = open.peak.max(open.current);
@@ -643,14 +666,22 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            open.answered + 1
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        if let Some(delay) = self.delay
+            && Arc::ptr_eq(gauge, &self.forks)
+        {
+            sleep(delay).await;
+        }
         let output = self.inner.execute(input).await;
-        gauge.lock().current -= 1;
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(level);
 
         output
     }
