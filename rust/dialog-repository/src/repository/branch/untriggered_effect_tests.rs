@@ -1,6 +1,6 @@
 //! A commit pays nothing for the effects its branch holds and nobody
-//! triggers: it reads no block and fetches none for them, with none held
-//! and with a thousand.
+//! triggers: with a thousand held it reads the blocks it reads with none,
+//! and fetches none.
 //!
 //! The first commit after a pull is the exception: it learns what the
 //! branch's rules watch by a scan that grows with them (#1489), so what
@@ -70,7 +70,9 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
 /// What each of three commits of one plain fact read, as blocks read from
 /// the replica's own store and blocks fetched from upstream, once a first
 /// commit was made: on a replica that held none of the tree when it pulled
-/// a branch of `holds`.
+/// a branch of `holds`. Each starts with no node of the tree in memory, so
+/// what it looks at is counted, and with what the branch has learned of its
+/// triggers, as a commit does whose nodes made room for others.
 async fn reads_of_commits<S: PeerSpace>(
     holds: Holds,
     (session, peer): (Peer<S, Session>, Peer<S>),
@@ -155,6 +157,7 @@ async fn reads_of_commits<S: PeerSpace>(
     commit("plain/name", "id:first").await?;
     let mut reads = Vec::new();
     for at in 0..3 {
+        branch.node_cache().clear();
         reads.push(commit("plain/name", &format!("id:ours-{at}")).await?);
     }
 
@@ -180,18 +183,19 @@ where
     Make: Fn() -> Made,
     Made: Future<Output = Result<(Peer<S, Session>, Peer<S>)>>,
 {
-    for holds in [
-        Holds::OneTrigger(0),
-        Holds::OneTrigger(1_000),
-        Holds::OwnTriggers(1_000),
-    ] {
-        let reads = reads_of_commits(holds, peers().await?).await?;
-        assert_eq!(
-            reads,
-            [(0, 0); 3],
-            "{holds:?}: blocks read and fetched by each commit"
-        );
-    }
+    let none = reads_of_commits(Holds::OneTrigger(0), peers().await?).await?;
+    assert!(
+        none.iter()
+            .all(|(read, fetched)| *read > 0 && *fetched == 0),
+        "a commit reads the paths it writes, all of them held: {none:?}"
+    );
+    let one_trigger = reads_of_commits(Holds::OneTrigger(1_000), peers().await?).await?;
+    let own_triggers = reads_of_commits(Holds::OwnTriggers(1_000), peers().await?).await?;
+    assert_eq!(
+        [&one_trigger, &own_triggers],
+        [&none; 2],
+        "blocks read and fetched by each commit beside 1,000 effects, on one trigger and on one each, as with no effect"
+    );
     Ok(())
 }
 
