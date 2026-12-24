@@ -879,8 +879,8 @@ one name mean is R14 and is not changed here.
 the lowering wraps what a rule concludes as `{:rule "name" :is value}`
 (`lower/whole.rs:24-27`), so that two rules' conclusions about one form
 can be told apart, and the name is inside the lowered body and its
-identity. Measured in the laid-out document: an unnamed rule renamed is
-two entities. **Proposed**: the stored body concludes the value alone.
+identity. Measured in the laid-out document: one rule written under two
+names is two entities. **Proposed**: the stored body concludes the value alone.
 Where an evaluation needs to tell conclusions apart, it tags each with
 the rule's entity when it plans the rule. The entity is known by then,
 and the tag is not stored.
@@ -949,7 +949,9 @@ an index fact reads the body, checks it against its entity
 (`stored_as`), and checks that a premise's form pattern has that word.
 An index fact with no body, or one the body does not bear out, is not
 used and is reported. A body with no index fact is found on the branch
-by no compile on any replica, so all replicas agree.
+by no compile on any replica, so all replicas agree. (A source text's
+own rules are in force for that text whatever the branch holds, as
+specification 001 says.)
 
 Where it is reported: with the other reasons a rule is set aside, under
 `dialog.rule/invalid` and `dialog.rule/error`, which are answered when
@@ -961,9 +963,7 @@ more, `misfiled` for an index fact that its entity's body does not bear
 out or that has no body, and `unfiled` for a rule with a form pattern in
 a premise and no index fact for its word. Neither sets the rule's body
 aside for what else reads it: they say that the index and the body
-disagree, and which word a compile will not find it by. (A source text's
-own rules are in force for that text whatever the branch holds, as
-specification 001 says.)
+disagree, and which word a compile will not find it by.
 
 **What else a compile needs.** Specification 001: "A replica fetches the
 rules of the operators that a source text applies, and the rules of the
@@ -1077,7 +1077,8 @@ happens:
 | 11 | A real rule with no index fact | the body | found by no compile on any replica; reported when the rule is read some other way |
 | 12 | A map that does not decode, or one of two replicas does not hold the map yet | the map | the definition means the same. It prints with stored names where the map is not used |
 | 13 | A replica that cannot reach the rules of a word it has not fetched | nothing differs | the compile is refused and names the word (part 5). It never goes on with the rules it happens to hold |
-| 14 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
+| 14 | Two replicas each move one name from a rule to another, to two different rules | the name on both new rules, and on the old one no longer | the same on both, whichever arrived first: a name is a fact with many values and nothing reads the order. What two rules under one name mean is R14 |
+| 15 | A rule whose labelling the engine refuses (past the bound of part 2.5) | not stored locally: refused at the check | a peer's is set aside and reported, alike on every replica, since the bound is counted in spellings and not in time |
 
 One more case is not about what is stored: **a rule whose expansion
 does not end** ("Macros as data", criterion 3: "A peer's macro that does
@@ -1101,7 +1102,10 @@ stopped it compiling that form.
 **Proposed: the rule is set aside and reported, and forms of that one
 word are refused at the check, naming the rule.** The index fact is
 outside the body, so the replica knows the word without reading the
-body. Every other word compiles as before, the replica opens, reads,
+body. It cannot check that fact against a body it cannot read, so it
+takes the fact at its word. That can only make it refuse a word a newer
+release compiles, never compile a form otherwise than the newer release
+does. Every other word compiles as before, the replica opens, reads,
 commits and syncs, and the refusal says what to do: upgrade, or retract
 the rule. So for the one word, convergence wins. For cases 6, 7, 10 and
 11 nothing is refused: every release agrees that the rule is not one, so
@@ -1120,7 +1124,10 @@ index fact for `app/do` stops every older replica compiling `app/do`
 until it is retracted. His words, 2026-12-23: "I don't think there is
 real defense available besides not giving write access to untrusted
 peers". The report names the rule, and the commit that wrote it names
-who did. A word with no namespace is the core's alone (R40), so no
+who did. Such a peer can also write many index facts for one word on
+entities that hold no body. Each costs a cold compile of that word one
+read that finds nothing, and a line in the report. It stops no one, and
+it costs no more than what the peer wrote. A word with no namespace is the core's alone (R40), so no
 stored rule can take `deduce` or `claim`: an index fact for such a word
 is not used and is reported.
 
