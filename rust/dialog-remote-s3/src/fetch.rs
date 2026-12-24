@@ -78,7 +78,8 @@ mod browser {
     thread_local! {
         /// The bytes of bodies read, or being read, and not yet taken.
         static UNREAD: Cell<u64> = const { Cell::new(0) };
-        /// The requests sent and not yet answered.
+        /// The requests sent and not yet answered, or answered with a body
+        /// of a length nothing said, still being read.
         static ASKED: Cell<usize> = const { Cell::new(0) };
         /// The tasks that wait for room to send their request.
         static WAITING: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
@@ -271,9 +272,9 @@ mod browser {
             async move {
                 match request(send, &head).await {
                     Err(error) => head.leave(Err(error)),
-                    Ok((response, unread)) => {
+                    Ok((response, share)) => {
                         head.leave(Ok((response.status(), response.headers().clone())));
-                        body.leave(read(response, unread).await);
+                        body.leave(read(response, share).await);
                     }
                 }
             }
@@ -292,12 +293,21 @@ mod browser {
         })
     }
 
+    /// What a response is counted as while its body is read.
+    enum Share {
+        /// The length it said its body has.
+        Said(Unread),
+        /// A request without an answer, as long as nothing says how much
+        /// there is to read.
+        Unsaid(Asked),
+    }
+
     /// The response to what `send` sends, once there is room or its reader
     /// waits at `head`, and the share of its body.
     async fn request<Head>(
         send: impl Future<Output = Result<Response, S3Error>>,
         head: &Desk<Head>,
-    ) -> Result<(Response, Unread), S3Error> {
+    ) -> Result<(Response, Share), S3Error> {
         if !is_room() {
             select(pin!(room()), pin!(head.waits())).await;
         }
@@ -305,23 +315,21 @@ mod browser {
         let response = send.await?;
         // Counted before the request is not, so that no other is let through
         // between the two.
-        let unread = Unread::count(response.content_length().unwrap_or(0));
-        drop(asked);
-        Ok((response, unread))
+        let share = match response.content_length() {
+            Some(length) => Share::Said(Unread::count(length)),
+            None => Share::Unsaid(asked),
+        };
+        Ok((response, share))
     }
 
-    /// The body of `response`, and its share, which is `unread` where the
-    /// response said its length.
-    async fn read(response: Response, unread: Unread) -> Result<(Bytes, Unread), S3Error> {
-        let said = response.content_length().is_some();
+    /// The body of `response`, counted as `share` until it is here.
+    async fn read(response: Response, share: Share) -> Result<(Bytes, Unread), S3Error> {
         let body = response.bytes().await?;
-        Ok(match said {
-            true => (body, unread),
-            false => {
-                let unread = Unread::count(body.len() as u64);
-                (body, unread)
-            }
-        })
+        let unread = match share {
+            Share::Said(unread) => unread,
+            Share::Unsaid(_asked) => Unread::count(body.len() as u64),
+        };
+        Ok((body, unread))
     }
 
     #[cfg(all(test, feature = "helpers", dialog_test_wasm_integration))]
