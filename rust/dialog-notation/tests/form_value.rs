@@ -39,6 +39,8 @@
 //!   form made from the form alone (a tied constant put in place, a
 //!   variable used once a blank, sets, the labelling), and whether it is
 //!   one value where the engine's body is one rule.
+//! - `a_claim_as_plain_data`: a claim as a map of data, which holds no
+//!   form, for the same document.
 //! - `a_form_told_by_its_value_and_what_is_written_on_it`.
 //! - `data_built_into_a_template_is_built_under_a_quote`: the rule that
 //!   keeps a stored datum from being read as code.
@@ -59,6 +61,8 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow, bail};
 use dialog_corpus::{Composite, Relation, Value};
+use dialog_notation::phase::claim::Cardinality;
+use dialog_notation::phase::{Claim, Type};
 use dialog_notation::syntax_rules::{Eval, Rules};
 use dialog_notation::{Analyzer, Step, Syntax, check, read};
 use dialog_query::rule::canonical::{Atom, labelling};
@@ -2951,6 +2955,149 @@ fn a_symbol_and_a_key_have_one_spelling_as_a_form() -> Result<()> {
     println!(
         "FORM spelling: `/todo` and `todo` are one form; `/?t` is the form `'?t`; a struct of \
          one key twice has no value"
+    );
+    Ok(())
+}
+
+/// The type of a claim as plain data: a type word as its text, an enum
+/// as the set of its cases, a record as a map of its members under
+/// `record`, an optional member under `option`, and a keyed collection
+/// as its key's word and its value's type.
+fn type_as_data(kind: &Type) -> Result<Value> {
+    let text = |word: &str| Value::String(word.to_string());
+    match kind {
+        Type::Any => Ok(text("any")),
+        Type::Keyword => Ok(text("keyword")),
+        Type::Word(word) => Ok(text(word)),
+        Type::Enum(_) => {
+            let Syntax::Tuple(cases) = kind.form() else {
+                bail!("an enum is written as a tuple");
+            };
+            let cases = cases.iter().map(|case| match case {
+                Syntax::Constant(value) => Ok(value.clone()),
+                other => bail!("a case that is no keyword: {other}"),
+            });
+            composite(Composite::set(cases.collect::<Result<Vec<_>>>()?))
+        }
+        Type::Record(members) => {
+            let mut held = Vec::with_capacity(members.len());
+            for (name, field) in members {
+                let kind = type_as_data(&field.kind)?;
+                let kind = match field.optional {
+                    true => composite(Composite::map([(text("option"), kind)]))?,
+                    false => kind,
+                };
+                held.push((text(name), kind));
+            }
+            let members = composite(Composite::map(held))?;
+            composite(Composite::map([(text("record"), members)]))
+        }
+        Type::Keyed { key, value } => composite(Composite::map([
+            (text("key"), text(key)),
+            (text("value"), type_as_data(value)?),
+        ])),
+    }
+}
+
+/// A claim as plain data: the relation in full, whether it holds many,
+/// and its type. Read by the notation's own `Claim::read`, so it is of
+/// the claim as the check takes it today, its short name left out.
+fn claim_as_data(text: &str) -> Result<Value> {
+    let forms = read(text)?;
+    let syntax = Syntax::try_from(forms.first().ok_or_else(|| anyhow!("a form"))?)?;
+    let claim = Claim::read(&syntax).map_err(|(_, error)| anyhow!("{error}"))?;
+    composite(Composite::map([
+        (Value::String("the".into()), symbol(&claim.the)?),
+        (
+            Value::String("many".into()),
+            Value::Boolean(claim.cardinality == Cardinality::Many),
+        ),
+        (Value::String("type".into()), type_as_data(&claim.value)?),
+    ]))
+}
+
+/// A claim stored as plain data, for `design/macros/claim-stored-form.md`.
+/// It is one value whichever of `( )` and `[ ]` is the plain list and
+/// whatever a field's name is in a form, since it holds no form: no
+/// list and neither mark. What two claims are one: a record's members
+/// and an enum's cases in any order, and any short name. What are two:
+/// another type, a keyed collection against a record of a member of
+/// that name, and one against many.
+#[test]
+fn a_claim_as_plain_data() -> Result<()> {
+    let entity = |text: &str| -> Result<String> {
+        Ok(Syntax::entity_of(&claim_as_data(text)?)?.to_string())
+    };
+    let record = "(claim (:chat/say {:text text :at natural}) :xyz.chat/say)";
+    for text in [
+        record,
+        "(claim (:chat/say {:text natural}) :xyz.chat/say)",
+        "(claim (:badge/tag* keyword) :xyz.badge/tag)",
+        "(claim (:thing/size integer) :xyz.thing/size)",
+        "(claim (:t/state [:todo :done]) :xyz.t/state)",
+        "(claim (:list/item {text entity}) :app.list.item)",
+        "(claim (:t/a {:b (option integer)}) :xyz.t/a)",
+    ] {
+        let value = claim_as_data(text)?;
+        let shown = shown(&value);
+        println!(
+            "FORM claim as data {text}: {} bytes, {}; {shown}",
+            bytes_of(&value),
+            entity(text)?
+        );
+        assert!(
+            !shown.contains('[') && !shown.contains("()"),
+            "a claim as data holds no list and no mark of a form: {shown}"
+        );
+    }
+    let same = |one: &str, other: &str| -> Result<bool> { Ok(entity(one)? == entity(other)?) };
+    assert!(
+        same(
+            record,
+            "(claim (:chat/say {:at natural :text text}) :xyz.chat/say)"
+        )?,
+        "a record's members in another order are one claim"
+    );
+    assert!(
+        same(
+            record,
+            "(claim (:talk/say {:text text :at natural}) :xyz.chat/say)"
+        )?,
+        "another short name is the same claim"
+    );
+    assert!(
+        same(
+            "(claim (:t/state [:todo :done]) :xyz.t/state)",
+            "(claim (:t/state [:done :todo]) :xyz.t/state)"
+        )?,
+        "an enum's cases in another order are one claim"
+    );
+    assert!(
+        !same(record, "(claim (:chat/say {:text natural}) :xyz.chat/say)")?,
+        "another type under one relation is another claim"
+    );
+    // A collection is kept under a domain and a record under an
+    // attribute, so the two types are compared as types.
+    let typed = |text: &str| -> Result<Value> {
+        let forms = read(text)?;
+        let syntax = Syntax::try_from(forms.first().ok_or_else(|| anyhow!("a form"))?)?;
+        type_as_data(&Type::read(&syntax).map_err(|error| anyhow!("{error}"))?)
+    };
+    assert_ne!(
+        typed("{text entity}")?,
+        typed("{:text entity}")?,
+        "a keyed collection and a record of a member of that name are two types"
+    );
+    assert!(
+        !same(
+            "(claim (:badge/tag* keyword) :xyz.badge/tag)",
+            "(claim (:badge/tag keyword) :xyz.badge/tag)"
+        )?,
+        "one and many are two claims of one relation"
+    );
+    println!(
+        "FORM claim as data: members, cases and short names aside it is one claim; another \
+         type, a collection for a record, or many for one, is another"
     );
     Ok(())
 }
