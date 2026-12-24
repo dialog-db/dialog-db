@@ -1019,7 +1019,10 @@ impl Analyzer {
             refused: refused.clone(),
             uncompiled: BTreeSet::new(),
             rules: self.ruled,
-            declared: self.state.relations.declared_since(&before.state.relations),
+            declared: self
+                .state
+                .relations
+                .declared_since(&before.state.relations, refused),
         }
     }
 

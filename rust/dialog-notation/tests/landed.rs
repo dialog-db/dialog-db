@@ -441,6 +441,127 @@ async fn it_reads_a_concept_by_the_definitions_left_in_whatever_order_they_land(
     Ok(())
 }
 
+/// A definition checked while another of the same shape stood is in force
+/// once its document lands, though a retraction checked apart from it took
+/// the other away before: in every order, one told twice, and beside a third
+/// document that says another thing of the name.
+#[dialog_common::test]
+async fn it_keeps_a_definition_checked_beside_one_retracted_since() -> Result<()> {
+    let mut base = analyzer()?;
+    base.applied(&taken(check(&base, CLAIMS))?);
+    // The claims a refusal lists are in the order they were told, so its
+    // words are compared in none.
+    let words = |said: &str| {
+        let words = said.split_whitespace();
+        let mut words: Vec<_> = words
+            .map(|word| word.trim_matches([',', ':']).to_string())
+            .collect();
+        words.sort();
+        words
+    };
+    let says = |analyzer: &Analyzer, name: &str, value: &str| -> Vec<String> {
+        [
+            format!("(select (?t :{name} {value}))"),
+            format!("(select (?t :{name} ?p))"),
+            format!("(select (?t :{name} {{:done ?d}}))"),
+            format!("(concept (?t :task/whole {{:all ?p}}) (?t :{name} ?p))"),
+            format!(r#"(assert (t:1 :{name} "x"))"#),
+        ]
+        .into_iter()
+        .map(|text| {
+            let checked = check(analyzer, &text);
+            let said = checked.diagnostics().iter();
+            let said: Vec<_> = said.map(|said| words(&said.message)).collect();
+            format!("{text}: {said:?} {:?}", checked.analyzed())
+        })
+        .collect()
+    };
+    for (name, value) in [
+        ("task/part", "{:name ?n}"),
+        ("task/part", "?n"),
+        ("demo.task/part", "{:name ?n}"),
+        ("demo.task/part", "?n"),
+    ] {
+        let stood = format!("(concept (?t :{name} {value}) (?t :task/name ?n))");
+        let anew =
+            format!("(concept (?t :{name} {value}) (?t :task/name ?n) (?t :task/done true))");
+        let mut held = base.clone();
+        let checked = taken(check(&held, &stood))?;
+        held.applied(&checked);
+        let rule = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this()),
+                _ => None,
+            })
+            .context("the rule")?;
+        let retract = format!("(retract {rule})");
+        let mut others = vec![
+            None,
+            Some(format!(
+                "(concept (?t :{name} {{:done ?d}}) (?t :task/done ?d))"
+            )),
+        ];
+        // A name in full is not one to claim.
+        if !name.starts_with("demo") && value != "?n" {
+            others.push(Some(format!("(claim (:{name} text) :app.{name})")));
+        }
+        for other in &others {
+            let mut expected = base.clone();
+            for document in [Some(&anew), other.as_ref()].into_iter().flatten() {
+                let checked = taken(check(&expected, document))?;
+                expected.applied(&checked);
+            }
+            let expected = says(&expected, name, value);
+            assert!(
+                expected[0].contains(": [] "),
+                "read by the definition left: {}",
+                expected[0]
+            );
+            for by_form in [false, true] {
+                let read = |text: &str| match by_form {
+                    true => taken(check_forms(&held, text)),
+                    false => taken(check(&held, text)),
+                };
+                let retract = ("retract", read(&retract)?);
+                let anew = ("anew", read(&anew)?);
+                let other = other.as_deref().map(read).transpose()?;
+                let other = other.map(|checked| ("other", checked));
+                let mut orders = vec![
+                    vec![&retract, &anew],
+                    vec![&anew, &retract],
+                    vec![&retract, &anew, &retract],
+                    vec![&retract, &retract, &anew],
+                    vec![&retract, &anew, &anew],
+                    vec![&anew, &retract, &anew],
+                ];
+                if let Some(other) = &other {
+                    orders = orders
+                        .iter()
+                        .flat_map(|order| {
+                            (0..=order.len()).map(move |at| {
+                                let mut order = order.clone();
+                                order.insert(at, other);
+                                order
+                            })
+                        })
+                        .collect();
+                }
+                for order in orders {
+                    let mut told = held.clone();
+                    for (_, document) in &order {
+                        told.applied(document);
+                    }
+                    let order: Vec<_> = order.iter().map(|(which, _)| which).collect();
+                    assert_eq!(says(&told, name, value), expected, "{order:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An analyzer opened over a branch that holds the documents already knows
 /// them once it is told so, as the one that applied them does, and a
 /// document said to have landed twice is in force once: its rule retracted

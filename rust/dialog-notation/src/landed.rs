@@ -13,7 +13,7 @@ use futures_util::future::try_join_all;
 
 use crate::analyze::{Analyzer, Landing};
 use crate::check::{Checked, check_landed};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, Severity};
 use crate::live::Reader;
 use crate::store::Read;
 use crate::written::Segment;
@@ -185,7 +185,10 @@ pub async fn landed<E: Reader>(
             *analyzer = settled.analyzer;
             let mut documents = settled.documents;
             for (document, forms) in documents.iter_mut().zip(&readings.says) {
-                let silent = |said: &Diagnostic| matches!(said.path.first(), Some(Segment::Item(at)) if forms.contains(at));
+                let silent = |said: &Diagnostic| {
+                    said.severity() == Severity::Error
+                        && matches!(said.path.first(), Some(Segment::Item(at)) if forms.contains(at))
+                };
                 document.diagnostics.retain(|said| !silent(said));
             }
             return Ok(documents);

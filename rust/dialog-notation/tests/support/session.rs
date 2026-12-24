@@ -192,6 +192,21 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         submitted
     }
 
+    /// Read the branch with a new analyzer, told of `documents`, which the
+    /// branch holds, in their order.
+    #[allow(dead_code)]
+    pub fn reopen(&mut self, documents: &[&str]) -> Result<()> {
+        self.analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        for document in documents {
+            let checked = check(&self.analyzer, document);
+            if let Some(refused) = checked.refusals().next() {
+                anyhow::bail!("{document}: {}", refused.message);
+            }
+            self.analyzer.applied(&checked);
+        }
+        Ok(())
+    }
+
     /// [`submit`](Self::submit), with no check of what it is told: the
     /// document checked and applied by the crate's own driver,
     /// [`apply`], and the answers said as text.
