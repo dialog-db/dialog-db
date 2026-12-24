@@ -733,13 +733,13 @@ stored rule hydrated, so its cost has to stay in proportion to the rule.
 
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
-[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320, #1463 and #1521.
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320, #1396, #1463, #1521 and #1533.
 
 A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
 
 There is one definition now, and every read asks it:
 
-- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized floats are the one exception, below.
+- **A number written out** matches the stored numbers that are that number, exactly, whatever the claim's type. The sized types are the exception, below.
 - **A number another read bound** matches the rows whose type reads that same number, exactly. A type reads a number as before: a whole type rounds down (R69), a float reads the nearest float.
 
 What this changes for you:
@@ -756,9 +756,10 @@ What this changes for you:
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` is to change nothing, and #1510 brings that back.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer`, and dropped one that rested on two facts when either went (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
-- **A concept of fields of cardinality many asked for one number** merges the scans of its fields where about a twentieth of its entities or more hold the number, and looks the other fields up entity by entity below that. The share was a third, as it still is for any other value, but a number's estimate was often far too high, so some that few entities hold were merged as well. Of 10,000 entities on a replica that holds none of the tree and fetches nothing ahead:
-  - A number that 157 of them hold is looked up now, in 8 round trips for 9. That fetches more blocks, 138 for 87, and with the tree at hand it takes about 2 ms for 24.
-  - One that 500 hold was looked up and still is, in 10 round trips for 212 (#1396).
+- **A concept of fields of cardinality many asked for one number** either merges the scans of its fields or looks the other fields up entity by entity. A number's estimate was often far too high, so numbers that few entities hold were merged as well, also where the look-ups were several times the faster. It now looks them up where a third of its entities or fewer hold the number and what it looks up is held locally. Where that would have to be fetched, it merges until about 256 times as many entities hold the other fields, since a merge then fetches fewer blocks. Of 10,000 entities, on a replica that holds none of the tree and fetches nothing ahead:
+  - A number that 157 of them hold is read in 6 round trips for 9 and 42 blocks for 53.
+  - One that 40 hold is read in 7 for 9 and 46 blocks for 52, and one that a single one holds in 6 for 9 and 7 blocks for 52.
+  - Under cardinality one, the number that 157 hold is read in 13 for 149 (#1396).
 
   No answer changes.
 - **A concept on a cycle of rules** meets a number written for any of its fields by the number stored or concluded, as one off a cycle does.
@@ -766,8 +767,10 @@ What this changes for you:
 - **A stored value beside a concluded one** in a cell of cardinality one, neither newer (a rule concluded it from a fact of the same revision), is elected by the tie order every other tie follows, for a value of any type. The stored one always won where the read knew its layer, as every read in the notation does, so such a cell can now answer the other value: a stored `3` beside a concluded `2` answers the same one of the two as a stored `2` beside a concluded `3`.
 - **A field that picks** (`min`, `max`, `last`) meets a number written for it by the number held, in a concept of several fields too, stored or concluded: an `integer` `min` of a `1.5` is found by `1.5` and not by `1`. It still picks by what its type reads.
 - **A constant for an optional field** of a concept on a cycle of rules answers the entities that hold it. It failed the query with `Cannot assign variable`.
+- **A sized whole type joined with a `float`, for now, is another.** `(?x :a/w* ?n) (?x :b/f* ?n)` with `:a/w*` an `integer8` answers a stored `1.5` beside a `1` in a select, and a `1` beside a `1.5` in a `deduce`, as before (#1100). Under `integer` both answer the first.
+- **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
 - **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
-- **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public.
+- **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
 
 Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
