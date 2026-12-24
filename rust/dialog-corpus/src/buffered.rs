@@ -115,6 +115,19 @@ pub trait CorpusWriter: Sized {
         Ok(self)
     }
 
+    /// Reads the nodes that looking up `ranges` will need together, so that
+    /// the look-ups that follow find them. Both ends of a range are in it.
+    /// Advisory: a target that does nothing here answers the same.
+    async fn open_ahead<S>(&self, ranges: &[(Key, Key)], storage: &S)
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+        Self: ConditionalSync,
+    {
+        let _ = (ranges, storage);
+    }
+
     /// Remove `key`, if present.
     async fn erase<S>(self, key: &Key, storage: &S) -> Result<Self, DialogSearchTreeError>
     where
@@ -232,6 +245,15 @@ impl CorpusWriter for BufferedCorpus {
             + ConditionalSync,
     {
         self.insert_deferred(key, value, storage).await
+    }
+
+    async fn open_ahead<S>(&self, ranges: &[(Key, Key)], storage: &S)
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        HitchhikerTree::open_ahead(self, ranges, storage).await
     }
 
     async fn erase<S>(self, key: &Key, storage: &S) -> Result<Self, DialogSearchTreeError>
@@ -866,13 +888,22 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use anyhow::Result;
+    use dialog_capability::{Provider, Resume};
+    use dialog_common::Buffer;
+    use dialog_effects::archive::ArchiveError;
+    use dialog_effects::blob;
+    use dialog_search_tree::{DialogSearchTreeError, nodes};
+    use std::collections::HashSet;
+    use std::future::poll_fn;
+    use std::sync::{Arc, Mutex};
+    use std::task::Poll;
 
     use crate::ArchiveDelta;
-    use dialog_search_tree::helpers::Blocks;
+    use dialog_search_tree::helpers::{Blocks, Holding, ObservingBlocks};
 
-    use futures_util::stream;
+    use futures_util::{StreamExt as _, stream};
 
-    use super::{BufferedBatch, WriteScope, apply_buffered};
+    use super::{BufferedBatch, CorpusNode, WriteScope, apply_buffered};
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
     use crate::tree::Stamp;
@@ -1264,6 +1295,194 @@ mod tests {
             buffered.root(),
             "the buffered path must produce the byte-identical canonical root"
         );
+        Ok(())
+    }
+
+    /// `batch`, each instruction ready only when asked for a second time, so
+    /// a writer cannot take the next one while it has one in hand.
+    fn one_at_a_time(batch: Vec<Instruction>) -> impl futures_util::Stream<Item = Instruction> {
+        stream::iter(batch).then(|instruction| async {
+            let mut asked = false;
+            poll_fn(|context| {
+                if std::mem::replace(&mut asked, true) {
+                    return Poll::Ready(());
+                }
+                context.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+            instruction
+        })
+    }
+
+    /// `blocks` as a replica that starts with none of them reads them: a
+    /// node is held once it has been read, and until then a read that looks
+    /// only at what is held finds nothing.
+    #[derive(Clone)]
+    struct Replica<'a> {
+        blocks: Holding<'a, ObservingBlocks>,
+        held: Arc<Mutex<HashSet<dialog_common::Blake3Hash>>>,
+    }
+
+    impl<'a> Replica<'a> {
+        fn cold(blocks: &'a ObservingBlocks) -> Self {
+            Self {
+                blocks: Holding::new(blocks),
+                held: Arc::default(),
+            }
+        }
+    }
+
+    impl Provider<nodes::Read<CorpusNode>> for Replica<'_> {
+        fn execute<'a>(
+            &'a self,
+            mut read: nodes::Read<CorpusNode>,
+        ) -> Resume<'a, Result<Option<CorpusNode>, DialogSearchTreeError>> {
+            let mut held = self.held.lock().expect("not poisoned");
+            if read.local && !held.contains(&read.name) {
+                return Resume::now(Ok(None));
+            }
+            held.insert(read.name.clone());
+            read.local = false;
+            read.perform(&self.blocks)
+        }
+    }
+
+    impl Provider<nodes::Preload<CorpusNode>> for Replica<'_> {
+        fn execute<'a>(&'a self, _preload: nodes::Preload<CorpusNode>) -> Resume<'a, ()> {
+            Resume::now(())
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<blob::Load> for Replica<'_> {
+        async fn execute(&self, load: blob::Load) -> Result<Option<Buffer>, ArchiveError> {
+            load.perform(&self.blocks).await
+        }
+    }
+
+    /// Writes `batch` over `tree` as a commit does, and leaves what it
+    /// buffered in its buffers.
+    async fn commit(
+        tree: &mut Corpus,
+        blocks: &ObservingBlocks,
+        edition: u64,
+        batch: impl futures_util::Stream<Item = Instruction> + dialog_common::ConditionalSend,
+    ) -> Result<()> {
+        let version = Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let storage = Replica::cold(blocks);
+        let mut delta = ArchiveDelta::zero();
+        apply_buffered(tree, &storage, &mut delta, Some(version), batch, false).await?;
+        delta.flush_into(blocks.blocks());
+        Ok(())
+    }
+
+    /// What an instruction finds of its cell comes from the writes before it
+    /// in the batch and not from what was read ahead for it: two facts of one
+    /// cell, in either order, leave what they leave written one at a time.
+    #[dialog_common::test]
+    async fn it_sees_an_earlier_write_of_the_batch_past_what_it_read_ahead() -> Result<()> {
+        let pairs: Vec<fn() -> [Instruction; 2]> = vec![
+            || [replace_of("user:1", "b"), replace_of("user:1", "c")],
+            || [replace_of("user:1", "a"), replace_of("user:1", "b")],
+            || [assert_of("user:1", "b"), replace_of("user:1", "c")],
+            || [assert_of("user:1", "a"), retract_of("user:1", "a")],
+            || [retract_of("user:1", "a"), replace_of("user:1", "b")],
+            || [assert_of("user:1", "b"), retract_of("user:1", "b")],
+        ];
+        let standing = |tree: Corpus, blocks: ObservingBlocks| async move {
+            let (of, the) = ("user:1".parse()?, "test/field".parse()?);
+            let rows = tree.select_record(blocks, &of, &the).await?;
+            Ok::<_, anyhow::Error>(rows.into_iter().map(|fact| fact.is).collect::<Vec<_>>())
+        };
+        for (at, pair) in pairs.into_iter().enumerate() {
+            for reversed in [false, true] {
+                let mut left = Vec::new();
+                for together in [true, false] {
+                    let blocks = ObservingBlocks::new();
+                    let mut tree = Corpus::empty_in(test_subject());
+                    let first = stream::iter([assert_of("user:1", "a")]);
+                    commit(&mut tree, &blocks, 1, first).await?;
+                    let mut batch: Vec<Instruction> = pair().into();
+                    if reversed {
+                        batch.reverse();
+                    }
+                    let last = batch[1].clone();
+                    if together {
+                        commit(&mut tree, &blocks, 2, stream::iter(batch)).await?;
+                    } else {
+                        commit(&mut tree, &blocks, 2, one_at_a_time(batch)).await?;
+                    }
+                    let values = standing(tree.clone(), blocks).await?;
+                    match last {
+                        Instruction::Assert(fact, _) => assert!(values.contains(&fact.is)),
+                        Instruction::Retract(fact) => assert!(!values.contains(&fact.is)),
+                    }
+                    left.push((tree.root().clone(), values));
+                }
+                assert_eq!(left[0], left[1], "pair {at}, reversed {reversed}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A batch whose reads go out together stores the tree of one that reads
+    /// for one instruction at a time, block for block, from the same nodes:
+    /// over batches longer than the instructions held at once, of facts that
+    /// share cells within a batch and between them.
+    #[dialog_common::test]
+    async fn it_reads_for_many_instructions_together_and_stores_the_same_tree() -> Result<()> {
+        let mut state = 0x9e37_79b9_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut trees = [
+            (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
+            (Corpus::empty_in(test_subject()), ObservingBlocks::new()),
+        ];
+        let mut alone_for = Vec::new();
+        for (edition, (writes, entities)) in [
+            (2_000, 1_500),
+            (600, 1_500),
+            (300, 40),
+            (2, 1),
+            (600, 1_500),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let batch: Vec<Instruction> = (0..writes)
+                .map(|_| {
+                    let entity = format!("user:{}", next(entities));
+                    let value = format!("{:0>120}", next(3));
+                    match next(5) {
+                        0 => retract_of(&entity, &value),
+                        1 | 2 => replace_of(&entity, &value),
+                        _ => assert_of(&entity, &value),
+                    }
+                })
+                .collect();
+            let edition = edition as u64 + 1;
+            let [(together, ahead), (alone, single)] = &mut trees;
+            ahead.reset();
+            single.reset();
+            commit(together, ahead, edition, stream::iter(batch.clone())).await?;
+            commit(alone, single, edition, one_at_a_time(batch)).await?;
+            assert_eq!(together.root(), alone.root());
+
+            let reads = |blocks: &ObservingBlocks| {
+                let mut reads = blocks.read_log();
+                reads.sort();
+                reads
+            };
+            assert_eq!(reads(ahead), reads(single), "the same nodes, each once");
+            alone_for.push((ahead.longest_solo_run(), single.longest_solo_run()));
+        }
+        let (ahead, single) = alone_for[1];
+        assert!(ahead <= 3 && single >= 8, "waits one by one: {alone_for:?}");
         Ok(())
     }
 
