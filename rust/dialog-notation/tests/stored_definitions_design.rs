@@ -1,0 +1,1073 @@
+//! Experiments for `design/macros/stored-definitions-design.md`.
+//!
+//! The design stores a rule about syntax as one ordinary rule whose body
+//! holds the pattern and the template as the forms the author wrote, in
+//! the body's own encoding, with the rule's variables named by the
+//! engine's canonical labelling. These tests build that body for the
+//! rules the document shows, from their text, and measure it:
+//!
+//! - its bytes, beside the bytes of the same pattern as the value the
+//!   notation keeps a form as;
+//! - that two spellings of a rule (other names, premises, set members or
+//!   keys in another order) are one body, byte for byte;
+//! - what the labelling does with members that are alike but for their
+//!   variables.
+//!
+//! The body built here is the proposed one, not one the engine reads:
+//! nothing in the crates is changed. The labelling is the engine's own
+//! (`dialog_query::rule::canonical::labelling`), given atoms made here.
+//!
+//! Every test prints lines that start `DESIGN`; the document cites them.
+//!
+//! Run: `cargo test -p dialog-notation --test stored_definitions_design -- --nocapture --test-threads=1`.
+//!
+//! Native only: the measurements are of bytes, which do not differ in
+//! the browser.
+#![cfg(not(target_arch = "wasm32"))]
+// One test commits to a branch nothing else writes.
+#![allow(deprecated)]
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use anyhow::{Result, anyhow, bail};
+use dialog_corpus::{Cardinality, Fact, Selector, Value};
+use dialog_notation::syntax_rules::{Eval, Rules};
+use dialog_notation::{Syntax, read};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_query::attribute::AttributeDescriptor;
+use dialog_query::rule::canonical::{Atom, labelling};
+use dialog_query::{Any, DeductiveRule, Term, Type};
+use futures_util::TryStreamExt as _;
+use ipld_core::ipld::Ipld;
+
+/// A form as the proposed body says it: what the reader read, with no
+/// layout of a value in it.
+#[derive(Clone, Debug)]
+enum Node {
+    Variable(String),
+    Blank,
+    Constant(Value),
+    Word(String),
+    Apply {
+        operator: Box<Node>,
+        items: Vec<Node>,
+        terms: BTreeMap<String, Node>,
+    },
+    Tuple(Vec<Node>),
+    Set(Vec<Node>),
+    Struct {
+        entries: Vec<(Node, Node)>,
+        rest: Option<Box<Node>>,
+    },
+    Rest(Box<Node>),
+}
+
+fn word(syntax: &Syntax, name: &str) -> bool {
+    matches!(syntax, Syntax::Reference(word) if word == name)
+}
+
+/// The node `syntax` is: `... form` is one node, a struct whose keys are
+/// all the empty label is a set, and `...` among a struct's keys is its
+/// rest.
+fn node(syntax: &Syntax) -> Node {
+    match syntax {
+        Syntax::Variable(name) => Node::Variable(name.clone()),
+        Syntax::Blank => Node::Blank,
+        Syntax::Constant(value) => Node::Constant(value.clone()),
+        Syntax::Reference(name) => Node::Word(name.clone()),
+        Syntax::Tuple(items) => Node::Tuple(items.iter().map(node).collect()),
+        Syntax::Application(operator, operand) => {
+            if word(operator, "...") && operand.terms.is_empty() && operand.items.len() == 1 {
+                Node::Rest(Box::new(node(&operand.items[0])))
+            } else {
+                Node::Apply {
+                    operator: Box::new(node(operator)),
+                    items: operand.items.iter().map(node).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(name, term)| (name.clone(), node(term)))
+                        .collect(),
+                }
+            }
+        }
+        Syntax::Map(entries) => {
+            if !entries.is_empty() && entries.iter().all(|(key, _)| word(key, "")) {
+                Node::Set(entries.iter().map(|(_, member)| node(member)).collect())
+            } else {
+                let mut rest = None;
+                let mut kept = Vec::new();
+                for (key, value) in entries {
+                    if word(key, "...") {
+                        rest = Some(Box::new(node(value)));
+                    } else {
+                        kept.push((node(key), node(value)));
+                    }
+                }
+                Node::Struct {
+                    entries: kept,
+                    rest,
+                }
+            }
+        }
+    }
+}
+
+/// What a clause says of its entity: a form, written with a backtick,
+/// or a term.
+#[derive(Clone, Debug)]
+enum Is {
+    Form(Node),
+    Term(Node),
+}
+
+/// `(?of :the is)`.
+#[derive(Clone, Debug)]
+struct Clause {
+    of: Node,
+    the: String,
+    is: Is,
+}
+
+/// A rule as read: its conclusion, its premises and its name.
+#[derive(Clone, Debug)]
+struct Rule {
+    head: Clause,
+    premises: Vec<Clause>,
+    name: Option<String>,
+}
+
+fn relation(syntax: &Syntax) -> Result<String> {
+    match syntax {
+        Syntax::Constant(Value::Entity(entity)) => {
+            Ok(entity.to_string().trim_end_matches(':').to_string())
+        }
+        other => bail!("not a relation: {other:?}"),
+    }
+}
+
+/// The clauses `(?of :the is :the is ...)` says, one for each pair.
+fn clauses(syntax: &Syntax) -> Result<Vec<Clause>> {
+    let Syntax::Application(of, operand) = syntax else {
+        bail!("not a clause: {syntax:?}");
+    };
+    let mut clauses = Vec::new();
+    for pair in operand.items.chunks(2) {
+        let [the, is] = pair else {
+            bail!("a relation with no value: {syntax:?}");
+        };
+        let is = match is {
+            Syntax::Application(operator, operand)
+                if word(operator, "quasiquote") && operand.items.len() == 1 =>
+            {
+                Is::Form(node(&operand.items[0]))
+            }
+            other => Is::Term(node(other)),
+        };
+        clauses.push(Clause {
+            of: node(of),
+            the: relation(the)?,
+            is,
+        });
+    }
+    Ok(clauses)
+}
+
+/// `(deduce head :name name premise ...)` as a rule.
+fn rule(text: &str) -> Result<Rule> {
+    let syntax = Syntax::try_from(&read(text)?[0])?;
+    let Syntax::Application(_, operand) = &syntax else {
+        bail!("not a rule: {text}");
+    };
+    let mut items = operand.items.iter();
+    let head = clauses(items.next().ok_or_else(|| anyhow!("no conclusion"))?)?
+        .pop()
+        .ok_or_else(|| anyhow!("no conclusion"))?;
+    let mut name = None;
+    let mut premises = Vec::new();
+    while let Some(item) = items.next() {
+        if matches!(item, Syntax::Constant(Value::Entity(key)) if key.to_string() == "name:") {
+            name = Some(relation(items.next().ok_or_else(|| anyhow!("no name"))?)?);
+        } else {
+            premises.extend(clauses(item)?);
+        }
+    }
+    Ok(Rule {
+        head,
+        premises,
+        name,
+    })
+}
+
+fn each_variable(node: &Node, visit: &mut impl FnMut(&str)) {
+    match node {
+        Node::Variable(name) => visit(name),
+        Node::Blank | Node::Constant(_) | Node::Word(_) => {}
+        Node::Apply {
+            operator,
+            items,
+            terms,
+        } => {
+            each_variable(operator, visit);
+            items.iter().for_each(|item| each_variable(item, visit));
+            terms.values().for_each(|term| each_variable(term, visit));
+        }
+        Node::Tuple(items) | Node::Set(items) => {
+            items.iter().for_each(|item| each_variable(item, visit))
+        }
+        Node::Struct { entries, rest } => {
+            for (key, value) in entries {
+                each_variable(key, visit);
+                each_variable(value, visit);
+            }
+            if let Some(rest) = rest {
+                each_variable(rest, visit);
+            }
+        }
+        Node::Rest(form) => each_variable(form, visit),
+    }
+}
+
+fn each_clause(rule: &Rule, mut visit: impl FnMut(&Clause)) {
+    visit(&rule.head);
+    rule.premises.iter().for_each(visit);
+}
+
+/// How often each variable is written in the rule.
+fn uses(rule: &Rule) -> BTreeMap<String, usize> {
+    let mut uses = BTreeMap::new();
+    each_clause(rule, |clause| {
+        let mut count = |name: &str| *uses.entry(name.to_string()).or_insert(0) += 1;
+        each_variable(&clause.of, &mut count);
+        match &clause.is {
+            Is::Form(node) | Is::Term(node) => each_variable(node, &mut count),
+        }
+    });
+    uses
+}
+
+/// `node` with each variable written once in the rule as a blank: it
+/// binds nothing anything reads, as the engine spells a premise's.
+fn blanked(node: &Node, uses: &BTreeMap<String, usize>) -> Node {
+    let again = |node: &Node| blanked(node, uses);
+    match node {
+        Node::Variable(name) if uses.get(name) == Some(&1) => Node::Blank,
+        Node::Variable(_) | Node::Blank | Node::Constant(_) | Node::Word(_) => node.clone(),
+        Node::Apply {
+            operator,
+            items,
+            terms,
+        } => Node::Apply {
+            operator: Box::new(again(operator)),
+            items: items.iter().map(again).collect(),
+            terms: terms
+                .iter()
+                .map(|(name, term)| (name.clone(), again(term)))
+                .collect(),
+        },
+        Node::Tuple(items) => Node::Tuple(items.iter().map(again).collect()),
+        Node::Set(items) => Node::Set(items.iter().map(again).collect()),
+        Node::Struct { entries, rest } => Node::Struct {
+            entries: entries
+                .iter()
+                .map(|(key, value)| (again(key), again(value)))
+                .collect(),
+            rest: rest.as_ref().map(|rest| Box::new(again(rest))),
+        },
+        Node::Rest(form) => Node::Rest(Box::new(again(form))),
+    }
+}
+
+fn blank_once_used(rule: &Rule) -> Rule {
+    let uses = uses(rule);
+    let clause = |clause: &Clause| Clause {
+        of: blanked(&clause.of, &uses),
+        the: clause.the.clone(),
+        is: match &clause.is {
+            Is::Form(node) => Is::Form(blanked(node, &uses)),
+            Is::Term(node) => Is::Term(blanked(node, &uses)),
+        },
+    };
+    Rule {
+        head: clause(&rule.head),
+        premises: rule.premises.iter().map(clause).collect(),
+        name: rule.name.clone(),
+    }
+}
+
+fn map(entries: impl IntoIterator<Item = (&'static str, Ipld)>) -> Ipld {
+    Ipld::Map(
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect(),
+    )
+}
+
+fn bytes(ipld: &Ipld) -> Vec<u8> {
+    serde_ipld_dagcbor::to_vec(ipld).expect("dag-cbor of a value built here")
+}
+
+/// A constant as the engine's bodies say one (`{"text:": "x"}`).
+fn constant(value: &Value) -> Ipld {
+    let encoded = serde_ipld_dagcbor::to_vec(&Term::<Any>::Constant(value.clone()))
+        .expect("a constant has a wire form");
+    serde_ipld_dagcbor::from_slice(&encoded).expect("the wire form of a constant reads")
+}
+
+/// A variable as the engine's bodies say one.
+fn variable(name: &str) -> Ipld {
+    map([("?", map([("name", Ipld::String(name.to_string()))]))])
+}
+
+fn blank() -> Ipld {
+    map([("?", map([]))])
+}
+
+/// What names a variable while a body is spelled: the canonical names,
+/// or the hole a shape has where a variable stands.
+enum Naming<'a> {
+    Names(&'a BTreeMap<String, String>),
+    Holes,
+}
+
+impl Naming<'_> {
+    fn of(&self, name: &str) -> Ipld {
+        match self {
+            Naming::Names(names) => variable(names.get(name).map_or(name, String::as_str)),
+            Naming::Holes => variable("?"),
+        }
+    }
+}
+
+/// The form `node` in the proposed encoding: one map for each node, its
+/// one or two keys saying what it is. A set's members and a struct's
+/// entries are in the order of their bytes, so the order they were
+/// written in is not kept.
+fn spell(node: &Node, naming: &Naming<'_>) -> Ipld {
+    let again = |node: &Node| spell(node, naming);
+    match node {
+        Node::Variable(name) => naming.of(name),
+        Node::Blank => blank(),
+        Node::Constant(value) => constant(value),
+        Node::Word(name) => map([("word", Ipld::String(name.clone()))]),
+        Node::Apply {
+            operator,
+            items,
+            terms,
+        } => {
+            let mut entries = vec![("apply", again(operator))];
+            if !items.is_empty() {
+                entries.push(("items", Ipld::List(items.iter().map(again).collect())));
+            }
+            if !terms.is_empty() {
+                entries.push((
+                    "terms",
+                    Ipld::Map(
+                        terms
+                            .iter()
+                            .map(|(name, term)| (name.clone(), again(term)))
+                            .collect(),
+                    ),
+                ));
+            }
+            map(entries)
+        }
+        Node::Tuple(items) => map([("tuple", Ipld::List(items.iter().map(again).collect()))]),
+        Node::Set(members) => {
+            let mut members: Vec<Ipld> = members.iter().map(again).collect();
+            members.sort_by_key(bytes);
+            map([("set", Ipld::List(members))])
+        }
+        Node::Struct { entries, rest } => {
+            let mut pairs: Vec<Ipld> = entries
+                .iter()
+                .map(|(key, value)| Ipld::List(vec![again(key), again(value)]))
+                .collect();
+            pairs.sort_by_key(bytes);
+            let mut entries = vec![("struct", Ipld::List(pairs))];
+            if let Some(rest) = rest {
+                entries.push(("...", again(rest)));
+            }
+            map(entries)
+        }
+        Node::Rest(form) => map([("...", again(form))]),
+    }
+}
+
+fn is(is: &Is, naming: &Naming<'_>) -> Ipld {
+    match is {
+        Is::Form(node) => map([("match", map([("form", spell(node, naming))]))]),
+        Is::Term(node) => spell(node, naming),
+    }
+}
+
+fn cardinality(the: &str) -> Ipld {
+    Ipld::String(if the.ends_with('*') { "many" } else { "one" }.to_string())
+}
+
+/// The conclusion as a write of the body, as format 6 says one.
+fn write(clause: &Clause, naming: &Naming<'_>) -> Ipld {
+    map([
+        (
+            "attribute",
+            map([
+                ("cardinality", cardinality(&clause.the)),
+                ("the", Ipld::String(clause.the.clone())),
+            ]),
+        ),
+        ("is", is(&clause.is, naming)),
+        ("of", spell(&clause.of, naming)),
+    ])
+}
+
+/// A premise of the body, as format 6 says one.
+fn premise(clause: &Clause, naming: &Naming<'_>) -> Ipld {
+    map([
+        (
+            "assert",
+            map([
+                ("cardinality", cardinality(&clause.the)),
+                ("the", map([("symbol:", Ipld::String(clause.the.clone()))])),
+            ]),
+        ),
+        (
+            "where",
+            map([
+                ("is", is(&clause.is, naming)),
+                ("of", spell(&clause.of, naming)),
+            ]),
+        ),
+    ])
+}
+
+/// The proposed body of `rule` under `names`: format 7, its premises in
+/// the order of their bytes, one of each.
+fn body(rule: &Rule, names: &BTreeMap<String, String>) -> Vec<u8> {
+    let naming = Naming::Names(names);
+    let mut premises: Vec<Ipld> = rule
+        .premises
+        .iter()
+        .map(|clause| premise(clause, &naming))
+        .collect();
+    premises.sort_by_key(bytes);
+    premises.dedup();
+    bytes(&map([
+        ("format", Ipld::Integer(7)),
+        (
+            "rule",
+            map([
+                ("deduce", Ipld::List(vec![write(&rule.head, &naming)])),
+                ("when", Ipld::List(premises)),
+            ]),
+        ),
+    ]))
+}
+
+/// The atoms a form gives the labelling. A node whose parts have an
+/// order (an application, a tuple, a struct by its constant keys) names
+/// its variables by where they stand. A member of a set, and an entry of
+/// a struct whose key has a variable in it, has no place: it is an atom
+/// of its own, tied to its set by a variable no rule can write, so the
+/// order the members were written in is nowhere the labelling looks.
+struct Atoms {
+    atoms: Vec<Atom>,
+    ties: usize,
+}
+
+impl Atoms {
+    fn tie(&mut self) -> String {
+        self.ties += 1;
+        format!("#{}", self.ties - 1)
+    }
+
+    /// The shape of `node`, with the variables it names at `path` added
+    /// to `slots`.
+    fn shape(&mut self, node: &Node, path: &str, slots: &mut Vec<(String, String)>) -> Ipld {
+        match node {
+            Node::Variable(name) => {
+                slots.push((path.to_string(), name.clone()));
+                Naming::Holes.of(name)
+            }
+            Node::Blank => blank(),
+            Node::Constant(value) => constant(value),
+            Node::Word(name) => map([("word", Ipld::String(name.clone()))]),
+            Node::Apply {
+                operator,
+                items,
+                terms,
+            } => {
+                let mut entries =
+                    vec![("apply", self.shape(operator, &format!("{path}/@"), slots))];
+                if !items.is_empty() {
+                    entries.push((
+                        "items",
+                        Ipld::List(
+                            items
+                                .iter()
+                                .enumerate()
+                                .map(|(at, item)| self.shape(item, &format!("{path}/{at}"), slots))
+                                .collect(),
+                        ),
+                    ));
+                }
+                if !terms.is_empty() {
+                    entries.push((
+                        "terms",
+                        Ipld::Map(
+                            terms
+                                .iter()
+                                .map(|(name, term)| {
+                                    (
+                                        name.clone(),
+                                        self.shape(term, &format!("{path}/{name}:"), slots),
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    ));
+                }
+                map(entries)
+            }
+            Node::Tuple(items) => map([(
+                "tuple",
+                Ipld::List(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(at, item)| self.shape(item, &format!("{path}/{at}"), slots))
+                        .collect(),
+                ),
+            )]),
+            Node::Set(members) => {
+                let tie = self.tie();
+                slots.push((path.to_string(), tie.clone()));
+                for member in members {
+                    let mut own = Vec::new();
+                    let shape = self.shape(member, "", &mut own);
+                    self.member("member", shape, own, &tie);
+                }
+                map([("set", Ipld::String("?".into()))])
+            }
+            Node::Struct { entries, rest } => {
+                let mut placed = Vec::new();
+                let mut tie = None;
+                for (key, value) in entries {
+                    let mut named = false;
+                    each_variable(key, &mut |_| named = true);
+                    if named {
+                        let tie = tie.get_or_insert_with(|| self.tie()).clone();
+                        let mut own = Vec::new();
+                        let shape = Ipld::List(vec![
+                            self.shape(key, "/key", &mut own),
+                            self.shape(value, "/value", &mut own),
+                        ]);
+                        self.member("entry", shape, own, &tie);
+                    } else {
+                        let key = spell(key, &Naming::Holes);
+                        let at = format!("{path}/{}", hex(&bytes(&key)));
+                        placed.push(Ipld::List(vec![key, self.shape(value, &at, slots)]));
+                    }
+                }
+                placed.sort_by_key(bytes);
+                let mut shaped = vec![("struct", Ipld::List(placed))];
+                if let Some(tie) = tie {
+                    slots.push((format!("{path}/#"), tie));
+                }
+                if let Some(rest) = rest {
+                    shaped.push(("...", self.shape(rest, &format!("{path}/..."), slots)));
+                }
+                map(shaped)
+            }
+            Node::Rest(form) => map([("...", self.shape(form, &format!("{path}/..."), slots))]),
+        }
+    }
+
+    fn member(&mut self, kind: &str, shape: Ipld, mut slots: Vec<(String, String)>, tie: &str) {
+        slots.push(("^".to_string(), tie.to_string()));
+        self.push(
+            Ipld::List(vec![Ipld::String(kind.to_string()), shape]),
+            slots,
+        );
+    }
+
+    fn push(&mut self, shape: Ipld, mut slots: Vec<(String, String)>) {
+        slots.sort();
+        self.atoms.push(Atom {
+            shape: bytes(&shape),
+            slots,
+        });
+    }
+
+    fn clause(&mut self, kind: &str, clause: &Clause) {
+        let mut slots = Vec::new();
+        let of = self.shape(&clause.of, "of", &mut slots);
+        let said = match &clause.is {
+            Is::Form(node) => map([("form", self.shape(node, "is", &mut slots))]),
+            Is::Term(node) => self.shape(node, "is", &mut slots),
+        };
+        let shape = Ipld::List(vec![
+            Ipld::String(kind.to_string()),
+            Ipld::String(clause.the.clone()),
+            of,
+            said,
+        ]);
+        self.push(shape, slots);
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the labelling made of a rule.
+struct Labelled {
+    /// The proposed body, or none where the labelling refused the rule.
+    body: Option<Vec<u8>>,
+    atoms: usize,
+    spelled: usize,
+}
+
+/// The proposed body of `text`: variables written once made blanks, the
+/// rest named by the engine's labelling over the atoms above, and the
+/// whole spelled under those names.
+fn labelled(text: &str) -> Result<Labelled> {
+    let rule = blank_once_used(&rule(text)?);
+    let mut atoms = Atoms {
+        atoms: Vec::new(),
+        ties: 0,
+    };
+    atoms.clause("conclude", &rule.head);
+    for clause in &rule.premises {
+        atoms.clause("premise", clause);
+    }
+    let mut locals: Vec<String> = uses(&rule).into_keys().collect();
+    locals.extend((0..atoms.ties).map(|tie| format!("#{tie}")));
+    let mut spelled = 0;
+    let names = labelling(
+        &locals,
+        &atoms.atoms,
+        |classes: &[Vec<String>]| -> Result<BTreeMap<String, String>> {
+            let mut names = BTreeMap::new();
+            let mut next = 0;
+            for local in classes.iter().flatten() {
+                if !local.starts_with('#') {
+                    names.insert(local.clone(), format!("~{next}"));
+                    next += 1;
+                }
+            }
+            Ok(names)
+        },
+        |names| {
+            spelled += 1;
+            Ok(body(&rule, names))
+        },
+    )?;
+    Ok(Labelled {
+        body: names.map(|names| body(&rule, &names)),
+        atoms: atoms.atoms.len(),
+        spelled,
+    })
+}
+
+/// A dag-cbor body said as the data it is.
+fn shown(ipld: &Ipld, out: &mut String) {
+    match ipld {
+        Ipld::Map(map) => {
+            out.push('{');
+            for (at, (key, value)) in map.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&format!("{key:?}: "));
+                shown(value, out);
+            }
+            out.push('}');
+        }
+        Ipld::List(list) => {
+            out.push('[');
+            for (at, value) in list.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                shown(value, out);
+            }
+            out.push(']');
+        }
+        Ipld::String(text) => out.push_str(&format!("{text:?}")),
+        Ipld::Bool(flag) => out.push_str(&format!("{flag}")),
+        Ipld::Integer(integer) => out.push_str(&format!("{integer}")),
+        other => out.push_str(&format!("{other:?}")),
+    }
+}
+
+/// The bytes of each form `text` writes with a backtick, as the value
+/// the notation keeps a form as.
+fn as_values(text: &str) -> Result<Vec<usize>> {
+    fn quoted(syntax: &Syntax, sizes: &mut Vec<usize>) -> Result<()> {
+        match syntax {
+            Syntax::Application(operator, operand) => {
+                if word(operator, "quasiquote") && operand.items.len() == 1 {
+                    sizes.push(operand.items[0].encode()?.len());
+                    return Ok(());
+                }
+                for item in &operand.items {
+                    quoted(item, sizes)?;
+                }
+            }
+            Syntax::Tuple(items) => {
+                for item in items {
+                    quoted(item, sizes)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut sizes = Vec::new();
+    quoted(&Syntax::try_from(&read(text)?[0])?, &mut sizes)?;
+    Ok(sizes)
+}
+
+/// Print the proposed body of `text` and give its bytes.
+fn report(label: &str, text: &str) -> Result<Vec<u8>> {
+    let labelled = labelled(text)?;
+    let body = labelled
+        .body
+        .ok_or_else(|| anyhow!("{label}: the labelling refused the rule"))?;
+    let ipld: Ipld = serde_ipld_dagcbor::from_slice(&body)?;
+    let mut said = String::new();
+    shown(&ipld, &mut said);
+    let values = as_values(text)?;
+    println!(
+        "DESIGN {label} text {} bytes; proposed body {} bytes; atoms {}; bodies spelled by the search {}; its quoted forms as values {:?} = {} bytes",
+        text.len(),
+        body.len(),
+        labelled.atoms,
+        labelled.spelled,
+        values,
+        values.iter().sum::<usize>()
+    );
+    println!("DESIGN {label} body: {said}");
+    println!("DESIGN {label} hex: {}", hex(&body));
+    Ok(body)
+}
+
+/// (a) The smallest: one pattern and one expansion.
+const SMALLEST: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true)) :name :app/overdue
+  (?f :syntax/form `(app/overdue ?t)))"#;
+const SMALLEST_RENAMED: &str = r#"(deduce (?form :syntax/expansion `(?todo :todo/overdue true)) :name :app/overdue
+  (?form :syntax/form `(app/overdue ?todo)))"#;
+const SMALLEST_UNNAMED: &str = r#"(deduce (?f :syntax/expansion `(?t :todo/overdue true))
+  (?f :syntax/form `(app/overdue ?t)))"#;
+
+/// (b) A rest, and a template written once for each member.
+const EACH: &str = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)} :when #{... ?premise}}))
+  :name :app/assert-each
+  (?f :syntax/form `(app/assert-each #{... ?fact} ... ?premise)))"#;
+const EACH_RESPELLED: &str = r#"(deduce (?form :syntax/expansion `(app/do {:when #{... ?p} :effect #{... (assert ?each)}}))
+  :name :app/assert-each
+  (?form :syntax/form `(app/assert-each #{... ?each} ... ?p)))"#;
+
+/// (b) of the port as it is, with four premises.
+const INDUCE: &str = r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+  :name :app.do/induce
+  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :app.do/writes* true)
+  (?f :app.do/assert* (distinct ?asserts))
+  (?f :app.do/retract* (distinct ?retracts)))"#;
+const INDUCE_RESPELLED: &str = r#"(deduce (?form :syntax/induction* `(induce {:retract ?r :when #{... ?when} :assert ?a}))
+  :name :app.do/induce
+  (?form :app.do/retract* (distinct ?r))
+  (?form :app.do/assert* (distinct ?a))
+  (?form :app.do/writes* true)
+  (?form :syntax/form `(app/do {... ?rest :when #{... ?when}})))"#;
+
+/// (c) Keyword pairs.
+const PAIRS: &str = r#"(deduce (?f :syntax/expansion `(app/do {:effect #{... (assert ?fact)} :when #{... ?premise} ... {?key ?value}}))
+  :name :app/assert-each
+  (?f :syntax/form `(app/assert-each #{... ?fact} ... {?key ?value} ... ?premise)))"#;
+const PAIRS_RESPELLED: &str = r#"(deduce (?g :syntax/expansion `(app/do {... {?k ?v} :when #{... ?p} :effect #{... (assert ?x)}}))
+  :name :app/assert-each
+  (?g :syntax/form `(app/assert-each #{... ?x} ... {?k ?v} ... ?p)))"#;
+
+#[test]
+fn the_three_rules_about_syntax_as_proposed() -> Result<()> {
+    let smallest = report("a", SMALLEST)?;
+    assert_eq!(smallest, report("a-renamed", SMALLEST_RENAMED)?);
+    assert_eq!(
+        smallest,
+        report("a-unnamed", SMALLEST_UNNAMED)?,
+        "a name is no part of the body"
+    );
+    let each = report("b", EACH)?;
+    assert_eq!(each, report("b-respelled", EACH_RESPELLED)?);
+    let induce = report("b-induce", INDUCE)?;
+    assert_eq!(induce, report("b-induce-respelled", INDUCE_RESPELLED)?);
+    let pairs = report("c", PAIRS)?;
+    assert_eq!(pairs, report("c-respelled", PAIRS_RESPELLED)?);
+    Ok(())
+}
+
+/// Two members of a set in a pattern, written in either order with
+/// other names (#1480).
+const SET_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/pair
+  (?f :syntax/form `(app/pair #{(first ?a) (second ?b)})))"#;
+const SET_OTHER: &str = r#"(deduce (?g :syntax/expansion `(app/both ?x ?y)) :name :app/pair
+  (?g :syntax/form `(app/pair #{(second ?y) (first ?x)})))"#;
+
+/// Two members alike but for their variables, which the template tells
+/// apart: the same rule whichever is written first.
+const ALIKE_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/alike
+  (?f :syntax/form `(app/alike #{(item ?a) (item ?b)})))"#;
+const ALIKE_OTHER: &str = r#"(deduce (?f :syntax/expansion `(app/both ?b ?a)) :name :app/alike
+  (?f :syntax/form `(app/alike #{(item ?a) (item ?b)})))"#;
+
+/// Two members alike that nothing tells apart: the template is a set
+/// too.
+const TIED_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/both #{?a ?b})) :name :app/tied
+  (?f :syntax/form `(app/tied #{(item ?a) (item ?b)})))"#;
+const TIED_OTHER: &str = r#"(deduce (?f :syntax/expansion `(app/both #{?y ?x})) :name :app/tied
+  (?f :syntax/form `(app/tied #{(item ?x) (item ?y)})))"#;
+
+/// Two rules that differ in what they mean: the template pairs the
+/// members with other words.
+const APART_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/both ?a ?b)) :name :app/apart
+  (?f :syntax/form `(app/apart #{(first ?a) (second ?b)})))"#;
+const APART_OTHER: &str = r#"(deduce (?f :syntax/expansion `(app/both ?b ?a)) :name :app/apart
+  (?f :syntax/form `(app/apart #{(first ?a) (second ?b)})))"#;
+
+/// Two named parts of a pattern, written in either order.
+const KEYS_ONE: &str = r#"(deduce (?f :syntax/expansion `(app/done ?w ?e)) :name :app/opt
+  (?f :syntax/form `(app/opt {:when ?w :effect ?e})))"#;
+const KEYS_OTHER: &str = r#"(deduce (?f :syntax/expansion `(app/done ?when ?effect)) :name :app/opt
+  (?f :syntax/form `(app/opt {:effect ?effect :when ?when})))"#;
+
+#[test]
+fn members_and_keys_in_either_order_are_one_body() -> Result<()> {
+    assert_eq!(
+        report("set-order", SET_ONE)?,
+        report("set-order-other", SET_OTHER)?
+    );
+    assert_eq!(
+        report("set-alike", ALIKE_ONE)?,
+        report("set-alike-other", ALIKE_OTHER)?
+    );
+    assert_eq!(
+        report("set-tied", TIED_ONE)?,
+        report("set-tied-other", TIED_OTHER)?
+    );
+    assert_eq!(
+        report("key-order", KEYS_ONE)?,
+        report("key-order-other", KEYS_OTHER)?
+    );
+    assert_ne!(
+        report("set-apart", APART_ONE)?,
+        report("set-apart-other", APART_OTHER)?,
+        "two rules that expand differently are two bodies"
+    );
+    Ok(())
+}
+
+/// A pattern of `count` members alike but for their variables, and a
+/// template that is a set of them, written in the order `order` gives.
+fn alike(count: usize, order: impl Fn(usize) -> usize) -> String {
+    let members: Vec<String> = (0..count)
+        .map(|at| format!("(item ?v{})", order(at)))
+        .collect();
+    let filled: Vec<String> = (0..count).map(|at| format!("?v{at}")).collect();
+    format!(
+        "(deduce (?f :syntax/expansion `(app/all #{{{}}})) (?f :syntax/form `(app/alike #{{{}}})))",
+        filled.join(" "),
+        members.join(" ")
+    )
+}
+
+/// A pattern of `count` members alike, each used at its own place of a
+/// template that has an order.
+fn placed(count: usize, order: impl Fn(usize) -> usize) -> String {
+    let members: Vec<String> = (0..count)
+        .map(|at| format!("(item ?v{})", order(at)))
+        .collect();
+    let filled: Vec<String> = (0..count).map(|at| format!("?v{at}")).collect();
+    format!(
+        "(deduce (?f :syntax/expansion `(app/all {})) (?f :syntax/form `(app/alike #{{{}}})))",
+        filled.join(" "),
+        members.join(" ")
+    )
+}
+
+/// What the labelling does as the number of members alike grows: how
+/// many bodies the search spells, how long it takes, and whether it
+/// refuses. Two spellings are compared at each size.
+#[test]
+fn many_members_alike() -> Result<()> {
+    for count in [2usize, 4, 8, 16, 32, 64] {
+        for (kind, text, other) in [
+            (
+                "tied",
+                alike(count, |at| at),
+                alike(count, |at| count - 1 - at),
+            ),
+            (
+                "placed",
+                placed(count, |at| at),
+                placed(count, |at| (at * 7 + 3) % count),
+            ),
+        ] {
+            let started = Instant::now();
+            let one = labelled(&text)?;
+            let took = started.elapsed();
+            let other = labelled(&other)?;
+            println!(
+                "DESIGN alike {kind} {count} members: {} atoms, {} bodies spelled, {:?}, {}, body {} bytes, two spellings one body: {}",
+                one.atoms,
+                one.spelled,
+                took,
+                if one.body.is_some() {
+                    "labelled"
+                } else {
+                    "refused"
+                },
+                one.body.as_ref().map_or(0, Vec::len),
+                one.body == other.body
+            );
+            assert_eq!(
+                one.body.is_some(),
+                other.body.is_some(),
+                "a rule is refused in every spelling or in none"
+            );
+            if kind == "tied" || count != 64 {
+                assert_eq!(one.body, other.body);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An ordinary rule, a claim and a concept, as the forms they are: what
+/// the notation keeps each as a value, for the comparison the document
+/// makes with the bodies the engine stores today.
+#[test]
+fn ordinary_definitions_as_values() -> Result<()> {
+    for (label, text) in [
+        ("rule", "(deduce (?t :todo/loud ?x) (?t :todo/text ?x))"),
+        (
+            "claim",
+            "(claim (:todo/state [:open :done]) :xyz.todo/state)",
+        ),
+        (
+            "concept",
+            "(concept (?t :todo/pending {:text ?x})\n  (?t :todo/text ?x :todo/state :open))",
+        ),
+    ] {
+        let syntax = Syntax::try_from(&read(text)?[0])?;
+        println!(
+            "DESIGN ordinary {label}: {} bytes of text, {} bytes as the value of its form",
+            text.len(),
+            syntax.encode()?.len()
+        );
+    }
+    Ok(())
+}
+
+/// What the engine stores for an attribute's declaration, which is what
+/// the design stores a claim as: every fact, with its bytes.
+#[tokio::test]
+async fn a_claim_as_an_attribute_declaration() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let attribute = AttributeDescriptor::new(
+        "xyz.todo/text".parse()?,
+        "",
+        Cardinality::One,
+        Some(Type::String),
+    );
+    branch
+        .transaction()
+        .declare(&attribute)?
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().the_starting_with("dialog.attribute/"))
+        .to_owned()
+        .perform(&operator)
+        .await?
+        .try_collect()
+        .await?;
+    let mut total = 0;
+    for fact in &facts {
+        let (of, the) = (fact.of.to_string(), fact.the.to_string());
+        let bytes = of.len() + the.len() + fact.is.to_bytes().len();
+        total += bytes;
+        println!(
+            "DESIGN claim fact ({of} {the} {:?}) = {bytes} bytes",
+            fact.is
+        );
+    }
+    println!(
+        "DESIGN claim total {} facts, {total} bytes once",
+        facts.len()
+    );
+    Ok(())
+}
+
+/// The claims of the relations the port's rules read beside the form.
+const PORT_CLAIMS: &str = r#"
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:app.do/writes* boolean) :app.do.form/writes)
+(claim (:app.do/derives* boolean) :app.do.form/derives)
+"#;
+
+/// What a load pays where the stored body is the rule as written and
+/// the engine's patterns are made of it when it is loaded: the time to
+/// read, lower and compile a rule on the engine alone, beside the time
+/// to decode and compile the ordinary rules it lowers to, which is what
+/// a load pays where those are what is stored.
+#[test]
+fn what_lowering_at_load_costs() -> Result<()> {
+    const ROUNDS: u32 = 200;
+    for (label, text) in [
+        ("a", SMALLEST),
+        ("b", EACH),
+        ("b-induce", INDUCE),
+        ("c", PAIRS),
+    ] {
+        let text = format!("{PORT_CLAIMS}\n{text}");
+        let rules = Rules::read_by(&text, Eval::Engine).map_err(|error| anyhow!("{error}"))?;
+        let bodies: Vec<Vec<u8>> = rules.compiled().map(DeductiveRule::encode).collect();
+
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            Rules::read_by(&text, Eval::Engine).map_err(|error| anyhow!("{error}"))?;
+        }
+        let lowered = started.elapsed() / ROUNDS;
+
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            Rules::read_by(&text, Eval::Inverted).map_err(|error| anyhow!("{error}"))?;
+        }
+        let inverted = started.elapsed() / ROUNDS;
+
+        let started = Instant::now();
+        for _ in 0..ROUNDS {
+            for body in &bodies {
+                DeductiveRule::decode(body).map_err(|error| anyhow!("{error:?}"))?;
+            }
+        }
+        let decoded = started.elapsed() / ROUNDS;
+        println!(
+            "DESIGN load {label}: read, lower and compile on the engine alone {lowered:?}; read for \
+             the inverted match {inverted:?}; decode its {} lowered bodies {decoded:?}",
+            bodies.len()
+        );
+    }
+    Ok(())
+}
