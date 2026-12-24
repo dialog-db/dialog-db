@@ -1203,16 +1203,25 @@ async fn it_follows_the_rules_one_block_names_at_once() -> Result<()> {
 /// [`Extent::TOGETHER`] blocks, however
 /// many rules are held: a read of a relation that no rule derives uses none
 /// of them, so all it fetches ahead and not on demand is the guess.
+///
+/// Up to 10,000 rules. In a browser up to 3,000, as writing 10,000 there
+/// takes most of a minute; what is read ahead is decided by the same code.
 #[dialog_common::test]
 async fn it_guesses_at_a_fixed_number_of_blocks_whatever_is_held() -> Result<()> {
     let mut guessed = Vec::new();
-    for unused in [10, 60, 130, 1_000, 10_000] {
+    let most_held = if cfg!(target_arch = "wasm32") {
+        3_000
+    } else {
+        10_000
+    };
+    for unused in [10, 60, 130, 1_000, most_held] {
         let origin = Origin::holding(unused, Bodies::Short).await?;
         let mut fetched = Vec::new();
         for ahead in [false, true] {
             let (env, _, branch) = origin
                 .replica(test_session_with_peer().await, ahead)
                 .await?;
+            let env = env.in_rounds();
             env.reset();
             read(&env, &branch, "plain/name").await?;
             fetched.push(env.fetched());
