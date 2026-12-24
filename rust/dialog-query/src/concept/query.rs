@@ -1810,7 +1810,7 @@ impl ConceptQuery {
                                             standing,
                                             layer,
                                             deduced: true,
-                                            unbound,
+                                            unbound: head.filter(|_| unbound),
                                             source: Source::Shared(shared.clone(), index),
                                         };
                                         if placed.is_ok() {
@@ -1891,7 +1891,7 @@ impl ConceptQuery {
                                             standing,
                                             layer: placed.ok().flatten(),
                                             deduced: head.is_some(),
-                                            unbound,
+                                            unbound: head.filter(|_| unbound),
                                             source: Source::Owned(row),
                                         };
                                         match unplaced {
@@ -1936,7 +1936,7 @@ impl ConceptQuery {
                                 standing,
                                 layer,
                                 deduced: true,
-                                unbound: false,
+                                unbound: None,
                                 source: Source::Folded(folded.layers.clone()),
                             });
                         }
@@ -1980,17 +1980,14 @@ impl ConceptQuery {
                             false => None,
                         };
                         if let Some(layer) = &sharing
-                            && (!nowhere.is_empty() || candidates.iter().any(|each| each.unbound))
+                            && (!nowhere.is_empty() || candidates.iter().any(|each| each.unbound.is_some()))
                         {
                             let among = Among { asked: &asked, chosen: &chosen };
                             let everywhere: Vec<Candidate> =
                                 nowhere.into_iter().map(|(candidate, _)| candidate).collect();
-                            let rule = planned
-                                .installed()
-                                .iter()
-                                .find_map(DeductiveRule::source_identity);
+                            let rule = |at| planned.planned().nth(at).and_then(DeductiveRule::source_identity);
                             let (bound, open) =
-                                among.open(candidates, everywhere, rule, relation_name())?;
+                                among.open(candidates, everywhere, rule, &relation_name())?;
                             if !left_out.is_empty() {
                                 Provider::<LeaveOut>::execute(env, mem::take(&mut left_out)).await;
                             }
@@ -2015,7 +2012,7 @@ impl ConceptQuery {
                         }
                         // A deduction that holds within every layer competes in
                         // each, wherever it is answered.
-                        let survivors = if !nowhere.is_empty() || candidates.iter().any(|each| each.unbound) {
+                        let survivors = if !nowhere.is_empty() || candidates.iter().any(|each| each.unbound.is_some()) {
                             let among = Among { asked: &asked, chosen: &chosen };
                             let (survivors, unanswered) = among.elect(candidates, nowhere)?;
                             left_out.extend(unanswered);
@@ -2941,8 +2938,8 @@ struct Candidate {
     /// Whether it holds within every layer, for a read binding each: a
     /// deduction of a body that reads each layer
     /// ([`ConceptRules::unbound`]), which its layer only says where to
-    /// answer.
-    unbound: bool,
+    /// answer. It is then the rule's place among those planned.
+    unbound: Option<usize>,
     source: Source,
 }
 
@@ -3330,7 +3327,7 @@ where
         for Cell { placed, nowhere } in cells.into_values() {
             let everywhere: Vec<Candidate> = placed
                 .iter()
-                .filter(|candidate| candidate.unbound)
+                .filter(|candidate| candidate.unbound.is_some())
                 .chain(nowhere.iter().map(|(candidate, _)| candidate))
                 .cloned()
                 .collect();
@@ -3343,7 +3340,10 @@ where
             let mut answers = Vec::new();
             for layer in layers {
                 let within = |candidate: &&Candidate| candidate.layer == layer;
-                let bound = placed.iter().filter(within).filter(|each| !each.unbound);
+                let bound = placed
+                    .iter()
+                    .filter(within)
+                    .filter(|each| each.unbound.is_none());
                 let won = self.won(bound.cloned().chain(everywhere.iter().cloned()).collect())?;
                 let mut answered = Vec::new();
                 for candidate in placed.iter().filter(within) {
@@ -3377,8 +3377,8 @@ where
         &self,
         candidates: Vec<Candidate>,
         nowhere: Vec<Candidate>,
-        rule: Option<Entity>,
-        relation: String,
+        rule: impl Fn(usize) -> Option<Entity>,
+        relation: &str,
     ) -> Result<(Vec<Candidate>, Vec<(Candidate, Open)>), EvaluationError> {
         #[derive(Default)]
         struct Cell {
@@ -3391,7 +3391,7 @@ where
                 candidate.entity = cell(&candidate.entity, &[u8::from(candidate.deduced)]);
             }
             let cell = cells.entry(candidate.entity.clone()).or_default();
-            match candidate.unbound {
+            match candidate.unbound.is_some() {
                 true => cell.everywhere.push(candidate),
                 false => cell.bound.push(candidate),
             }
@@ -3443,8 +3443,8 @@ where
                 let open = Open {
                     places,
                     excluded,
-                    rule: rule.clone(),
-                    relation: relation.clone(),
+                    rule: candidate.unbound.and_then(&rule),
+                    relation: relation.to_string(),
                 };
                 opened.push((candidate, open));
             }

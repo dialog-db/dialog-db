@@ -1328,6 +1328,68 @@ async fn it_reads_an_optional_field_in_a_shared_layer() -> Result<()> {
     Ok(())
 }
 
+/// A recursion whose rules share a layer between a definition that reads
+/// every layer and a fact answers alike in every order, live and
+/// anew, and as one over the facts themselves (#1423).
+#[dialog_common::test]
+async fn it_answers_a_recursion_that_shares_a_layer_in_every_order() -> Result<()> {
+    let writes = [
+        "(assert (e:1 :g/link* e:2 :in memory:a))",
+        "(assert (e:2 :g/link* e:3 :in memory:a))",
+        "(assert (e:2 :g/link* e:4 :in memory:b))",
+        "(assert (e:3 :g/link* e:1 :in memory:a))",
+        "(assert (e:3 :g/f* 7 :in memory:a))",
+        "(assert (e:4 :g/f* 8 :in memory:b))",
+        "(assert (e:4 :g/f* 9 :in memory:a))",
+        "(retract (e:2 :g/link* e:3 :in memory:a))",
+        "(assert (e:2 :g/link* e:3 :in memory:a))",
+    ];
+    let mut wrong = Vec::new();
+    for base in orders(&["(?x :d/f* ?v :in ?l)", "(?x :g/link* _ :in ?l)"]) {
+        for step in orders(&[
+            "(?x :d/link* ?y :in ?l)",
+            "(?x :g/link* ?y :in ?l)",
+            "(?y :o/reach* ?v)",
+        ]) {
+            let mut replica = Replica::open(&format!(
+                "{PINNED}
+(claim (:o/reach* natural) :demo.o/reach)
+(claim (:p/reach* natural) :demo.p/reach)
+(deduce (?x :o/reach* ?v) {})
+(deduce (?x :o/reach* ?v) {})
+(deduce (?x :p/reach* ?v) (?x :g/f* ?v :in ?l) (?x :g/link* _ :in ?l))
+(deduce (?x :p/reach* ?v) (?x :g/link* ?y) (?y :p/reach* ?v))",
+                base.join(" "),
+                step.join(" ")
+            ))
+            .await?;
+            let select = "(select (?x :o/reach* ?v))";
+            let mut standing = replica.keep(select)?;
+            let mut live = 0;
+            for write in writes {
+                replica.write(write).await?;
+                if let Some(rows) = standing.poll(&replica.operator).await? {
+                    live = rows.len();
+                }
+                let anew = replica.rows(select).await?;
+                let facts = replica
+                    .rows("(select (?x :p/reach* ?v))")
+                    .await?
+                    .iter()
+                    .map(|row| row.replace(":p/", ":o/"))
+                    .collect::<Vec<_>>();
+                if anew != facts || live != facts.len() {
+                    wrong.push(format!(
+                        "{anew:?}, {live} live, not {facts:?} after {write}: {base:?} {step:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    Ok(())
+}
+
 mod support {
     pub mod filesystem;
     #[cfg(feature = "integration-tests")]
