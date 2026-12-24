@@ -1150,14 +1150,14 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     let [Step::Deduce(rule)] = compiled.steps.as_slice() else {
         panic!("{:?}", compiled.steps);
     };
-    let partitions: Vec<&Proposition> = rule
-        .descriptor()
+    let descriptor = rule.descriptor();
+    let partitions: Vec<&Proposition> = descriptor
         .when
         .iter()
         .filter(|proposition| kind(proposition) == "collection/partition")
         .collect();
     let [partition] = partitions.as_slice() else {
-        panic!("{:?}", rule.descriptor().when);
+        panic!("{:?}", descriptor.when);
     };
     let back = engine::premises(partition)?;
     let [premise] = back.as_slice() else {

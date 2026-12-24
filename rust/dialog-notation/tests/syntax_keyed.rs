@@ -227,7 +227,7 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
     // a keyword and its value after a subject that is no word.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (379, 9, 1467, 542, 9, 0)
+        (377, 9, 1457, 538, 9, 0)
     );
     Ok(())
 }

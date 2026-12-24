@@ -150,9 +150,9 @@ What this changes for you:
   the rule runs. Its variables are its own: one written twice says two
   parts of a member are alike, and none binds or reads a variable of the
   rule, so two rules that differ in what they call them are one rule.
-- The notation writes it as a premise of two records, in a rule of the
-  primitive forms and as a named formula, `(:collection/partition of:
-  ?effects by: [:assert _] match: ?asserts rest: ?others)`.
+- The notation writes it as a premise of two records, `({:of ?effects :by
+  [:assert _]} collection/partition {:match ?asserts :rest ?others})`,
+  in any rule and in a rule of the primitive forms.
 - It is named beside `collection/member`, not `set/partition`, since it
   parts a list as well.
 

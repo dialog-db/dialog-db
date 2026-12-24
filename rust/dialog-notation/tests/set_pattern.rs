@@ -41,7 +41,7 @@ const ORDERS: &str = r#"
   ({:of ?effects :by ["assert" _]} collection/partition {:match ?kept :rest ?left}))
 (deduce (?o :order/left ?left)
   (?o :order/effects ?effects)
-  (:collection/partition of: ?effects by: ["assert" _] rest: ?left))"#;
+  ({:of ?effects :by ["assert" _]} collection/partition {:match _ :rest ?left}))"#;
 
 /// The rows `select` answers over [`ORDERS`], sorted.
 async fn rows(select: &str) -> Result<Vec<String>> {
@@ -117,8 +117,7 @@ async fn a_part_written_alone_holds_one_member_and_a_run_lets_others_through() -
 }
 
 /// `collection/partition` gives the members that fit its pattern and
-/// the others, each a set as what it was given is, written as a premise
-/// of two records and as a named formula.
+/// the others, each a set as what it was given is.
 #[dialog_common::test]
 async fn a_rule_parts_a_set_by_a_pattern_it_names() -> Result<()> {
     assert_eq!(

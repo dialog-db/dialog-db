@@ -253,11 +253,11 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
 }
 
 /// The shape with its effects in one set takes the other shape's rules
-/// and three more, one for each kind of effect it takes into its set.
+/// and one more, which parts the effects of its set by their kind.
 #[dialog_common::test]
 fn it_counts_the_rules_each_shape_takes() {
     assert_eq!(definitions(KEYS), 8);
-    assert_eq!(definitions(EFFECTS), 11);
+    assert_eq!(definitions(EFFECTS), 9);
 }
 
 /// The example run on a branch: adding an item names it and tags it new

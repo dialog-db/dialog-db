@@ -2202,6 +2202,8 @@ fn one(
 ///   entity it derives is of one record, so the entity gives the record,
 ///   as a subjectless fact's subject gives its value. No other formula
 ///   fixes an input;
+/// - `collection/partition` fixes what it gives, `match:` and `rest:`,
+///   once the collection it is given is fixed;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
@@ -2235,6 +2237,21 @@ fn fixes(
         };
         return match subject_fixed && one(term, &relation, fixed, functional) {
             true => names(term),
+            false => Vec::new(),
+        };
+    }
+    // A partition gives the members that fit its pattern and the
+    // others, both of the collection it is given and of nothing else:
+    // the variables of its pattern are its own.
+    if let Syntax::Application(operator, operand) = premise
+        && operator.as_label() == Some(crate::compile::PARTITION)
+    {
+        return match operand.terms.get("of").is_some_and(all_fixed) {
+            true => ["match", "rest"]
+                .iter()
+                .filter_map(|part| operand.terms.get(*part))
+                .flat_map(names)
+                .collect(),
             false => Vec::new(),
         };
     }

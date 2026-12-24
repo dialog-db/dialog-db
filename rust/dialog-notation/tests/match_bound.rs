@@ -1,16 +1,24 @@
-//! A rule about syntax whose set pattern could try more ways to take a
-//! form's members than any check has time for is refused as an expansion
-//! that does not end, naming the rule, instead of running on (the
-//! milestone "Macros as data", delivery (a): a peer's looping macro is
-//! refused at each use).
+//! A rule about syntax whose match or fill costs more than any check
+//! has time for is refused as an expansion that does not end, naming the
+//! rule, instead of running on (the milestone "Macros as data", delivery
+//! (a): a peer's looping macro is refused at each use).
+//!
+//! A set pattern parts a set in one pass, so it is no longer what costs:
+//! a pattern that would have been tried every way, `#{?a ?b}`, is refused
+//! where its rule is defined
+//! ([`it_refuses_where_it_is_defined_a_set_pattern_that_was_tried_every_way`]).
+//! What costs here is a map pattern that looks for many keys a form's
+//! map does not have: every one is compared with every key the map has
+//! ([`absent`]).
 //!
 //! Some tests here guard against refusing too much and pass on the
 //! code before the bound as well: they assert that a document is taken,
 //! or refused for no rule expanding it, never `Endless`.
-//! `it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply`,
+//! `it_takes_a_match_within_its_budget_as_one_that_does_not_apply`,
 //! `it_takes_many_uses_of_a_macro_of_many_conclusions`,
 //! `it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit`,
-//! `it_takes_many_uses_of_a_set_pattern_naming_its_member_first` and
+//! `it_takes_many_uses_of_a_set_pattern_whichever_part_is_written_first`,
+//! `it_parts_a_set_of_large_members_in_one_pass` and
 //! `it_fills_a_repeat_and_a_written_set_in_linear_work` are these; the
 //! last took about a hundred seconds before filling was made linear.
 
@@ -19,15 +27,56 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::{Analyzer, Error, Segment, check, check_forms};
+use dialog_query::SetPatternError;
 
-/// A macro whose set pattern takes six members of any kind and then one
-/// that no member is, `(:never ?g)`: against a set of `n` members it
-/// tries every way to take six of them before the seventh fails, `n!/(n-6)!`.
-const SLOW: &str = r#"
-(deduce {:when   #{(?form :syntax/form `(app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
-         :assert #{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}
-         :name   :app/slow})
-"#;
+/// How many keys a costly rule looks for that no form here has.
+const ABSENT: usize = 2_000;
+
+/// `count` entries of a map pattern, each a key no form here has under a
+/// blank. A key a map leaves out matches a blank, once it has been
+/// compared with every key the map has, so a pattern of these against a
+/// map of `n` entries burns `count` times `n` comparisons.
+fn absent(count: usize) -> String {
+    (0..count)
+        .map(|at| format!(":p{at} _"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `count` entries of a map, `tag` under the first of them, which tells
+/// two maps of one size apart.
+fn fields(count: usize, tag: usize) -> String {
+    (0..count)
+        .map(|at| match at {
+            0 => format!(":f0 {tag}"),
+            _ => format!(":f{at} {at}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A macro whose pattern looks for [`ABSENT`] keys no form has, and then
+/// for one under which no form has what it wants, so it never applies:
+/// against a map of `n` entries it compares every key it looks for with
+/// each of them before it fails.
+fn slow_rule() -> String {
+    format!(
+        "(deduce {{:when   #{{(?form :syntax/form `(app/slow {{{} :never (no ?g) ... _}}))}}
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}}
+         :name   :app/slow}})",
+        absent(ABSENT)
+    )
+}
+
+/// The entries of the map a costly use holds: a walk of it burns more
+/// than a walk may.
+const SLOW: usize = 600;
+
+/// A use of [`slow_rule`] that costs more than a walk may burn, told
+/// apart from the others by `tag`.
+fn slow(tag: usize) -> String {
+    format!("(app/slow {{{}}})", fields(SLOW, tag))
+}
 
 /// The refusals a check of `text` gives, each the error it is.
 fn refusals(text: &str) -> Result<Vec<Error>> {
@@ -39,28 +88,75 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
         .collect())
 }
 
-/// Against twelve members the pattern would try about four million ways
-/// before it fails: the form is refused as `Endless`, naming the rule,
-/// once its work is spent, and the check returns.
+/// A rule about syntax whose pattern is `#{…}` with the members it takes
+/// written in `pattern`, under the word `word`.
+fn set_rule(word: &str, pattern: &str) -> String {
+    format!(
+        "(deduce {{:when #{{(?form :syntax/form `({word} #{{{pattern}}}))}} \
+         :assert #{{(?form :syntax/expansion* `(assert (app:x :{word} true)))}} :name :{word}}})"
+    )
+}
+
+/// A set pattern whose parts were tried every way against a set's
+/// members, four million ways for six variables against twelve members,
+/// is refused where its rule is defined: its parts do not say which of
+/// them holds a member. No use of it is matched at all, so none is
+/// refused as `Endless`: each is a form no rule expands.
 #[dialog_common::test]
-fn it_refuses_a_set_match_past_its_tries_naming_the_rule() -> Result<()> {
-    let refused = refusals(&format!(
-        "{SLOW}\n(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 12}})"
-    ))?;
+fn it_refuses_where_it_is_defined_a_set_pattern_that_was_tried_every_way() -> Result<()> {
+    for pattern in [
+        "?a ?b ?c ?d ?e ?f (:never ?g)",
+        "?a ?b",
+        "[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r",
+        "?a ?b ?c ?d \"zz-never\"",
+    ] {
+        let refused = refusals(&format!(
+            "{}\n(app/tried #{{1 2 3 4 5 6 7 8 9 10 11 12}})",
+            set_rule("app/tried", pattern)
+        ))?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [
+                    Error::SetPattern(_, SetPatternError::EqualSpecificity { .. }),
+                    Error::Unknown(_)
+                ]
+            ),
+            "{pattern}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A match that costs more than a walk may burn is refused as `Endless`,
+/// naming the rule, once its budget is spent, and the check returns.
+#[dialog_common::test]
+fn it_refuses_a_match_past_its_budget_naming_the_rule() -> Result<()> {
+    let refused = refusals(&format!("{}\n{}", slow_rule(), slow(0)))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
-            if endless.through == ["app/slow"] && endless.past.contains("trying a set's members")),
-        "{refused:?}"
+            if endless.through == ["app/slow"] && endless.past.contains("comparing a map's keys")),
+        "{:?}",
+        refused
+            .iter()
+            .map(|error| error
+                .to_string()
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<String>())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }
 
-/// A try costs the parts of the member it tries and of what it copies,
-/// so a set of few but large members is refused as soon: twelve lists of
-/// a thousand numbers each, which with tries alone counted ran for
-/// seconds, are refused as `Endless` too.
+/// A set of few but large members is parted in one pass, each member
+/// asked of each part once: twelve lists of a thousand numbers each,
+/// against a pattern of a run and a part none of them fits, burn far
+/// less than a walk may, and the form is one no rule expands. Tried
+/// every way, the same members were refused as `Endless`.
 #[dialog_common::test]
-fn it_refuses_a_set_match_of_large_members_past_its_work() -> Result<()> {
+fn it_parts_a_set_of_large_members_in_one_pass() -> Result<()> {
     let list = format!(
         "[{}]",
         (1..=1000)
@@ -74,9 +170,12 @@ fn it_refuses_a_set_match_of_large_members_past_its_work() -> Result<()> {
         .map(|(at, list)| format!("[{at} {list}]"))
         .collect::<Vec<_>>()
         .join(" ");
-    let refused = refusals(&format!("{SLOW}\n(app/slow #{{{members}}})"))?;
+    let refused = refusals(&format!(
+        "{}\n(app/large #{{{members}}})",
+        set_rule("app/large", "... [?at ?list] (:never ?g)")
+    ))?;
     assert!(
-        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/slow"]),
+        matches!(refused.as_slice(), [Error::Unknown(_)]),
         "{:?}",
         refused
             .iter()
@@ -86,27 +185,12 @@ fn it_refuses_a_set_match_of_large_members_past_its_work() -> Result<()> {
     Ok(())
 }
 
-/// What a match walks is paid for, not only the members it tries: a set
-/// pattern of two variables against 1,200 members, whose every way to take
-/// two ends at the members left over, and a member pattern of 2,000
-/// variables tried against 900 members it does not fit. Each is refused as
-/// `Endless` once its work is spent; neither runs on (they ran for 94 and
-/// 6 seconds when only tries were counted).
+/// What a match walks is paid for, not only the members it asks: a
+/// member pattern of 2,000 variables asked of 3,000 members it does not
+/// fit is refused as `Endless` once its work is spent; it does not run on
+/// (it ran for 6 seconds when only tries were counted).
 #[dialog_common::test]
-fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<()> {
-    let pairs = r#"(deduce {:when   #{(?form :syntax/form `(app/pair #{?a ?b}))}
-         :assert #{(?form :syntax/expansion* `(assert (app:x :app/pair true)))}
-         :name   :app/pair})"#;
-    let members = (1..=1200)
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let refused = refusals(&format!("{pairs}\n(app/pair #{{{members}}})"))?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.through == ["app/pair"]),
-        "{refused:?}"
-    );
-
+fn it_refuses_a_match_whose_pattern_costs_past_its_work() -> Result<()> {
     let fields = (1..=2000)
         .map(|n| format!("?v{n}"))
         .collect::<Vec<_>>()
@@ -116,7 +200,7 @@ fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<
          :assert #{{(?form :syntax/expansion* `(assert (app:x :app/wide true)))}}
          :name   :app/wide}})"#
     );
-    let members = (1..=900)
+    let members = (1..=3000)
         .map(|n| format!("{{:j {n}}}"))
         .collect::<Vec<_>>()
         .join(" ");
@@ -133,10 +217,10 @@ fn it_refuses_a_match_whose_pattern_or_leftovers_cost_past_its_work() -> Result<
 }
 
 /// A map pattern of many keys matched against a map of many others
-/// compares every key with every other; a set pattern's tries repeat it.
-/// The comparisons are paid for, so the form is refused as `Endless` once
-/// its work is spent (it ran for 3 to 15 seconds when only the pattern's
-/// and the member's parts were counted).
+/// compares every key with every other. The comparisons are paid for, so
+/// the form is refused as `Endless` once its work is spent (it ran for 3
+/// to 15 seconds when only the pattern's and the member's parts were
+/// counted).
 #[dialog_common::test]
 fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() -> Result<()> {
     let keys = (0..1500)
@@ -144,7 +228,7 @@ fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() ->
         .collect::<Vec<_>>()
         .join(" ");
     let rule = format!(
-        r#"(deduce {{:when   #{{(?form :syntax/form `(app/a #{{?a ?b ?c ?d {{{keys}}}}}))}}
+        r#"(deduce {{:when   #{{(?form :syntax/form `(app/a #{{... ?a {{{keys}}}}}))}}
          :assert #{{(?form :syntax/expansion* `(assert (app:x :app/a true)))}}
          :name   :app/a}})"#
     );
@@ -164,35 +248,31 @@ fn it_refuses_a_set_of_map_matches_whose_key_comparisons_cost_past_its_work() ->
     Ok(())
 }
 
-/// The forms of a document are bounded together, by its size: a short
-/// use of a costly rule repeated through a document spends little more
-/// than one use does, and each use is refused as `Endless`. Bounded form
-/// by form alone, forty uses ran for 28 seconds.
+/// The forms of a document are bounded together, by its size: a use of
+/// a costly rule repeated through a document spends little more than one
+/// use does, and each use is refused as `Endless`. Bounded form by form
+/// alone, forty uses ran for 28 seconds.
 #[dialog_common::test]
 fn it_bounds_the_work_of_a_documents_forms_together() -> Result<()> {
-    let uses = vec!["(app/slow #{1 2 3 4 5 6 7 8 9 10 11 12})"; 40].join("\n");
-    let refused = refusals(&format!("{SLOW}\n{uses}"))?;
-    assert_eq!(refused.len(), 40, "{refused:?}");
+    let uses = vec![slow(0); 40].join("\n");
+    let refused = refusals(&format!("{}\n{uses}", slow_rule()))?;
+    assert_eq!(refused.len(), 40, "{}", refused.len());
     assert!(
         refused
             .iter()
-            .all(|error| matches!(error, Error::Endless(_))),
-        "{refused:?}"
+            .all(|error| matches!(error, Error::Endless(_)))
     );
     Ok(())
 }
 
-/// Against seven members the same pattern fails within its tries, `7!`:
-/// the rule does not apply, and the form is refused as any form no rule
-/// expands is, not as one whose expansion does not end.
+/// Against a map of seven entries the same pattern fails within its
+/// budget: the rule does not apply, and the form is refused as any form
+/// no rule expands is, not as one whose expansion does not end.
 #[dialog_common::test]
-fn it_takes_a_set_match_within_its_tries_as_one_that_does_not_apply() -> Result<()> {
-    let refused = refusals(&format!("{SLOW}\n(app/slow #{{1 2 3 4 5 6 7}})"))?;
+fn it_takes_a_match_within_its_budget_as_one_that_does_not_apply() -> Result<()> {
+    let refused = refusals(&format!("{}\n(app/slow {{{}}})", slow_rule(), fields(7, 0)))?;
     assert!(
-        !refused.is_empty()
-            && !refused
-                .iter()
-                .any(|error| matches!(error, Error::Endless(_))),
+        matches!(refused.as_slice(), [Error::Unknown(_)]),
         "{refused:?}"
     );
     Ok(())
@@ -273,44 +353,45 @@ fn it_takes_no_work_for_a_large_rule_at_forms_it_does_not_fit() -> Result<()> {
     Ok(())
 }
 
-/// A set pattern that names the member it wants before the members of
-/// any shape finds it at its first try, so a document may use it a
-/// thousand times: `#{[:id ?i] [?k ?v] ... ?r}` against sixty-one
-/// members. Written with the members of any shape first, the first of
-/// them takes the named member and every way to take the others is
-/// tried before it is given back, sixty times as much work a use.
+/// A set pattern costs the same whichever of its parts is written first,
+/// so a document may use it a thousand times either way: `#{[:id ?i] ...
+/// ?r}` and `#{... ?r [:id ?i]}` against sixty-one members. Tried in the
+/// order written, the member named last was found after every way to
+/// take the others, sixty times as much work a use.
 #[dialog_common::test]
-fn it_takes_many_uses_of_a_set_pattern_naming_its_member_first() -> Result<()> {
-    let rule = "(deduce {:when #{(?form :syntax/form `(app/rec ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))} \
-                :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :rec})";
-    let fields = (0..60)
-        .map(|at| format!("[:f{at} {at}]"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let uses = (0..1000)
-        .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let refused = refusals(&format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}"))?;
-    assert!(
-        refused.is_empty(),
-        "{:?}",
-        refused.iter().take(2).collect::<Vec<_>>()
-    );
+fn it_takes_many_uses_of_a_set_pattern_whichever_part_is_written_first() -> Result<()> {
+    for pattern in ["[:id ?i] ... ?r", "... ?r [:id ?i]"] {
+        let rule = format!(
+            "(deduce {{:when #{{(?form :syntax/form `(app/rec ?e #{{{pattern}}}))}} \
+             :assert #{{(?form :syntax/expansion* `(assert (?e :g/id ?i)))}} :name :rec}})"
+        );
+        let fields = (0..60)
+            .map(|at| format!("[:f{at} {at}]"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let uses = (0..1000)
+            .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let refused = refusals(&format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}"))?;
+        assert!(
+            refused.is_empty(),
+            "{pattern}: {:?}",
+            refused.iter().take(2).collect::<Vec<_>>()
+        );
+    }
     Ok(())
 }
 
-/// A part is paid for by its size, a long string by its bytes: sixteen
-/// strings of a hundred thousand bytes, which a set pattern of four
-/// variables copies at every try, are refused as `Endless` at once.
-/// Counted as one part each, they ran for half a minute and were taken.
+/// A part is paid for by its size, a long string by its bytes: sixty-four
+/// strings of a hundred thousand bytes, each compared with a string of
+/// the pattern as long, are refused as `Endless` at once. Counted as one
+/// part each, they were compared in full and taken.
 #[dialog_common::test]
-fn it_refuses_a_set_match_copying_long_strings_past_its_work() -> Result<()> {
-    let rule = r#"(deduce {:when   #{(?form :syntax/form `(app/s #{?a ?b ?c ?d "zz-never"}))}
-         :assert #{(?form :syntax/expansion* `(assert (app:x :app/s true)))}
-         :name   :app/s})"#;
+fn it_refuses_a_set_match_comparing_long_strings_past_its_work() -> Result<()> {
     let long = "a".repeat(100_000);
-    let members = (0..16)
+    let rule = set_rule("app/s", &format!("... ?a \"{long}zz-never\""));
+    let members = (0..64)
         .map(|at| format!("\"{long}{at}\""))
         .collect::<Vec<_>>()
         .join(" ");
@@ -320,38 +401,33 @@ fn it_refuses_a_set_match_copying_long_strings_past_its_work() -> Result<()> {
         "{:?}",
         refused
             .iter()
-            .map(|error| error.to_string().chars().take(160).collect::<String>())
+            .map(|error| error
+                .to_string()
+                .chars()
+                .rev()
+                .take(160)
+                .collect::<String>())
             .collect::<Vec<_>>()
     );
     Ok(())
 }
 
-/// A rule about syntax whose pattern is `#{…}` with the members it takes
-/// written in `pattern`, under the word `word`.
-fn set_rule(word: &str, pattern: &str) -> String {
-    format!(
-        "(deduce {{:when #{{(?form :syntax/form `({word} #{{{pattern}}}))}} \
-         :assert #{{(?form :syntax/expansion* `(assert (app:x :{word} true)))}} :name :{word}}})"
-    )
-}
-
 /// Every step of a match burns budget, the turns of a loop over a member
 /// pattern's parts among them: a member pattern of twenty thousand
-/// blanks, which a set pattern tries against each member left, is
-/// refused as `Endless` against twelve members. Charged only for each
-/// part of the pattern it reached and each try, the match looked over
-/// the twenty thousand parts for `...` at every try, uncounted, and the
-/// form was taken as one no rule expands.
+/// blanks, asked of each of 2,400 members, is refused as `Endless`.
+/// Charged only for each part of the pattern it reached and each try, the
+/// match looked over the twenty thousand parts for `...` at every try,
+/// uncounted, and the form was taken as one no rule expands.
 #[dialog_common::test]
 fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_budget() -> Result<()> {
     let blanks = vec!["_"; 20_000].join(" ");
-    let members = (0..12)
+    let members = (0..2_400)
         .map(|at| format!("[{at}]"))
         .collect::<Vec<_>>()
         .join(" ");
     let refused = refusals(&format!(
         "{}\n(app/t #{{{members}}})",
-        set_rule("app/t", &format!("?a ?b [{blanks}]"))
+        set_rule("app/t", &format!("... ?a [{blanks}]"))
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
@@ -366,10 +442,10 @@ fn it_refuses_a_set_match_whose_member_pattern_is_long_past_its_budget() -> Resu
 }
 
 /// Looking at whether a member is a set looks at each of its keys, and
-/// burns budget for each: a map pattern, `{:k ?v}`, tried against a member
-/// that is a set of a hundred thousand members at every try, is refused
-/// as `Endless`. Uncounted, every try looked over the hundred thousand
-/// keys and the form was taken as one no rule expands.
+/// burns budget for each: fifty map patterns, `{:k0 (v ?v0)}` and on, each
+/// asked of a member that is a set of a hundred thousand members, are
+/// refused as `Endless`. Uncounted, each looked over the hundred
+/// thousand keys and the form was taken as one no rule expands.
 #[dialog_common::test]
 fn it_refuses_a_map_pattern_tried_against_a_large_set_past_its_budget() -> Result<()> {
     let members = (0..12)
@@ -380,9 +456,13 @@ fn it_refuses_a_map_pattern_tried_against_a_large_set_past_its_budget() -> Resul
         .map(|at| at.to_string())
         .collect::<Vec<_>>()
         .join(" ");
+    let maps = (0..50)
+        .map(|at| format!("... {{:k{at} (v ?v{at})}}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     let refused = refusals(&format!(
         "{}\n(app/b #{{{members} #{{{large}}}}})",
-        set_rule("app/b", "[?a] [?b] {:k ?v}")
+        set_rule("app/b", &format!("... [?a] {maps}"))
     ))?;
     assert!(
         matches!(refused.as_slice(), [Error::Endless(endless)]
@@ -470,21 +550,32 @@ fn it_fills_a_repeat_and_a_written_set_in_linear_work() -> Result<()> {
     Ok(())
 }
 
-/// A use of `#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}` for each of `uses`
-/// entities, against `members` members besides `[:id …]`: the member it
-/// names is written last, so each use burns more than its walk's grant.
-fn named_last(uses: usize, members: usize) -> String {
-    let rule = "(deduce {:when #{(?form :syntax/form `(app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))} \
-                :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :rec})";
-    let fields = (0..members)
-        .map(|at| format!("[:f{at} {at}]"))
-        .collect::<Vec<_>>()
-        .join(" ");
+/// The rule `rec`, which takes the `:id` of a map and looks in it for
+/// [`ABSENT`] keys no form has: a use of it against a map of `n` entries
+/// compares each of those keys with every one of them, and is taken.
+fn rec_rule() -> String {
+    format!(
+        "(deduce {{:when #{{(?form :syntax/form `(app/rec ?e {{:id ?i {}... _}}))}} \
+         :assert #{{(?form :syntax/expansion* `(assert (?e :g/id ?i)))}} :name :rec}})",
+        looked_for()
+    )
+}
+
+/// The keys `rec` looks for, as its rule writes them: taken out of a
+/// document, its uses are as cheap as uses come.
+fn looked_for() -> String {
+    format!("{} ", absent(ABSENT))
+}
+
+/// A use of [`rec_rule`] for each of `uses` entities, each against a
+/// map of `entries` entries besides `:id`: each use burns more than its
+/// walk's grant.
+fn costly(uses: usize, entries: usize) -> String {
     let uses = (0..uses)
-        .map(|at| format!("(app/rec g:e{at} #{{[:id \"x{at}\"] {fields}}})"))
+        .map(|at| record("app/rec", at, entries))
         .collect::<Vec<_>>()
         .join("\n");
-    format!("(claim (:g/id text) :xyz.g/id)\n{rule}\n{uses}")
+    format!("(claim (:g/id text) :xyz.g/id)\n{}\n{uses}", rec_rule())
 }
 
 /// Whether any of `refused` is a use of `rec` refused as `Endless`.
@@ -503,7 +594,7 @@ fn refuses_a_use(refused: &[Error]) -> bool {
 #[dialog_common::test]
 fn it_grants_a_long_string_no_more_budget_than_a_short_one() -> Result<()> {
     let long = format!("(app/nop \"{}\")", "a".repeat(2_000_000));
-    let refused = refusals(&format!("{long}\n{}", named_last(40, 60)))?;
+    let refused = refusals(&format!("{long}\n{}", costly(40, B60)))?;
     assert!(
         refuses_a_use(&refused),
         "{:?}",
@@ -554,7 +645,7 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_budget() -> Result<()>
 
 /// Checked form by form, each form has a guaranteed base of budget of its
 /// own before it draws on the pool the forms share: five uses of a
-/// pattern that names its member last, against thirty members, each
+/// rule that looks for keys they do not have, each
 /// within its base, are taken beside forty forms that drain the pool and
 /// are refused for their budget, as the five are alone, and the forty are
 /// refused. Under budget the forms shared, the forty spent it, and all
@@ -562,12 +653,12 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_budget() -> Result<()>
 #[dialog_common::test]
 fn it_keeps_each_forms_base_when_checked_form_by_form() -> Result<()> {
     let slow = (0..40)
-        .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
+        .map(|at| slow(1000 + at))
         .collect::<Vec<_>>()
         .join("\n");
-    let good = named_last(5, 30);
+    let good = costly(5, B30);
     assert!(form_refusals(&good)?.is_empty());
-    let refused = form_refusals(&format!("{SLOW}\n{good}\n{slow}"))?;
+    let refused = form_refusals(&format!("{}\n{good}\n{slow}", slow_rule()))?;
     assert!(!refuses_a_use(&refused), "{refused:?}");
     assert_eq!(refused.len(), 40, "{refused:?}");
     assert!(
@@ -592,13 +683,13 @@ fn form_refusals(text: &str) -> Result<Vec<Error>> {
 /// A lone form gets the same verdict checked whole or form by form: a
 /// form checked form by form has its own base and the whole pool the
 /// forms share, at least what a document of it alone is given. A use of
-/// a pattern that names its member last, against sixty-one members,
+/// a rule that looks for keys it does not have, against forty entries,
 /// burns more than its walks' grants and is taken both ways. Given an
 /// eighth of a document's budget and nothing more, it was refused form by
 /// form and taken whole.
 #[dialog_common::test]
 fn it_gives_a_lone_form_one_verdict_checked_whole_or_form_by_form() -> Result<()> {
-    let text = named_last(1, 60);
+    let text = costly(1, B60);
     let whole = refusals(&text)?;
     let forms = form_refusals(&text)?;
     assert!(whole.is_empty(), "{whole:?}");
@@ -640,8 +731,8 @@ fn it_takes_uses_of_a_macro_carrying_long_strings() -> Result<()> {
 /// walks the forms again is given the walks of the one before. A chain
 /// of forty concepts, each refused in a pass of its own, beside a
 /// hundred uses that each burn more than their grants, is checked in
-/// little more time than the same document whose rule names its member
-/// first, whose uses are as cheap as uses come, and every use is taken.
+/// little more time than the same document whose rule looks for none of
+/// those keys, whose uses are as cheap as uses come, and every use is taken.
 /// With budget given afresh in each pass, every pass burnt it again.
 /// The pass loop itself is quadratic in the chain either way
 /// ([#1141](https://github.com/dialog-db/dialog-db/issues/1141)).
@@ -657,11 +748,8 @@ fn it_checks_form_by_form_in_one_passs_budget() -> Result<()> {
             at - 1
         ));
     }
-    let text = format!("{chain}{}", named_last(100, 30));
-    let cheap = text.replace(
-        "#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}",
-        "#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}",
-    );
+    let text = format!("{chain}{}", costly(100, B30));
+    let cheap = text.replace(&looked_for(), "");
     #[cfg(not(target_arch = "wasm32"))]
     let start = std::time::Instant::now();
     let refused = form_refusals(&text)?;
@@ -730,17 +818,17 @@ fn it_walks_a_form_again_by_the_rules_in_force() -> Result<()> {
 /// where checked whole it is refused: each form has its base, and its
 /// walks are taken once a check. The other way round is guarded by
 /// [`it_takes_form_by_form_every_form_of_a_document_taken_whole`]. Five
-/// uses of a pattern that names its member last, against sixty-one members,
+/// uses of a rule that looks for keys it does not have, against forty entries,
 /// beside twenty forms refused for their budget: checked whole, the twenty
 /// spend the document's budget and all twenty-five are refused; form by
 /// form the five are taken.
 #[dialog_common::test]
 fn it_may_take_form_by_form_what_it_refuses_whole() -> Result<()> {
     let slow = (0..20)
-        .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
+        .map(|at| slow(1000 + at))
         .collect::<Vec<_>>()
         .join("\n");
-    let text = format!("{SLOW}\n{}\n{slow}", named_last(5, 60));
+    let text = format!("{}\n{}\n{slow}", slow_rule(), costly(5, B60));
     let whole = refusals(&text)?;
     assert_eq!(whole.len(), 25, "{whole:?}");
     assert!(whole.iter().all(|error| matches!(error, Error::Endless(_))));
@@ -823,10 +911,7 @@ fn it_knows_the_rules_in_force_by_a_number() -> Result<()> {
             at - 1
         ));
     }
-    let cheap = format!("{chain}{}", named_last(50, 30)).replace(
-        "#{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}",
-        "#{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}",
-    );
+    let cheap = format!("{chain}{}", costly(50, B30)).replace(&looked_for(), "");
     let unused = format!(
         "(deduce {{:when #{{(?form :syntax/form `(app/unused ?x \"{}\"))}} \
          :assert #{{(?form :syntax/expansion* `(assert (app:x :app/unused true)))}} :name :app/unused}})\n",
@@ -884,18 +969,20 @@ fn refused_forms(checked: &dialog_notation::Checked) -> Refused {
 }
 
 /// The rules the mixed documents use: a concept a padded select reads,
-/// a costly set pattern, a rule whose member is named last and one whose
-/// member is named first.
-const MIXED: &str = r#"(claim (:g/id text) :xyz.g/id)
-(claim (:z/v any) :xyz.z/v)
-(concept (?e :app/z {:v ?v}) (?e :z/v ?v))
-(deduce {:when   #{(?form :syntax/form `(app/slow #{?a ?b ?c ?d ?e ?f (:never ?g)}))}
-         :assert #{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}
-         :name   :app/slow})
-(deduce {:when #{(?form :syntax/form `(app/rec ?e #{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}))}
-         :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :rec})
-(deduce {:when #{(?form :syntax/form `(app/recf ?e #{[:id ?i] [?k1 ?v1] [?k2 ?v2] ... ?r}))}
-         :assert #{(?form :syntax/expansion* `(assert (?e :g/id ?i)))} :name :recf})"#;
+/// a costly rule that never applies, a rule that looks for many keys a
+/// use does not have and one that looks for none.
+fn mixed() -> String {
+    format!(
+        "(claim (:g/id text) :xyz.g/id)\n\
+         (claim (:z/v any) :xyz.z/v)\n\
+         (concept (?e :app/z {{:v ?v}}) (?e :z/v ?v))\n\
+         {}\n{}\n\
+         (deduce {{:when #{{(?form :syntax/form `(app/recf ?e {{:id ?i ... _}}))}} \
+         :assert #{{(?form :syntax/expansion* `(assert (?e :g/id ?i)))}} :name :recf}})",
+        slow_rule(),
+        rec_rule()
+    )
+}
 
 /// A select whose form is light, padded with `zeros` zeros: its walks
 /// leave most of their grants.
@@ -906,36 +993,41 @@ fn light(at: usize, zeros: usize) -> String {
     )
 }
 
-/// A use whose member is named last against `HEAVY` members: it burns
-/// past its form's base, and is taken.
+/// A use of `rec` against `HEAVY` entries: it burns past its form's
+/// base, and is taken.
 fn heavy(at: usize) -> String {
     record("app/rec", at, HEAVY)
 }
 
-/// A use whose member is named last against `HEAVIER` members: it burns
-/// several times its form's base, draws on the pool, and is taken.
+/// A use of `rec` against `HEAVIER` entries: it burns several times its
+/// form's base, draws on the pool, and is taken.
 fn heavier(at: usize) -> String {
     record("app/rec", at, HEAVIER)
 }
 
-/// The members of a heavy use besides `[:id …]`: a walk of it burns
-/// 547,527, past a form's base of 524,288 (measured 2026-12-21).
-const HEAVY: usize = 74;
+/// The entries of a use that burns well within a form's base.
+const B30: usize = 12;
 
-/// The members of a heavier use besides `[:id …]`: a walk of it burns
-/// 1,423,045, more than twice a form's base (measured 2026-12-21).
-const HEAVIER: usize = 120;
+/// The entries of a use that burns more than its walk's grant, and less
+/// than a form's base.
+const B60: usize = 46;
 
-/// A use of the rule `word` for the entity `at`, against `members`
-/// members besides `[:id …]`.
-fn record(word: &str, at: usize, members: usize) -> String {
-    format!(
-        "({word} g:e{at} #{{[:id \"x{at}\"] {}}})",
-        (0..members)
-            .map(|field| format!("[:f{field} {field}]"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
+/// The entries of a heavy use besides `:id`: a walk of it burns past a
+/// form's base of 524,288.
+const HEAVY: usize = 70;
+
+/// The entries of a heavier use besides `:id`: a walk of it burns more
+/// than twice a form's base.
+const HEAVIER: usize = 165;
+
+/// The entries of the heaviest use a walk still takes: a walk of it
+/// burns most of what a walk may, 4,194,304.
+const HEAVIEST: usize = 375;
+
+/// A use of the rule `word` for the entity `at`, against a map of
+/// `entries` entries besides `:id`.
+fn record(word: &str, at: usize, entries: usize) -> String {
+    format!("({word} g:e{at} {{:id \"x{at}\" {}}})", fields(entries, at))
 }
 
 /// A chain of `links` concepts, the first reading a relation no claim
@@ -1006,8 +1098,9 @@ impl Verdicts {
 /// leaves of it, as a walk checked whole leaves it to the document, so
 /// the budget form by form is never less than the document's, and a form's
 /// base only adds to it. Fifty-six light selects, each padded with twenty
-/// thousand zeros, beside thirteen heavy uses that each burn 3,542,995 a
-/// walk: checked whole every form is taken, and so form by form. The
+/// thousand zeros, beside thirteen of the heaviest uses, which each burn
+/// most of what a walk may: checked whole every form is taken, and so
+/// form by form. The
 /// heavy uses burn past their bases and grants 38.7 million together,
 /// more than the pool, so form by form they need what the light selects
 /// leave: keeping a light form's unused grant in its own account, where
@@ -1015,14 +1108,14 @@ impl Verdicts {
 /// (measured 2026-12-21).
 #[dialog_common::test]
 fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
-    let mut text = MIXED.to_string();
+    let mut text = mixed();
     for at in 0..56 {
         text.push('\n');
         text.push_str(&light(at, 20_000));
     }
     for at in 0..13 {
         text.push('\n');
-        text.push_str(&record("app/rec", at, 190));
+        text.push_str(&record("app/rec", at, HEAVIEST));
     }
     let found = verdicts(&text)?;
     assert!(found.whole.forms.is_empty(), "{:?}", found.whole.forms);
@@ -1037,22 +1130,19 @@ fn it_takes_form_by_form_every_form_of_a_document_taken_whole() -> Result<()> {
 /// claim declares. Form by form, the use and the select are taken.
 #[dialog_common::test]
 fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<()> {
-    let fields = (0..60)
-        .map(|at| format!("[:f{at} {at}]"))
-        .collect::<Vec<_>>()
-        .join(" ");
     let mut text = format!(
-        "{SLOW}\n(claim (:memo/text text) :xyz.memo/text)\n\
-         (deduce {{:when #{{(?form :syntax/form `(app/mk ?name #{{[?k1 ?v1] [?k2 ?v2] [:id ?i] ... ?r}}))}} \
+        "{}\n(claim (:memo/text text) :xyz.memo/text)\n\
+         (deduce {{:when #{{(?form :syntax/form `(app/mk ?name {{:id ?i {}... _}}))}} \
          :assert #{{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}} :name :mk}})\n\
-         (app/mk :memo/note #{{[:id \"x\"] {fields}}})\n\
-         (select (?t :memo/note ?x))"
+         (app/mk :memo/note {{:id \"x\" {}}})\n\
+         (select (?t :memo/note ?x))",
+        slow_rule(),
+        looked_for(),
+        fields(B60, 0)
     );
     for at in 0..20 {
-        text.push_str(&format!(
-            "\n(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})",
-            1000 + at
-        ));
+        text.push('\n');
+        text.push_str(&slow(1000 + at));
     }
     let found = verdicts(&text)?;
     let whole = {
@@ -1079,9 +1169,9 @@ fn it_may_take_form_by_form_what_follows_from_a_form_run_dry_whole() -> Result<(
 
 /// The guarantees of [`it_takes_form_by_form_every_form_of_a_document_taken_whole`]
 /// over documents mixed at random: light selects, heavy and heavier
-/// uses, uses whose member is named last or first, a chain of refused
+/// uses, uses of the rule that looks for no key, a chain of refused
 /// concepts through the document, a rule defined again halfway, and in
-/// some documents costly set uses refused for budget, forms no rule
+/// some documents costly uses refused for budget, forms no rule
 /// expands and selects of the refused concepts; in some, the heavy forms
 /// come before the light ones, and in some the light ones, with their
 /// spare grants, before the heavy. Each seed gives one document, and a
@@ -1135,17 +1225,14 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
             let form = match pick {
                 1 if clean => (0, heavy(at)),
                 0..=2 => (2, light(at, numbers.next(LIGHT_ZEROS))),
-                3 if clean => (1, record("app/recf", at, 20 + numbers.next(45))),
+                3 if clean => (1, record("app/recf", at, 4 + numbers.next(44))),
                 3 => (0, heavy(at)),
                 4..=6 => (0, heavier(at)),
-                7 => (1, record("app/rec", at, 20 + numbers.next(45))),
-                8 => (1, record("app/recf", at, 20 + numbers.next(45))),
+                7 => (1, record("app/rec", at, 4 + numbers.next(44))),
+                8 => (1, record("app/recf", at, 4 + numbers.next(44))),
                 9 if redefine => (1, format!("(app/dup g:e{at} \"v{at}\")")),
                 _ if bad => match numbers.next(3) {
-                    0 => (
-                        1,
-                        format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at),
-                    ),
+                    0 => (1, slow(1000 + at)),
                     1 => (1, format!("(app/unruled {at})")),
                     _ => (
                         1,
@@ -1183,7 +1270,7 @@ fn it_takes_form_by_form_what_it_takes_whole_at_random() -> Result<()> {
                 rest.insert((at * step).min(rest.len()), link);
             }
         }
-        let mut text = MIXED.to_string();
+        let mut text = mixed();
         for form in rest {
             text.push('\n');
             text.push_str(&form);
@@ -1283,25 +1370,25 @@ fn it_says_budget_in_a_refusal_for_budget_alone() -> Result<()> {
             })
             .collect())
     };
-    let slow = |count: usize| {
+    let slows = |count: usize| {
         (0..count)
-            .map(|at| format!("(app/slow #{{1 2 3 4 5 6 7 8 9 10 11 {}}})", 1000 + at))
+            .map(|at| slow(1000 + at))
             .collect::<Vec<_>>()
             .join("\n")
     };
     let budget = [
         (
-            format!("{SLOW}\n{}", slow(1)),
+            format!("{}\n{}", slow_rule(), slows(1)),
             false,
             "units of budget the rules about syntax may spend on one walk",
         ),
         (
-            format!("{SLOW}\n{}", slow(30)),
+            format!("{}\n{}", slow_rule(), slows(30)),
             false,
             "budget the rules about syntax of a document of this size",
         ),
         (
-            format!("{SLOW}\n{}", slow(30)),
+            format!("{}\n{}", slow_rule(), slows(30)),
             true,
             "budget one form of a document checked form by form",
         ),
@@ -1338,7 +1425,7 @@ fn it_says_budget_in_a_refusal_for_budget_alone() -> Result<()> {
 
 /// (c) of [`Verdicts::broken`] over documents refused whole for reasons
 /// other than budget, mixed at random with no costly form: light selects,
-/// uses whose member is named first, forms no rule expands, selects of a
+/// uses of the rule that looks for no key, forms no rule expands, selects of a
 /// chain of refused concepts, a two-rule cycle, a rule that loops past
 /// its rewrites, a rule defined again halfway, selects of a relation no
 /// claim declares, and in some documents a concept defined twice, read
@@ -1425,7 +1512,7 @@ fn it_keeps_form_by_form_what_it_refuses_whole_without_budget_at_random() -> Res
                 rest.insert((at * step).min(rest.len()), link);
             }
         }
-        let mut text = MIXED.to_string();
+        let mut text = mixed();
         for form in rest {
             text.push('\n');
             text.push_str(&form);

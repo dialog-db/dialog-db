@@ -952,7 +952,7 @@ async fn a_set_pattern_that_tells_no_part_from_another_is_refused_where_it_is_re
                 ))
             ));
         }
-        for pattern in ["#{?first ... ?rest}", "#{... ?rest ?first}", "#{_ ...}"] {
+        for pattern in ["#{?first ... ?rest}", "#{... ?rest ?first}"] {
             let refused = lower_by(&tree(&rule(pattern))?, eval);
             let Err(Error::SetPattern(_, why @ SetPatternError::PartAndRun { .. })) = &refused
             else {

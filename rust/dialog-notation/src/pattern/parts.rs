@@ -76,9 +76,18 @@ pub(crate) fn parts<'p>(wanted: &[&'p Syntax]) -> Result<Vec<Part<'p>>, SetPatte
         };
         let shaped = parts
             .iter()
-            .map(|part| match part.run {
-                true => SetPart::run(shape.of(part.pattern)),
-                false => SetPart::one(shape.of(part.pattern)),
+            .map(|part| {
+                // A part that is more than a variable is written as one
+                // that is, whatever of it the engine's patterns do not
+                // say: a variable is less specific than any of them.
+                let pattern = match part.pattern {
+                    Syntax::Variable(_) | Syntax::Blank => shape.of(part.pattern),
+                    written => Shape::tagged("part", [shape.of(written)]),
+                };
+                match part.run {
+                    true => SetPart::run(pattern),
+                    false => SetPart::one(pattern),
+                }
             })
             .collect();
         (shaped, shape.untold)
