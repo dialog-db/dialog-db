@@ -12,6 +12,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 use anyhow::{Result, ensure};
 use dialog_corpus::history::Version;
@@ -698,6 +699,95 @@ async fn it_holds_what_it_has_seen_on_the_filesystem() -> Result<()> {
     run(&peer, 3, &retracted_apart()).await?;
     for seed in 0..12 {
         run(&peer, 4, &Draw(seed).program(4, 24, false, true)).await?;
+    }
+    Ok(())
+}
+
+/// A fact one replica wrote once and another retracted, after a merge
+/// between the two and with a dozen commits on either side of the
+/// retraction: it stays gone from the replica that wrote it, by its
+/// attribute, by its entity and by its value. The merge looks for what the
+/// retraction covers in a tree it is still editing, where the write of the
+/// fact waits in a buffer.
+#[dialog_common::test]
+async fn it_keeps_a_fact_gone_that_another_replica_retracted() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    for [writer, retractor] in [["a", "b"], ["b", "a"]] {
+        let mut branches = Vec::new();
+        for name in [writer, retractor] {
+            let name = format!("{name}-{writer}-writes");
+            branches.push(repository.branch(name).open().perform(&session).await?);
+        }
+        let name = |fact: &str| Value::String(format!("{fact:0>40}"));
+        let tag = |fact: &str, changes: &mut Changes| -> Result<()> {
+            let of = format!("id:{fact}").parse()?;
+            changes.associate("test/fact".parse()?, of, name(fact), Pick::All);
+            Ok(())
+        };
+        let commit = async |at: usize, changes: Changes| -> Result<()> {
+            let edit = branches[at].transaction().assert(changes);
+            edit.commit().publish().perform(&session).await?;
+            Ok(())
+        };
+        // One fact a commit, with every fifth a cell of the writer's own.
+        let write = async |at: usize, facts: RangeInclusive<usize>| -> Result<()> {
+            for index in facts {
+                let mut changes = Changes::new();
+                if [5, 10, 17, 23, 28, 33, 38, 43, 48].contains(&index) {
+                    changes.associate(
+                        "test/cell".parse()?,
+                        format!("cell:{at}").parse()?,
+                        Value::String(format!("n{index}")),
+                        Pick::Last,
+                    );
+                } else {
+                    tag(&format!("n{index}"), &mut changes)?;
+                }
+                commit(at, changes).await?;
+            }
+            Ok(())
+        };
+        let retract = async |at: usize, fact: &str| -> Result<()> {
+            let mut changes = Changes::new();
+            let of = format!("id:{fact}").parse()?;
+            changes.dissociate("test/fact".parse()?, of, name(fact));
+            commit(at, changes).await
+        };
+        let pull = async |at: usize| -> Result<()> {
+            let pull = branches[at].pull(Download::MinimalRanges);
+            pull.from(&branches[1 - at]).perform(&session).await?;
+            Ok(())
+        };
+
+        let mut first = Changes::new();
+        for fact in ["first0000", "first0001", "first0002"] {
+            tag(fact, &mut first)?;
+        }
+        commit(1, first).await?;
+        pull(0).await?;
+        pull(1).await?;
+        write(0, 1..=12).await?;
+        write(1, 13..=18).await?;
+        write(0, 19..=38).await?;
+        retract(1, "first0000").await?;
+        pull(1).await?;
+        retract(1, "n35").await?;
+        write(0, 39..=50).await?;
+        pull(0).await?;
+
+        for branch in &branches {
+            for selector in [
+                Selector::new().the("test/fact".parse()?),
+                Selector::new().of("id:n35".parse()?),
+                Selector::new().is(name("n35")),
+            ] {
+                let claims = branch.claims().select(selector).to_owned();
+                let rows: Vec<_> = claims.perform(&session).await?.try_collect().await?;
+                let back = rows.iter().any(|fact| fact.of.to_string() == "id:n35");
+                assert!(!back, "{writer} wrote it, and it is back");
+            }
+        }
     }
     Ok(())
 }

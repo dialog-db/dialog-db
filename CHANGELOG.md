@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pull does not bring back a fact that was retracted elsewhere
+
+[#1033](https://github.com/dialog-db/dialog-db/pull/1033).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. The scan of a tree that is
+being edited skipped those buffers. A pull that merges two long divergences
+looks for the facts a retraction takes out with that scan, in the tree it is
+putting together. A fact whose write still waited there was not found, and it
+stood again on the replica that pulled, although the retraction had arrived.
+
+What this changes for you:
+
+- A pull takes out every fact that a retraction it brings covers.
+- `TransientTree::stream_range` returns what `get` and
+  `PersistentTree::stream_range` return. It also finds keys stored below the
+  leftmost separator of a tree, as `HitchhikerTree::stream_range` now does.
+- **Upgrade every replica of a space.** A replica on 0.5.0 still brings such a
+  fact back when it pulls.
+- A fact that is already back stays: retract it again.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+
 ### Retracting one value leaves the other values its commit wrote
 
 [#1455](https://github.com/dialog-db/dialog-db/pull/1455), for
