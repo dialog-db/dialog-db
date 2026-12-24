@@ -33,7 +33,7 @@ use std::time::Instant;
 use anyhow::{Result, anyhow, bail};
 use dialog_corpus::{Cardinality, Fact, Selector, Value};
 use dialog_notation::syntax_rules::{Eval, Rules};
-use dialog_notation::{Syntax, read};
+use dialog_notation::{Analyzer, Step, Syntax, check, read};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::attribute::AttributeDescriptor;
 use dialog_query::rule::canonical::{Atom, labelling};
@@ -1068,6 +1068,46 @@ fn what_lowering_at_load_costs() -> Result<()> {
              the inverted match {inverted:?}; decode its {} lowered bodies {decoded:?}",
             bodies.len()
         );
+    }
+    Ok(())
+}
+
+/// What a reader makes of a body that is not spelled as this release
+/// spells it: the ordinary rule's body with its variable named `x0`
+/// where the canonical spelling has `~0`, as a peer could store it under
+/// the rule's entity. Reported, not asserted: the document says which.
+#[test]
+fn a_body_spelled_otherwise() -> Result<()> {
+    const CLAIMS: &str = r#"
+(claim (:todo/text text) :xyz.todo/text)
+(claim (:todo/loud text) :xyz.todo.loud/text)
+(deduce (?t :todo/loud ?x) (?t :todo/text ?x))
+"#;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&mut analyzer, CLAIMS);
+    for step in checked.steps() {
+        let Step::Deduce(rule) = step else { continue };
+        let body = rule.encode();
+        let canonical = b"~0";
+        let mut respelled = body.clone();
+        let mut swapped = 0;
+        for at in 0..respelled.len() - 1 {
+            if &respelled[at..at + 2] == canonical {
+                respelled[at..at + 2].copy_from_slice(b"x0");
+                swapped += 1;
+            }
+        }
+        match DeductiveRule::decode(&respelled) {
+            Ok(read) => println!(
+                "DESIGN respelled body ({swapped} names changed, {} bytes): decodes; its identity is the entity it is stored under: {}; it encodes again to the canonical bytes: {}",
+                respelled.len(),
+                read.stored_as(&rule.this()),
+                read.encode() == body
+            ),
+            Err(error) => println!(
+                "DESIGN respelled body ({swapped} names changed): refused when decoded: {error}"
+            ),
+        }
     }
     Ok(())
 }

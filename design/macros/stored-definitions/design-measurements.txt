@@ -1,20 +1,21 @@
 # cargo test -p dialog-notation --test stored_definitions_design -- --nocapture --test-threads=1
+DESIGN respelled body (2 names changed, 185 bytes): decodes; its identity is the entity it is stored under: true; it encodes again to the canonical bytes: true
 DESIGN claim fact (the:EDqtYycQXerUXH2PpX3F4TZ4pmt6umCqJKSTkQQYfuR1 dialog.attribute/cardinality String("one")) = 79 bytes
 DESIGN claim fact (the:EDqtYycQXerUXH2PpX3F4TZ4pmt6umCqJKSTkQQYfuR1 dialog.attribute/identifier String("xyz.todo/text")) = 88 bytes
 DESIGN claim fact (the:EDqtYycQXerUXH2PpX3F4TZ4pmt6umCqJKSTkQQYfuR1 dialog.attribute/type String("text:")) = 74 bytes
 DESIGN claim total 3 facts, 241 bytes once
-DESIGN alike tied 2 members: 6 atoms, 3 bodies spelled, 586.74µs, labelled, body 365 bytes, two spellings one body: true
-DESIGN alike placed 2 members: 4 atoms, 0 bodies spelled, 203.811µs, labelled, body 359 bytes, two spellings one body: true
-DESIGN alike tied 4 members: 10 atoms, 5 bodies spelled, 733.029µs, labelled, body 463 bytes, two spellings one body: true
-DESIGN alike placed 4 members: 6 atoms, 0 bodies spelled, 211.208µs, labelled, body 457 bytes, two spellings one body: true
-DESIGN alike tied 8 members: 18 atoms, 9 bodies spelled, 2.003558ms, labelled, body 659 bytes, two spellings one body: true
-DESIGN alike placed 8 members: 10 atoms, 0 bodies spelled, 381.358µs, labelled, body 653 bytes, two spellings one body: true
-DESIGN alike tied 16 members: 34 atoms, 17 bodies spelled, 10.039366ms, labelled, body 1065 bytes, two spellings one body: true
-DESIGN alike placed 16 members: 18 atoms, 0 bodies spelled, 854.777µs, labelled, body 1059 bytes, two spellings one body: true
-DESIGN alike tied 32 members: 66 atoms, 33 bodies spelled, 32.558852ms, labelled, body 1883 bytes, two spellings one body: true
-DESIGN alike placed 32 members: 34 atoms, 0 bodies spelled, 1.948409ms, labelled, body 1877 bytes, two spellings one body: true
-DESIGN alike tied 64 members: 130 atoms, 65 bodies spelled, 122.388084ms, labelled, body 3515 bytes, two spellings one body: true
-DESIGN alike placed 64 members: 66 atoms, 0 bodies spelled, 2.378192ms, labelled, body 3509 bytes, two spellings one body: true
+DESIGN alike tied 2 members: 6 atoms, 3 bodies spelled, 409.128µs, labelled, body 365 bytes, two spellings one body: true
+DESIGN alike placed 2 members: 4 atoms, 0 bodies spelled, 94.538µs, labelled, body 359 bytes, two spellings one body: true
+DESIGN alike tied 4 members: 10 atoms, 5 bodies spelled, 493.236µs, labelled, body 463 bytes, two spellings one body: true
+DESIGN alike placed 4 members: 6 atoms, 0 bodies spelled, 147.518µs, labelled, body 457 bytes, two spellings one body: true
+DESIGN alike tied 8 members: 18 atoms, 9 bodies spelled, 1.286107ms, labelled, body 659 bytes, two spellings one body: true
+DESIGN alike placed 8 members: 10 atoms, 0 bodies spelled, 235.069µs, labelled, body 653 bytes, two spellings one body: true
+DESIGN alike tied 16 members: 34 atoms, 17 bodies spelled, 6.004304ms, labelled, body 1065 bytes, two spellings one body: true
+DESIGN alike placed 16 members: 18 atoms, 0 bodies spelled, 561.826µs, labelled, body 1059 bytes, two spellings one body: true
+DESIGN alike tied 32 members: 66 atoms, 33 bodies spelled, 20.004533ms, labelled, body 1883 bytes, two spellings one body: true
+DESIGN alike placed 32 members: 34 atoms, 0 bodies spelled, 1.116563ms, labelled, body 1877 bytes, two spellings one body: true
+DESIGN alike tied 64 members: 130 atoms, 65 bodies spelled, 71.930212ms, labelled, body 3515 bytes, two spellings one body: true
+DESIGN alike placed 64 members: 66 atoms, 0 bodies spelled, 2.374565ms, labelled, body 3509 bytes, two spellings one body: true
 DESIGN set-order text 123 bytes; proposed body 362 bytes; atoms 4; bodies spelled by the search 0; its quoted forms as values [181, 338] = 519 bytes
 DESIGN set-order body: {"format": 7, "rule": {"deduce": [{"attribute": {"cardinality": "one", "the": "syntax/expansion"}, "is": {"match": {"form": {"apply": {"word": "app/both"}, "items": [{"?": {"name": "~0"}}, {"?": {"name": "~2"}}]}}}, "of": {"?": {"name": "~1"}}}], "when": [{"assert": {"cardinality": "one", "the": {"symbol:": "syntax/form"}}, "where": {"is": {"match": {"form": {"apply": {"word": "app/pair"}, "items": [{"set": [{"apply": {"word": "first"}, "items": [{"?": {"name": "~0"}}]}, {"apply": {"word": "second"}, "items": [{"?": {"name": "~2"}}]}]}]}}}, "of": {"?": {"name": "~1"}}}}]}}
 DESIGN set-order hex: a26472756c65a2647768656e81a2657768657265a2626973a1656d61746368a164666f726da2656170706c79a164776f7264686170702f70616972656974656d7381a16373657482a2656170706c79a164776f7264656669727374656974656d7381a1613fa1646e616d65627e30a2656170706c79a164776f7264667365636f6e64656974656d7381a1613fa1646e616d65627e32626f66a1613fa1646e616d65627e3166617373657274a263746865a16773796d626f6c3a6b73796e7461782f666f726d6b63617264696e616c697479636f6e656664656475636581a3626973a1656d61746368a164666f726da2656170706c79a164776f7264686170702f626f7468656974656d7382a1613fa1646e616d65627e30a1613fa1646e616d65627e32626f66a1613fa1646e616d65627e3169617474726962757465a2637468657073796e7461782f657870616e73696f6e6b63617264696e616c697479636f6e6566666f726d617407
@@ -75,10 +76,10 @@ DESIGN c hex: a26472756c65a2647768656e81a2657768657265a2626973a1656d61746368a164
 DESIGN c-respelled text 191 bytes; proposed body 485 bytes; atoms 7; bodies spelled by the search 0; its quoted forms as values [499, 398] = 897 bytes
 DESIGN c-respelled body: {"format": 7, "rule": {"deduce": [{"attribute": {"cardinality": "one", "the": "syntax/expansion"}, "is": {"match": {"form": {"apply": {"word": "app/do"}, "items": [{"...": {"struct": [[{"?": {"name": "~3"}}, {"?": {"name": "~2"}}]]}, "struct": [[{"word": "when"}, {"set": [{"...": {"?": {"name": "~0"}}}]}], [{"word": "effect"}, {"set": [{"...": {"apply": {"word": "assert"}, "items": [{"?": {"name": "~4"}}]}}]}]]}]}}}, "of": {"?": {"name": "~1"}}}], "when": [{"assert": {"cardinality": "one", "the": {"symbol:": "syntax/form"}}, "where": {"is": {"match": {"form": {"apply": {"word": "app/assert-each"}, "items": [{"set": [{"...": {"?": {"name": "~4"}}}]}, {"...": {"struct": [[{"?": {"name": "~3"}}, {"?": {"name": "~2"}}]]}}, {"...": {"?": {"name": "~0"}}}]}}}, "of": {"?": {"name": "~1"}}}}]}}
 DESIGN c-respelled hex: a26472756c65a2647768656e81a2657768657265a2626973a1656d61746368a164666f726da2656170706c79a164776f72646f6170702f6173736572742d65616368656974656d7383a16373657481a1632e2e2ea1613fa1646e616d65627e34a1632e2e2ea1667374727563748182a1613fa1646e616d65627e33a1613fa1646e616d65627e32a1632e2e2ea1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3166617373657274a263746865a16773796d626f6c3a6b73796e7461782f666f726d6b63617264696e616c697479636f6e656664656475636581a3626973a1656d61746368a164666f726da2656170706c79a164776f7264666170702f646f656974656d7381a2632e2e2ea1667374727563748182a1613fa1646e616d65627e33a1613fa1646e616d65627e32667374727563748282a164776f7264647768656ea16373657481a1632e2e2ea1613fa1646e616d65627e3082a164776f726466656666656374a16373657481a1632e2e2ea2656170706c79a164776f726466617373657274656974656d7381a1613fa1646e616d65627e34626f66a1613fa1646e616d65627e3169617474726962757465a2637468657073796e7461782f657870616e73696f6e6b63617264696e616c697479636f6e6566666f726d617407
-DESIGN load a: read, lower and compile on the engine alone 7.624787ms; read for the inverted match 4.20748ms; decode its 1 lowered bodies 1.13475ms
-DESIGN load b: read, lower and compile on the engine alone 15.020521ms; read for the inverted match 3.975886ms; decode its 2 lowered bodies 2.591526ms
-DESIGN load b-induce: read, lower and compile on the engine alone 21.559024ms; read for the inverted match 9.651686ms; decode its 4 lowered bodies 4.416044ms
-DESIGN load c: read, lower and compile on the engine alone 30.774626ms; read for the inverted match 5.570302ms; decode its 4 lowered bodies 7.709556ms
+DESIGN load a: read, lower and compile on the engine alone 6.134355ms; read for the inverted match 3.665135ms; decode its 1 lowered bodies 708.291µs
+DESIGN load b: read, lower and compile on the engine alone 13.67172ms; read for the inverted match 3.788696ms; decode its 2 lowered bodies 2.558734ms
+DESIGN load b-induce: read, lower and compile on the engine alone 21.33838ms; read for the inverted match 8.840539ms; decode its 4 lowered bodies 3.861153ms
+DESIGN load c: read, lower and compile on the engine alone 27.160108ms; read for the inverted match 4.099206ms; decode its 4 lowered bodies 5.849267ms
 
 # cargo test -p dialog-notation --features integration-tests --test stored_definitions_fetch -- --nocapture --test-threads=1
 DESIGN fetch 400 rules (187400 bytes of bodies), stored by entity: read by entity: 2 requests for the index, 10 with the 16 bodies; every body cold 14; every body after 5 more

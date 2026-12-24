@@ -97,8 +97,8 @@ Words used:
 
 What it costs, in one line: one authored rule is one stored rule of 301
 to 703 bytes of body (measured), where lowered rules are 876 to 6,420;
-a load that evaluates on the engine alone pays the lowering then, 3 to
-25 ms a rule on this machine (measured), which a stored lowered rule
+a load that evaluates on the engine alone pays the lowering then, 2.5 to
+23 ms a rule on this machine (measured), which a stored lowered rule
 would not pay.
 
 ## 2. The stored form, exactly
@@ -385,8 +385,8 @@ measured:
 
 How the search grows (`many_members_alike`): with n members alike that
 nothing tells apart, it spells n + 1 bodies, not n factorial. At 64
-members it spells 65 bodies in 74 ms and labels the rule. Where the
-template tells the members apart it spells none (2.3 ms at 64). The
+members it spells 65 bodies in 72 ms and labels the rule. Where the
+template tells the members apart it spells none (2.4 ms at 64). The
 labelling refuses a rule past 1,024 spellings (`SEARCH_BOUND`,
 `canonical.rs:73`), alike in every spelling of it; no rule tried here
 came near. A refused rule is refused at the check (R1).
@@ -911,7 +911,7 @@ happens:
 | 2 | Two releases store the same rule, and both read the text as the same form | one entity, one body: the body is a function of the form and not of the release | the same |
 | 3 | Two releases whose readers read one text as two forms (a change such as #1464, part 8) | two entities, each a valid rule that means what its body says | both rules are in force on both replicas. A form both match is #1235's case. The migration of part 7 brings them to one |
 | 4 | Two releases lower or match a pattern differently | nothing differs | **they can compile one form two ways from one stored rule.** That is a fault in one of them, found by the conformance cases of part 11, which every release runs. A change of meaning made on purpose is a new format, never a new reading of an old one |
-| 5 | A peer stores a body that is not spelled canonically: other variable names, members unsorted, a variable written once kept | the peer's bytes, under the entity | a reader takes the rule from the decoded body and computes its identity from that (`stored_as`), never from the bytes. If the identity is the entity, it is that rule and means the same everywhere. `Branch::upgrade_rules` rewrites it in the canonical bytes. If the identity is not the entity it is `forged` |
+| 5 | A peer stores a body that is not spelled canonically: other variable names, members unsorted, a variable written once kept | the peer's bytes, under the entity | a reader takes the rule from the decoded body and computes its identity from that (`stored_as`), never from the bytes. If the identity is the entity, it is that rule and means the same everywhere. Measured for format 6: an ordinary rule's body with `~0` written `x0` decodes, its identity is the entity, and it encodes again to the canonical bytes (`DESIGN respelled body`). `Branch::upgrade_rules` rewrites it in the canonical bytes. If the identity is not the entity it is `forged` |
 | 6 | A body that does not hash to its entity | the bytes | `forged`: set aside and reported, on every replica of every release alike |
 | 7 | A body that is not the envelope, or does not decode in a format the release reads | the bytes | `undecodable`: set aside and reported. Every release that reads that format agrees |
 | 8 | A body in a format newer than the release reads | the bytes | `newer`: set aside and reported. A newer release reads it. **See below** |
@@ -1120,7 +1120,7 @@ estimate with its basis: an install of a rule about syntax is an install
 of one rule today with a body of 301 to 703 bytes, the labelling over
 its form patterns, and one to three more facts at about 148 thousand
 instructions each. The labelling and spelling of each rule of part 2.7,
-with reading its text, took 0.15 to 0.6 ms in the test (`DESIGN alike …
+with reading its text, took 0.1 to 0.4 ms in the test (`DESIGN alike …
 2 members`, of the same size).
 
 **To load. Measured as time** (`what_lowering_at_load_costs`, 200
@@ -1129,17 +1129,21 @@ five claims and reading the text):
 
 | rule | read, lower and compile on the engine alone | read for the match before the engine | decode its lowered bodies |
 |---|---|---|---|
-| (a) | 7.6 ms | 4.2 ms | 1.1 ms (1 body) |
-| (b) | 15.0 ms | 4.0 ms | 2.6 ms (2) |
-| `app.do/induce` | 21.6 ms | 9.7 ms | 4.4 ms (4) |
-| (c) | 30.8 ms | 5.6 ms | 7.7 ms (4) |
+| (a) | 6.1 ms | 3.7 ms | 0.7 ms (1 body) |
+| (b) | 13.7 ms | 3.8 ms | 2.6 ms (2) |
+| `app.do/induce` | 21.3 ms | 8.8 ms | 3.9 ms (4) |
+| (c) | 27.2 ms | 4.1 ms | 5.8 ms (4) |
+
+These are the run kept in the measurements file. An earlier run gave
+7.6, 15.0, 21.6 and 30.8 ms in the first column and 1.1, 2.6, 4.4 and
+7.7 ms in the third: wall time, which moves by a quarter between runs.
 
 Read as: lowering and compiling the lowered rules costs about the
-difference of the first two columns, 3.4 to 25 ms a rule. A replica that
+difference of the first two columns, 2.5 to 23 ms a rule. A replica that
 loads a stored rule about syntax and evaluates it on the engine alone
 pays that at load under this design. Under stored lowered rules it would
-pay the third column, 1.1 to 7.7 ms. So on that path this design costs
-about three times as much to load. On the path that matches before the
+pay the third column, 0.7 to 5.8 ms. So on that path this design costs
+three to four times as much to load. On the path that matches before the
 engine there is nothing to lower, and this design pays a decode of one
 body of 301 to 703 bytes, which was not timed and is less than the third
 column by the size of the bodies. A replica may keep what it lowered,
@@ -1394,7 +1398,7 @@ Versions and migration:
 1. **R66, "stored in its compiled form, the form cheapest to evaluate".**
    For a rule about syntax this design stores the canonical rule and not
    the rules it lowers to, which are cheaper to load on the engine alone
-   (part 9: about a third of the time). It reads "compiled" as resolved,
+   (part 9: a third to a quarter of the time). It reads "compiled" as resolved,
    canonical and in the engine's body, and takes the lowered rules to be
    what his words of 2026-12-23 call an "implementation detail like
    JIT". If "cheapest to evaluate" is meant strictly, the choice is the
@@ -1460,8 +1464,8 @@ to prevent.
 **It does not store the compiled form.** R66 is plain: "the form
 cheapest to evaluate". This design stores a pattern nothing can evaluate
 as stored, and every replica translates it at every load. Measured here,
-that is three times the load cost of the lowered rules on the engine
-alone, 25 ms for one rule with keyword pairs. A library of two hundred
+that is three to four times the load cost of the lowered rules on the
+engine alone, 23 ms for one rule with keyword pairs. A library of two hundred
 such rules is seconds of lowering on a cold start, on a phone. The
 answer given, a local cache of what was lowered, is a second copy of
 every rule that this design then does not count.
@@ -1536,9 +1540,10 @@ may be right, and readings 1 and 2 of part 12 say so.
   there (`rust/dialog-query/src/rule/source.rs`), not run.
 - **The four calls of #1408** are named in the handover as four; the
   three listed in part 8 are those `design-clauses.md` records.
-- **How format 6 reads a body that is not spelled canonically** (part 6,
-  case 5) is read from `stored_as` and the module documentation of
-  `body.rs`, not tested here.
+- **A body that is not spelled canonically** (part 6, case 5) is
+  measured for one respelling of one format 6 body, a variable's name.
+  Members out of order and a variable written once kept, in a format 7
+  body, wait on the body being built.
 - **The perf and soak gates were not run.** No crate changes.
 
 ## Calls taken, to confirm
