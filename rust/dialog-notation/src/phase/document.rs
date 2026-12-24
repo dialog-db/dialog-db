@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
+use dialog_corpus::Value;
+
 use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
@@ -792,6 +794,13 @@ fn declare_concept(
             Ok(Some(claim))
         }
         None if !relations.has_concept(name, &Type::Record(members.clone())) => {
+            if let Some(attributes) = entries_of(name, &head.form, relations) {
+                return Err(crate::Error::Refused(format!(
+                    "{tree} derives an entry of the keyed collection `:{name}` by its key, \
+                     which a concept's head does not write: write the entry's relation in \
+                     full in its head, {attributes}"
+                )));
+            }
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
                  declared: declare a claim for it, `(claim (:{name} {}) \
@@ -804,6 +813,31 @@ fn declare_concept(
         }
         None => Ok(None),
     }
+}
+
+/// The relations, in full, of the entries `head` concludes by their text
+/// keys, where `name` is claimed as a keyed collection: `:app.keyed/latest`
+/// for `{"latest" ?t}`.
+fn entries_of(name: &str, head: &Syntax, relations: &Relations) -> Option<String> {
+    let claims = relations.declared(name);
+    let collection = claims
+        .iter()
+        .find(|claim| matches!(claim.value, Type::Keyed { .. }))?;
+    let (_, _, Syntax::Map(entries)) = super::fact_parts(head)? else {
+        return None;
+    };
+    let attributes = entries
+        .iter()
+        .map(|(key, _)| match key {
+            Syntax::Constant(Value::String(key)) => {
+                let attribute = format!("{}/{key}", collection.the);
+                super::claim::validate_attribute(&attribute).ok()?;
+                Some(format!("`:{attribute}`"))
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!attributes.is_empty()).then(|| attributes.join(", "))
 }
 
 /// The members of the record `head` concludes for the concept `name`
