@@ -492,9 +492,10 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        let checked = check(&mut analyzer, &claims);
+        let checked = check(&analyzer, &claims);
+        analyzer.applied(&checked);
         anyhow::ensure!(checked.refusals().next().is_none());
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         Ok(checked
             .refusals()
             .map(|diagnostic| {
@@ -615,8 +616,8 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
 #[dialog_common::test]
 fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
     let refused = |text: &str| -> Result<Vec<(Vec<Segment>, Error)>> {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &format!("{GROCERY}\n{text}"));
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &format!("{GROCERY}\n{text}"));
         Ok(checked
             .refusals()
             .filter_map(|diagnostic| {
@@ -799,8 +800,8 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
 /// The rules `text` compiles to, by their entities, after `claims`, and
 /// the shapes it keeps, each as it is laid out.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -968,8 +969,8 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     );
     assert!(
         matches!(&ambiguous, Err((_, Error::Several(_, heads, _))) if heads == &[
-            "(:grocery/size text)".to_string(),
             "(:grocery/size natural)".to_string(),
+            "(:grocery/size text)".to_string(),
         ]),
         "{ambiguous:?}"
     );
@@ -990,8 +991,8 @@ fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
         "{GROCERY}\n(effect (_ :grocery/toggle! {{:item ?i}}) :name :grocery/priced\n  \
          (?i :grocery/name ?n :grocery/price ?p)\n  (assert (?i :grocery/done true)))"
     );
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &text);
     let refused: Vec<_> = checked.refusals().collect();
     let [refused] = refused.as_slice() else {
         panic!("{refused:?}");
@@ -1250,8 +1251,8 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1384,7 +1385,8 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &claims);
+    let checked = check(&analyzer, &claims);
+    analyzer.applied(&checked);
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -1393,7 +1395,7 @@ fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
     Ok(documents
         .iter()
         .map(|document| {
-            check(&mut analyzer, document)
+            check(&analyzer, document)
                 .refusals()
                 .filter_map(|diagnostic| diagnostic.refusal.clone())
                 .collect()
@@ -1522,14 +1524,15 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         );
         assert!(relations.claims(short).is_empty(), "{text}");
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let each = dialog_notation::check_forms(&mut analyzer, &text);
+        let each = dialog_notation::check_forms(&analyzer, &text);
+        analyzer.applied(&each);
         assert!(
             each.refusals()
                 .any(|refused| matches!(&refused.refusal, Some(Error::Reserved(_)))),
             "{:?}",
             each.diagnostics()
         );
-        let read = check(&mut analyzer, &format!("(select (?e :{short} ?v))"));
+        let read = check(&analyzer, &format!("(select (?e :{short} ?v))"));
         assert!(
             read.refusals()
                 .any(|refused| matches!(&refused.refusal, Some(Error::Undeclared(_)))),
@@ -1605,8 +1608,8 @@ fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
   (?a = [:button {{:onclick (:grocery/toggle! {{:item ?item}})}} ?name])
   (?b = [:button {{:onclick (:grocery/toggle! {{:item item:9}})}} "nine"]))"#
     );
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &text);
     let refused: Vec<Error> = checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1707,15 +1710,16 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .collect::<Vec<_>>()
         .join("\n");
     let checked = dialog_notation::check_forms(
-        &mut analyzer,
+        &analyzer,
         &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );
+    analyzer.applied(&checked);
     assert!(
         checked.refusals().next().is_some(),
         "{:?}",
         checked.diagnostics()
     );
-    let read = check(&mut analyzer, "(select (?x :my/q ?y))");
+    let read = check(&analyzer, "(select (?x :my/q ?y))");
     let refused: Vec<Error> = read
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -1850,7 +1854,7 @@ fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
                  :assert #{(syntax (frobnicate ?x))}
                  :name   :app/nothing})";
     let refusals = |text: &str| -> Result<(Vec<Error>, usize)> {
-        let checked = check(&mut Analyzer::new()?, &format!("{rule}\n{text}"));
+        let checked = check(&Analyzer::new()?, &format!("{rule}\n{text}"));
         Ok((
             checked
                 .refusals()

@@ -33,6 +33,7 @@ use super::session::{Composite, QueryEnv, shared_metadata};
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::repository::source::{Live, View};
+use crate::rules::Earlier;
 use crate::{Branch, session_layer};
 
 fn relation(the: &str) -> Result<Relation> {
@@ -224,7 +225,11 @@ async fn derived_without<S: PeerSpace>(
         .iter()
         .map(|rule| (memory_layer(), rule.this()))
         .collect();
-    composite.without = (!arrived.is_empty()).then(|| Arc::new(arrived));
+    let earlier = Earlier {
+        without: arrived,
+        ..Earlier::default()
+    };
+    composite.earlier = (!earlier.without.is_empty()).then(|| Arc::new(earlier));
     let env = QueryEnv::over(composite, overlay, session);
     let title = Reach::Relation("l/title".parse()?);
     let derived = env.derives(&title).await?;

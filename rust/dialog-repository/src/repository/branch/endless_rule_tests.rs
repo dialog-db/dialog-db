@@ -1355,6 +1355,85 @@ async fn it_leaves_out_the_same_of_two_rules_on_replicas_that_pull_in_another_or
     Ok(())
 }
 
+/// Two rules that have no end together, the first of which needs `ready`
+/// derived, and the rule that derives it.
+fn waiting_pair(ready: &str) -> Result<[DeductiveRule; 3]> {
+    let rule = |to: &str, when: Vec<Json>| -> Result<DeductiveRule> {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": to, "cardinality": "many" },
+                "of": var("a"),
+                "is": var("n")
+            }],
+            "when": when
+        }))?;
+        Ok(rule.compile()?)
+    };
+    let when = vec![
+        read(ready, "a", "r"),
+        read("n/side", "a", "m"),
+        more("m", "n"),
+    ];
+    let waiting = rule("n/count", when)?.needing(vec![ready.to_string()])?;
+    let back = rule("n/side", vec![read("n/count", "a", "m"), more("m", "n")])?;
+    let deriving = rule(ready, vec![read("n/start", "a", "n")])?;
+    Ok([waiting, back, deriving])
+}
+
+/// A rule that waits for a relation counts from when that is derived: it is
+/// left out, though it was installed first, as the other answered before. It
+/// is reported by the identity it is stored under.
+#[dialog_common::test]
+async fn it_judges_a_rule_that_waited_from_when_its_need_is_derived() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let [waiting, back, deriving] = waiting_pair("n/ready")?;
+    let mut held = installing(&waiting);
+    number(&mut held, "n/start", "a:1", 0)?;
+    number(&mut held, "n/count", "a:1", 0)?;
+    arrive(&main, session, held).await?;
+    arrive(&main, session, installing(&back)).await?;
+    counted(&main, session).await?;
+    let left_out = reported(&main, session, "dialog.rule/quarantined", "entity:").await?;
+    assert!(left_out.is_empty(), "nothing makes values without end yet");
+    arrive(&main, session, installing(&deriving)).await?;
+    assert_eq!(counted(&main, session).await?, expected(&[("a:1", 0)]));
+    let left_out = reported(&main, session, "dialog.rule/quarantined", "entity:").await?;
+    assert_eq!(left_out, [waiting.this()]);
+    let faulty = reported(&main, session, "dialog.rule/error", "text:").await?;
+    assert_eq!(faulty, [waiting.this()]);
+    Ok(())
+}
+
+/// Of rules installed by one commit, the one stored under the greater
+/// identity is judged last, whatever the identity it is evaluated under.
+#[dialog_common::test]
+async fn it_judges_the_rules_of_one_commit_by_the_identity_stored() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let mut lasts = BTreeSet::new();
+    for at in 0..6 {
+        let branch = repo.branch(format!("one{at}")).open();
+        let branch = branch.perform(session).await?;
+        let [waiting, back, deriving] = waiting_pair(&format!("n/ready{at}"))?;
+        let mut held = installing(&waiting);
+        back.clone().assert(&mut held);
+        deriving.assert(&mut held);
+        number(&mut held, "n/start", "a:1", 0)?;
+        number(&mut held, "n/count", "a:1", 0)?;
+        arrive(&branch, session, held).await?;
+        counted(&branch, session).await?;
+        let left_out = reported(&branch, session, "dialog.rule/quarantined", "entity:").await?;
+        assert_eq!(left_out, [waiting.this().max(back.this())]);
+        lasts.insert(waiting.this() > back.this());
+    }
+    assert_eq!(lasts.len(), 2, "each of the two was the greater once");
+    Ok(())
+}
+
 /// Judging holds the thread for a moment at a time, to the last step: no more
 /// than a tenth of it at once, where one that walks or frees all it made
 /// without a pause holds a quarter. Reads beside it answer meanwhile.

@@ -823,9 +823,11 @@ pub fn join(
 /// top-down).
 struct SplitRule {
     rule: DeductiveRule,
-    /// When the rule was installed. `None` for the concept's own reading of
-    /// what is stored.
+    /// Since when the rule is in force. `None` for the concept's own reading
+    /// of what is stored.
     installed: Option<Installed>,
+    /// The identities the rule is held under, sorted.
+    held: Vec<Entity>,
     occurrences: Vec<ConceptQuery>,
     /// For each occurrence, whether it reads the relation the rule
     /// derives: a cell it binds is one the conclusion may displace
@@ -1140,13 +1142,19 @@ where
                 }
             }
             let typed = rule.analysis().types.typed_slots();
+            let named = rule.compiled_identity();
+            let since = installed.map(|installed| match &named {
+                Some(rule) => analysis.in_force_since(rule, &installed).clone(),
+                None => installed,
+            });
             rules.push(SplitRule {
                 unsure: occurrences
                     .iter()
                     .map(|occurrence| fit::unsure(typed, occurrence))
                     .collect(),
                 rule: rule.clone(),
-                installed,
+                installed: since,
+                held: named.map_or_else(Vec::new, |rule| bundle.held_as(&rule)),
                 occurrences,
                 own,
                 base,
@@ -1852,8 +1860,8 @@ where
 /// that makes values without end. Such a rule is left out, and what the
 /// others derive is answered. Only a rule that makes a value out of one that
 /// may come from it can be at fault ([`Growing::makers`]): without any of
-/// them the recursion ends. They are taken in the order they were installed,
-/// by identity where that is the same, and each with which the recursion
+/// them the recursion ends. They are taken in the order they came into force,
+/// by the identity they are stored under where that is the same, and each with which the recursion
 /// makes too many rows beside those kept before it is left out. So the rules
 /// left out follow from the rules and the facts alone, and a rule that
 /// answered is not switched off by one installed later.
@@ -1910,16 +1918,15 @@ where
         return Ok(());
     }
     // Each rule once, though it may conclude several members.
-    let mut suspects: BTreeMap<Entity, (Option<Installed>, Entity)> = BTreeMap::new();
+    let mut suspects: BTreeMap<Entity, (Option<Installed>, Vec<Entity>, Entity)> = BTreeMap::new();
     let mut unnamed = false;
     for (node, split) in makers {
         match split.rule.compiled_identity() {
             Some(rule) => {
-                let found = suspects
-                    .entry(rule)
-                    .or_insert_with(|| (split.installed.clone(), node.clone()));
-                if (&split.installed, node) < (&found.0, &found.1) {
-                    *found = (split.installed.clone(), node.clone());
+                let this = (split.installed.clone(), split.held.clone(), node.clone());
+                let found = suspects.entry(rule).or_insert_with(|| this.clone());
+                if this < *found {
+                    *found = this;
                 }
             }
             None => unnamed = true,
@@ -1951,9 +1958,9 @@ where
             return Ok(());
         }
     }
-    let mut suspects: Vec<(Option<Installed>, Entity, Entity)> = suspects
+    let mut suspects: Vec<(Option<Installed>, Vec<Entity>, Entity, Entity)> = suspects
         .into_iter()
-        .map(|(rule, (installed, concept))| (installed, rule, concept))
+        .map(|(rule, (installed, held, concept))| (installed, held, rule, concept))
         .collect();
     suspects.sort();
 
@@ -1964,7 +1971,7 @@ where
             let rule = split.rule.compiled_identity();
             match suspects
                 .iter()
-                .position(|(_, suspect, _)| Some(suspect) == rule.as_ref())
+                .position(|(.., suspect, _)| Some(suspect) == rule.as_ref())
             {
                 Some(at) => waiting[at].push((node.clone(), split)),
                 None => member.rules.push(split),
@@ -1977,7 +1984,7 @@ where
 
     // Each rule in turn beside those kept.
     let mut rules = Vec::new();
-    for (rule, (_, suspect, concept)) in waiting.iter_mut().zip(suspects) {
+    for (rule, (_, held, suspect, concept)) in waiting.iter_mut().zip(suspects) {
         // One alone went over the limit already.
         if !alone
             && let Some(with) =
@@ -1988,6 +1995,7 @@ where
         }
         rules.push(Quarantine {
             rule: suspect,
+            held,
             concept,
             reason: QuarantineReason::Unsettled {
                 cycle: component.clone(),

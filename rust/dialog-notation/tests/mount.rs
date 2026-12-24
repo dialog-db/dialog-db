@@ -618,9 +618,10 @@ fn it_hangs_a_sibling_chain_under_its_parent_and_holds_a_generation_each() -> Re
 }
 
 /// A row that leaves one sibling repeat for the other in one frame, two
-/// chains' batches of one poll, is one move: the renderer keeps its node.
+/// chains' batches of one poll, is drawn anew: the two repeats draw their
+/// rows with markup of their own, and a node kept would be the first's.
 #[dialog_common::test]
-fn it_moves_a_row_from_one_sibling_repeat_to_the_other_in_one_frame() -> Result<()> {
+fn it_draws_a_row_anew_that_goes_from_one_sibling_repeat_to_the_other() -> Result<()> {
     let mut mount = sibling_chains()?;
     let mut log = TextLog::default();
     log.apply(&mount.apply(vec![
@@ -650,23 +651,28 @@ fn it_moves_a_row_from_one_sibling_repeat_to_the_other_in_one_frame() -> Result<
     };
     assert_eq!(
         edits,
-        [Edit::Move {
-            from: vec![
-                card.clone(),
-                Step {
-                    chain: 1,
-                    key: key("ann")
-                }
-            ],
-            to: vec![
-                card,
-                Step {
-                    chain: 2,
-                    key: key("ann")
-                }
-            ],
-            after: None,
-        }]
+        [
+            Edit::Remove {
+                path: vec![
+                    card.clone(),
+                    Step {
+                        chain: 1,
+                        key: key("ann")
+                    }
+                ],
+            },
+            Edit::Insert {
+                path: vec![
+                    card,
+                    Step {
+                        chain: 2,
+                        key: key("ann")
+                    }
+                ],
+                after: None,
+                holes: holes(&[("n", "Ann")]),
+            }
+        ]
     );
     log.apply(&edits)?;
     assert_eq!(log.render(), "t1 {title: Buy milk}\n  ann {n: Ann}\n");

@@ -80,11 +80,18 @@ impl Replica {
 
     /// `text` checked and committed through the stack.
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
+        self.analyzer.applied(&checked);
         transaction
             .commit()
             .publish()
@@ -102,7 +109,7 @@ impl Replica {
     /// The rows `select` answers, sorted, and what is said of what its
     /// read left out.
     async fn warned(&self, select: &str) -> Result<(Vec<String>, Vec<String>)> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -119,7 +126,7 @@ impl Replica {
 
     /// `select`, a select of a shaped rule's value, subscribed.
     fn watch(&self, select: &str) -> Result<Watched> {
-        let subscription = check(&mut self.analyzer.clone(), select)
+        let subscription = check(&self.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -191,8 +198,8 @@ fn set_in_place(edits: &[Edit]) -> bool {
 
 /// The refusal `text` meets at the check, after `claims`.
 fn refusal(text: &str) -> Result<Option<Error>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    Ok(check(&mut analyzer, text)
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    Ok(check(&analyzer, text)
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone()))
 }
@@ -1215,12 +1222,9 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
         rows[0].contains(r#"[:span "x"]"#) && rows[1].contains(r#"[:span "y"]"#),
         "{rows:?}"
     );
-    let steps = check(
-        &mut starred.analyzer.clone(),
-        "(select (b:1 :board/chips* ?v))",
-    )
-    .steps()
-    .to_vec();
+    let steps = check(&starred.analyzer, "(select (b:1 :board/chips* ?v))")
+        .steps()
+        .to_vec();
     let [Step::Query(query)] = steps.as_slice() else {
         bail!("a starred tree head keeps no shape: its select is a query: {steps:?}");
     };
@@ -1441,7 +1445,7 @@ struct Kept {
 impl Kept {
     /// `select` kept on `replica`, polled once.
     async fn open(replica: &Replica, select: &str) -> Result<Self> {
-        let query = check(&mut replica.analyzer.clone(), select)
+        let query = check(&replica.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -1557,7 +1561,7 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
 
 /// The query `select` asks.
 fn asked(replica: &Replica, select: &str) -> Result<ConceptQuery> {
-    check(&mut replica.analyzer.clone(), select)
+    check(&replica.analyzer, select)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -2633,7 +2637,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut page = replica.watch("(select (b:2 :board/count-page {:html ?h}))")?;
     page.poll(&replica).await?;
     let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
-    let query = check(&mut replica.analyzer.clone(), select)
+    let query = check(&replica.analyzer, select)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -2711,8 +2715,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
             false,
         ),
     ] {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &text);
         let refused = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -2739,8 +2743,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
 async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
     let rule = "(claim (:board/set any) :app.board/set)
 (deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{SCORES}\n{rule}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{SCORES}\n{rule}"));
     let deduced = checked
         .steps()
         .iter()
