@@ -644,8 +644,11 @@ an `induce` and a `deduce` names both. So the facts are written after
 expansion, by the core and by no rule.
 
 Open: whether a rule can read a form's `@key value` as a fact about the form.
-Open: whether `:name` in the core form is written `@name`, and whether a name
-so written is outside the definition's identity.
+A name written `@name` is no part of what identifies the definition, and is
+the one way to name it, decided on 2026-12-24: the core form's `:name` field
+goes, and the same body under two names is one definition with two names. Not
+built: an effect's name is inside its stored body today, and each rule in
+this document and in the port is written with `:name`.
 
 As built, an interim to be removed: the reader is unchanged, and each form a
 rule reads is kept with a second fact that holds its keyword pairs as named
