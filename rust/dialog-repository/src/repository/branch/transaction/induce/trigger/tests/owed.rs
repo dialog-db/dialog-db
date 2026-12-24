@@ -2,6 +2,7 @@
 //! durable layer received and its rules did not run over (#1370).
 
 use std::any::Any;
+use std::mem::take;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -12,6 +13,7 @@ use dialog_effects::memory::{Cell as CellScope, Publish, Resolve};
 use dialog_peer::helpers::test_session_with_peer;
 use futures_util::future::{Either, pending, select};
 use parking_lot::Mutex;
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::helpers::Interposed;
@@ -25,13 +27,16 @@ type Action<P> = Box<dyn for<'a> FnOnce(&'a P) -> Interposed<'a> + Send>;
 #[cfg(target_arch = "wasm32")]
 type Action<P> = Box<dyn for<'a> FnOnce(&'a P) -> Interposed<'a>>;
 
+/// The cell whose next write waits for an action, and the action.
+type Armed<P> = Option<(&'static str, Action<P>)>;
+
 /// An env that lists the cells read and written through it, and does
 /// something else before the next write of one a test names.
 #[derive(Clone)]
 struct Cells<P> {
     inner: P,
     log: Arc<Mutex<Vec<String>>>,
-    armed: Arc<Mutex<Option<(&'static str, Action<P>)>>>,
+    armed: Arc<Mutex<Armed<P>>>,
 }
 
 impl<P> Cells<P> {
@@ -52,7 +57,7 @@ impl<P> Cells<P> {
 
     /// The reads and writes of the marks since last asked.
     fn marks(&self) -> Vec<String> {
-        let mut log = std::mem::take(&mut *self.log.lock());
+        let mut log = take(&mut *self.log.lock());
         log.retain(|entry| entry.ends_with("owed") || entry.ends_with("induction"));
         log
     }
@@ -225,7 +230,7 @@ async fn stopped<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<
         point(&branch, &operator, &minted).await?;
         let cells = Cells::new(operator.clone());
         let stopping = repo.branch(before).open().perform(&cells).await?;
-        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (stop, stopped) = oneshot::channel();
         cells.before(before, move |_| {
             Box::pin(async move {
                 let _ = stop.send(());
