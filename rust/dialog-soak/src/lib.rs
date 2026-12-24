@@ -38,6 +38,13 @@
 //! cargo run -p dialog-soak --release -- compare soak/baseline target/soak-current
 //! ```
 //!
+//! ## Testing
+//!
+//! The requests and the round trips are counted for the whole process, so
+//! tests that count them spoil each other's numbers when they run beside one
+//! another. `cargo nextest run`, as CI does, gives each test a process of its
+//! own; under `cargo test`, pass `-- --test-threads 1`.
+//!
 //! [`Fs`]: dialog_remote_fs::Fs
 
 pub mod catchup;
