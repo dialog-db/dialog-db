@@ -65,7 +65,7 @@ pub mod distribution;
 pub mod rekey;
 mod replaced;
 
-use replaced::Replaced;
+pub(crate) use replaced::Replaced;
 
 /// The corpus: the body of claims a branch holds, in the search tree, keyed
 /// for the entity-, attribute- and value-ordered scans.
@@ -1507,9 +1507,42 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
 /// selector range a later read builds must agree on both: a boundary-sized
 /// value that inlines on one side and spills on the other lands at a different
 /// key, so the read misses the fact entirely.
-#[tracing::instrument(skip_all, name = "write_instructions")]
-#[allow(clippy::too_many_lines)]
 pub async fn write_instructions<W, S, I>(
+    transient: W,
+    storage: &S,
+    staged: &mut ArchiveDelta,
+    stamp: Stamp,
+    manifest: &Manifest,
+    instructions: I,
+    scope: WriteScope,
+) -> Result<(W, bool), DialogCorpusError>
+where
+    W: CorpusWriter + ConditionalSend,
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<blob::Load>
+        + ConditionalSync
+        + Clone,
+    I: Stream<Item = Instruction> + ConditionalSend,
+{
+    write_instructions_over(
+        transient,
+        storage,
+        staged,
+        stamp,
+        manifest,
+        instructions,
+        scope,
+        &mut Replaced::default(),
+    )
+    .await
+}
+
+/// [`write_instructions`], over what the pass before replaced, which is left
+/// for the next with what this one replaces.
+#[tracing::instrument(skip_all, name = "write_instructions")]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) async fn write_instructions_over<W, S, I>(
     mut transient: W,
     storage: &S,
     staged: &mut ArchiveDelta,
@@ -1517,6 +1550,7 @@ pub async fn write_instructions<W, S, I>(
     manifest: &Manifest,
     instructions: I,
     scope: WriteScope,
+    replaced: &mut Replaced,
 ) -> Result<(W, bool), DialogCorpusError>
 where
     W: CorpusWriter + ConditionalSend,
@@ -1540,7 +1574,7 @@ where
     // re-assert citing what it overrode.
     let version = stamp.version();
     let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
-    let mut replaced = Replaced::default();
+    replaced.start(stamp);
     let mut changed = false;
     let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
         let key = record.key(version, manifest);
@@ -1768,22 +1802,20 @@ where
                         });
                         buffer_record(&mut history_records, record, version);
                         replaced.withdraw(&key);
-                        // Boxed, as few commits come here: every write would hold it.
-                        if let Stamp::Amend(version) = stamp {
-                            Box::pin(
-                                replaced
-                                    .withdraw_amended(&fact, &key, version, &transient, storage),
-                            )
-                            .await?;
+                        if let Stamp::Amend(version) = stamp
+                            && !replaced.knows(version)
+                        {
+                            replaced.withdraw_unread(&fact, &key);
                         }
-                    } else if version.is_some() {
-                        replaced.replace(&written_key, key.clone(), versions.clone());
                     }
-                    superseded_versions = versions;
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some_and(|version| !versions.contains(&version)) {
+                        replaced.replace(written_key, key, &versions);
+                    }
+                    superseded_versions = versions;
                 }
 
                 // A record must not claim itself as its cause: a claim this
@@ -1867,16 +1899,10 @@ where
                     buffer_record(&mut history_records, record, version);
                     if standing.versions().any(|standing| standing == version) {
                         replaced.withdraw(&entity_key);
-                        // Boxed, as few commits come here: every write would hold it.
-                        if let Stamp::Amend(version) = stamp {
-                            Box::pin(replaced.withdraw_amended(
-                                &fact,
-                                &entity_key,
-                                version,
-                                &transient,
-                                storage,
-                            ))
-                            .await?;
+                        if let Stamp::Amend(version) = stamp
+                            && !replaced.knows(version)
+                        {
+                            replaced.withdraw_unread(&fact, &entity_key);
                         }
                     }
                 }
@@ -1905,6 +1931,10 @@ where
     // collides exactly when the record key does, and both then carry
     // the same folded lineage.
     if let Some(version) = &version {
+        // Boxed, as few commits come here: every write would hold it.
+        if replaced.has_unread() {
+            Box::pin(replaced.read(*version, &transient, storage)).await?;
+        }
         let mut entries = Vec::with_capacity(history_records.len() * 2);
         for (key, record) in history_records {
             // An amended version already has history recorded under it:
@@ -1929,7 +1959,7 @@ where
             entries.push((key, entry));
         }
         if !replaced.is_settled() {
-            entries.extend(Box::pin(replaced.into_entries(stamp, &transient, storage)).await?);
+            entries.extend(Box::pin(replaced.retractions(stamp, &transient, storage)).await?);
         }
         transient = transient.write_all(entries, storage).await?;
     }
