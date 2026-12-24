@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A write reads the nodes its buffered writes go to together
 
+[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
+
 When the writes buffered in an index node outgrow it, it hands the largest
 groups to its children. It read those children one after another, and over a
 remote each took a round trip. It now reads them together, level by level.
