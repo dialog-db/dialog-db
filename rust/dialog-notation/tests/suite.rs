@@ -74,6 +74,8 @@ mod effect_trigger;
 mod election;
 #[path = "engine_rules.rs"]
 mod engine_rules;
+#[path = "equalities.rs"]
+mod equalities;
 #[path = "every_place.rs"]
 mod every_place;
 #[path = "float32_boundaries.rs"]
@@ -156,6 +158,8 @@ mod listings;
 mod lists;
 #[path = "live.rs"]
 mod live;
+#[path = "live_equal_rows.rs"]
+mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
 #[path = "lower.rs"]
@@ -208,6 +212,8 @@ mod query;
 mod query_word;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "recursion_over_derived.rs"]
+mod recursion_over_derived;
 #[path = "refusal_codes.rs"]
 mod refusal_codes;
 #[path = "relations.rs"]
@@ -254,6 +260,8 @@ mod sized;
 mod star;
 #[path = "store.rs"]
 mod store;
+#[path = "stored_pick.rs"]
+mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
 #[path = "ties_any_order.rs"]
