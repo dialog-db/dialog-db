@@ -32,6 +32,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// How many entities each case stores.
@@ -166,6 +167,8 @@ async fn things() -> Result<(Branch, Operator)> {
             .assert(half.of(this.clone()).is(at as u64))
             .assert(flag.of(this.clone()).is(true))
             .assert(the!("thing/plain").of(this.clone()).is(at as u64))
+            .assert(the!("thing/twice").of(this.clone()).is(1u64))
+            .assert(the!("thing/twice").of(this.clone()).is(2u64))
             .assert(the!("thing/back").of(this.clone()).is(thing(back)))
             .assert(
                 the!("thing/name")
@@ -484,6 +487,123 @@ async fn it_merges_a_relation_on_a_cycle_of_rules() -> Result<()> {
         )
         .await?;
         assert_answers(&rows, 0..THINGS, times);
+    }
+    Ok(())
+}
+
+/// Three reads merge with one out of order wherever it stands among them,
+/// and with two out of order.
+#[dialog_common::test]
+async fn it_merges_three_reads_in_every_order() -> Result<()> {
+    let reads: [fn() -> Premise; 4] = [
+        || read(the!("thing/plain"), "plain"),
+        || read(the!("thing/back"), "back"),
+        || entries(Term::var("key")),
+        named,
+    ];
+    for (chosen, times) in [([0, 1, 2], 2), ([0, 1, 3], 1), ([0, 2, 3], 2)] {
+        for [a, b, c] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let premises = [a, b, c].map(|at| reads[chosen[at]]()).to_vec();
+            let rows = merged(premises, RuleRegistry::new(), Match::new()).await?;
+            assert_answers(&rows, 0..THINGS, times);
+        }
+    }
+    Ok(())
+}
+
+/// Two reads that answer one binding once for each value a blank meets are
+/// kept to one row of it (#1390), where one of them is out of order too: the
+/// rows of an entity are to be together for that.
+#[dialog_common::test]
+async fn it_keeps_the_rows_of_blanks_to_one_where_it_is_out_of_order() -> Result<()> {
+    let twice = || {
+        scan(
+            Term::from(the!("thing/twice")),
+            Term::var("this"),
+            Term::blank(),
+            Cardinality::Many,
+        )
+    };
+    let paired = || {
+        scan(
+            Term::<Relation>::blank().with_kind(
+                Kind::from(Type::Symbol)
+                    .with_prefix("pair/")
+                    .expect("a relation takes a prefix"),
+            ),
+            Term::var("this"),
+            Term::blank(),
+            Cardinality::Many,
+        )
+    };
+    for premises in [vec![twice(), paired()], vec![paired(), twice()]] {
+        let rows = merged(premises, RuleRegistry::new(), Match::new()).await?;
+        assert_answers(&rows, 0..THINGS, 1);
+    }
+    Ok(())
+}
+
+/// What a merge answers is out of order where an input is, and a rule whose
+/// body it is derives its relation so. That relation is merged in turn, read
+/// as a fact and as an attribute concept.
+#[dialog_common::test]
+async fn it_merges_what_a_merge_out_of_order_derives() -> Result<()> {
+    let rules = || -> Result<RuleRegistry> {
+        let mut rules = RuleRegistry::new();
+        rules.register(DeductiveRule::new(
+            ConceptDescriptor::try_from(vec![(
+                "value",
+                AttributeDescriptor::new(the!("thing/derived"), "", Cardinality::Many, None),
+            )])?,
+            vec![
+                entries(Term::var("key")),
+                read(the!("thing/plain"), "plain"),
+            ],
+        )?)?;
+        Ok(rules)
+    };
+    let (branch, operator) = things().await?;
+    let source = TestEnv::new(&branch, &operator, rules()?);
+    let many = Some(Cardinality::Many);
+    let derived = || read(the!("thing/derived"), "is");
+    let concept = || {
+        reading(
+            the!("thing/derived"),
+            Term::var("this"),
+            Term::var("is"),
+            many,
+        )
+    };
+    for (premise, in_order) in [(derived(), false), (concept(), true)] {
+        let plan = Planner::from(vec![premise]).plan(&Match::new().environment())?;
+        let rows = Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
+        assert!(rows.len() > THINGS, "{}", rows.len());
+        assert_eq!(rows.is_sorted_by_key(|row| row.join_key("this")), in_order);
+    }
+    // Both entries of each. What is written says one of them again.
+    let expected: BTreeSet<(String, u64)> = (0..THINGS)
+        .flat_map(|at| [at, THINGS - at].map(|is| (thing(at).to_string(), is as u64)))
+        .collect();
+    for premise in [derived(), concept()] {
+        let premises = vec![premise, read(the!("thing/plain"), "plain")];
+        let rows = merged(premises, rules()?, Match::new()).await?;
+        let told: BTreeSet<(String, u64)> = rows
+            .iter()
+            .map(|row| match (row.value_of("this"), row.value_of("is")) {
+                (Some(Value::Entity(this)), Some(Value::UnsignedInt(is))) => {
+                    (this.to_string(), *is as u64)
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(told, expected);
     }
     Ok(())
 }

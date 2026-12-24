@@ -13,7 +13,10 @@
 //! needs: two scans can be merge-joined on a variable only if both yield their
 //! output sorted on it. The terms are all a plan has to go by, so it says which
 //! reads may be merged. Whether a read answers in that order is asked again when
-//! the merge runs, and the merge sorts the rows of one that does not:
+//! the merge runs. One that does not is joined as it streams, and the others are
+//! held as far as they are read (`held_merge_join`), so what the merge answers is
+//! in the order of that one. Where two do not, where an optional field is merged
+//! too, and where rows are kept to one a place, the merge sorts them first:
 //!
 //! | read | joined on | answers in its order |
 //! |---|---|---|
@@ -29,6 +32,10 @@
 //! | a relation, its text by its beginning | the entity | no: the text leads |
 //! | the relations of a domain | the entity | no: the relation leads |
 //! | every relation, the value bound | the entity | no: the relation leads |
+//!
+//! A merge takes every step of a body, so what it answers is no input of
+//! another merge but as a relation some rule derives: out of order as a fact,
+//! and sorted by the read of its attribute concept.
 
 use crate::attribute::Relation;
 use crate::attribute::query::all::{AttributeQueryAll, selects_value_range};

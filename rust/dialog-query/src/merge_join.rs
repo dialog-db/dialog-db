@@ -29,7 +29,7 @@ use std::cmp::Ordering;
 use std::pin::Pin;
 
 use futures_util::StreamExt;
-use futures_util::future::try_join_all;
+use futures_util::future::{join, try_join, try_join_all};
 use futures_util::stream::Peekable;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -364,6 +364,141 @@ where
     }
 }
 
+/// An ordered input of [`held_merge_join`], and the groups read of it so far.
+struct Held<S: Selection, Key> {
+    stream: Pin<Box<Peekable<S>>>,
+    /// Every group read, in ascending order of its key. All but the last is
+    /// whole.
+    groups: Vec<(Key, Vec<Match>)>,
+    ended: bool,
+}
+
+impl<S, Key> Held<S, Key>
+where
+    S: Selection,
+    Key: Ord + Clone,
+{
+    fn new(stream: S) -> Self {
+        Self {
+            stream: Box::pin(stream.peekable()),
+            groups: Vec::new(),
+            ended: false,
+        }
+    }
+
+    /// Reads one row more, and holds it.
+    async fn read_on<K>(&mut self, key_of: &K) -> Result<(), EvaluationError>
+    where
+        K: Fn(&Match) -> Option<Key>,
+    {
+        let Some((row, key)) = next_keyed(&mut self.stream, key_of).await? else {
+            self.ended = true;
+            return Ok(());
+        };
+        match self.groups.last_mut() {
+            Some((last, rows)) if *last == key => rows.push(row),
+            _ => self.groups.push((key, vec![row])),
+        }
+        Ok(())
+    }
+
+    /// Reads until the group of `target`, if there is one, is whole: up to
+    /// the first row past it.
+    async fn read_past<K>(&mut self, key_of: &K, target: &Key) -> Result<(), EvaluationError>
+    where
+        K: Fn(&Match) -> Option<Key>,
+    {
+        while !self.ended && self.groups.last().is_none_or(|(last, _)| last <= target) {
+            self.read_on(key_of).await?;
+        }
+        Ok(())
+    }
+
+    fn group(&self, key: &Key) -> &[Match] {
+        match self.groups.binary_search_by(|(at, _)| at.cmp(key)) {
+            Ok(at) => &self.groups[at].1,
+            Err(_) => &[],
+        }
+    }
+}
+
+/// [`multi_merge_join`] where the input at `unordered` answers in no order,
+/// and every other in ascending `key` order.
+///
+/// Each row of the unordered input is joined as it comes. The others are
+/// read as far as its key and no farther, and what was read of them is held
+/// for the rows after it, whose keys may lie before. So a caller that stops
+/// after a few rows has read little of any input, where sorting the unordered
+/// one reads all of it first; one that takes every row has held the ordered
+/// inputs, up to the largest key the unordered one has, in memory.
+///
+/// Rows come out in the order of the unordered input.
+pub(crate) fn held_merge_join<'a, S, K, Key>(
+    mut inputs: Vec<S>,
+    unordered: usize,
+    key: K,
+) -> impl Selection + 'a
+where
+    S: Selection + 'a,
+    K: Fn(&Match) -> Option<Key> + ConditionalSend + ConditionalSync + 'a,
+    Key: Ord + Clone + ConditionalSend + ConditionalSync + 'a,
+{
+    try_stream! {
+        let mut leading = Box::pin(inputs.remove(unordered).peekable());
+        let mut held: Vec<Held<S, Key>> = inputs.into_iter().map(Held::new).collect();
+
+        // The first read of each is independent work, and over a cold
+        // replica a round trip: they are made together, as is what each step
+        // below needs of the ordered inputs and the row after it.
+        let (first, _) = try_join(
+            next_keyed(&mut leading, &key),
+            try_join_all(held.iter_mut().map(|input| input.read_on(&key))),
+        )
+        .await?;
+        let mut current = first;
+        while let Some((row, at)) = current {
+            // An input that holds nothing has nothing to join with.
+            if held.iter().any(|input| input.ended && input.groups.is_empty()) {
+                break;
+            }
+            let (next, read) = join(
+                next_keyed(&mut leading, &key),
+                try_join_all(held.iter_mut().map(|input| input.read_past(&key, &at))),
+            )
+            .await;
+            read?;
+
+            // The inputs are combined in the order they were given in.
+            let mut rows = Vec::new();
+            let row = [row];
+            let groups = held[..unordered]
+                .iter()
+                .map(|input| input.group(&at))
+                .chain([row.as_slice()])
+                .chain(held[unordered..].iter().map(|input| input.group(&at)));
+            for (index, group) in groups.enumerate() {
+                rows = match index {
+                    0 => group.to_vec(),
+                    _ => rows
+                        .iter()
+                        .flat_map(|partial: &Match| {
+                            group.iter().filter_map(|row| partial.clone().combine(row))
+                        })
+                        .collect(),
+                };
+                if rows.is_empty() {
+                    break;
+                }
+            }
+            for row in rows {
+                yield row;
+            }
+            // What is wrong with the row after is told after this one's.
+            current = next?;
+        }
+    }
+}
+
 /// A left merge's optional side: its cursor, and the terms it binds
 /// Absent where it holds no row, its value first.
 type Side<S, Key> = (Cursor<S, Key>, Vec<Term<Any>>);
@@ -521,12 +656,15 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{left_merge_join, merge_join, multi_merge_join};
+    use super::{held_merge_join, left_merge_join, merge_join, multi_merge_join};
     use crate::selection::{Match, Selection};
     use crate::{Term, Value};
-    use futures_util::TryStreamExt;
     use futures_util::stream;
+    use futures_util::{StreamExt, TryStreamExt};
     use std::iter;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -1127,5 +1265,100 @@ mod tests {
                 "round {round}: expected the left merge to match the per-row probe"
             );
         }
+    }
+
+    /// `rows`, each counted as it is read.
+    fn counted(rows: Vec<Match>, read: Arc<AtomicUsize>) -> impl Selection {
+        stream::iter(rows.into_iter().map(move |row| {
+            read.fetch_add(1, Ordering::Relaxed);
+            Ok(row)
+        }))
+    }
+
+    /// Over random shapes of two to four inputs, one of them in no order
+    /// and wherever it is given, keys held several times and by some inputs
+    /// alone, and rows that disagree on a shared variable, the join answers
+    /// what the nested loop over the inputs does, as many times.
+    #[dialog_common::test]
+    async fn it_matches_the_nested_loop_with_an_input_in_no_order() {
+        let mut state = 0x9e37_79b9_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let tags = ["a", "b", "c", "d"];
+        let mut answered = 0;
+        for round in 0..600 {
+            let ways = 2 + next(3) as usize;
+            let unordered = next(ways as u64) as usize;
+            let inputs: Vec<Vec<Match>> = (0..ways)
+                .map(|input| {
+                    let mut keys: Vec<i64> = (0..next(9)).map(|_| next(6) as i64).collect();
+                    if input != unordered {
+                        keys.sort();
+                    }
+                    keys.iter()
+                        .enumerate()
+                        .map(|(at, k)| {
+                            let mut row = row(*k, tags[input], *k * 100 + at as i64);
+                            if next(3) == 0 {
+                                row.bind(&Term::var("v"), Value::from(next(2) as i64))
+                                    .unwrap();
+                            }
+                            row
+                        })
+                        .collect()
+                })
+                .collect();
+            let expected = nested_intersect(&inputs);
+            let streams: Vec<_> = inputs.into_iter().map(seed).collect();
+            let got: Vec<Match> = held_merge_join(streams, unordered, key)
+                .try_collect()
+                .await
+                .unwrap();
+            let sorted = |rows: &[Match]| {
+                let mut rows = markers(rows, &["a", "b", "c", "d", "v"]);
+                rows.sort();
+                rows
+            };
+            answered += got.len();
+            assert_eq!(sorted(&got), sorted(&expected), "round {round}");
+        }
+        assert!(answered > 500, "{answered}");
+    }
+
+    /// The ordered input is read one row past the key asked for and no
+    /// farther, so a caller that stops has read little of either; a key that
+    /// lies before one already read is answered from what is held, all the
+    /// rows of it.
+    #[dialog_common::test]
+    async fn it_reads_the_ordered_input_as_far_as_the_keys_asked_for() {
+        let (leading, other) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let inputs: Vec<Pin<Box<dyn Selection>>> = vec![
+            Box::pin(counted(
+                [2, 0, 30].map(|k| row(k, "l", k)).to_vec(),
+                leading.clone(),
+            )),
+            Box::pin(counted(
+                (0..100).map(|at| row(at / 2, "r", at)).collect(),
+                other.clone(),
+            )),
+        ];
+        let mut joined = Box::pin(held_merge_join(inputs, 0, key));
+        let mut answered = Vec::new();
+        for (rows, reads) in [(2, (2, 7)), (2, (3, 7)), (2, (3, 63))] {
+            for _ in 0..rows {
+                answered.push(joined.next().await.expect("a row").unwrap());
+            }
+            let read = (
+                leading.load(Ordering::Relaxed),
+                other.load(Ordering::Relaxed),
+            );
+            assert_eq!(read, reads);
+        }
+        assert!(joined.next().await.is_none());
+        assert_eq!(normalize_keys(answered), [0, 0, 2, 2, 30, 30]);
     }
 }

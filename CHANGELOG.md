@@ -20,8 +20,9 @@ For [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https:/
 
 Two reads whose ranges are of like size are merged: each is read once, in
 the order of the variable they share. Some reads do not answer in that
-order, and were merged as if they did, which lost rows. The merge now sorts
-the rows of such a read. The choice of which reads are merged is as before.
+order, and were merged as if they did, which lost rows. The merge now takes
+the rows of such a read as they come, and looks each up among the rows of
+the other. The choice of which reads are merged is as before.
 
 What this changes for you:
 
@@ -37,8 +38,11 @@ What this changes for you:
   - a read of an entity it does not name, `(_ :app/on ?e)`, of a text by
     its beginning, of the attributes of a domain, and of a value an
     earlier premise binds under an attribute that varies.
-- Such a read is held in memory while it is sorted. It takes no more round
-  trips than before.
+- Where such a read is merged, the rows of the other read are held in
+  memory, as far as they were read. The rows come in another order.
+- Where two such reads are merged, one with an optional premise, or two
+  that repeat a row for each layer or value, they are read whole and sorted
+  before the first row is answered.
 
 Why: whether two reads are merged depends on the sizes of their ranges, so
 facts that had nothing to do with a query changed its answer, and nothing

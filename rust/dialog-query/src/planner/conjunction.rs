@@ -6,7 +6,7 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::merge_join::{left_merge_join, multi_merge_join_placed};
+use crate::merge_join::{held_merge_join, left_merge_join, multi_merge_join_placed};
 use crate::optional::OptionalAttributeQuery;
 use crate::selection::{Match, Run, Selection, one_a_place};
 use crate::type_system::Type as Kind;
@@ -627,7 +627,7 @@ impl Conjunction {
 
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
-            // Which inputs the merge has to sort, the optional sides after the
+            // Which inputs do not answer in order, the optional sides after the
             // others.
             // Asked once, of the first row that merges: the rules are the
             // same for every row, and so is which variables a row binds.
@@ -788,9 +788,21 @@ impl Conjunction {
                             descent.clone(),
                         ));
                     }
-                    if unsorted.contains(&true) {
-                        inputs = sorted_on(inputs, unsorted, &variable).await?;
-                    }
+                    // One input out of order leads: it is joined as it
+                    // streams. The rows of a key are to be together where
+                    // they are kept to one a place, and where an optional
+                    // field is joined to them, and two inputs out of order
+                    // cannot both lead: there each is sorted.
+                    let mut out_of_order =
+                        unsorted.iter().enumerate().filter(|(_, unsorted)| **unsorted);
+                    let leading = match (out_of_order.next(), out_of_order.next()) {
+                        (Some((at, _)), None) if optional.is_empty() && !placed => Some(at),
+                        (None, _) => None,
+                        _ => {
+                            inputs = sorted_on(inputs, unsorted, &variable).await?;
+                            None
+                        }
+                    };
                     let sides = inputs.split_off(scans.len());
 
                     let variable = variable.clone();
@@ -803,7 +815,9 @@ impl Conjunction {
                         move |m: &Match| key(m)
                     };
 
-                    let merged: Pin<Box<dyn Selection + 'a>> = if optional.is_empty() {
+                    let merged: Pin<Box<dyn Selection + 'a>> = if let Some(at) = leading {
+                        Box::pin(held_merge_join(inputs, at, key))
+                    } else if optional.is_empty() {
                         Box::pin(multi_merge_join_placed(inputs, key, placed))
                     } else {
                         let sides = optional
