@@ -10,9 +10,8 @@ Nothing here is taken from a 0.5 form.
 An author defines a new form by writing an ordinary rule. No implementation changes.
 
 ```clj
-(deduce
-  (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?f :syntax/form       `(app/greet ?who ?text)))
+(concept (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
+  (?f :syntax/form `(app/greet ?who ?text)))
 ```
 
 After this, `(app/greet person:ada "Hello")` compiles as
@@ -21,6 +20,9 @@ rule, so a peer can use `app/greet` after the next sync. Dialog's own written fo
 (`concept`, `view`, `effect`) are defined the same way.
 
 - A rule about syntax is a regular rule, not something made to look like one. **[you, 12-23]**
+- It is written with `concept`, or with the map form of `deduce`. The short
+  `(deduce HEAD premise…)` is removed. **[you, 12-24: "Remove short deduce"]** That a rule
+  about syntax is then a `concept` is **[mine]**, following from it.
 - If users cannot define and sync them, the feature is not done. **[you, 12-24]**
 
 ## 2. The way down
@@ -55,7 +57,7 @@ It reads `(?f :syntax/form PATTERN)` and concludes one or more of:
 - A rule may conclude intermediate relations that other rules read, and order falls out
   of that; nothing declares an order. **[you, 12-23]**
 - These relations are under the reserved `dialog.` prefix. Only the reader writes
-  `:syntax/form`; only a `deduce` concludes the others. **[you, 12-22/23]**
+  `:syntax/form`; only a deduction (a `concept`, a `deduce`) concludes the others. **[you, 12-22/23]**
 - Only Dialog's own rules may be for an operator with no namespace (`concept`). Anyone
   with write access may add a rule for a namespaced operator. **[you, 12-22]**
 

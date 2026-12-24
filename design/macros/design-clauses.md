@@ -1451,6 +1451,12 @@ The forms of the notation, his corrections to this session's list (2026-12-24, 2
 - "No command is not a thing I can ask other agent to fill you on the details there". `command` is not a form. The chapter of 2026-12-07 has it and `:control`; both are out of date.
 - Asked of the 0.6 side on #1204, in place of his asking: the decided list of written forms with their spellings.
 
+The short `deduce` goes, decided (2026-12-24, 23:40Z). Asked "Should the short deduce and deduce* forms be removed, leaving concept as the written form?" His answer: "Remove short deduce".
+- Decided: `(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are removed. `deduce` and `induce` are written with a map, `{:when … :assert … :retract …}`; the written form that derives a relation is `concept`.
+- What it meets, counted on integration at `5398b2f70`: 12 uses in the fixtures, 879 lines that write `(deduce (?` in 92 files of the notation's tests and sources, 19 uses of `deduce*` in 8 files.
+- What it changes in this work, which the question did not show him and he is told: specification 001 and the brief write every rule about syntax with the short `deduce`. They become `concept`, ``(concept (?f :syntax/expansion* `(assert (?who :app/greeting ?text))) (?f :syntax/form `(app/greet ?who ?text)))``, or the map form. The session takes `concept`, by his answer, to confirm.
+- Not built. Filed as a task; the prelude is the 0.6 side's.
+
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
