@@ -2021,6 +2021,7 @@ impl ConceptQuery {
     /// order of their sources.
     ///
     /// [`DynamicAttributeQuery::evaluate_merged_within`]: crate::attribute::query::DynamicAttributeQuery
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn read_relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
