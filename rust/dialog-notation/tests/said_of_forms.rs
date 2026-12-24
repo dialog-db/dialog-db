@@ -169,7 +169,11 @@ fn it_prints_what_is_said_of_a_form_and_the_commas_as_they_were_written() -> Res
         let (trees, written) = parse_written(text)?;
         assert_eq!(print(&trees, &written), text);
         for tree in &trees {
-            assert_eq!(parse(&tree.printed()?)?, [tree.clone()], "{text}");
+            assert_eq!(
+                parse(&tree.printed()?)?,
+                std::slice::from_ref(tree),
+                "{text}"
+            );
             // A map is kept in the order of its keys, so it is the encoding
             // that comes back as it was.
             let kept = tree.encode()?;

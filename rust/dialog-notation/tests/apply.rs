@@ -256,6 +256,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                 .iter()
                 .map(|did| match did {
                     Did::Asserted(statement) => format!("asserted {:?}", statement.this),
+                    Did::Related(meta) => format!("said {} of {}", meta.the, meta.of),
                     Did::Retracted(statement) => format!("retracted {:?}", statement.this),
                     Did::NotStored(statement) => format!("not stored {:?}", statement.this),
                     Did::Issued(_) => "issued".into(),

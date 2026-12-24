@@ -92,7 +92,7 @@ async fn it_writes_what_is_said_of_a_rule_on_its_entity() -> Result<()> {
     let [rule] = rules(&said)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
-    assert_eq!(rules(&format!("{DEDUCE})"))?, [rule.clone()]);
+    assert_eq!(rules(&format!("{DEDUCE})"))?, std::slice::from_ref(&rule));
     submit(&mut analyzer, &branch, &operator, &said).await?;
     assert_eq!(
         submit(&mut analyzer, &branch, &operator, NAMES).await?,
