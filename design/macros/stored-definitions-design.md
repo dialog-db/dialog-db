@@ -1134,46 +1134,83 @@ old fact as a map of names alone. That is cheap and not owed.
 
 **Keyword pairs (#1464).** The issue's three ways: pairs are parts in
 order (the reader today: `(app/call 1 :k 3)` is three parts), named
-parts, or facts about the form.
+parts, or facts about the form. It is not decided. His words of
+2026-12-24, as the lead of this design relayed them: "I did imagine that
+when you define some form unqualified keywords could be metadata on that
+form kind of like how ^{:name :x} works in clojure." "I'm not convinced
+it should be read level thing handled before syntax rules get to chime
+in or if it should be something that syntax rules themselves do." "It
+also seems to conflict I think with `(?entity :foo/bar ?value :in
+:session)` as in does `in` here represents metadata on the election form
+there or is it a parameter." "Specifically in `(app/do #{(assert ?f)}
+:name :x (p))` seems very ambiguous, is `:name :x` a pair or is it a
+`:name` and `:x` as operands of the `app/do` operator ?"
 
-The stored body of (c) is the 485 bytes of part 2.7 **under all three**,
-so long as a pattern still asks for pairs as it does today. Its pattern
-writes no pair. It writes `... {?key ?value}`, a rest over a struct of
-one entry, and that is the same tree whichever way a pair is found in a
-form. #1464 as filed decides what a form's pairs are, not how a pattern
-asks for them. If it also changed how a pattern is written, the stored
-pattern would follow the reader, as the next paragraph says of (a). What differs between the three is how the engine
-evaluates that node against a form: two parts at a time, the named
-parts, or facts. That is planning. Under stored lowered rules, (c) is
-four rules of 8,610 bytes that read `syntax.form/keyed` (`STORED c`),
-and is something else under each of the other two.
-
-**It is not independent in one case, and (a) is that case.** A pattern
-or a template that itself *writes* a pair outside braces is stored as
-the reader read it. (a)'s template is `(?t :todo/overdue true)`. Today
-that is an application with two items, and is stored so:
+**What a stored node holds.** The parts of an application in the order
+they were written, a keyword as the constant it is. It does not say
+whether a keyword and the part after it are a pair. Measured
+(`pairs_written_outside_braces`), his two examples as templates:
 
 ```json
-{"apply": {"?": {"name": "~1"}}, "items": [{"entity:": "todo/overdue:"}, {"boolean:": true}]}
+{"apply": {"word": "app/do"}, "items": [{"set": [{"apply": {"word": "assert"}, "items": [{"?": {"name": "~0"}}]}]}, {"entity:": "name:"}, {"entity:": "x:"}, {"apply": {"word": "p"}}]}
 ```
-
-If #1464 makes a pair a named part wherever it is written, the same
-text reads as a form with one named part, and would be stored so:
 
 ```json
-{"apply": {"?": {"name": "~1"}}, "terms": {"todo/overdue": {"boolean:": true}}}
+{"apply": {"?": {"name": "~1"}}, "items": [{"entity:": "foo/bar:"}, {"?": {"name": "~0"}}, {"entity:": "in:"}, {"entity:": "session:"}]}
 ```
 
-Another body and another entity for the same text. No stored form can
-be independent of this, since #1464 decides what form a text *is*. What
-this design gives is that the dependence is on the reader alone and is
-mechanical to migrate: the stored node holds its items in the order
-written with the keywords as constants, so `upgrade_rules` applies
-#1464's rule to each stored application and needs no text (part 7).
+Four items each (`DESIGN pair-in-call`, `pair-in-fact`). So the question
+he asks of `:name :x` is not answered by what is stored, and does not
+have to be answered before it is stored. It is answered by whatever
+reads the form the template gives.
 
-**Proposed**: decide #1464 before a rule that writes a pair outside
-braces is stored by a release. On a branch, before release, such rules
-may be stored and stored again (R3).
+**What is stored under each way the question may go.** Three stored
+things: (c), whose pattern asks for pairs with `... {?key ?value}`; (a),
+whose template writes a fact, `(?t :todo/overdue true)`; and his
+`(app/do #{(assert ?x)} :name :x (p))` as a template.
+
+| the way | who pairs a keyword with the part after it | (c) | (a) | `(app/do … :name :x (p))` |
+|---|---|---|---|---|
+| Parts in order (today) | the pattern, where it is matched | 485 bytes, part 2.7 | 301 bytes, part 2.7 | four items, above |
+| Something rules about syntax do: the rule of the word reads its own pairs, and the reader changes nothing (put to him 2026-12-24, open) | the rule's pattern | the same | the same | the same |
+| Facts about the form, beside it | the reader, into facts; the form is unchanged | the same | the same | the same |
+| Read level, unqualified keywords only ("like ^{:name :x}") | the reader, into the form | the same, while a pattern asks as it does | the same: `:todo/overdue` has a namespace | **another body**: two items, and `name` where the node carries what is attached |
+| Read level, every keyword and the part after it | the reader, into the form | the same, while a pattern asks as it does | **another body**: no items, one named part | **another body** |
+
+His `(?entity :foo/bar ?value :in :session)` moves in the same two rows
+as his `app/do`, which is the conflict he names: under a read-level way
+the reader has to say whether `:in` is attached to the fact or is a part
+of it, and what is stored follows its answer.
+
+So this design depends on #1464 in exactly the ways in which the reader
+comes to read one text as another form. No stored form can be
+independent of those, since they decide what form a text *is*. In the
+first three ways nothing stored depends on pairs at all: what differs is
+how a pattern's `... {?key ?value}` is evaluated against a form, and
+that is planning. Under stored lowered rules, (c) is four rules of 8,610
+bytes that read `syntax.form/keyed` (`STORED c`), and is something else
+under each way.
+
+The last way is the one specification 001 already rules out for the
+reader: it "cannot be the reader's as it is, since it pairs the
+attribute and value of every fact, `(?e :name ?n)`". (a) is such a fact.
+So (a) moves only under a way the specification has set aside.
+
+Under either read-level way, the application node needs a place for
+what is attached. `terms` is that place if what is attached is the
+form's named parts, and a new key if it is kept apart from them. A new
+key is a change to format 7, which costs nothing before a release has
+written format 7.
+
+Where the reader does change, the change is mechanical to migrate: the
+stored node holds its items in the order written with the keywords as
+constants, so `upgrade_rules` applies the reader's new rule to each
+stored application and needs no text (part 7).
+
+**Proposed**: decide #1464 before a release stores a rule whose pattern
+or template writes a keyword and a part after it outside braces. On a
+branch, before release, such rules may be stored and stored again (R3).
+If he takes the second way, this dependency is gone.
 
 **`...` as one node (#1408).** Independent. The stored rest is
 `{"...": NODE}` and holds nothing of the node the reader gives for
@@ -1296,7 +1333,7 @@ stored before a release is owed a migration (R3).
 | # | the step | ends in | depends on | before he answers |
 |---|---|---|---|---|
 | 1 | **Rule (a), stored and synced.** In `dialog-query`: the form pattern (variable, blank, constant, word, application, tuple), its wire form under `match`, format 7 as the lowest format of a body that holds one, its reference and its atoms for the labelling. In `dialog-notation`: a checked rule about syntax installs as that rule with `takes` and `name`; a compile finds the rules of a form's word by the index, checks each against its body, and gives them to the driver that exists | a test with a local S3 server and two replicas (`#[dialog_common::test]`, as `tests/retract_rule.rs`): A checks a document that defines `app/overdue` and pushes; B, holding no block, compiles `(app/overdue todo:1)` to `(todo:1 :todo/overdue true)`; the entity is the same from two spellings; an index fact with no body is set aside and other words compile | nothing open. Rule (a) has no set, no rest, no pair written in its pattern. Uses the spike's reads (#1410) | yes |
-| 2 | **Sets, structs and rests.** The other three nodes; a member as an atom of its own; members and entries in the order of their bytes | the assertions of `stored_definitions_design.rs` as tests of the engine's own body: every pair of part 2.5 one entity. Rules (b), (c) and the port's twenty stored and synced. Closes #1480 | #1408's calls confirmed, for what the reader gives. #1464 for a rule that writes a pair outside braces; until then such a rule is refused at the check | yes |
+| 2 | **Sets, structs and rests.** The other three nodes; a member as an atom of its own; members and entries in the order of their bytes | the assertions of `stored_definitions_design.rs` as tests of the engine's own body: every pair of part 2.5 one entity. Rules (b), (c) and the port's twenty stored and synced. Closes #1480 | #1408's calls confirmed, for what the reader gives. #1464 before a release stores a rule that writes a keyword and a part after it outside braces (part 8) | yes |
 | 3 | **Names.** `dialog.rule/name` for every named rule; the name out of what a rule about syntax concludes; a conflict named by entity | an unnamed rule and a named one of one body are one entity; a rename moves a fact and no entity. Closes #1481 | choice 6 for effects. #1235 for what a conflict gives | the part that is not effects |
 | 4 | **What a replica cannot read.** `newer` and `older` refuse forms of the word; the rest is set aside only | peer tests on the volatile and the filesystem provider, each asserting the variant with `matches!`, that nothing was written, and that another word compiles | choice 5 | no |
 | 5 | **The source map grown.** `order`, `refers`, `spans`, `expands`; printing back from the body and the map | milestone criteria 1 to 5 and 7 as tests; a test that deletes every map and compiles the same | #1185's code, which is on `feat/notation-integration`; #1198; choice 8 | `order` and `refers`, yes |
@@ -1310,7 +1347,8 @@ Where each open issue lands:
 
 - #1189 is this whole table. #1410 is step 1's finding and the read of
   `derives` (part 5). #1480 closes at step 2 and #1481 at step 3.
-- #1464 gates the rules of step 2 that write a pair outside braces.
+- #1464 gates the release, not the build, of rules that write a keyword
+  and a part after it outside braces (part 8).
   #1408 gates what the reader gives step 2, not what is stored.
 - #1407, #1465, #1466 and #1421 gate step 6 and nothing before it.
 - #1461, the expander's tests on the driver and the expander removed, is
@@ -1444,7 +1482,8 @@ Versions and migration:
 37. A body in an earlier format than the release evaluates is `older`
     until the upgrade runs, and is then the rule it was.
 38. The stored body of rule (c) is the same bytes under each reading of
-    keyword pairs (#1464).
+    keyword pairs (#1464), and a template that writes `:name :x` after a
+    part is stored as its parts in the order written.
 39. Until the engine evaluates form patterns: a query outside a compile
     that reads a relation a format 7 rule derives is refused when
     planned, with a specific variant; a rule with a form pattern over a
@@ -1521,7 +1560,12 @@ Versions and migration:
    alternative: the copy from the start. What changes: one more fact and
    the body again for each rule about syntax.
 10. **Keyword pairs (#1464)** before a release stores a rule that writes
-    a pair outside braces (part 8). Rule (a) is such a rule.
+    a keyword and a part after it outside braces (part 8). The stored
+    form depends on it only if the reader comes to read such a text as
+    another form. If pairs are something the rule of a word reads, and
+    the reader does not change, nothing stored depends on it. Rule (a)
+    moves only if the reader pairs every keyword, which specification
+    001 has set aside.
 11. **The names of the relations of syntax**, once and for all, before a
     release stores a body: specification 001 puts them in `dialog.syntax`
     and leaves open whether the short spelling stands for the full name.

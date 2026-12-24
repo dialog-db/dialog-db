@@ -897,6 +897,22 @@ fn a_templates_own_variables() -> Result<()> {
     Ok(())
 }
 
+const PAIR_IN_CALL: &str = r#"(deduce (?f :syntax/expansion `(app/do #{(assert ?x)} :name :x (p)))
+  (?f :syntax/form `(app/named ?x)))"#;
+const PAIR_IN_FACT: &str = r#"(deduce (?f :syntax/expansion `(?e :foo/bar ?v :in :session))
+  (?f :syntax/form `(app/in-session ?e ?v)))"#;
+
+/// Two templates that write a keyword and a part after it outside
+/// braces, as the reader reads them today: a call's `:name :x`, and a
+/// fact's `:in :session`. Reported, so the document can say what each
+/// is stored as and what a change of the reader would move.
+#[test]
+fn pairs_written_outside_braces() -> Result<()> {
+    report("pair-in-call", PAIR_IN_CALL)?;
+    report("pair-in-fact", PAIR_IN_FACT)?;
+    Ok(())
+}
+
 /// A pattern of `count` members alike but for their variables, and a
 /// template that is a set of them, written in the order `order` gives.
 fn alike(count: usize, order: impl Fn(usize) -> usize) -> String {
