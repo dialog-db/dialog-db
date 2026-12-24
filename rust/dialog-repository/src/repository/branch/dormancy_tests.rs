@@ -40,8 +40,11 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
+use anyhow::{Context as _, Result};
+use dialog_common::Blake3Hash;
+use dialog_corpus::{
+    Cardinality, Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::declaration::{identifier_attr, revoked_attr};
@@ -53,7 +56,8 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{arrive, test_repo};
+use crate::helpers::{Failing, Fault, arrive, test_repo};
+use crate::rules::transient_attr;
 use crate::{Branch, CommitError, Revoked, SetAsideDeclaration};
 
 /// A rule writing `head`'s text from a document's title.
@@ -1121,4 +1125,166 @@ on_both!(
     it_scans_a_peers_revocations_once_whatever_commits_follow_on_a_volatile_branch,
     it_scans_a_peers_revocations_once_whatever_commits_follow_on_a_filesystem_branch,
     many_scenario
+);
+
+/// [`titled`], through a storage that fails where the test says.
+async fn titled_through<S: PeerSpace>(
+    branch: &Branch,
+    env: &Failing<Peer<S, Session>>,
+    doc: &str,
+) -> Result<Entity, CommitError> {
+    let entity: Entity = doc.parse().expect("an entity");
+    branch
+        .transaction()
+        .assert(
+            dialog_query::the!("doc/title")
+                .of(entity.clone())
+                .is(format!("title of {doc}")),
+        )
+        .commit()
+        .publish()
+        .perform(env)
+        .await?;
+    Ok(entity)
+}
+
+/// Commits past dormant effects, one of whose markers (whether what it
+/// concludes is a command) lies in a block that does not read.
+///
+/// Nothing the commit does depends on the marker, as the effect fires on
+/// nothing. So a block that no store holds, or that its remote does not
+/// answer for, does not stop it. A storage of this replica that fails is
+/// not passed over: the commit fails with its error, writes nothing, and
+/// lands once the storage answers.
+async fn marker_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    const EFFECTS: usize = 40;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut transaction = branch.transaction().assert(plain());
+    let mut concluded = Vec::new();
+    for index in 0..EFFECTS {
+        let effect = from_title(&format!("derived/tag{index}")).labeled(Label {
+            name: Some(format!("app/flip{index}")),
+            trigger: Some("doc/title".into()),
+        })?;
+        concluded.push(effect.conclusion().this());
+        transaction = transaction.assert(effect);
+    }
+    // Notes between the concepts' names, so that their markers, which no
+    // effect here has, are looked for in more than one block.
+    let letters = ('1'..='9').chain('A'..='Z').chain('a'..='z');
+    let between = letters.flat_map(|letter| (0..10).map(move |index| (letter, index)));
+    for (letter, index) in between {
+        transaction = transaction.assert(
+            dialog_query::the!("filler/note")
+                .of(format!("concept:{letter}{index}").parse::<Entity>()?)
+                .is("n".repeat(300)),
+        );
+    }
+    transaction.commit().publish().perform(session).await?;
+    branch
+        .transaction()
+        .revoke(&title()?)?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    // A marker in a block that the commit reads for nothing else, which it
+    // shows by landing without it.
+    let env = Failing::new(session.clone());
+    let mut apart = None;
+    for (index, concept) in concluded.iter().enumerate() {
+        branch.refresh(session).await?;
+        let before = branch.revision();
+        let asked = Failing::new(session.clone());
+        let marker = Selector::new().the(transient_attr()).of(concept.clone());
+        let _: Vec<dialog_corpus::Fact> = branch
+            .claims()
+            .select(marker)
+            .to_owned()
+            .perform(&asked)
+            .await?
+            .try_collect()
+            .await?;
+        let root = before.as_ref().map(|head| *head.tree.hash());
+        for block in asked.asked() {
+            if root.is_some_and(|root| Blake3Hash::from(root) == block) {
+                continue;
+            }
+            env.heal();
+            env.fault(block.clone(), Fault::Absent);
+            let failed = env.failed();
+            let opened = repo.branch("main").open().perform(&env).await?;
+            let landed = titled_through(&opened, &env, &format!("doc:{index}")).await;
+            if let Ok(doc) = landed
+                && env.failed() > failed
+            {
+                env.heal();
+                apart = Some((block, doc));
+                break;
+            }
+        }
+        if apart.is_some() {
+            break;
+        }
+    }
+    let (block, first) = apart.context("a marker lies apart from what the commit reads")?;
+    assert!(
+        plained(&branch, session, &first).await?,
+        "past an absent marker the rule beside the dormant effects fires"
+    );
+
+    for (fault, lands) in [
+        (Fault::Away, true),
+        (Fault::Tampered, true),
+        (Fault::Fails, false),
+        (Fault::Corrupt, false),
+    ] {
+        // Another rule, after which no marker is remembered.
+        branch.refresh(session).await?;
+        let another = from_title(&format!("derived/{fault:?}").to_lowercase());
+        branch
+            .transaction()
+            .assert(another.labeled(Label {
+                name: Some("app/another".into()),
+                trigger: Some("doc/title".into()),
+            })?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let before = branch.revision();
+        let opened = repo.branch("main").open().perform(&env).await?;
+        env.fault(block.clone(), fault);
+        let failed = env.failed();
+        let name = format!("doc:{fault:?}").to_lowercase();
+        let landed = titled_through(&opened, &env, &name).await;
+        assert!(env.failed() > failed, "{fault:?}: the marker was read");
+        env.heal();
+        branch.refresh(session).await?;
+        let doc: Entity = name.parse()?;
+        if lands {
+            landed.with_context(|| format!("{fault:?}"))?;
+        } else {
+            let error = landed.unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    CommitError::Fact(DialogCorpusError::Storage(_) | DialogCorpusError::Tree(_))
+                ),
+                "{fault:?}: {error:?}"
+            );
+            assert_eq!(branch.revision(), before, "{fault:?}: nothing was written");
+            assert!(!plained(&branch, session, &doc).await?);
+            titled_through(&opened, &env, &name).await?;
+        }
+        assert!(plained(&branch, session, &doc).await?, "{fault:?}");
+    }
+    Ok(())
+}
+on_both!(
+    it_commits_past_a_dormant_effect_whose_marker_does_not_read_on_a_volatile_branch,
+    it_commits_past_a_dormant_effect_whose_marker_does_not_read_on_a_filesystem_branch,
+    marker_scenario
 );

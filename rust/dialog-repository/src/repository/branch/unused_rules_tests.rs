@@ -14,7 +14,7 @@ use std::mem::take;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use dialog_capability::Provider;
+use dialog_capability::{Provider, Subject};
 use dialog_common::helpers::entropy;
 use dialog_common::{Blake3Hash, Holds as _};
 use dialog_corpus::{
@@ -23,7 +23,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_peer::helpers::{Seed, open_peer, test_owned, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -31,7 +31,11 @@ use dialog_query::{ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term}
 use dialog_remote_fs::FsAddress;
 use dialog_search_tree::Manifest;
 use dialog_storage::provider::FileSystem;
-use dialog_storage::provider::storage::VolatileSpace;
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_storage::provider::storage::NativeSpace;
+#[cfg(target_arch = "wasm32")]
+use dialog_storage::provider::storage::WebSpace;
+use dialog_storage::provider::storage::{Storage, VolatileSpace};
 use dialog_storage::resource::Resource as _;
 use futures_util::{TryStreamExt as _, stream};
 use serde_json::json;
@@ -44,7 +48,7 @@ use crate::repository::branch::session::FORETOLD;
 use crate::repository::branch::transaction::ahead::ALONE;
 use crate::rules::{derives_attr, reads_attr, source_attr};
 use crate::{
-    Branch, Download, Entry, LayerDeclaration, LayerType, RepositoryExt as _, RuleError,
+    Branch, Download, Entry, LayerDeclaration, LayerType, RepositoryExt as _, Routes, RuleError,
     SiteAddress,
 };
 
@@ -322,6 +326,21 @@ impl Origin {
     /// the one that adopts the head.
     async fn connected<S: PeerSpace>(
         &self,
+        peers: (Peer<S, Session>, Peer<S>),
+        ahead: bool,
+    ) -> Result<(
+        Replica<S>,
+        crate::Repository<dialog_credentials::Credential>,
+        Branch,
+    )> {
+        let name = unique_name("replica");
+        self.connected_as(&name, peers, ahead).await
+    }
+
+    /// The same, of a replica kept under `name`.
+    async fn connected_as<S: PeerSpace>(
+        &self,
+        name: &str,
         (session, peer): (Peer<S, Session>, Peer<S>),
         ahead: bool,
     ) -> Result<(
@@ -341,7 +360,7 @@ impl Origin {
             .perform(&session)
             .await?;
         let repository = peer
-            .space(unique_name("replica"))
+            .space(name.to_string())
             .open()
             .perform(&session)
             .await?;
@@ -1408,4 +1427,68 @@ async fn it_reads_ahead_of_a_commit_what_the_commit_reads() -> Result<()> {
         assert_eq!(brought, needed, "{what}");
     }
     Ok(())
+}
+
+/// A replica that holds all a commit reads reads each block once, however
+/// slowly its own store answers: with a remote set, a commit on a branch
+/// opened again reads and writes what the same commit does with nothing
+/// read ahead. On the platform's durable storage: the filesystem natively,
+/// and IndexedDB in the browser.
+#[dialog_common::test]
+async fn it_reads_nothing_twice_on_a_replica_that_holds_it_all() -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = tempfile::tempdir()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let directory = Directory::At(root.path().to_string_lossy().into_owned());
+    #[cfg(target_arch = "wasm32")]
+    let directory = Directory::Temp;
+    let origin = Origin::holding(HELD, Bodies::Inline).await?;
+    let mut tallies = Vec::new();
+    for alone in [true, false] {
+        let location = Location::new(directory.clone(), unique_name("whole"));
+        let name = unique_name("replica");
+        let (env, _, branch) = origin
+            .connected_as(&name, durable_session(&location).await?, true)
+            .await?;
+        branch
+            .pull(Download::Everything)
+            .perform(&env)
+            .await?
+            .context("the replica adopts the head")?;
+
+        // Another process: nothing of the branch is in memory.
+        let (session, peer) = durable_session(&location).await?;
+        let repository = peer.space(name).open().perform(&session).await?;
+        let branch = repository.branch("main").open().perform(&session).await?;
+        assert!(
+            Routes::of(&session).fetches(branch.of()),
+            "fixture: a remote is set"
+        );
+        let env = Counting::new(session);
+        if alone {
+            env.hold(ALONE.into(), Arc::new(()));
+        }
+        write(&env, &branch, "stuff/name").await?;
+        assert!(env.block_reads() > 0, "fixture: the commit reads the store");
+        tallies.push(env.snapshot());
+    }
+    assert_eq!(tallies[1], tallies[0], "beside nothing read ahead");
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type Durable = NativeSpace;
+#[cfg(target_arch = "wasm32")]
+type Durable = WebSpace;
+
+/// A session of the peer kept at `location` on durable storage, opened anew.
+async fn durable_session(location: &Location) -> Result<(Peer<Durable, Session>, Peer<Durable>)> {
+    let storage = test_owned(Storage::<Durable>::default()).await;
+    let peer = open_peer(storage, location.clone()).await?;
+    let session = peer
+        .session(b"test")
+        .space(peer.state())
+        .allow(Subject::any())
+        .await?;
+    Ok((session, peer))
 }

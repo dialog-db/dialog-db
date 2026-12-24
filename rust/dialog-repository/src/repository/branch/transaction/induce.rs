@@ -562,10 +562,21 @@ where
             };
             // An effect whose trigger's claim is revoked is dormant: kept,
             // and firing on nothing (`dialog.rule/dormant` reports it).
+            // Its marker is read beside its body and not used, so one that
+            // does not read fails the commit only where this replica's own
+            // storage failed.
             if dormancy.sleeps(&rule, &dispatch.view, env).await? {
+                if let Err(error) = transient_head {
+                    let (concept, local) = (rule.conclusion().this(), Local(erased(env)));
+                    let locally = async {
+                        let marked = dispatch.is_transient(&concept, &overlay, &local).await?;
+                        Ok(marked)
+                    };
+                    let _ = judge(error.into(), locally).await?;
+                }
                 continue;
             }
-            let transient_head = transient_head?;
+            let transient_head = transient_head.map_err(unprobed)?;
             // A rule needing a relation derived that no rule here
             // derives, a fold rule a peer removed, is set aside rather
             // than fired as if the relation held nothing, and says so.
@@ -1547,14 +1558,13 @@ impl<'a> Dispatch<'a> {
     /// The inductive rule at `entity`, as [`load`](Self::load) reads it,
     /// and whether the concept it concludes is a command
     /// ([`is_transient`](Self::is_transient)). What that fails with is the
-    /// caller's to raise when it takes the rule up: a dormant one, which it
-    /// does not, fails nothing.
+    /// caller's to judge, by whether it takes the rule up.
     async fn candidate<Env: RuleEnv>(
         &self,
         entity: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<Option<(InductiveRule, Result<bool, CommitError>)>, CommitError> {
+    ) -> Result<Option<(InductiveRule, Result<bool, DialogCorpusError>)>, CommitError> {
         let Some(rule) = self.load(entity, overlay, env).await? else {
             return Ok(None);
         };
@@ -1596,12 +1606,12 @@ impl<'a> Dispatch<'a> {
     /// (marked or unmarked in this very commit), then a session layer's,
     /// else a committed slice's, kept by its rules
     /// root.
-    async fn is_transient<Env: RuleEnv>(
+    async fn is_transient<Env: TreeEnv>(
         &self,
         concept: &Entity,
         overlay: &OverlayTriggers,
         env: &Env,
-    ) -> Result<bool, CommitError> {
+    ) -> Result<bool, DialogCorpusError> {
         if overlay.transient.contains(concept) {
             return Ok(true);
         }
@@ -1621,7 +1631,11 @@ impl<'a> Dispatch<'a> {
 
     /// Whether this line's committed tree marks `concept` transient, kept
     /// by its rules root.
-    async fn marked<Env: RuleEnv>(&self, concept: &Entity, env: &Env) -> Result<bool, CommitError> {
+    async fn marked<Env: TreeEnv>(
+        &self,
+        concept: &Entity,
+        env: &Env,
+    ) -> Result<bool, DialogCorpusError> {
         let Some(rules) = &self.rules else {
             return Ok(false);
         };
@@ -1630,7 +1644,7 @@ impl<'a> Dispatch<'a> {
             return Ok(verdict);
         }
         let selector = Selector::new().the(transient_attr()).of(concept.clone());
-        let verdict = !committed(&self.view, selector, env).await?.is_empty();
+        let verdict = !read_committed(&self.view, selector, env).await?.is_empty();
         cache.record_transient(concept.clone(), rules, verdict);
         Ok(verdict)
     }
@@ -1686,7 +1700,8 @@ impl<'a> Dispatch<'a> {
             };
             if !self
                 .is_transient(&query.predicate.this(), overlay, env)
-                .await?
+                .await
+                .map_err(unprobed)?
             {
                 continue;
             }
