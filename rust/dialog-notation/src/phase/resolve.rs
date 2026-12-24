@@ -1128,6 +1128,25 @@ fn tied_to<'a>(variable: &'a str, premises: &'a [Syntax]) -> std::collections::B
     tied
 }
 
+/// The constant an equality among `premises` gives `variable`, directly or
+/// through a variable tied to it.
+pub(crate) fn constant_tied_to<'a>(variable: &str, premises: &'a [Syntax]) -> Option<&'a Syntax> {
+    let tied = tied_to(variable, premises);
+    premises.iter().find_map(|premise| {
+        let (left, "=", right) = formula_parts(premise)? else {
+            return None;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(one, other)| match (one, other) {
+                (Syntax::Variable(name), Syntax::Constant(_)) if tied.contains(name.as_str()) => {
+                    Some(other)
+                }
+                _ => None,
+            })
+    })
+}
+
 /// Whether an equality among `premises` gives `variable`, or one tied to
 /// it, a case of `listing`.
 fn given_a_case(variable: &str, listing: &[String], premises: &[Syntax]) -> bool {

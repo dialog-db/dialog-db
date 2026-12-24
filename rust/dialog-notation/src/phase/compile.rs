@@ -118,6 +118,7 @@ pub(crate) fn compile_with(
     }
     singular(definition, functional)?;
     dialog_owned(definition)?;
+    unusable_key(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
     Ok(Compiled {
@@ -160,6 +161,57 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
                 .is_some_and(|rest| rest.starts_with('.'));
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an `induce` whose own text gives an entry it writes, asserted
+/// or retracted, a key the collection cannot hold, written in place or
+/// tied to the key's variable by `=`: every match of it would be set
+/// aside as it fires. The refusal is the one a write of that entry with
+/// no premise meets. A key the data alone gives is judged as the rule
+/// fires, and a match with a wrong one is set aside and reported
+/// (`dialog.rule/set-aside`). A deduction stores no entry, so its head is
+/// not asked this.
+fn unusable_key(definition: &Definition) -> Result<(), Error> {
+    if definition.kind == Kind::Deduce {
+        return Ok(());
+    }
+    let mut ties = None;
+    for fact in definition.assert.iter().chain(&definition.retract) {
+        let The::Entry { domain, key, by } = &fact.the else {
+            continue;
+        };
+        let key = match key {
+            Syntax::Variable(name) => {
+                let ties = ties.get_or_insert_with(|| {
+                    definition
+                        .when
+                        .iter()
+                        .map(Premise::form)
+                        .collect::<Vec<_>>()
+                });
+                match super::resolve::constant_tied_to(name, ties) {
+                    Some(constant) => constant,
+                    None => continue,
+                }
+            }
+            key => key,
+        };
+        match by {
+            Keyed::Position if position(key).is_none() => {
+                return Err(Error::Unpositioned(
+                    fact.form().to_string(),
+                    key.to_string(),
+                ));
+            }
+            Keyed::Position => {}
+            Keyed::Name => {
+                if let Some(name) = key_name(key)? {
+                    crate::compile::entry(domain, dialog_query::Keyed::Dictionary, &name)?;
+                }
+            }
         }
     }
     Ok(())
