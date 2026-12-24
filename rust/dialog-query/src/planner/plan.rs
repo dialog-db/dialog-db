@@ -1,4 +1,5 @@
 use super::fit::Check;
+use crate::attribute::Cardinality;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
@@ -334,6 +335,32 @@ impl Plan {
                 .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
             _ => false,
         }
+    }
+
+    /// Whether this step can answer one binding with several rows: once for
+    /// each place it lies in ([`by_place`](Self::by_place)), or once for
+    /// each value, entity or key a blank of its meets. Each such step
+    /// multiplies the rows of the others.
+    pub(crate) fn repeats(&self) -> bool {
+        // Several entities and several keys can hold one value, however many
+        // values each of them holds.
+        let blank = |query: &DynamicAttributeQuery| {
+            query.of().is_blank()
+                || query.the().is_blank()
+                || (query.cardinality() == Cardinality::Many && query.is().is_blank())
+        };
+        self.by_place()
+            || match self {
+                Plan::Scan(_, query) => blank(query),
+                Plan::OptionalScan(_, query) => blank(query.query()),
+                // A rule can conclude several rows of one entity, whatever
+                // the concept's fields say of themselves.
+                Plan::Concept(_, query) => {
+                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
+                }
+                _ => false,
+            }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a

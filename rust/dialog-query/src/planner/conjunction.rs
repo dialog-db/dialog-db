@@ -8,7 +8,7 @@ use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::merge_join::{left_merge_join, multi_merge_join_placed};
 use crate::optional::OptionalAttributeQuery;
-use crate::selection::{Match, Selection, one_a_place};
+use crate::selection::{Match, Run, Selection, one_a_place};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, EvaluationError, SortOrder, Term};
@@ -62,9 +62,10 @@ pub struct Conjunction {
     /// are given ([`PlanChecks`]). `None` for most plans, which are then
     /// evaluated as they are.
     pub checks: Option<Arc<PlanChecks>>,
-    /// Whether two steps or more answer what they keep once for each
-    /// place, and so multiply each other's rows. Said by the plan, which is
-    /// evaluated far more often than it is made.
+    /// Whether two steps or more can answer one binding with several rows,
+    /// once for each place or for each value a blank meets, and so multiply
+    /// each other's rows. Said by the plan, which is evaluated far more
+    /// often than it is made.
     pub placed: bool,
 }
 
@@ -287,9 +288,10 @@ impl Conjunction {
 
     /// [`fold_within`](Self::fold_within) for the plans whose steps are not
     /// all nested in one another as they are. One of more than [`SEGMENT`]
-    /// steps is run in [`Segments`]. Where several steps answer once for each
-    /// place, each multiplies the rows of the ones before it, so what comes
-    /// out of it is kept to one row for each place.
+    /// steps is run in [`Segments`]. Where several steps can answer one
+    /// binding with several rows, each multiplies the rows of the ones before
+    /// it, so what comes out of it is kept to one row for each binding and
+    /// place.
     fn fold_apart<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
@@ -300,7 +302,7 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let first = match self.placed {
-            true => self.steps.iter().position(Plan::by_place),
+            true => self.steps.iter().position(Plan::repeats),
             false => None,
         };
         let Conjunction { steps, checks, .. } = self;
@@ -315,11 +317,13 @@ impl Conjunction {
                         Some(checks) => fitting(selection, checks.step(index)),
                         None => selection,
                     };
-                    let settles = first.is_some_and(|first| index > first) && plan.by_place();
+                    let settles = first.is_some_and(|first| index > first) && plan.repeats();
+                    let placed = plan.by_place();
                     let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-                    match settles {
-                        true => settled(rows),
-                        false => rows,
+                    match (settles, placed) {
+                        (true, true) => settled(rows),
+                        (true, false) => settled_runs(rows),
+                        (false, _) => rows,
                     }
                 })
         };
@@ -797,6 +801,26 @@ fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a
     Box::pin(crate::try_stream! {
         let rows: Vec<Match> = rows.try_collect().await?;
         for row in one_a_place(rows) {
+            yield row;
+        }
+    })
+}
+
+/// `rows`, each run of them that binds the same made one for each place
+/// ([`Run`]), as it ends.
+///
+/// A step that binds nothing new answers the rows of one binding one after
+/// another, so this is all of them, and no read waits for the rows past the
+/// ones it asks for, as it would for [`settled`].
+fn settled_runs<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
+    Box::pin(crate::try_stream! {
+        let mut run = Run::default();
+        for await row in rows {
+            for row in run.add(row?) {
+                yield row;
+            }
+        }
+        for row in run.end() {
             yield row;
         }
     })

@@ -186,6 +186,55 @@ async fn stands_past_every_commit<S: PeerSpace>(
     Ok(())
 }
 
+/// A fact the overlay holds and that is written into it again is its
+/// newest: what a subscription kept of the first write of it stands no
+/// longer.
+async fn stands_where_it_was_written_last<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for [one, two] in [["a", "b"], ["b", "a"]] {
+        let repo = test_repo(session, peer).await;
+        let ours = repo.branch("ours").open().perform(session).await?;
+        let (head, next) = (Entity::new()?, Entity::new()?);
+        let mut transaction =
+            ours.transaction()
+                .assert(fact(&next, "s/next", Value::Entity(head.clone()))?);
+        for rule in rules()? {
+            transaction = transaction.assert(rule.compile()?);
+        }
+        transaction.commit().publish().perform(session).await?;
+        let mut kept = ours.subscribe(newest()?);
+        for value in [one, two, one, one, two] {
+            ours.overlay().assert(says(&head, value)?)?;
+            answers!(kept, ours, session, [head, next], value, "written last");
+        }
+        // Two writes between two polls.
+        for value in [one, two] {
+            ours.overlay().assert(says(&head, value)?)?;
+        }
+        answers!(kept, ours, session, [head, next], two, "both again");
+        // The one of the two that is left.
+        ours.overlay().retract(says(&head, two)?)?;
+        answers!(kept, ours, session, [head, next], one, "taken back");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stands_an_overlay_fact_where_it_was_written_last() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    stands_where_it_was_written_last(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stands_an_overlay_fact_where_it_was_written_last_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    stands_where_it_was_written_last(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_stands_an_overlay_fact_past_every_commit_and_no_committed_one() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
