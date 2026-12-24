@@ -54,7 +54,7 @@ use dialog_query::{
     Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
-use futures_util::future::try_join;
+use futures_util::future::{join_all, try_join};
 #[cfg(test)]
 use std::cell;
 use std::collections::{HashMap, HashSet};
@@ -198,6 +198,20 @@ impl Deferred<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Ask of each relation written under one whether a rule concludes it, for
+    /// the line to keep the answers [`judge`](Self::judge) needs. What fails
+    /// here fails there, where the answer is needed, and nowhere else.
+    pub(crate) async fn ask(&self) {
+        let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), self.env);
+        let mut asked: Vec<&CorpusRelation> = Vec::new();
+        for (the, _, change) in self.staged.log() {
+            if change.elects() && !asked.contains(&the) {
+                asked.push(the);
+            }
+        }
+        let _ = join_all(asked.into_iter().map(|the| rules_derive(&line, the))).await;
     }
 
     /// Of `unchanged`, the writes the tree did nothing for, those to land
