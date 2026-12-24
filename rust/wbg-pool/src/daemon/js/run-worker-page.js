@@ -40,9 +40,23 @@ function handleHarnessMessage(event) {
     const method = data[0].slice(10);
     const args = data.slice(1);
     if (method === 'output_append') {
-        document.getElementById('output').textContent += args[0];
+        // Its own text node: every test of the binary shares this thread, and
+        // one that writes much must not hold up the others.
+        document.getElementById('output').append(args[0]);
     } else if (method === 'done') {
         report(args[0]);
+    }
+}
+
+// The module as this binary's keeper compiled it (keepers.rs). Without it the
+// worker loads the module itself: slower, and otherwise the same.
+async function keptModule() {
+    try {
+        document.domain = '{KEPT_SITE}';
+        return await window.opener.kept;
+    } catch (error) {
+        console.warn('wbg-pool: no module from the keeper, loading it: ' + error);
+        return undefined;
     }
 }
 
@@ -50,13 +64,14 @@ async function main() {
     document.getElementById('output').textContent = 'Loading Wasm module...\n';
 
     let port;
+    let module;
     {SPAWN}
 
     port.addEventListener('message', handleHarnessMessage);
     if (port.start) {
         port.start();
     }
-    port.postMessage({TESTS});
+    port.postMessage({ tests: {TESTS}, module });
 }
 
 main().catch(error => report(false, error));
