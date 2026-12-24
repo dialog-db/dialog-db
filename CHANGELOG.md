@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
-Pull request pending, for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
+[#1495](https://github.com/dialog-db/dialog-db/pull/1495), for [#1487](https://github.com/dialog-db/dialog-db/issues/1487).
 
 `(?x :k/r* (max ?v))` ranks every value of `:k/r*`, stored and derived, where a
 rule concludes into `:k/r*`. Of the stored ones it ranked the newest alone.
