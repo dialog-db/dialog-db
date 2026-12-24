@@ -26,6 +26,10 @@ fn values() -> Vec<(&'static str, Value)> {
         ("int2e53p1", Value::SignedInt(9007199254740993)),
         ("flt2e53", Value::Float(9007199254740992.0)),
         ("text3", Value::String("3".into())),
+        (
+            "dec0p1",
+            Value::Decimal("0.10000000000000000001".parse().expect("a decimal")),
+        ),
     ]
 }
 
