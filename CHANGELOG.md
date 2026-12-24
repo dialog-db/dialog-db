@@ -14,9 +14,9 @@ says how to cut a release.
 
 ## Unreleased
 
-### A commit reads the cells it writes to together
+### Breaking: a commit reads the cells it writes to together
 
-For [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
+[#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
 
 A write reads the cell it goes to, to find what it replaces. A commit read
 the cell of one fact before it asked for that of the next, so on a replica
