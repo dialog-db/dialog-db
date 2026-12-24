@@ -885,7 +885,7 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
                        :assert #{{(?t :todo/seen* ?x)}}}})"
         ),
         _ => format!(
-            "(effect (_ :todo/poke! {{:item ?t}}) :name :app.todo/seeing {premise}
+            "(effect (_ :todo/poke! {{:item ?t}}) @name :app.todo/seeing {premise}
                (assert (?t :todo/seen* ?x)))"
         ),
     };

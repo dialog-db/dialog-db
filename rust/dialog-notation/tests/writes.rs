@@ -228,7 +228,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         .submit(
             "(claim (:c/at entity) :xyz.c/at)
              (concept (?x :k/w ?v) (?x :c/v* (max ?v)))
-             (effect (?x :c/at ?y) :name :app.c/copy
+             (effect (?x :c/at ?y) @name :app.c/copy
                (?y :k/w ?v)
                (assert (?x :out/integer* ?v)))",
         )
@@ -341,7 +341,7 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
              (deduce (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))
              (concept (?t :k/r {:m ?v}) (?t :k/f ?v))
              (deduce (?t :out/yes true) (?t :k/r {:m ?v}))
-             (effect (?t :k/r {:m ?v}) :name :app/e (assert (?t :out/yes true)))"
+             (effect (?t :k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![
             "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
@@ -573,7 +573,7 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
     notebook
         .submit(
             "(deduce (?t :out/derived ?a) (?t :k/r {:a ?a}))
-             (effect (?t :k/r {:a ?a}) :name :app/e (assert (?t :out/written ?a)))",
+             (effect (?t :k/r {:a ?a}) @name :app/e (assert (?t :out/written ?a)))",
         )
         .await?;
     match peer {
@@ -1455,7 +1455,7 @@ async fn stores_values_of_the_type_written<E: Writer>(
                         match word {
                             "deduce" => format!("(deduce {fact} {premises})"),
                             _ => format!(
-                                "(effect (_ :c/go ?y) :name :app.write/{name}
+                                "(effect (_ :c/go ?y) @name :app.write/{name}
                                    {premises} (assert {fact}))"
                             ),
                         },
@@ -1613,7 +1613,7 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
            (claim (:c/go entity) :xyz.c/go) (assert (c:2 :c/s :done)) (assert (c:2 :out/t "kept"))"#,
         "(concept (?x :k/w* ?v) (?x :c/s ?v))",
         "(concept (?x :k/w* ?v) (?x :c/t ?v))",
-        "(effect (?x :c/go ?y) :name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
+        "(effect (?x :c/go ?y) @name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
         "(assert (c:7 :c/go c:2))",
     ] {
         notebook.submit(document).await?;
@@ -1639,7 +1639,7 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
     for write in [
         "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
         "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
-        "(effect (?t :c/t _) :name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
+        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
     ] {
         for document in orders(&[&retract, write]) {
             let checked = check(&mut analyzer.clone(), &document);

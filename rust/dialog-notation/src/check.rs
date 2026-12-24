@@ -311,9 +311,6 @@ fn checked_leaving(
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
-                checked
-                    .diagnostics
-                    .extend(unlabeled(&tree, &compiled, &trees, *origin));
                 forms.extend(std::iter::repeat_n(*origin, compiled.len()));
                 steps.extend(compiled);
             }
@@ -362,6 +359,9 @@ fn checked_leaving(
         stored.sort_by_key(|(origin, _, _)| *origin);
         let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
+            if let Step::Relate(said) = step {
+                trial.keep_name(said);
+            }
             if !matches!(step, Step::Unrule(_) | Step::Revoke { .. }) {
                 continue;
             }
@@ -369,6 +369,7 @@ fn checked_leaving(
                 trial.keep_stored(at, &tree, rules);
             }
             for rule in trial.retracting(step) {
+                trial.unname(&rule);
                 // A rule the document defines again after retracting it
                 // stands.
                 if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
@@ -628,34 +629,6 @@ fn warned(steps: &[Step], trees: &[Syntax], origin: usize) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// A warning on a rule of `tree`, a primitive form `steps` compile, that
-/// is an `induce` written with `:name` and no `:on`: its name is a fact
-/// about the form, stored nowhere, so no revoke finds it. It is taken,
-/// as it was before an effect could be written; the warning names the
-/// rule and says how to make it one a revoke takes.
-fn unlabeled(tree: &Syntax, steps: &[Step], trees: &[Syntax], origin: usize) -> Option<Diagnostic> {
-    use crate::phase::Kind;
-    use crate::phase::primitive::Definition;
-    if !steps.iter().any(|step| matches!(step, Step::Induce(_))) {
-        return None;
-    }
-    let definition = Definition::read(tree).ok()?;
-    if definition.kind != Kind::Induce || definition.key("on").is_some() {
-        return None;
-    }
-    let name = definition.key("name")?;
-    Some(Diagnostic::warned(
-        trees.get(origin).cloned(),
-        vec![Segment::Item(origin)],
-        format!(
-            "the rule `:name {name}` {UNREVOCABLE} and no revoke takes it: to revoke it by \
-             `(retract (effect <trigger> :name {name}))`, add `:on <trigger>`, the relation it \
-             fires on, or write it as an `effect`",
-            UNREVOCABLE = crate::diagnostic::UNREVOCABLE
-        ),
-    ))
-}
-
 /// Keep under `analyzer` every shape the forms `trees` of one document
 /// define, before any of them is compiled, so that what a form means
 /// does not hang on where it is written: a select or a rule written
@@ -842,9 +815,6 @@ fn check_forms_leaving(
         match compiled_under(&tree, analyzer, &prior) {
             Ok(steps) => {
                 checked.diagnostics.extend(warned(&steps, &trees, *origin));
-                checked
-                    .diagnostics
-                    .extend(unlabeled(&tree, &steps, &trees, *origin));
                 compiled.push((*origin, tree, steps));
             }
             Err(error) => {
@@ -927,12 +897,23 @@ fn check_forms_leaving(
         .collect();
     // In the document's order, as the branch applies it: a rule a later
     // form defines again stands, and so do the definitions it gave.
+    let mut called = facts
+        .iter()
+        .filter_map(|(at, step)| match step {
+            Step::Relate(said) if !refused.contains(at) => Some((*at, said)),
+            _ => None,
+        })
+        .peekable();
     for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
+        while let Some((_, said)) = called.next_if(|(of, _)| of <= origin) {
+            analyzer.keep_name(said);
+        }
         for step in steps.iter() {
             for rule in analyzer.retracting(step) {
+                analyzer.unname(&rule);
                 if !kept[at + 1..]
                     .iter()
                     .any(|(_, _, _, later)| later.contains(&rule))
@@ -941,6 +922,9 @@ fn check_forms_leaving(
                 }
             }
         }
+    }
+    for (_, said) in called {
+        analyzer.keep_name(said);
     }
     analyzer.undefine_refused(&refused);
     if !left && !analyzer.left().is_empty() {
@@ -1391,6 +1375,7 @@ mod tests {
             Error::Unsaid(_) => "unsaid",
             Error::SaidTwice(_) => "said-twice",
             Error::MisplacedSaid(_) => "misplaced-said",
+            Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
             Error::Unfitting(..) => "unfitting",
@@ -1600,7 +1585,7 @@ mod tests {
 
 ; Adding a to-do
 ; opens it.
-(effect (_ :todo/add! {:todo ?t :text ?x}) :name :todo/open
+(effect (_ :todo/add! {:todo ?t :text ?x}) @name :todo/open
   (assert (?t :todo/text ?x :todo/done false))) ; and that is all
 
 ; What is left to do.
@@ -2018,8 +2003,8 @@ mod tests {
             (
                 r#"(claim (:m/tag text) :xyz.m/tag)
                    (claim (:n/v natural) :xyz.n/v)
-                   (effect (?t :n/v 3) :name :m/seen (assert (?t :m/tag "seen")))
-                   (effect (?t :n/v 3) :name :m/seen (assert (?t :m/tag "seen")))"#,
+                   (effect (?t :n/v 3) @name :m/seen (assert (?t :m/tag "seen")))
+                   (effect (?t :n/v 3) @name :m/seen (assert (?t :m/tag "seen")))"#,
                 1,
             ),
         ] {

@@ -232,7 +232,7 @@ pub use apply::{
 pub use check::{Checked, check, check_forms, check_trees};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
+pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
@@ -309,6 +309,7 @@ impl Error {
             Error::Unsaid(key) => Error::Unsaid(key),
             Error::SaidTwice(key) => Error::SaidTwice(key),
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
+            Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -739,6 +740,15 @@ fn dialog_owned(attribute: &str) -> String {
     )
 }
 
+/// `key` with the mark it is written with: a name is said, `@name`, and
+/// any other is an attribute.
+fn keyed(key: &str) -> String {
+    match key {
+        "name" => "@name".to_string(),
+        key => format!(":{key}"),
+    }
+}
+
 fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
@@ -784,6 +794,14 @@ pub enum Error {
          is about, `(concept (?t :todo/card {{…}}) @name :todo/card …)`"
     )]
     MisplacedSaid(String),
+    /// A rule given a name among its parts, `:name :app.todo/flip`, the
+    /// name as written: a rule's name is no part of what it is, and is
+    /// said of it, `@name :app.todo/flip`.
+    #[error(
+        "`:name {0}` is no part of a rule: what a rule is called is said of its form, \
+         `@name {0}`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+    )]
+    NameWithin(String),
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
@@ -1218,15 +1236,17 @@ pub enum Error {
     /// comes to hold, so it reads it there.
     #[error(
         "{0} triggers the effect, and no premise under `:when` reads it: an effect fires on a \
-         relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
+         relation its premises read, `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect's `:on` or `:name` that names no relation: the key and
-    /// the value, as written. An effect fires on a relation and is called
-    /// by a relation's name, `domain/name`.
+    /// An effect's `:on`, or what a definition is called, `@name`, that is
+    /// no relation's name: the key, with the `@` it is written with, and
+    /// the value, as written. An effect fires on a relation, and a
+    /// definition is called by a name like one, `domain/name`.
     #[error(
-        "`:{0} {1}` names no relation: an effect fires on a relation and is called by a \
-         relation's name, `:app.todo/flip`"
+        "`{key} {1}` names no relation: an effect fires on a relation, and a definition is \
+         called by a relation's name, `:app.todo/flip`",
+        key = keyed(.0)
     )]
     Unnamed(String, String),
     /// Attributes written on a form that writes once, beside its facts,
@@ -1268,7 +1288,7 @@ pub enum Error {
     #[error(
         "{0} writes at the top level with premises, and a top-level `assert` or `retract` \
          writes once: write what is written when a fact comes to hold as an effect, \
-         `(effect (?todo :todo/toggle! {{}}) :name :app.todo/flip premise… (assert (?todo \
+         `(effect (?todo :todo/toggle! {{}}) @name :app.todo/flip premise… (assert (?todo \
          :todo/status ?next)))`"
     )]
     PremisedWrite(String),

@@ -47,11 +47,11 @@ const WRITES: [(&str, &str); 7] = [
     ("into", "(deduce (?t :out/r* {:m ?v}) (?t :c/v ?v))"),
     (
         "effect",
-        "(effect (?t :c/v ?v) :name :app/e (assert (?t :out/v* ?v)))",
+        "(effect (?t :c/v ?v) @name :app/e (assert (?t :out/v* ?v)))",
     ),
     (
         "retract",
-        "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+        "(effect (?t :c/v ?v) @name :app/e (retract (?t :out/v* ?v)))",
     ),
     (
         "send",
@@ -683,7 +683,7 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
         );
         for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
             let concept = format!("(concept (?x :k/w* ?v) {})", order.join(" "));
-            let retract = "(effect (?x :k/w* ?v) :name :app/e (retract (?x :o/v* ?v)))";
+            let retract = "(effect (?x :k/w* ?v) @name :app/e (retract (?x :o/v* ?v)))";
             let refused = refusal(&claims, &format!("{concept} {retract}"))?;
             assert!(
                 match &refused {
@@ -747,7 +747,7 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
     ] {
         let refused = refusal(
             &claims(from, into),
-            "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/v ?v) @name :app/e (retract (?t :out/v* ?v)))",
         )?;
         let Some(refused @ Error::Mistyped(_)) = refused else {
             panic!("{from} {into}: {refused:?}");
@@ -779,10 +779,10 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let program = |concept: Option<&str>, premise: &str| {
         let retract = "(retract (?x :o/v* ?v))";
         match concept {
-            None => format!("(effect (?x :c/a ?v) :name :app/e {premise} {retract})"),
+            None => format!("(effect (?x :c/a ?v) @name :app/e {premise} {retract})"),
             Some(read) => format!(
                 "(concept (?x :k/w* ?v) (?x :c/a ?v) (?x :c/b ?v) {read})
-                 (effect (?x :k/w* ?v) :name :app/e {premise} {retract})"
+                 (effect (?x :k/w* ?v) @name :app/e {premise} {retract})"
             ),
         }
     };
@@ -864,7 +864,7 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
             "(view/html (?t :app/button [:button {{:onclick (:send/v! {{:x ?v}})}} ?l])
                (?t :c/label ?l) {read})"
         ),
-        to => format!("(effect (?t :c/label ?l) :name :app/e {read} ({to}))"),
+        to => format!("(effect (?t :c/label ?l) @name :app/e {read} ({to}))"),
     };
     for to in [
         "assert (?t :out/v* ?v)",

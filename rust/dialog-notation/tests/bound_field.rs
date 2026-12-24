@@ -353,7 +353,7 @@ async fn an_induce_or_effect_equating_a_list_to_what_it_holds_is_refused() -> Re
     for document in [
         format!("(induce {{:when #{{{premises}}} :assert #{{(?p :app/cached ?h)}}}})"),
         format!("(induce {{:when #{{{premises}}} :retract #{{(?p :app/cached ?h)}}}})"),
-        "(effect (?p :app/title ?t) :name :app/cache (?h = [1 ?t]) (?h = ?t)
+        "(effect (?p :app/title ?t) @name :app/cache (?h = [1 ?t]) (?h = ?t)
            (assert (?p :app/cached ?h)))"
             .to_string(),
     ] {
@@ -408,7 +408,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         ("(deduce (?p :app/cached ?h)", ")"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
-            "(effect (?p :app/title ?t) :name :app/cache",
+            "(effect (?p :app/title ?t) @name :app/cache",
             " (assert (?p :app/cached ?h)))",
         ),
     ] {

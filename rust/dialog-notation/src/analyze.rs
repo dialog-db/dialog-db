@@ -424,6 +424,8 @@ pub struct Analyzer {
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
     stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
+    /// What each definition kept was called, `@name`, by its entity.
+    names: BTreeMap<dialog_corpus::Entity, BTreeSet<String>>,
     /// The definitions of concepts held to tell what a read of each binds
     /// ([`crate::phase::Relations::defined`]), beside the entities of the
     /// rules each was installed as: one every rule of which is retracted
@@ -471,6 +473,7 @@ impl Analyzer {
             state: State::default(),
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
+            names: BTreeMap::new(),
             definitions: Vec::new(),
             undefined: false,
             left: BTreeSet::new(),
@@ -581,10 +584,29 @@ impl Analyzer {
         self.stored.push((rules, tree.clone()));
     }
 
+    /// Keep the name `said` gives a definition, one it goes by beside any
+    /// other: what a revoke finds an effect by
+    /// ([`retracting`](Self::retracting)). Anything else said is not kept.
+    pub(crate) fn keep_name(&mut self, said: &crate::Meta) {
+        if said.the.as_str() == dialog_corpus::tree::META_NAME
+            && let dialog_corpus::Value::Symbol(name) = &said.is
+        {
+            let names = self.names.entry(said.of.clone()).or_default();
+            names.insert(name.as_str().to_string());
+        }
+    }
+
+    /// Forget what `rule` was called: it was retracted, and every name
+    /// said of it with it, whether or not a later form defines it again.
+    pub(crate) fn unname(&mut self, rule: &dialog_corpus::Entity) {
+        self.names.remove(rule);
+    }
+
     /// The rules kept on a branch through this analyzer that `step`
     /// retracts: the one a rule's retraction names, and the effects a
-    /// revoke takes, each an `induce` kept firing on its trigger under
-    /// its name, or under any name for `:name _`. A revoke of a rule this
+    /// revoke takes, each an `induce` kept firing on its trigger that was
+    /// called its name ([`keep_name`](Self::keep_name)), or any on the
+    /// trigger for `@name _`. A revoke of a rule this
     /// analyzer never saw finds it where the document is applied
     /// (`crate::apply`). Any other step retracts none.
     pub(crate) fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
@@ -597,17 +619,20 @@ impl Analyzer {
                 .iter()
                 .filter(|(_, tree)| {
                     Definition::read(tree).is_ok_and(|definition| {
-                        let key = |key: &str| {
-                            definition
-                                .key(key)
-                                .and_then(crate::syntax::Syntax::as_label)
-                        };
                         definition.kind == Kind::Induce
-                            && key("on") == Some(trigger.as_str())
-                            && name.as_deref().is_none_or(|name| key("name") == Some(name))
+                            && definition.key("on").and_then(Syntax::as_label)
+                                == Some(trigger.as_str())
                     })
                 })
-                .flat_map(|(rules, _)| rules.iter().cloned())
+                .flat_map(|(rules, _)| rules.iter())
+                .filter(|rule| {
+                    name.as_deref().is_none_or(|name| {
+                        self.names
+                            .get(rule)
+                            .is_some_and(|names| names.contains(name))
+                    })
+                })
+                .cloned()
                 .collect(),
             _ => Vec::new(),
         }
@@ -759,6 +784,11 @@ impl Analyzer {
                 && let Some(of) = definition.key("name").and_then(Syntax::as_label)
             {
                 name(of, rules);
+            }
+        }
+        for (rule, names) in &self.names {
+            for said in names {
+                name(said, std::slice::from_ref(rule));
             }
         }
         self.state.relations.name_rules(named);
@@ -923,7 +953,7 @@ mod tests {
         let text = "(claim (:todo/add {:text text}) :xyz.todo.add/text)
 (claim (:draft/text text) :xyz.draft/text)
 
-(effect (?t :draft/text ?x) :name :draft/add
+(effect (?t :draft/text ?x) @name :draft/add
   (assert (:todo/add! {:text ?x})))
 ";
         let mut analyzer = Analyzer::new()?;
@@ -1053,7 +1083,7 @@ mod tests {
 (claim (:draft/text text) :xyz.draft/text)
 (claim (:seen/text text) :xyz.seen/text)
 
-(effect (?t :draft/text ?x) :name :draft/copy
+(effect (?t :draft/text ?x) @name :draft/copy
   (assert (?t :todo/text ?x)))
 
 (select (?t :todo/text ?x))

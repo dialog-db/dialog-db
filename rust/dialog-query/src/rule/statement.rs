@@ -27,7 +27,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::{is_rule_storage, is_source_storage};
+use dialog_corpus::tree::{META, is_rule_storage, is_source_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -60,9 +60,11 @@ pub fn on_attr() -> CorpusRelation {
     the!("dialog.rule/on").into()
 }
 
-/// The `dialog.rule/name` attribute: what an inductive rule written as
-/// an effect is called, a symbol, beside its body, which holds it too
-/// (see [`InductiveRule::labeled`]).
+/// The `dialog.rule/name` attribute: what an effect was called, a symbol,
+/// while its name was part of its body. Nothing writes it now, a name
+/// being a fact of [`META_NAME`](dialog_corpus::tree::META_NAME); it is
+/// read so that an effect stored so is found by its name, and moved with
+/// it by an upgrade.
 pub fn name_attr() -> CorpusRelation {
     the!("dialog.rule/name").into()
 }
@@ -70,7 +72,7 @@ pub fn name_attr() -> CorpusRelation {
 /// The `dialog.rule/trigger` attribute: the attribute an inductive rule
 /// written as an effect fires on, by its identifier, a symbol, beside its
 /// body, which holds it too. A writer finds an effect to revoke by it
-/// and its name.
+/// and the name beside it.
 pub fn trigger_attr() -> CorpusRelation {
     the!("dialog.rule/trigger").into()
 }
@@ -354,31 +356,19 @@ pub fn head_entities(concept: &crate::ConceptDescriptor) -> BTreeSet<Entity> {
         .collect()
 }
 
-/// The facts of what an inductive rule is called and fires on, where it
-/// is written with them: its `dialog.rule/name` and `dialog.rule/trigger`,
-/// each a symbol.
-fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
-    let label = rule.label();
-    // Each was checked as a relation's name when the rule was labeled or
+/// What an inductive rule fires on, where it is written with a trigger:
+/// the value of its `dialog.rule/trigger`, a symbol.
+fn trigger(rule: &InductiveRule) -> Option<Value> {
+    // It was checked as a relation's name when the rule was labeled or
     // its body decoded (`InductiveRule::labeled`), by a parse stricter
     // than this one.
-    let symbol = |name: &String| {
+    rule.label().trigger.as_ref().map(|trigger| {
         Value::Symbol(
-            name.parse::<CorpusRelation>()
-                .expect("a label is a relation's name, checked when it is set"),
+            trigger
+                .parse::<CorpusRelation>()
+                .expect("a trigger is a relation's name, checked when it is set"),
         )
-    };
-    label
-        .name
-        .iter()
-        .map(|name| (name_attr(), symbol(name)))
-        .chain(
-            label
-                .trigger
-                .iter()
-                .map(|trigger| (trigger_attr(), symbol(trigger))),
-        )
-        .collect()
+    })
 }
 
 /// One fact of a rule's storage (`dialog.rule/source` and the indexes
@@ -388,8 +378,10 @@ fn labels(rule: &InductiveRule) -> Vec<(CorpusRelation, Value)> {
 /// A fact of a rule's source map
 /// ([`dialog_corpus::tree::SOURCE_STORAGE`]) is withdrawn as the engine's
 /// own too, but asserted as an application's: no rule a commit installs
-/// carries a map, so a map asserted one fact at a time is no rule's. A
-/// fact under any other attribute is written as an application's, so a
+/// carries a map, so a map asserted one fact at a time is no rule's. What
+/// is said of a definition ([`dialog_corpus::tree::META`]) is written and
+/// withdrawn as the engine's own, so that an upgrade moves it with its
+/// rule. A fact under any other attribute is written as an application's, so a
 /// commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {
@@ -403,7 +395,7 @@ pub struct RuleFact {
 
 impl Statement for RuleFact {
     fn assert(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str()) || self.the.as_str().starts_with(META) {
             update.record(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
         } else {
             update.associate(self.the, self.of, self.is, dialog_corpus::Cardinality::Many);
@@ -411,7 +403,10 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str()) || is_source_storage(self.the.as_str()) {
+        if is_rule_storage(self.the.as_str())
+            || is_source_storage(self.the.as_str())
+            || self.the.as_str().starts_with(META)
+        {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);
@@ -543,9 +538,9 @@ impl Statement for &InductiveRule {
                 dialog_corpus::Cardinality::Many,
             );
         }
-        for (the, is) in labels(self) {
+        if let Some(is) = trigger(self) {
             update.record(
-                the,
+                trigger_attr(),
                 rule_entity.clone(),
                 is,
                 dialog_corpus::Cardinality::Many,
@@ -566,8 +561,8 @@ impl Statement for &InductiveRule {
         for on in on_entities(self) {
             update.unrecord(on_attr(), rule_entity.clone(), Value::Entity(on));
         }
-        for (the, is) in labels(self) {
-            update.unrecord(the, rule_entity.clone(), is);
+        if let Some(is) = trigger(self) {
+            update.unrecord(trigger_attr(), rule_entity.clone(), is);
         }
     }
 }

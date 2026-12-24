@@ -26,7 +26,7 @@ const CLAIMS: &str = "
 (claim (:n/copy {:x text}) :xyz.n/copy)
 (claim (:n/go {:x text}) :xyz.n/go)
 (claim (:n/went* {:to entity}) :xyz.n/went)
-(effect (?task :n/go! {:x _}) :name :n/hear (assert (n:log :n/went* {:to ?task})))";
+(effect (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
 
 /// What the check refuses `text` with, after [`CLAIMS`].
 fn refusals(text: &str) -> Result<Vec<Error>> {
@@ -312,7 +312,7 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
     const HEAR: &str = "(claim (:n/say text) :xyz.n/say) (claim (:n/heard* text) :xyz.n/heard)
-        (effect (?t :n/say! ?x) :name :n/h (assert (?t :n/heard* ?x)))";
+        (effect (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     type Spelled = fn(&str) -> String;
     let spellings: [Spelled; 3] = [
         |text| format!(r#"(assert (t:1 :n/say! "{text}"))"#),

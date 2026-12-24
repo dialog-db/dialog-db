@@ -68,7 +68,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 
 ; Picking an item marks it done.
 (effect (_ :grocery/pick! {:item ?item})
-  :name :grocery/mark-picked
+  @name :grocery/mark-picked
 
   (assert (?item :grocery/done true)))
 "#,
@@ -140,7 +140,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
                                           (?item :grocery/name ?name)}
                                 :assert #{(?item :grocery/done true)}})";
     let agreed_effect = "(effect (_ :grocery/pick! {:item ?item})
-       :name :grocery/mark-picked
+       @name :grocery/mark-picked
        (?item :grocery/name ?name)
        (assert (?item :grocery/done true)))";
     let older = rules(CLAIMS, older_induce)?;

@@ -171,13 +171,13 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
 fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
     let mark = phase::read(TODO)?
         .into_iter()
-        .find(|form| {
-            form.operand().is_some_and(|operand| {
-                operand
-                    .items
-                    .iter()
-                    .any(|item| item.as_label() == Some("todo/mark-done"))
-            })
+        .find_map(|form| match form {
+            dialog_notation::Syntax::Said(form, said) => said
+                .iter()
+                .flat_map(|said| &said.values)
+                .any(|name| name.as_label() == Some("todo/mark-done"))
+                .then_some(*form),
+            _ => None,
         })
         .expect("todo/mark-done");
     let core = phase::expand(&mark)
@@ -189,12 +189,15 @@ fn it_reads_a_send_as_the_assert_of_it() -> Result<()> {
             r#"(induce {:when   #{(_ :todo/complete! {:todo ?todo})}
                         :assert #{(?todo :todo/status :done)}
                         :on     :todo/complete!
-                        :name   :todo/mark-done
                         :description "No receipt is wanted, so the rule does not bind the invocation."})"#
         )
     );
     let toggle = phase::read(GROCERY)?
         .into_iter()
+        .map(|form| match form {
+            dialog_notation::Syntax::Said(form, _) => *form,
+            form => form,
+        })
         .find(|form| form.applies() == Some("effect"))
         .expect("the flip");
     let core = phase::expand(&toggle)
@@ -886,7 +889,7 @@ async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
         .submit(
             r#"; Flag a todo urgent.
                (effect (_ :todo/flag! {:todo ?todo})
-                 :name :todo/flag
+                 @name :todo/flag
                  (assert (?todo :todo/tag* "urgent")))
 
                (claim (:todo/flag {:todo entity})
@@ -1015,7 +1018,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
                         {:the :demo.grocery/request :cardinality :many})
                       ; A request toggles its item: its payload is sent whole.
                       (effect (?request :grocery/request* ?payload)
-                        :name :grocery/requested
+                        @name :grocery/requested
                         (assert (:grocery/toggle! ?payload)))"#;
     let relations = relations(&format!("{GROCERY}\n{requests}"))?;
     assert_eq!(
@@ -1089,7 +1092,7 @@ const SCHEDULE: &str = r#"
   {:the :app.todo/schedule})
 (claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
 (effect (_ :todo/plan! {:todo ?todo})
-  :name :todo/schedule
+  @name :todo/schedule
   (?todo :todo/due (option ?due))
   (assert (:todo/schedule! {:todo ?todo :due (option ?due)})))
 (induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
@@ -1757,7 +1760,7 @@ async fn it_refuses_retracting_a_command_in_a_named_channel() -> Result<()> {
     for retract in [
         "(induce {:when    #{(?i :mail/relay {:to ?t} :in channel:outbox)}
                   :retract #{(?i :mail/relay {:to ?t} :in channel:outbox)}})",
-        "(effect (?i :mail/relay {:to ?t} :in channel:outbox) :name :mail/drop
+        "(effect (?i :mail/relay {:to ?t} :in channel:outbox) @name :mail/drop
            (retract (?i :mail/relay {:to ?t} :in channel:outbox)))",
         "(induce {:when    #{(?i :mail/send! {:to ?t})}
                   :retract #{(?i :mail/send! {:to ?t})}})",

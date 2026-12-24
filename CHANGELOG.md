@@ -14,6 +14,58 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: what an effect is called is a fact beside it, `@name`
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+
+An effect's name was a part of its body, and so of its identity. It is a
+`dialog.meta/name` fact beside the rule now, as the name of any definition
+is, and is written so:
+
+```clj
+(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+
+(retract (effect :todo/toggle! @name :app.todo/flip))
+```
+
+What this changes for you:
+
+- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
+  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
+  as before.
+- One body on one trigger is one effect, whatever it is called. Given two
+  names it is one rule that goes by both, and `(retract (effect …))` by
+  either takes the rule and every name of it. `@name _` takes every effect on
+  the trigger, as `:name _` did.
+- An effect may have no name. It is retracted by `@name _` or by its entity.
+- A name a peer said of an effect finds it, as one of your own does. It did
+  not before, when the name was in the body.
+- What `@name` gives is a keyword with a domain, `:app.todo/flip`, of any
+  definition; anything else is refused, `Error::Unnamed`.
+- A rule about syntax cannot name the effect it writes: neither `:name` nor
+  `@name` is taken in its template. Name the form that uses the rule,
+  `(app/toggle … @name :app.todo/flip)`.
+- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` and
+  `UNREVOCABLE` are gone, and `Error::NameWithin` is a new case to match.
+
+Why: a name points at a definition, and is changed without changing what it
+points at. As part of the body, one effect under two names was two rules, and
+both fired.
+
+#### Compatibility and migration
+
+- No release stored an effect with a name, so nothing a release wrote moves.
+- A branch written by an unreleased build holds each named effect under
+  another entity than it has now. Until it is upgraded such an effect does
+  not fire, is reported under `dialog.rule/invalid`, and is still found by its
+  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
+  with any rule it moves. A fact of a relation of your own about the rule,
+  `@my/tag`, stays on the entity it was written on.
+
 ### Breaking: a form says things of its definition with `@key value`, and a comma is a blank in brackets
 
 [#1540](https://github.com/dialog-db/dialog-db/pull/1540), for [#1464](https://github.com/dialog-db/dialog-db/issues/1464) and [#1497](https://github.com/dialog-db/dialog-db/issues/1497).

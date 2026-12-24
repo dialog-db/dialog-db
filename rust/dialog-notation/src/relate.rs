@@ -10,11 +10,13 @@
 //! `@my/name v` is a fact a document may write, and is checked and
 //! compiled as `(assert (<definition> :my/name v))` is. `@name v` is a
 //! fact of `dialog.meta/name`, which the engine alone writes
-//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes.
+//! ([`Meta`]): `dialog.` is closed to what a document or a rule writes. A
+//! name is a keyword, `:todo/card`, which is what a revoke finds an effect
+//! by.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::tree::META;
+use dialog_corpus::tree::{META, META_NAME};
 use dialog_corpus::{Cardinality, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
@@ -55,6 +57,11 @@ pub(crate) fn take(trees: &mut [Syntax]) -> (BTreeMap<usize, Vec<Said>>, Vec<Dia
     let mut relations = BTreeMap::new();
     let mut misplaced = Vec::new();
     for (at, tree) in trees.iter_mut().enumerate() {
+        // The name a revoke tells its effects by is a pattern, read where
+        // the revoke is (`phase::document`), and says nothing of a form.
+        if crate::phase::document::revoking(tree).is_some() {
+            continue;
+        }
         if let Syntax::Said(form, said) = tree {
             relations.insert(at, std::mem::take(said));
             *tree = std::mem::replace(&mut **form, Syntax::Blank);
@@ -172,7 +179,12 @@ pub(crate) fn relate(
                     }
                     continue;
                 }
-                match constant(value).and_then(|is| Ok((relation_of(&the)?, is))) {
+                let named = |is: &Value| the != META_NAME || matches!(is, Value::Symbol(_));
+                let judged = constant(value).and_then(|is| match named(&is) {
+                    true => Ok((relation_of(&the)?, is)),
+                    false => Err(Error::Unnamed(said.key.clone(), value.to_string())),
+                });
+                match judged {
                     Ok((the, is)) => steps.extend(entities.iter().map(|entity| {
                         let the = the.clone();
                         let (of, is) = (entity.clone(), is.clone());

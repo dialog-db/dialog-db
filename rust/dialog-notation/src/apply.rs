@@ -374,8 +374,8 @@ pub enum Did {
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
-    /// A revoke, `(retract (effect :todo/toggle! :name :app.todo/flip))`:
-    /// the attribute it fires on, the name, `None` for `:name _`, and the
+    /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
+    /// the attribute it fires on, the name, `None` for `@name _`, and the
     /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
     /// says. Empty where none matched, which is no error.
     Revoked {
@@ -388,9 +388,9 @@ pub enum Did {
     },
     /// What a revoke found under the `dialog.rule/trigger` index that the
     /// rule's body does not bear out, the rule and what: a peer's, or one a
-    /// release wrote that this one does not read. The revoke tells an
-    /// effect by its body alone and took no part of this into what it
-    /// matched; the rule stays as it is (`dialog.rule/invalid` reports a
+    /// release wrote that this one does not read. The revoke tells what an
+    /// effect fires on by its body alone and took no part of this into what
+    /// it matched; the rule stays as it is (`dialog.rule/invalid` reports a
     /// body set aside). Said so that what is set aside is seen.
     Strayed(Entity, Stray),
 }
@@ -399,9 +399,6 @@ pub enum Did {
 /// ([`Did::Strayed`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stray {
-    /// A `dialog.rule/name`, its value, that is not the name the body
-    /// holds: another name, or a value that is no name at all.
-    Name(dialog_corpus::Value),
     /// The rule is found under the trigger revoked, and its body fires on
     /// another, the one given, or on none.
     Trigger(Option<String>),
@@ -636,15 +633,18 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
 /// The effects stored firing on `trigger` that a revoke of `name` takes,
 /// every one on it where `name` is `None`, retracted in `transaction` as
 /// a rule's retraction retracts one: every `dialog.rule/*` fact stored
-/// under each, as stored. Given back with the effects it took, and what
-/// it found beside each candidate that the candidate's body does not bear
-/// out ([`Stray`]): a `dialog.rule/name` the body does not hold, a body
-/// firing on another trigger, or no body that decodes.
+/// under each, as stored, and what was said of it. Given back with the
+/// effects it took, and each candidate whose body does not bear out the
+/// index ([`Stray`]): a body firing on another trigger, or no body that
+/// decodes.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; each is told by the label its body holds, decoded,
-/// never by an index fact, which a peer may have written beside a rule
-/// whose body says otherwise. A body that does not decode here is a rule
+/// under `trigger`; what each fires on is told by its body, decoded, never
+/// by the index, which a peer may have written beside a rule whose body
+/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// facts beside it, whoever wrote them, any one of several; and by the
+/// `dialog.rule/name` an effect was stored with while its name was part of
+/// its body, until an upgrade moves it. A body that does not decode here is a rule
 /// set aside (`dialog.rule/invalid`), taken by no revoke and reported.
 /// Finding none is no error: a revoke takes what is there.
 async fn revoke<T: Stage + Read<E>, E: Reader>(
@@ -672,7 +672,10 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         }
     }
     let source = dialog_query::Relation::from(source_attr());
-    let named = dialog_query::Relation::from(name_attr());
+    let names = [
+        dialog_corpus::tree::META_NAME.to_string(),
+        name_attr().to_string(),
+    ];
     let mut revoked = Vec::new();
     let mut strayed = Vec::new();
     for rule in candidates {
@@ -694,18 +697,16 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             strayed.push((rule, Stray::Undecodable));
             continue;
         };
-        for claim in &facts {
-            let holds = matches!(&claim.is, Value::Symbol(said)
-                if label.name.as_deref() == Some(said.as_str()));
-            if *claim.the() == named && !holds {
-                strayed.push((rule.clone(), Stray::Name(claim.is.clone())));
-            }
-        }
         if label.trigger.as_deref() != Some(trigger) {
             strayed.push((rule, Stray::Trigger(label.trigger.clone())));
             continue;
         }
-        let takes = name.is_none_or(|name| label.name.as_deref() == Some(name));
+        let takes = name.is_none_or(|name| {
+            facts.iter().any(|claim| {
+                names.contains(&claim.the().to_string())
+                    && matches!(&claim.is, Value::Symbol(said) if said.as_str() == name)
+            })
+        });
         if !takes {
             continue;
         }

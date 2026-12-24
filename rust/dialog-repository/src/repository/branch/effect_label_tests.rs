@@ -1,6 +1,7 @@
-//! An inductive rule written as an effect, called by a name and firing on
-//! a trigger, keeps both in its body and beside it as `dialog.rule/name`
-//! and `dialog.rule/trigger`, which a writer finds it by to revoke it.
+//! An inductive rule written as an effect keeps the attribute it fires on
+//! in its body and beside it as `dialog.rule/trigger`, which a writer
+//! finds it by to revoke it. What it is called is a `dialog.meta/name`
+//! fact beside it and no part of it, which an upgrade moves with it.
 //! Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -38,9 +39,8 @@ fn tagger() -> InductiveRule {
     .expect("tagger rule compiles")
 }
 
-fn label(name: &str, trigger: &str) -> Label {
+fn label(trigger: &str) -> Label {
     Label {
-        name: Some(name.into()),
         trigger: Some(trigger.into()),
     }
 }
@@ -68,40 +68,37 @@ async fn values<S: PeerSpace>(
     Ok(facts.into_iter().map(|fact| fact.is).collect())
 }
 
-/// The name and the trigger are part of what the rule is: the same body
-/// labeled is another rule, labeled with nothing the rule it was, and
-/// its body decodes with both.
+/// The trigger is part of what the rule is: the same body labeled is
+/// another rule, labeled with nothing the rule it was, and its body
+/// decodes with it. A name is not: a body holding one, as an effect's did,
+/// decodes as the rule it is without.
 #[dialog_common::test]
-fn an_effects_name_and_trigger_are_part_of_what_it_is() -> Result<()> {
+fn an_effects_trigger_is_part_of_what_it_is_and_a_name_is_not() -> Result<()> {
     let plain = tagger();
-    let flip = tagger().labeled(label("app/flip", "doc/title"))?;
-    let other = tagger().labeled(label("app/other", "doc/title"))?;
+    let flip = tagger().labeled(label("doc/title"))?;
     assert_ne!(flip.this(), plain.this());
-    assert_ne!(flip.this(), other.this());
+    let named = InductiveRule::decode(&with(&flip.encode(), "name", "app/flip")?)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(named.this(), flip.this());
+    assert_eq!(named.encode(), flip.encode());
     assert_eq!(tagger().labeled(Label::default())?.this(), plain.this());
     assert_eq!(tagger().labeled(Label::default())?.encode(), plain.encode());
     let decoded = InductiveRule::decode(&flip.encode()).map_err(anyhow::Error::msg)?;
-    assert_eq!(decoded.label(), &label("app/flip", "doc/title"));
+    assert_eq!(decoded.label(), &label("doc/title"));
     assert_eq!(decoded.this(), flip.this());
     Ok(())
 }
 
-/// An effect fires on an attribute it reads where it must hold, and is
-/// called by a relation's name: any other trigger or name is refused when
-/// the rule is labeled, before anything is stored.
+/// An effect fires on an attribute it reads where it must hold: any other
+/// trigger is refused when the rule is labeled, before anything is stored.
 #[dialog_common::test]
 fn an_effect_firing_on_what_it_does_not_read_is_refused() -> Result<()> {
-    let unread = tagger().labeled(label("app/flip", "doc/body"));
+    let unread = tagger().labeled(label("doc/body"));
     assert!(
         matches!(&unread, Err(TypeError::TypeInference { reason }) if reason.contains("doc/body")),
         "{unread:?}"
     );
-    let unnamed = tagger().labeled(label("flip", "doc/title"));
-    assert!(
-        matches!(&unnamed, Err(TypeError::InvalidAttributeSyntax { actual }) if actual == "flip"),
-        "{unnamed:?}"
-    );
-    let untriggered = tagger().labeled(label("app/flip", "flip"));
+    let untriggered = tagger().labeled(label("flip"));
     assert!(
         matches!(&untriggered, Err(TypeError::InvalidAttributeSyntax { actual }) if actual == "flip"),
         "{untriggered:?}"
@@ -112,10 +109,10 @@ fn an_effect_firing_on_what_it_does_not_read_is_refused() -> Result<()> {
 async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let flip = tagger().labeled(label("app/flip", "doc/title"))?;
+    let flip = tagger().labeled(label("doc/title"))?;
     let rule = flip.this();
 
-    // Installed, the rule's name and trigger stand beside its body.
+    // Installed, the rule's trigger stands beside its body.
     branch
         .transaction()
         .assert(flip.clone())
@@ -123,9 +120,10 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         .publish()
         .perform(session)
         .await?;
-    assert_eq!(
-        values(&branch, session, "dialog.rule/name", &rule).await?,
-        vec![symbol("app/flip")]
+    assert!(
+        values(&branch, session, "dialog.rule/name", &rule)
+            .await?
+            .is_empty()
     );
     assert_eq!(
         values(&branch, session, "dialog.rule/trigger", &rule).await?,
@@ -150,66 +148,40 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         vec![Value::String("hello".into())]
     );
 
-    // An application does not write either: a name written beside the
-    // rule is refused, and nothing of the commit is written.
+    // An application writes neither its trigger nor what it is called:
+    // each is refused, and nothing of the commit is written.
     let before = branch.revision();
-    let mut changes = Changes::new();
-    changes.associate(
-        "dialog.rule/name".parse()?,
-        rule.clone(),
-        symbol("app/forged"),
-        dialog_corpus::Cardinality::Many,
-    );
-    let refused = branch
-        .transaction()
-        .assert(changes)
-        .commit()
-        .publish()
-        .perform(session)
-        .await;
-    assert!(
-        matches!(
-            &refused,
-            Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
-                if said.contains("dialog.rule/name")
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(branch.revision(), before, "nothing is written");
+    for the in [
+        "dialog.rule/trigger",
+        "dialog.rule/name",
+        "dialog.meta/name",
+    ] {
+        let mut changes = Changes::new();
+        changes.associate(
+            the.parse()?,
+            rule.clone(),
+            symbol("app/forged"),
+            dialog_corpus::Cardinality::Many,
+        );
+        let refused = branch
+            .transaction()
+            .assert(changes)
+            .commit()
+            .publish()
+            .perform(session)
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::Fact(dialog_corpus::DialogCorpusError::ReservedRelation(said)))
+                    if said.contains(the)
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(branch.revision(), before, "nothing is written");
+    }
 
-    // A name a peer wrote beside the rule, which its body does not hold,
-    // arrives and is held: a branch does not trust an index fact for what
-    // the rule is called, and what finds an effect by its name reads the
-    // name its body holds. Re-installing the rule leaves it, as an
-    // unchanged rule writes nothing a commit settles.
-    let mut changes = Changes::new();
-    changes.record(
-        "dialog.rule/name".parse()?,
-        rule.clone(),
-        symbol("app/forged"),
-        dialog_corpus::Cardinality::Many,
-    );
-    arrive(&branch, session, changes).await?;
-    let held = values(&branch, session, "dialog.rule/name", &rule).await?;
-    assert!(
-        held.contains(&symbol("app/forged")) && held.contains(&symbol("app/flip")),
-        "{held:?}"
-    );
-    let stored = values(&branch, session, "dialog.rule/source", &rule).await?;
-    let [Value::Bytes(body)] = stored.as_slice() else {
-        panic!("one body: {stored:?}");
-    };
-    assert_eq!(
-        InductiveRule::decode(body)
-            .map_err(anyhow::Error::msg)?
-            .label(),
-        &label("app/flip", "doc/title"),
-        "the body holds the name the rule was given"
-    );
-
-    // Retracted, the rule takes its body, name and trigger with it, and
-    // the commit settling the rule's entity withdraws the name the peer
-    // wrote too, as no body left there holds it.
+    // Retracted, the rule takes its body and trigger with it.
     branch
         .transaction()
         .retract(flip)
@@ -217,11 +189,7 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         .publish()
         .perform(session)
         .await?;
-    for the in [
-        "dialog.rule/name",
-        "dialog.rule/trigger",
-        "dialog.rule/source",
-    ] {
+    for the in ["dialog.rule/trigger", "dialog.rule/source"] {
         assert!(
             values(&branch, session, the, &rule).await?.is_empty(),
             "{the}"
@@ -230,27 +198,111 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     Ok(())
 }
 
-/// `body` with its `trigger` set to `trigger`: what a peer, or a replica
-/// running another build, may store, which no rule this release labels
-/// holds.
-fn retriggered(body: &[u8], trigger: &str) -> Result<Vec<u8>> {
+/// `body` with `key`, beside or in place of its `trigger`, set to
+/// `value`: what a peer, or a replica running another build, may store.
+fn with(body: &[u8], key: &str, value: &str) -> Result<Vec<u8>> {
     use ipld_core::ipld::Ipld;
-    fn set(ipld: &mut Ipld, trigger: &str) -> bool {
+    fn set(ipld: &mut Ipld, key: &str, value: &str) -> bool {
         match ipld {
-            Ipld::Map(entries) => match entries.get_mut("trigger") {
-                Some(held) => {
-                    *held = Ipld::String(trigger.into());
-                    true
-                }
-                None => entries.values_mut().any(|value| set(value, trigger)),
-            },
-            Ipld::List(items) => items.iter_mut().any(|item| set(item, trigger)),
+            Ipld::Map(entries) if entries.contains_key("trigger") => {
+                entries.insert(key.into(), Ipld::String(value.into()));
+                true
+            }
+            Ipld::Map(entries) => entries.values_mut().any(|held| set(held, key, value)),
+            Ipld::List(items) => items.iter_mut().any(|item| set(item, key, value)),
             _ => false,
         }
     }
     let mut ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
-    assert!(set(&mut ipld, trigger), "the body holds a trigger");
+    assert!(set(&mut ipld, key, value), "the body holds a trigger");
     Ok(serde_ipld_dagcbor::to_vec(&ipld)?)
+}
+
+/// Two effects stored while a name was part of the body, one body under
+/// two names, each under an entity of its own, and one given a second name
+/// beside it: an upgrade moves both to the one rule they are, which goes
+/// by all three names, and a second upgrade has nothing to do.
+async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let flip = tagger().labeled(label("doc/title"))?;
+    let mut changes = Changes::new();
+    let mut record = |the: &str, of: &Entity, is: Value| -> Result<()> {
+        let many = dialog_corpus::Cardinality::Many;
+        changes.record(the.parse()?, of.clone(), is, many);
+        Ok(())
+    };
+    let mut held = Vec::new();
+    for (entity, name) in [("rule:one", "app/flip"), ("rule:two", "app/turn")] {
+        let entity: Entity = entity.parse()?;
+        let body = with(&flip.encode(), "name", name)?;
+        record("dialog.rule/source", &entity, Value::Bytes(body))?;
+        record("dialog.rule/trigger", &entity, symbol("doc/title"))?;
+        record("dialog.rule/name", &entity, symbol(name))?;
+        held.push(entity);
+    }
+    record("dialog.meta/name", &held[0], symbol("app/spin"))?;
+    arrive(&branch, session, changes).await?;
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let mut moved = upgraded.reinstalled;
+    moved.sort();
+    let to = flip.this();
+    assert_eq!(
+        moved,
+        held.iter()
+            .map(|from| (from.clone(), to.clone()))
+            .collect::<Vec<_>>()
+    );
+    for from in &held {
+        for the in [
+            "dialog.rule/source",
+            "dialog.rule/trigger",
+            "dialog.rule/name",
+            "dialog.meta/name",
+        ] {
+            let left = values(&branch, session, the, from).await?;
+            assert!(left.is_empty(), "{the} of {from}: {left:?}");
+        }
+    }
+    let mut names: Vec<String> = values(&branch, session, "dialog.meta/name", &to)
+        .await?
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect();
+    names.sort();
+    let mut expected: Vec<String> = ["app/flip", "app/turn", "app/spin"]
+        .map(|name| format!("{:?}", symbol(name)))
+        .into();
+    expected.sort();
+    assert_eq!(names, expected);
+    assert_eq!(
+        values(&branch, session, "dialog.rule/source", &to).await?,
+        vec![Value::Bytes(flip.encode())]
+    );
+
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert!(again.reinstalled.is_empty(), "{:?}", again.reinstalled);
+    assert_eq!(again.revision, None);
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn an_upgrade_moves_an_effects_names_with_it_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    upgrade_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `an_effect_is_stored_with_its_trigger_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn an_upgrade_moves_an_effects_names_with_it_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgrade_scenario(&session, &peer).await
 }
 
 /// The rules `branch` holds and does not read, as `dialog.rule/invalid`
@@ -293,9 +345,9 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
         .perform(session)
         .await?;
 
-    let flip = tagger().labeled(label("app/flip", "doc/title"))?;
+    let flip = tagger().labeled(label("doc/title"))?;
     let forged = flip.this();
-    let body = retriggered(&flip.encode(), "doc/body")?;
+    let body = with(&flip.encode(), "trigger", "doc/body")?;
     assert!(
         InductiveRule::decode(&body).is_err(),
         "no rule this release labels holds the body"
@@ -348,7 +400,7 @@ async fn a_peers_effect_of_a_trigger_it_does_not_read_is_set_aside_on_a_volatile
 }
 
 /// On the filesystem provider. Native only, as
-/// `an_effect_is_stored_with_its_name_and_trigger_on_a_filesystem_branch`
+/// `an_effect_is_stored_with_its_trigger_on_a_filesystem_branch`
 /// says.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
@@ -362,7 +414,7 @@ async fn a_peers_effect_of_a_trigger_it_does_not_read_is_set_aside_on_a_filesyst
 
 /// On the volatile provider.
 #[dialog_common::test]
-async fn an_effect_is_stored_with_its_name_and_trigger_on_a_volatile_branch() -> Result<()> {
+async fn an_effect_is_stored_with_its_trigger_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     scenario(&session, &peer).await
 }
@@ -371,11 +423,11 @@ async fn an_effect_is_stored_with_its_name_and_trigger_on_a_volatile_branch() ->
 ///
 /// Native only: the filesystem provider is the native one. In the browser
 /// a branch is kept in IndexedDB and OPFS, and the web run of
-/// `an_effect_is_stored_with_its_name_and_trigger_on_a_volatile_branch`
+/// `an_effect_is_stored_with_its_trigger_on_a_volatile_branch`
 /// pins the same scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn an_effect_is_stored_with_its_name_and_trigger_on_a_filesystem_branch() -> Result<()> {
+async fn an_effect_is_stored_with_its_trigger_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     use crate::helpers::filesystem_session_with_peer;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
