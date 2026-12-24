@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::{REST, rest, rest_of};
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -196,8 +196,10 @@ fn rewrite(conclusion: &Syntax) -> Error {
     ))
 }
 
-/// Whether `node` is `...`, which stands before what takes the parts
-/// not named.
+/// Whether `node` is `...`, the key of a map that stands before what
+/// takes the entries not named. Among the parts of a call or a list
+/// and the members of a set, `...` and the form after it are one node
+/// ([`rest_of`]).
 pub(super) fn dots(node: &Syntax) -> bool {
     matches!(node, Syntax::Reference(name) if name == REST)
 }
@@ -279,8 +281,7 @@ fn kept(kind: &str, mut fields: Vec<(&str, Syntax)>) -> Syntax {
 /// The list of `items`, and what takes the items after them.
 fn list(mut items: Vec<Syntax>, rest: Option<Syntax>) -> Syntax {
     if let Some(rest) = rest {
-        items.push(Syntax::Reference(REST.into()));
-        items.push(rest);
+        items.push(self::rest(rest));
     }
     Syntax::Tuple(items)
 }
@@ -297,8 +298,8 @@ fn fact(subject: &Syntax, relation: &str, value: Syntax) -> Syntax {
 }
 
 /// The members of a set or the parts of a list as a pattern and a
-/// template read them: the parts before `...`, and what follows it,
-/// `Some(None)` where nothing does.
+/// template read them: the parts before `... form`, and the form,
+/// `Some(None)` where it is `_`, as of `...` with nothing after it.
 struct Run<'a> {
     before: Vec<&'a Syntax>,
     rest: Option<Option<&'a Syntax>>,
@@ -307,13 +308,13 @@ struct Run<'a> {
 /// `parts` as a run. `...` stands last but for what takes the parts not
 /// named.
 fn run<'a>(parts: Vec<&'a Syntax>, of: &Syntax) -> Result<Run<'a>, Error> {
-    match parts.iter().position(|part| dots(part)) {
+    match parts.iter().position(|part| rest_of(part).is_some()) {
         None => Ok(Run {
             before: parts,
             rest: None,
         }),
-        Some(at) if at + 2 >= parts.len() => Ok(Run {
-            rest: Some(parts.get(at + 1).copied()),
+        Some(at) if at + 1 == parts.len() => Ok(Run {
+            rest: Some(rest_of(parts[at]).filter(|rest| **rest != Syntax::Blank)),
             before: parts[..at].to_vec(),
         }),
         Some(_) => Err(unsupported(format!(
@@ -1376,27 +1377,24 @@ impl Lowering {
         mut call: bool,
         of: &Syntax,
     ) -> Result<(), Error> {
-        let mut at = 0;
-        while let Some(part) = parts.get(at) {
-            if !dots(part) {
+        for part in parts {
+            let Some(rest) = rest_of(part) else {
                 self.surveyed(part, repeated)?;
-                at += 1;
                 continue;
-            }
+            };
             if repeated {
                 return Err(nested(of));
             }
-            match parts.get(at + 1) {
-                Some(rest @ Syntax::Variable(name)) => {
+            match rest {
+                Syntax::Variable(name) => {
                     self.take(name, Takes::Many, rest)?;
                     if std::mem::take(&mut call) {
                         self.take(name, Takes::Row, rest)?;
                     }
                 }
-                Some(Syntax::Blank) | None => call = false,
-                Some(other) => self.surveyed(other, true)?,
+                Syntax::Blank => call = false,
+                other => self.surveyed(other, true)?,
             }
-            at += 2;
         }
         Ok(())
     }
@@ -1498,22 +1496,17 @@ impl Lowering {
         of: &Syntax,
         rows: &mut Vec<String>,
     ) -> Result<(), Error> {
-        let mut at = 0;
-        while let Some(part) = parts.get(at) {
-            if !dots(part) {
-                self.filled(part, repeated, rows)?;
-                at += 1;
-                continue;
-            }
-            match parts.get(at + 1) {
-                Some(rest) => self.repeat(rest, repeated, of, rows)?,
-                None => {
+        for part in parts {
+            match rest_of(part) {
+                None => self.filled(part, repeated, rows)?,
+                // `...` with nothing after it is `... _`.
+                Some(Syntax::Blank) => {
                     return Err(Error::Refused(format!(
                         "{of}: `...` with nothing after it in a template repeats nothing"
                     )));
                 }
+                Some(rest) => self.repeat(rest, repeated, of, rows)?,
             }
-            at += 2;
         }
         Ok(())
     }
@@ -1771,28 +1764,19 @@ fn nested(of: &Syntax) -> Error {
 
 /// The set that says `... ?name`: the members `name` holds.
 fn members_of(name: &Syntax) -> Syntax {
-    Syntax::Map(vec![
-        (
-            Syntax::Reference(String::new()),
-            Syntax::Reference(REST.into()),
-        ),
-        (Syntax::Reference(String::new()), name.clone()),
-    ])
+    Syntax::Map(vec![(Syntax::Reference(String::new()), rest(name.clone()))])
 }
 
-/// Each of `parts`, a run, by `each`, but `...` and what follows it,
-/// which stand as written.
+/// Each of `parts`, a run, by `each`, but `... form`, which stands as
+/// written.
 fn run_by(parts: &[Syntax], each: &dyn Fn(&Syntax) -> Syntax) -> Vec<Syntax> {
-    let mut made = Vec::with_capacity(parts.len());
-    let mut rest = false;
-    for part in parts {
-        let after = std::mem::replace(&mut rest, dots(part));
-        made.push(match after || rest {
-            true => part.clone(),
-            false => each(part),
-        });
-    }
-    made
+    parts
+        .iter()
+        .map(|part| match rest_of(part) {
+            Some(_) => part.clone(),
+            None => each(part),
+        })
+        .collect()
 }
 
 /// `template` with each variable `sets` says holds a set written, where

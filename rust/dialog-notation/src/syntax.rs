@@ -1368,7 +1368,7 @@ impl Syntax {
                 )
             }
             Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
-                Form::Vector(spread_forms(self))
+                Form::Vector(vec![spread_form(self)])
             }
             // A relation applied to a record, `(:todo/add! {:list ?l})`,
             // which the reader keeps as the call of its fields, is said
@@ -1457,12 +1457,12 @@ impl Syntax {
             Syntax::Tuple(items) => Form::Vector(
                 items
                     .iter()
-                    .flat_map(|item| {
+                    .map(|item| {
                         match crate::view::shape::spread::is_rows(item)
                             && crate::view::shape::spread::Gather::of(item).is_none()
                         {
-                            true => spread_forms(item),
-                            false => vec![item.form()],
+                            true => spread_form(item),
+                            false => item.form(),
                         }
                     })
                     .collect(),
@@ -1471,20 +1471,17 @@ impl Syntax {
     }
 }
 
-/// The forms a spread of rows the check read is written as: `...` and
-/// `{?at ROW}`, or `...` and `#{ROW}`.
-fn spread_forms(tree: &Syntax) -> Vec<Form> {
+/// The form a spread of rows the check read is written as: `...
+/// {?at ROW}`, or `... #{ROW}`.
+fn spread_form(tree: &Syntax) -> Form {
     let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
-        return vec![Form::Symbol(crate::pattern::REST.into())];
+        return Form::rest(Form::Blank);
     };
     let entry = match key {
         Some(key) => (Form::Variable(key.to_string()), row.form()),
         None => (Form::symbol(""), row.form()),
     };
-    vec![
-        Form::Symbol(crate::pattern::REST.into()),
-        Form::Map(vec![entry]),
-    ]
+    Form::rest(Form::Map(vec![entry]))
 }
 
 /// What bytes are shown as where a tree that holds them is shown: a
@@ -1935,11 +1932,12 @@ mod tests {
         Ok(())
     }
 
-    /// The tree gives `...` no meaning either: it is a name among the
-    /// parts, and what it is followed by is the part after it. The
-    /// analyzer reads the two as the parts not named.
+    /// Among the parts of a call the tree holds `...` and the form
+    /// after it as one part, the application of `...` to the form, which
+    /// the analyzer reads as the parts not named; in a struct `...` is a
+    /// key, and what follows it the value.
     #[test]
-    fn it_keeps_three_dots_as_a_name_among_the_parts() -> Result<(), Error> {
+    fn it_keeps_three_dots_and_what_follows_as_one_part() -> Result<(), Error> {
         let Syntax::Application(operator, operand) = one("(?name ?this label: _ ... ?fields)")
         else {
             panic!("an application");
@@ -1949,8 +1947,7 @@ mod tests {
             operand.items,
             vec![
                 Syntax::Variable("this".into()),
-                Syntax::Reference("...".into()),
-                Syntax::Variable("fields".into())
+                crate::pattern::rest(Syntax::Variable("fields".into())),
             ]
         );
         assert_eq!(operand.terms.get("label"), Some(&Syntax::Blank));
@@ -1958,10 +1955,15 @@ mod tests {
             one("(?name ?this label: _ ... ?fields)").to_string(),
             "(?name ?this ... ?fields label: _)"
         );
-        // With nothing after it, it is the last part.
+        // With nothing after it, it applies to `_`, and is the last
+        // part.
         assert_eq!(
             one("(todo ?t list: ?l ...)").to_string(),
-            "(todo ?t ... list: ?l)"
+            "(todo ?t ... _ list: ?l)"
+        );
+        assert_eq!(
+            one("(todo ?t list: ?l ...)"),
+            one("(todo ?t ... _ list: ?l)")
         );
         // In a struct it is a key, and what follows it the value.
         assert_eq!(

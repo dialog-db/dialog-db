@@ -145,6 +145,20 @@ impl Printer<'_> {
                 self.node(&operand.items[0], path, false);
                 path.pop();
             }
+            // `... form`, where it was written so or is no text at all:
+            // the reader's one node for `...` and the form it applies
+            // to. `...` written with nothing after it is written so.
+            Syntax::Application(_, operand)
+                if crate::pattern::rest_of(tree).is_some()
+                    && note.is_none_or(|note| {
+                        note.spelling.as_deref() == Some(crate::pattern::REST)
+                    }) =>
+            {
+                self.token(start, crate::pattern::REST);
+                path.push(Segment::Item(0));
+                self.node(&operand.items[0], path, false);
+                path.pop();
+            }
             Syntax::Application(operator, operand) => {
                 self.token(start, "(");
                 path.push(Segment::Operator);

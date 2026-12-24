@@ -40,7 +40,7 @@ use dialog_query::{
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::{REST, rest_of};
 use crate::primitive::{
     Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
 };
@@ -2157,16 +2157,11 @@ fn shape(
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: bool,
     ) -> Result<Pattern, Error> {
-        let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
-        let run = match items.iter().position(|item| dots(item)) {
-            Some(at) if at + 2 == items.len() => {
-                let taken = rest(items[at + 1], name)?;
+        let run = match items.iter().position(|item| rest_of(item).is_some()) {
+            Some(at) if at + 1 == items.len() => {
+                let taken = rest(rest_of(items[at]).unwrap_or(&Syntax::Blank), name)?;
                 items.truncate(at);
                 Some(taken)
-            }
-            Some(at) if at + 1 == items.len() => {
-                items.truncate(at);
-                Some(name(None))
             }
             Some(_) => {
                 return Err(Error::Refused(format!(

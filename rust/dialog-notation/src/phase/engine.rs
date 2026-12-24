@@ -704,11 +704,11 @@ pub const SHOW_OPEN_MARKER: bool = true;
 /// ([`SHOW_OPEN_MARKER`]), a list its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
-    let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
+    let rest = |term: Option<&Term<Any>>| -> Result<Option<Syntax>, Error> {
         Ok(match term {
-            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
-            Some(term) => vec![Syntax::Reference(crate::pattern::REST.into()), leaf(term)?],
-            None => Vec::new(),
+            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => None,
+            Some(term) => Some(leaf(term)?),
+            None => None,
         })
     };
     match pattern {
@@ -722,9 +722,10 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 };
                 entries.push((key, shape(value)?));
             }
-            let mut rest = rest(map.rest())?;
-            if let (Some(value), Some(word)) = (rest.pop(), rest.pop()) {
-                entries.push((word, value));
+            // Among a map's entries `...` is a key, and what takes the
+            // entries not named its value.
+            if let Some(value) = rest(map.rest())? {
+                entries.push((Syntax::Reference(crate::pattern::REST.into()), value));
             }
             Ok(Syntax::Map(entries))
         }
@@ -734,7 +735,9 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .iter()
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
-            items.extend(rest(list.run())?);
+            // Among a list's items `...` and what takes the items
+            // after them are one node.
+            items.extend(rest(list.run())?.map(crate::pattern::rest));
             Ok(Syntax::Tuple(items))
         }
     }

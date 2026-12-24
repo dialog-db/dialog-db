@@ -302,7 +302,8 @@ mod tests {
         first.push(Segment::Item(0));
         assert_eq!(said(&first), vec!["the first"]);
         let mut repeat = part("tags");
-        repeat.push(Segment::Item(2));
+        // `... ?rest` is one part, and the comment after it its own.
+        repeat.push(Segment::Item(1));
         assert_eq!(said(&repeat), vec!["any more"]);
         Ok(())
     }

@@ -354,12 +354,11 @@ fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
             let mut at = 0;
             while at < items.len() {
                 let item = &items[at];
-                if dots(item) {
-                    named.push(item.clone());
-                    match items.get(at + 1) {
-                        Some(Syntax::Variable(run)) => named.push(Syntax::Variable(run.clone())),
-                        _ => named.push(fresh()),
-                    }
+                if let Some(run) = crate::pattern::rest_of(item) {
+                    named.push(crate::pattern::rest(match run {
+                        Syntax::Variable(run) => Syntax::Variable(run.clone()),
+                        _ => fresh(),
+                    }));
                     break;
                 }
                 named.push(named_pattern(item, fresh));
