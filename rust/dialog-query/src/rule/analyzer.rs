@@ -27,7 +27,7 @@
 //! [`DeductiveRule::apply`](crate::DeductiveRule), which binds
 //! concrete values into the head.
 
-use crate::attribute::{Relation, The};
+use crate::attribute::{Keyed, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
 use crate::corpus::Type as ValueType;
@@ -239,6 +239,18 @@ pub struct AnalyzedRule {
     /// (`DeductiveRule::within_layer`) is planned under its source's
     /// identity and the layer it reads in. `None` for every other rule.
     pub plan_key: Option<Arc<(Entity, Vec<u8>)>>,
+}
+
+/// Whether `the` is a positional collection, each entry keyed by a
+/// position.
+fn positional(the: &The) -> bool {
+    matches!(
+        the,
+        The::Collection {
+            keyed: Keyed::Sequence,
+            ..
+        }
+    )
 }
 
 /// A rule body as its author spelled it.
@@ -879,7 +891,19 @@ pub(crate) fn analyze_head(
             bound_by,
         });
     }
-    let types = Arc::new(types);
+    let keys = conclusion
+        .collections()
+        .filter(|(_, field)| positional(field.the()))
+        .map(|(name, _)| The::key_operand(name))
+        .chain(
+            writes
+                .into_iter()
+                .flat_map(Writes::iter)
+                .filter(|(_, write)| positional(write.attribute.the()))
+                .filter_map(|(_, write)| Some(write.key.as_ref()?.name()?.to_string())),
+        )
+        .collect();
+    let types = Arc::new(types.keying(keys, &premises));
 
     // Required heads must not admit `Nothing`.
     let required: Vec<String> = match writes {

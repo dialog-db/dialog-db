@@ -2920,9 +2920,9 @@ async fn it_adds_a_todo_at_a_whole_or_a_fractional_time() -> Result<()> {
 
 /// A position a peer wrote that does not parse, `"zzz"`, never stops a
 /// todo being added: the greatest position of the list is that text, and
-/// `dialog/position` reads a bound it cannot parse as open, so the next
-/// add is placed and listed (S-M3). Written as a peer's data arrives,
-/// with no check of the notation's.
+/// `dialog/position` places the next add after that text, as after any
+/// (S-M3). Written as a peer's data arrives, with no check of the
+/// notation's.
 #[dialog_common::test]
 async fn it_adds_a_todo_after_a_position_a_peer_wrote_that_does_not_parse() -> Result<()> {
     let (env, peer) = dialog_peer::helpers::test_session_with_peer().await;
@@ -2943,18 +2943,12 @@ async fn it_adds_a_todo_after_a_position_a_peer_wrote_that_does_not_parse() -> R
     at.host.branch().refresh(&env).await?;
     at.host.step(&env).await?;
     at.page.sync(&at.host)?;
-    at.add("Bread", 1300.0).await?;
-    at.add("Tea", 1400.0).await?;
-    let mut titles = at.titles()?;
-    titles.sort();
+    let bread = at.add("Bread", 1300.0).await?;
+    let tea = at.add("Tea", 1400.0).await?;
     assert_eq!(
-        titles,
-        [
-            pair("Bread", "Base"),
-            pair("Milk", "Base"),
-            pair("Tea", "Base")
-        ],
-        "every add after the malformed position is listed"
+        at.todo_order()?,
+        [milk, bread, tea],
+        "every add after the malformed position is listed, after it"
     );
     Ok(())
 }

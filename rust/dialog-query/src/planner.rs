@@ -287,6 +287,11 @@ impl Planner {
             cost = cost.saturating_add(step_cost);
             bound.extend(&binds);
             let viewed = self.viewed(&premise);
+            let keyed = matches!(
+                &premise,
+                Premise::Assert(Proposition::Formula(FormulaQuery::Position(query)))
+                    if query.is.name().is_some_and(|name| types.keys_a_position(name))
+            );
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 _ => None,
@@ -303,6 +308,10 @@ impl Planner {
                     narrowing,
                 },
             ));
+            // After the push: a step is large, and few key a position.
+            if keyed && let Some(step) = steps.pop() {
+                steps.push(step.keying());
+            }
         }
 
         let mut binds = Environment::new();
@@ -1276,7 +1285,7 @@ mod plan_ordering {
             .map(|step| match step {
                 Plan::Scan(..) => "scan",
                 Plan::OptionalScan(..) => "optional",
-                Plan::Formula(..) => "formula",
+                Plan::Formula(..) | Plan::Placed(..) => "formula",
                 Plan::Constraint(..) => "constraint",
                 Plan::Concept(..) => "concept",
                 Plan::Resolver(..) => "resolver",

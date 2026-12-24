@@ -12,6 +12,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
+use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::shape::Subscription;
@@ -463,4 +464,142 @@ async fn it_orders_a_peers_member_at_a_malformed_position_by_its_text() -> Resul
         r#"{:name "Errands" :items [{:title "B"} {:title "C"}]}"#
     );
     Ok(())
+}
+
+/// A bound that is no position never becomes the key of a member: beside
+/// one the member is placed as if the bound were not given, at a position,
+/// and the list lists it. A move there loses nothing. So it is where the
+/// place reaches the key through an equality, and where a rule deduces the
+/// member.
+async fn keys_members_by_positions<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
+    notebook.submit(LIST).await?;
+    notebook.submit(TITLES).await?;
+    notebook
+        .submit(
+            r#"(claim (:list/tie {:list entity :item entity :after text}) :app.list/tie)
+               (claim (:list/wish {:item entity :after text}) :app.list/wish)
+               (claim (:list/dreamt* {position entity}) :app.list.dreamt)
+               (induce {:when   #{(_ :list/tie! {:list ?l :item ?t :after ?lo})
+                                  ({:member ?t :after ?lo :before ""} dialog/position ?place)
+                                  (?at = ?place)}
+                        :assert #{(?l :list/item* {?at ?t})}})
+               (deduce (?l :list/dreamt* {?at ?t})
+                 (?l :list/wish {:item ?t :after ?lo})
+                 ({:member ?t :after ?lo :before ""} dialog/position ?at))"#,
+        )
+        .await?;
+    let listed = |rows: &[String], item: &str| -> Result<()> {
+        let found: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.contains(&format!(" {item}}}")))
+            .filter_map(|row| Some(row.split_once("{\"")?.1.split_once('"')?.0))
+            .collect();
+        match found.as_slice() {
+            [at] if dialog_corpus::position::Position::try_from(*at).is_ok() => Ok(()),
+            _ => anyhow::bail!("{item} stands at one position: {rows:?}"),
+        }
+    };
+    for (at, (after, before)) in [("c", ""), ("", "1"), ("N0!", ""), ("a", "b"), ("日", "")]
+        .into_iter()
+        .enumerate()
+    {
+        let beside = format!("between {after:?} and {before:?}");
+        let list = format!("list:n{at}");
+        for command in [
+            format!("(:list/append! {{:list {list} :item todo:b}})"),
+            format!(
+                r#"(:list/insert! {{:list {list} :item todo:a :after "{after}" :before "{before}"}})"#
+            ),
+            format!(
+                r#"(:list/move! {{:list {list} :item todo:a :after "{after}" :before "{before}"}})"#
+            ),
+            format!(r#"(:list/tie! {{:list {list} :item todo:c :after "{after}"}})"#),
+            format!(r#"(assert ({list} :list/wish {{:item todo:a :after "{after}"}}))"#),
+        ] {
+            notebook.submit(&command).await.context(command)?;
+        }
+        let (rows, _) = notebook
+            .submit(&format!("(select ({list} :list/item* {{?at ?t}}))"))
+            .await?;
+        for item in ["todo:a", "todo:b", "todo:c"] {
+            listed(&rows, item).with_context(|| beside.clone())?;
+        }
+        let (rows, _) = notebook
+            .submit(&format!("(select ({list} :list/dreamt* {{?at ?t}}))"))
+            .await?;
+        listed(&rows, "todo:a").with_context(|| format!("deduced, {beside}"))?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keys_no_member_by_a_text_beside_a_malformed_bound() -> Result<()> {
+    keys_members_by_positions(Notebook::open().await?).await
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_keys_no_member_by_a_text_beside_a_malformed_bound` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keys_no_member_by_a_text_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, branch) = support::filesystem::branch(root.path()).await?;
+    keys_members_by_positions(Notebook::on(session, branch)?).await
+}
+
+/// A place kept as text, a claim of a text and not a key, stands beside
+/// the text it was asked beside: after a list seeded by hand with "a", "b",
+/// "c", each row added is the last.
+async fn places_after_seeded_texts<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
+    notebook
+        .submit(
+            r#"(claim (:row/at text) :app.row/at)
+               (claim (:row/add {:row entity}) :app.row/add)
+               (concept (at:end :row/last {:at (max ?at)}) (_ :row/at ?at))
+               (induce {:when   #{(_ :row/add! {:row ?r})
+                                  (at:end :row/last {:at ?last})
+                                  ({:member ?r :after ?last :before ""} dialog/position ?at)}
+                        :assert #{(?r :row/at ?at)}})
+               (assert (row:1 :row/at "a")) (assert (row:2 :row/at "b"))
+               (assert (row:3 :row/at "c"))"#,
+        )
+        .await?;
+    for row in 4..10 {
+        notebook
+            .submit(&format!("(:row/add! {{:row row:{row}}})"))
+            .await?;
+    }
+    let (rows, _) = notebook.submit("(select (?r :row/at ?at))").await?;
+    let mut rows: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|row| {
+            let (row, at) = row.strip_prefix('(')?.split_once(" :row/at \"")?;
+            Some((at.trim_end_matches("\")").to_string(), row.to_string()))
+        })
+        .collect();
+    rows.sort();
+    let order: Vec<String> = rows.into_iter().map(|(_, row)| row).collect();
+    let expected: Vec<String> = (1..10).map(|row| format!("row:{row}")).collect();
+    assert_eq!(order, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_places_after_the_texts_an_author_seeds_a_list_with() -> Result<()> {
+    places_after_seeded_texts(Notebook::open().await?).await
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_places_after_the_texts_an_author_seeds_a_list_with` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_places_after_seeded_texts_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, branch) = support::filesystem::branch(root.path()).await?;
+    places_after_seeded_texts(Notebook::on(session, branch)?).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
 }
