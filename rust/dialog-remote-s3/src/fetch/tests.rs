@@ -14,7 +14,7 @@ use dialog_corpus::helpers::CountingBlocks;
 use dialog_corpus::tree::{Corpus, CorpusExt as _, spill_cache};
 use dialog_corpus::{ArchiveDelta, Cardinality, Fact, Instruction, Selector, Value};
 use dialog_effects::archive::{self, ArchiveError, Get};
-use dialog_effects::blob::{self, Read};
+use dialog_effects::blob::{self, BlobError, Read};
 use dialog_effects::prelude::*;
 use dialog_search_tree::helpers::test_subject;
 use futures_util::future::{Either, join, join_all, select};
@@ -393,4 +393,66 @@ async fn it_reads_between_the_rows_of_a_reverse_scan(
     let selector = Selector::new().the("doc/body".parse()?);
     let rows = corpus.scan_reverse(store, spill_cache(), selector);
     read_between_rows(&client, values, rows).await
+}
+
+/// What goes wrong reaches the reader, one that waits and one that was away
+/// when it went wrong, for more reads than are asked for ahead; and nothing
+/// stays counted for it, so the next read is answered.
+#[dialog_common::test]
+async fn it_tells_the_reader_what_went_wrong(address: SlowObjectsAddress) -> anyhow::Result<()> {
+    const READS: usize = 20;
+    let client = Client::new(&address);
+    for wrong in [
+        "short",
+        "closed",
+        "status-500",
+        "status-401",
+        "status-403",
+        "status-404",
+    ] {
+        for away in [false, true] {
+            let told = format!("{wrong}, away {away}");
+            let name = |at| format!("{wrong}-{away}-{at}");
+            let mut blocks: Vec<_> = (0..READS)
+                .map(|at| Box::pin(client.block(LARGE, name(at))))
+                .collect();
+            let mut blobs: Vec<_> = (0..READS)
+                .map(|at| Box::pin(client.blob(LARGE, name(at))))
+                .collect();
+            if away {
+                leave(&mut blocks).await;
+                leave(&mut blobs).await;
+            }
+            let reads = join(join_all(blocks), join_all(blobs));
+            let (blocks, blobs) = in_time(async { Ok(reads.await) }).await?;
+            for block in blocks {
+                match wrong {
+                    // No block is there, which is no error.
+                    "status-404" => assert_eq!(block?, 0, "{told}"),
+                    _ => {
+                        let error = block.expect_err(&told).downcast::<ArchiveError>()?;
+                        let refused = matches!(error, ArchiveError::Authorization(_));
+                        assert!(
+                            refused || matches!(error, ArchiveError::Storage(_)),
+                            "{told}: {error:?}"
+                        );
+                        assert_eq!(refused, wrong.starts_with("status-40"), "{told}: {error:?}");
+                    }
+                }
+            }
+            for blob in blobs {
+                let error = blob.expect_err(&told).downcast::<BlobError>()?;
+                let expected = match wrong {
+                    "status-404" => matches!(error, BlobError::NotFound(_)),
+                    "status-401" | "status-403" => matches!(error, BlobError::Authorization(_)),
+                    _ => matches!(error, BlobError::Storage(_)),
+                };
+                assert!(expected, "{told}: {error:?}");
+            }
+            #[cfg(target_arch = "wasm32")]
+            assert_eq!(super::browser::counted(), (0, 0), "{told}");
+        }
+    }
+    assert_eq!(in_time(client.block(LARGE, "next".into())).await?, LARGE);
+    Ok(())
 }

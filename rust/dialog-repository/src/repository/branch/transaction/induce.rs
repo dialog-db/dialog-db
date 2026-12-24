@@ -118,12 +118,14 @@ use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
 use crate::rules::error::{Derived, Held, set_aside_cell};
-use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
+use crate::rules::{
+    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, transient_attr,
+};
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
-use lag::{Arrivals, Turn, arrivals};
+use lag::{Arrivals, Install, Turn, arrivals};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -180,6 +182,8 @@ struct Pass {
     stimulus: Stimulus,
     /// Where what arrived stands in `stimulus`.
     arrived: Range<usize>,
+    /// The installs that left with it, as [`Arrivals::dated`].
+    dated: Vec<Install>,
 }
 
 impl Pass {
@@ -303,6 +307,7 @@ where
         rules,
         turns,
         owing,
+        dated,
     } = arrivals(view, reads, changes, env).await?;
     // The layers whose rules do not run in this commit.
     let asleep = match reads.asleep.is_empty() {
@@ -312,7 +317,7 @@ where
     let mut skip = asleep.clone();
     skip.extend(turns.iter().map(|turn| turn.layer.clone()));
     let mut behind: Vec<Pass> = Vec::new();
-    for (at, Turn { layer, rows }) in turns.into_iter().enumerate() {
+    for (at, Turn { layer, rows, dated }) in turns.into_iter().enumerate() {
         let mut stimulus = stimulus.clone();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
@@ -330,6 +335,7 @@ where
             skip,
             stimulus,
             arrived,
+            dated,
         });
     }
     for (layer, rows) in rows {
@@ -361,6 +367,7 @@ where
         skip,
         stimulus,
         arrived,
+        dated,
     };
     if every.stimulus.is_empty() && behind.is_empty() {
         return Ok((induced, ticks, 0, aside, asserted, owing));
@@ -535,7 +542,10 @@ where
         // over what came since it last did.
         for pass in once(&every).chain(&behind) {
             let Pass {
-                stimulus, arrived, ..
+                stimulus,
+                arrived,
+                dated,
+                ..
             } = pass;
             // Probe keys straight off the instructions — no schema lookup.
             // The rows are kept too: assert/replace rows seed
@@ -590,6 +600,7 @@ where
             // until the commit has landed, so what it concludes would fire.
             let on = on_attr();
             let reads = reads_attr();
+            let derives = derives_attr();
             let mut installed: BTreeSet<Entity> = BTreeSet::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
@@ -605,6 +616,11 @@ where
                         installed.insert(a.of.clone());
                     }
                     Instruction::Assert(a, _) if a.the == reads => {
+                        installed_deductive.insert(a.of.clone());
+                    }
+                    // A rule whose index row alone arrived is dated anew, and
+                    // another may be set aside for it.
+                    Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
                         installed_deductive.insert(a.of.clone());
                     }
                     Instruction::Retract(Fact {
@@ -798,7 +814,9 @@ where
                     (true, Some(trigger)) => {
                         let before = trigger.derived(&expanded).then(|| match &previous {
                             Some((view, landing)) => before(view, *landing),
-                            None => arrivals_undone(&view, composite, stimulus.placed(arrived)),
+                            None => {
+                                arrivals_undone(&view, composite, stimulus.placed(arrived), dated)
+                            }
                         });
                         // Boxed, so a commit that fires none does not carry it.
                         Box::pin(fire_triggered(
@@ -894,6 +912,7 @@ where
             skip: asleep.clone(),
             stimulus: next,
             arrived: 0..0,
+            dated: Vec::new(),
         };
         behind.clear();
         let shares = novelty.take_shares();
@@ -1275,6 +1294,13 @@ static ON: LazyLock<Relation> = LazyLock::new(on_attr);
 static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
+
+/// Read the rule triggers `view` holds, as its next induction does
+/// ([`Dispatch::resolve`]), which then finds them held by the head. What
+/// fails here is left to that one to fail.
+pub(super) async fn read_triggers<Env: RuleEnv>(view: View<'_>, env: &Env) {
+    let _ = Dispatch::resolve(view, env).await;
+}
 
 /// An index a rule is found by.
 #[derive(Clone, Copy)]
