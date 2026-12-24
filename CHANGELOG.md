@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule laid over a read that no commit would take fails the read at once
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1411](https://github.com/dialog-db/dialog-db/issues/1411).
+[#1631](https://github.com/dialog-db/dialog-db/pull/1631), for [#1411](https://github.com/dialog-db/dialog-db/issues/1411).
 
 A rule laid over a query (`QueryLayer::with`, `TransactionQuery::with_rule`) or
 a subscription (`Subscription::with`) that concludes into a channel, into
