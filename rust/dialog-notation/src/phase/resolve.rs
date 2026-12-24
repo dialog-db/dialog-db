@@ -1339,7 +1339,7 @@ pub(crate) fn unheld(
             variable,
             listing: declared.form().to_string(),
             bound,
-            claim: through.and_then(|name| unclaimed(name, listing, premises, relations).flatten()),
+            claim: through.and_then(|name| unclaimed(name, listing, premises, relations)),
         })),
         declared => Error::Mistyped(Box::new(crate::Mistyped {
             write: write.to_string(),

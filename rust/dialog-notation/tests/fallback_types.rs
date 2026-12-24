@@ -158,14 +158,19 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
     Ok(())
 }
 
-/// An `induce` that writes, and a handler that sends, are held to it alike.
+/// An `induce` and an effect that write or retract, and a handler that sends,
+/// are held to it alike.
 #[dialog_common::test]
 fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()> {
     let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :huge} coalesce ?v)";
     let command = "(claim (:c/set {:to [:done :todo]}) :xyz.c/set)
                    (claim (:c/page {:html any}) :xyz.c/page)";
     for text in [
-        format!("(induce (assert (?t :out/v* ?v)) {premises})"),
+        format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/v* ?v)}}}})"),
+        format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/keyed* {{:a ?v}})}}}})"),
+        format!("(induce {{:when #{{{premises}}} :retract #{{(?t :out/v* ?v)}}}})"),
+        format!("(effect (?t :c/text ?x) :name :app/e {premises} (assert (?t :out/v* ?v)))"),
+        format!("(effect (?t :c/text ?x) :name :app/e {premises} (retract (?t :out/v* ?v)))"),
         format!(
             "{command} (view/html (?t :c/page [:button {{:onclick (:c/set! {{:to ?v}})}} \"set\"]) \
              {premises})"
@@ -189,7 +194,7 @@ fn it_takes_what_a_coalesce_gives_that_is_listed() -> Result<()> {
         "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :todo} coalesce ?v)",
         "(?t :c/some ?f) (?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback ?f} coalesce ?v)",
         "(?t :c/any ([:done] ?u)) ({:source ?u :fallback :todo} coalesce ?v)",
-        "(?t :c/any (option ([:done] ?u))) ({:source ?u :fallback :todo} coalesce ?v)",
+        "(?t :c/text _) (?t :c/any (option ([:done] ?u))) ({:source ?u :fallback :todo} coalesce ?v)",
         "(?t :c/one ?v) (?t :c/r {:m (option ?u) :n ?n}) \
          ({:source ?u :fallback :huge} coalesce ?v)",
     ] {
