@@ -16,6 +16,7 @@
 //! reporting is uniform across both kinds.
 
 use crate::Constraint;
+use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -527,6 +528,10 @@ fn compile_rule_as<T: Compile>(
     spelling: Spelling,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
+    let premises = match T::KIND {
+        RuleKind::Inductive => unlayered(premises),
+        RuleKind::Deductive => premises,
+    };
     let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
     // A rule the engine writes for itself (no `head`) is a concept's head,
     // whose writes are its fields'; they are spelled out only where its
@@ -764,8 +769,7 @@ fn compile_rule_as<T: Compile>(
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
     // required input is never bound) as a planning error.
-    let join = Planner::with_types(analysis.premises.clone(), analysis.types.clone())
-        .plan(&Environment::new())?;
+    let binds = Planner::binds(&analysis.premises, &analysis.types)?;
 
     // Verify that every conclusion parameter is derived by one of
     // the premises; otherwise the rule could never fully bind its
@@ -795,7 +799,7 @@ fn compile_rule_as<T: Compile>(
     let unbound = required
         .into_iter()
         .filter(|name| !reduced(name))
-        .find(|name| !join.binds.contains(name))
+        .find(|name| !binds.contains(name))
         .or_else(|| {
             // A reducing rule's optional non-reduced fields join the
             // derived grouping set, and the fold looks every grouping
@@ -810,7 +814,7 @@ fn compile_rule_as<T: Compile>(
                         .filter(|(_, attribute)| attribute.is_optional())
                         .map(|(name, _)| name)
                         .filter(|name| !reduced(name))
-                        .find(|name| !join.binds.contains(name))
+                        .find(|name| !binds.contains(name))
                         .map(String::from)
                 })
                 .flatten()
@@ -824,7 +828,7 @@ fn compile_rule_as<T: Compile>(
                         .chain(entry.by.as_ref())
                         .filter_map(Term::name)
                 })
-                .find(|name| !join.binds.contains(name))
+                .find(|name| !binds.contains(name))
                 .map(String::from)
         });
     if let Some(variable) = unbound {
@@ -842,7 +846,7 @@ fn compile_rule_as<T: Compile>(
         .with()
         .iter()
         .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
-        .find(|layer| !join.binds.contains(layer));
+        .find(|layer| !binds.contains(layer));
     if let Some(layer) = unbound_layer {
         let mut required = Environment::new();
         required.add(layer);
@@ -885,10 +889,11 @@ fn compile_rule_as<T: Compile>(
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
             reduce: authored_reduce.clone(),
-            ..canonical::canonicalize_writes(writes, spelled)?
+            ..canonical::canonicalize_writes(T::KIND, writes, spelled)?
         },
-        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
+        Some(writes) => canonical::canonicalize_writes(T::KIND, writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
+            T::KIND,
             &Writes::of_concept(&conclusion, Polarity::Assert),
             spelled,
         )?,

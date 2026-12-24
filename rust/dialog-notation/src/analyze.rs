@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::phase::claim::{Clause, Concept, Defined};
+use crate::phase::claim::{Concept, Defined};
 use crate::primitive::QUOTE;
 use crate::written::Segment;
 use crate::{Error, Syntax};
@@ -177,7 +177,18 @@ impl State {
             }
         }
         self.record_sends(&primitives);
-        let diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        // The warnings on the forms taken, after the refusals.
+        let warned: Vec<Diagnostic> = phased
+            .warned
+            .into_iter()
+            .filter(|(at, _)| !refused.contains_key(at))
+            .flat_map(|(at, said)| said.into_iter().map(move |said| (at, said)))
+            .map(|(at, said)| {
+                Diagnostic::warned(Some(trees[at].clone()), vec![Segment::Item(at)], said)
+            })
+            .collect();
+        let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        diagnostics.extend(warned);
         (primitives, diagnostics)
     }
 
@@ -370,12 +381,6 @@ pub struct Analyzer {
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
     stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
-    /// The clauses of concepts a document defined that are kept for the
-    /// documents after it ([`crate::phase::Relations::bindings`]), beside
-    /// the entities of the rules the concept was installed as and the
-    /// relation it concludes: a clause every rule of which is retracted
-    /// is forgotten.
-    clauses: Vec<(Vec<dialog_corpus::Entity>, String, Clause)>,
     /// The definitions of concepts held to tell what a read of each binds
     /// ([`crate::phase::Relations::defined`]), beside the entities of the
     /// rules each was installed as: one every rule of which is retracted
@@ -423,7 +428,6 @@ impl Analyzer {
             state: State::default(),
             shapes: std::collections::BTreeMap::new(),
             stored: Vec::new(),
-            clauses: Vec::new(),
             definitions: Vec::new(),
             undefined: false,
             left: BTreeSet::new(),
@@ -517,7 +521,7 @@ impl Analyzer {
 
     /// Keep `tree`, the analyzed tree of a rule kept on a branch as the
     /// rules `rules`, of the tree `origin` of the document last
-    /// analyzed: the clauses of a concept that tree defined are tied to
+    /// analyzed: the definitions of a concept that tree gave are tied to
     /// those rules ([`unrule`](Self::unrule)).
     pub(crate) fn keep_stored(
         &mut self,
@@ -525,12 +529,6 @@ impl Analyzer {
         tree: &crate::syntax::Syntax,
         rules: Vec<dialog_corpus::Entity>,
     ) {
-        for (at, relation, clause) in self.state.relations.fresh() {
-            if *at == origin {
-                self.clauses
-                    .push((rules.clone(), relation.clone(), clause.clone()));
-            }
-        }
         for (at, concept, definition) in self.state.relations.fresh_definitions() {
             if *at == origin {
                 self.definitions
@@ -573,12 +571,11 @@ impl Analyzer {
     }
 
     /// Forget the rule kept on a branch that was installed as `rule`, now
-    /// retracted: it reads nothing stored any more, a clause of a
-    /// concept no rule kept installs any more no longer refuses a read
-    /// of the concept, and an attribute no kept deduction derives into,
-    /// once the document is settled ([`settle_derived`](Self::settle_derived)),
-    /// is written as a plain claim's again. Any kept deduction into it
-    /// keeps it refused, a plain `deduce` as much as a concept's.
+    /// retracted: it reads nothing stored any more, and an attribute no
+    /// kept deduction derives into, once the document is settled
+    /// ([`settle_derived`](Self::settle_derived)), is written as a plain
+    /// claim's again. Any kept deduction into it keeps it refused, a plain
+    /// `deduce` as much as a concept's.
     pub(crate) fn unrule(&mut self, rule: &dialog_corpus::Entity) {
         let (gone, stored): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stored)
             .into_iter()
@@ -590,19 +587,6 @@ impl Analyzer {
         for attribute in gone.iter().flat_map(|(_, tree)| deduced(tree)) {
             if !self.unrooted.contains(&attribute) {
                 self.unrooted.push(attribute);
-            }
-        }
-        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.clauses)
-            .into_iter()
-            .partition(|(rules, _, _)| rules.contains(rule));
-        self.clauses = kept;
-        for (_, relation, clause) in gone {
-            let still = self
-                .clauses
-                .iter()
-                .any(|(_, other, kept)| *other == relation && *kept == clause);
-            if !still {
-                self.state.relations.forget_bindings(&relation, &clause);
             }
         }
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.definitions)
@@ -624,7 +608,7 @@ impl Analyzer {
 
     /// Read a document that lets go definitions of the concepts `leaving`
     /// with each of them reading as its claim says: a write of what one
-    /// binds is refused, wherever in the document it is.
+    /// binds is not warned of by it, wherever in the document it is.
     pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
         self.state.relations.leave(leaving);
         crate::phase::document::settle_reads(&mut self.state.relations);
