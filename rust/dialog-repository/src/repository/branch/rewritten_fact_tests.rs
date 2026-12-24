@@ -4,7 +4,9 @@
 //! A fact written again unchanged is one entry that holds both writes, so
 //! what a merge takes over is a set of writes, not a value. The replicas
 //! here pull each other in any order, and each is held against a model: the
-//! writes it has seen, less those a retraction it has seen covers.
+//! writes it has seen, less those a retraction it has seen covers. What is
+//! compared is the version of every write, not only whether the fact stands:
+//! a fact that lost one write still answers, until the next merge.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -12,6 +14,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::{Result, ensure};
+use dialog_corpus::history::Version;
 use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -58,11 +61,13 @@ pub(crate) struct Seen {
 impl Seen {
     /// The facts of a write no retraction covers.
     pub(crate) fn standing(&self) -> BTreeSet<usize> {
-        self.writes
-            .iter()
-            .filter(|(_, write)| !self.covered.contains(write))
-            .map(|(fact, _)| *fact)
-            .collect()
+        self.live().map(|(fact, _)| *fact).collect()
+    }
+
+    /// The writes no retraction covers, each with its fact.
+    fn live(&self) -> impl Iterator<Item = &(usize, usize)> {
+        let live = |(_, write): &&(usize, usize)| !self.covered.contains(write);
+        self.writes.iter().filter(live)
     }
 
     /// The values that stand in each cell of cardinality one, rivals and all.
@@ -136,6 +141,8 @@ struct Replicas<'a, S: PeerSpace> {
     seen: Vec<Seen>,
     /// How many writes there were, which numbers the next.
     writes: usize,
+    /// The version of each write, by its number.
+    versions: Vec<Version>,
 }
 
 impl<'a, S: PeerSpace> Replicas<'a, S> {
@@ -151,10 +158,11 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
             branches,
             seen: vec![Seen::default(); count],
             writes: 0,
+            versions: Vec::new(),
         })
     }
 
-    async fn commit(&self, at: usize, changes: Changes) -> Result<()> {
+    async fn commit(&mut self, at: usize, changes: Changes) -> Result<()> {
         self.branches[at]
             .transaction()
             .assert(changes)
@@ -162,7 +170,16 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
             .publish()
             .perform(self.session)
             .await?;
+        self.tag(at);
         Ok(())
+    }
+
+    /// Give the writes that have no version yet the one of the head of the
+    /// replica `at`, which has just committed them.
+    fn tag(&mut self, at: usize) {
+        if let Some(head) = self.branches[at].revision() {
+            self.versions.resize(self.writes, head.version());
+        }
     }
 
     /// Assert `fact` in `changes`, as a write of the replica `at`.
@@ -233,7 +250,11 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
                 *at
             }
         };
-        let (held, standing) = (self.held(at).await?, self.seen[at].standing());
+        let held = self.held(at).await?;
+        let standing: BTreeSet<_> = self.seen[at]
+            .live()
+            .map(|(fact, write)| (*fact, self.versions[*write]))
+            .collect();
         let (cells, expected) = (self.cells(at).await?, self.seen[at].cells());
         ensure!(
             cells == expected,
@@ -273,6 +294,7 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
         seen.covered.extend(covered.map(|(_, _, write)| *write));
         seen.cells.insert((cell, value, self.writes));
         self.writes += 1;
+        self.tag(at);
         Ok(())
     }
 
@@ -303,10 +325,22 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
             .collect()
     }
 
-    /// The facts the replica `at` answers.
-    async fn held(&self, at: usize) -> Result<BTreeSet<usize>> {
-        let claims = self.claims(at, "test/fact").await?;
-        claims.into_iter().map(|(_, is)| Ok(is.parse()?)).collect()
+    /// The facts the replica `at` answers, once for each write it holds.
+    async fn held(&self, at: usize) -> Result<BTreeSet<(usize, Version)>> {
+        let claims = self.branches[at]
+            .claims()
+            .select(Selector::new().the("test/fact".parse()?))
+            .perform(self.session)
+            .await?;
+        let rows: Vec<_> = claims.try_collect().await?;
+        let mut held = BTreeSet::new();
+        for row in rows {
+            let versions: Vec<Version> = row.versions().copied().collect();
+            let fact = row.to_owned()?.of.to_string();
+            let fact = fact.trim_start_matches("id:").parse()?;
+            held.extend(versions.into_iter().map(|version| (fact, version)));
+        }
+        Ok(held)
     }
 
     /// Every replica pulls every other until none moves: then all stand at
@@ -410,6 +444,48 @@ async fn it_holds_what_it_has_seen_after_any_pulls() -> Result<()> {
         run(&peer, 3, &Draw(1000 + seed).program(3, 16, true, true)).await?;
     }
     Ok(())
+}
+
+/// Two programs that lost a write before, found with rules installed again on
+/// several branches: in the first, a fact went back to an older write of its
+/// own in a pull between two replicas that both held the newer.
+#[dialog_common::test]
+async fn it_keeps_every_write_of_a_fact() -> Result<()> {
+    let peer = test_session_with_peer().await;
+    let older = [
+        Put(1, vec![5, 7]),
+        Pull(2, 0),
+        Put(0, vec![4, 7]),
+        Put(2, vec![2, 3, 5]),
+        Put(1, vec![0, 5]),
+        Put(1, vec![2, 4, 5]),
+        Pull(1, 2),
+        Put(2, vec![1, 3]),
+        Pull(0, 1),
+        Pull(0, 1),
+        Pull(1, 2),
+        Pull(2, 0),
+        Pull(0, 1),
+        Pull(1, 2),
+    ];
+    let lost = [
+        Put(2, vec![0]),
+        Put(2, vec![0]),
+        Put(1, vec![5]),
+        Pull(1, 0),
+        Pull(1, 2),
+        Pull(0, 1),
+        Put(0, vec![1]),
+        Pull(0, 2),
+        Put(2, vec![0]),
+        Pull(0, 1),
+        Pull(1, 2),
+        Pull(2, 0),
+        Pull(0, 1),
+        Pull(1, 2),
+    ];
+    run(&peer, 3, &older).await?;
+    run(&peer, 3, &lost).await
 }
 
 /// Two replicas write one value to a cell of cardinality one, each by itself,
