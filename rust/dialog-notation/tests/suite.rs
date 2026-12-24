@@ -170,6 +170,8 @@ mod live_equal_rows;
 mod live_in_layers;
 #[path = "lower.rs"]
 mod lower;
+#[path = "many_negated.rs"]
+mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
 #[path = "model.rs"]
