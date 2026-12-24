@@ -546,8 +546,7 @@ const NOTE_VIEW: &str = r#"
 (claim (:memo/line {:html any}) :xyz.memo/line)
 (view/html (?n :memo/line ?line)
   (?n :memo/text ?t :in session:a)
-  (?line = [:p ?t]))
-(select (?n :memo/line {:html ?line}))"#;
+  (?line = [:p ?t]))"#;
 
 /// A write of `xyz.memo/text` of `of` into `layer`.
 fn memo_into(layer: &str, of: &str, text: &str) -> String {
@@ -563,8 +562,8 @@ fn memo_out_of(layer: &str, of: &str, text: &str) -> String {
 /// layer is drawn, the retraction is drawn away, and a write into the
 /// other session layer draws nothing.
 async fn watches_a_view_of_a_layer<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
-    let mut layered = Layered::open(branch, operator, "").await?;
-    let subscription = layered.subscription(NOTE_VIEW)?;
+    let mut layered = Layered::open(branch, operator, NOTE_VIEW).await?;
+    let subscription = layered.subscription("(select (?n :memo/line {:html ?line}))")?;
     let mut watched = layered.live().watch(&subscription)?;
     let mut mount = Mount::new(watched.chains().to_vec())?;
     let mut page = HtmlMount::new(
