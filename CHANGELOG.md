@@ -14,6 +14,53 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read asks which rule a deduced fact came through
+
+An attribute read (`dialog-query`, `AttributeQuery`, the wire form's
+`where.by`) has a slot `by` beside `in` and `deduced`. A variable there is
+bound to the entity of the rule that deduced each fact
+(`DeductiveRule::this` of the rule as it was installed), and an entity
+there reads the facts that rule deduced. It is a slot of every attribute
+read, so a query and the body of any rule may ask it; nothing in it is
+about the notation.
+
+What this changes for you:
+
+- New: `AttributeQuery::with_by` and `by`, `OptionalAttributeQuery::with_by`,
+  `where.by` in a stored attribute premise (a variable, or an `entity:`; any
+  other constant is refused when the body is read), and
+  `DeductiveRule::source`, the entity a read is told for the rule.
+- A read that asks reads deduced facts alone: a written fact came through
+  no rule and is not answered, so a read of a relation no rule deduces
+  into, or one that also asks `deduced: false`, answers nothing. An optional
+  read answers such an entity once, with no value and no rule.
+- A fact two rules deduce is answered once for each. A relation holding one
+  value of an entity elects one value for each rule; a read that does not
+  ask still elects one among them all.
+- A rule that concludes several attributes, and a rule that folds, are told
+  by the entity of the rule as written, not by the rule each attribute is
+  split into. A rule read within a layer is told by the rule it was
+  installed as.
+- A read of a relation on a cycle of rules that asks is refused at
+  evaluation (`EvaluationError::Store`), as one asking `deduced`, a layer
+  or a cause is: a fixpoint's rows keep none of them.
+- `by` is part of a rule's identity. A variable in it is not spelled as a
+  blank when nothing else reads it, unlike a variable in `deduced`: asking
+  changes what is read.
+- `proposition::shaped::Read` has a new public field `by`, and
+  `rule::analyzer::AnalyzedRule` a new public field `source`: code that
+  builds either by its fields no longer compiles.
+- A read that does not ask is spelled, stored and evaluated as before.
+
+Why: a rule about syntax is told from another by its entity and never by
+its name, so the driver that expands a document has to learn which rule
+each expansion came through, and a rule's conclusion may not carry it (a
+rule that concluded its own entity would have another entity). Asking each
+rule by itself costs a query a rule every round; the engine already knows
+the rule of each candidate it merges, and saying it costs nothing a
+measurement shows (`design/macros/engine-gaps.md`). It is in the engine and
+not in the driver so that any rule can ask it.
+
 ### A formula takes a member out of a collection and gives what is left
 
 `collection/apart` (`dialog-query`, `formula::collection::Apart`) gives one
@@ -99,6 +146,14 @@ read it short of a formula for each length.
 
 #### Compatibility and migration
 
+- A rule whose attribute premise asks which rule a fact came through spells
+  `where.by`, a key no release before this one knows. Such a release refuses
+  the key, so there the rule does not decode and is set aside and reported
+  as any rule it cannot read is, and everything else answers as before (not
+  run against an older release; it follows from the strict reading of a
+  stored body). A premise that does not ask spells no `by`: every rule
+  stored before reads as it did, keeps its bytes and its entity, and nothing
+  stored is rewritten. An embedder has nothing to run.
 - Nothing stored is rewritten, and every rule stored before reads and is
   named as it was. A rule that names last items, or a pattern for each item
   of a run, is new on the wire: a release before this one does not decode

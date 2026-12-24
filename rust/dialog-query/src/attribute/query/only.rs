@@ -735,6 +735,20 @@ impl AttributeQueryOnly {
         self.query.deduced()
     }
 
+    /// This read asking which rule its facts came through (`by:`). See
+    /// [`AttributeQueryAll::with_by`].
+    pub fn with_by(self, by: Term<Entity>) -> Self {
+        Self {
+            query: self.query.with_by(by),
+            ranking: self.ranking,
+        }
+    }
+
+    /// The `by:` term. See [`AttributeQueryAll::by`].
+    pub fn by(&self) -> &Term<Entity> {
+        self.query.by()
+    }
+
     /// The read of every claim this read elects one of.
     pub(crate) fn every(&self) -> &AttributeQueryAll {
         &self.query

@@ -28,7 +28,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::nesting::Descent;
-use crate::concept::query::{CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
+use crate::concept::query::{BY, CAUSE, ConceptNarrowing, ConceptQuery, DEDUCED};
 use crate::rule::statement::Reach;
 use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
@@ -245,6 +245,26 @@ impl DynamicAttributeQuery {
         match self {
             DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_deduced(deduced)),
             DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_deduced(deduced)),
+        }
+    }
+
+    /// The `by:` term: blank for a read that does not ask which rule its
+    /// facts came through. See [`AttributeQueryAll::with_by`].
+    pub fn by(&self) -> &Term<Entity> {
+        match self {
+            DynamicAttributeQuery::All(q) => q.by(),
+            DynamicAttributeQuery::Only(q) => q.by(),
+        }
+    }
+
+    /// This read asking which rule its facts came through (`by:`): a
+    /// variable is bound to the entity of the rule that deduced each
+    /// fact, and a constant reads the facts that rule deduced. A read
+    /// that asks reads deduced facts alone.
+    pub fn with_by(self, by: Term<Entity>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_by(by)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_by(by)),
         }
     }
 
@@ -476,7 +496,8 @@ impl DynamicAttributeQuery {
             Some(self.cardinality()),
         )
         .with_layer(self.layer().clone())
-        .with_deduced(self.deduced().clone());
+        .with_deduced(self.deduced().clone())
+        .with_by(self.by().clone());
         match self.ranking() {
             Some(pick) => query.ranked(pick.clone()),
             None => query,
@@ -604,14 +625,16 @@ impl DynamicAttributeQuery {
     /// collections rules conclude entries of
     /// ([`DeductiveRule::reading_derived`](crate::DeductiveRule::reading_derived)):
     /// a read whose attribute is a variable, or one asking for a fact's
-    /// cause, layer or whether it was deduced, which no rewrite turns into
-    /// a concept read. Any other read of an entry is rewritten wherever
+    /// cause, layer, whether it was deduced or the rule it came through,
+    /// which no rewrite turns into a concept read. Any other read of an entry is rewritten wherever
     /// some rule concludes entries of its collection, so it reads the
     /// collection's attribute concept as a concept premise, and none is
     /// built for it here.
     pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
-        let asks =
-            !self.cause().is_blank() || !self.layer().is_blank() || !self.deduced().is_blank();
+        let asks = !self.cause().is_blank()
+            || !self.layer().is_blank()
+            || !self.deduced().is_blank()
+            || self.every().asks_rule();
         if matches!(self.the(), Term::Constant(_)) && !asks {
             return None;
         }
@@ -638,6 +661,9 @@ impl DynamicAttributeQuery {
         }
         if !self.deduced().is_blank() {
             terms.insert(DEDUCED.to_string(), Term::<Any>::from(self.deduced()));
+        }
+        if self.every().asks_rule() {
+            terms.insert(BY.to_string(), Term::<Any>::from(self.by()));
         }
         if !self.cause().is_blank() {
             terms.insert(CAUSE.to_string(), Term::<Any>::from(self.cause()));
@@ -949,6 +975,7 @@ impl Application for DynamicAttributeQuery {
             self.cause().name(),
             self.layer().name(),
             self.deduced().name(),
+            self.by().name(),
         ]
         .into_iter()
         .flatten()
@@ -974,6 +1001,7 @@ impl Application for DynamicAttributeQuery {
                 self.cause().name(),
                 self.layer().name(),
                 self.deduced().name(),
+                self.by().name(),
             ]
             .into_iter()
             .flatten()
@@ -992,7 +1020,8 @@ impl Application for DynamicAttributeQuery {
                     Some(self.cardinality()),
                 )
                 .with_layer(self.layer().clone())
-                .with_deduced(self.deduced().clone());
+                .with_deduced(self.deduced().clone())
+                .with_by(self.by().clone());
                 // A ranked read elects one claim per cell; the scoped
                 // re-read must elect the same way or it would deliver
                 // every candidate of the entity.

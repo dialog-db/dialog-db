@@ -25,7 +25,7 @@
 
 use crate::Parameters;
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::concept::query::{BY, CAUSE, ConceptQuery, DEDUCED};
 use crate::constraint::Constraint;
 use crate::corpus::{Type as ValueType, Value};
 use crate::proposition::Proposition;
@@ -114,12 +114,14 @@ impl Read {
             cause,
             layer,
             deduced,
+            by,
         } = self;
         let mut slots = vec![
             Slot::new("of", ValueType::Entity, of),
             Slot::new("cause", ValueType::Bytes, cause),
             Slot::new("in", ValueType::Entity, layer),
             Slot::new("deduced", ValueType::Boolean, deduced),
+            Slot::new("by", ValueType::Entity, by),
         ];
         match the {
             Selected::Relation(the) => slots.push(Slot::new("the", ValueType::Symbol, the)),
@@ -138,6 +140,7 @@ impl ConceptQuery {
         for (name, key, needs) in [
             ("this", "this", ValueType::Entity),
             ("deduced", DEDUCED, ValueType::Boolean),
+            ("by", BY, ValueType::Entity),
             ("cause", CAUSE, ValueType::Bytes),
         ] {
             if let Some(term) = terms.get(key) {

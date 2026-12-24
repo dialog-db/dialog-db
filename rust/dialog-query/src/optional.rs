@@ -92,6 +92,13 @@ impl OptionalAttributeQuery {
         }
     }
 
+    /// This left-join asking which rule its rows came through (`by:`).
+    pub fn with_by(self, by: Term<Entity>) -> Self {
+        Self {
+            query: self.query.with_by(by),
+        }
+    }
+
     /// Unwrap into the scalar lookup, dropping the left-join. The
     /// planner uses this to demote an optional lookup whose value variable was
     /// narrowed to non-optional by rule inference: when a sibling
@@ -259,6 +266,12 @@ impl OptionalAttributeQuery {
                     }
                     let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
                     fallback.bind_absent(&deduced_term)?;
+                    // A rule an earlier premise bound is the rule asked
+                    // for, which deduced nothing here: it stays bound.
+                    let by_term: Term<Any> = Term::<Any>::from(selector.query.by());
+                    if !fallback.contains(&by_term) {
+                        fallback.bind_absent(&by_term)?;
+                    }
                     yield fallback;
                 }
             }

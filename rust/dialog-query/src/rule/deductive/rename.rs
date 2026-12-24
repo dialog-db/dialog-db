@@ -126,7 +126,8 @@ fn rename_proposition(
                 Some(query.cardinality()),
             )
             .with_layer(change_term(query.layer(), map))
-            .with_deduced(change_term(query.deduced(), map));
+            .with_deduced(change_term(query.deduced(), map))
+            .with_by(change_term(query.by(), map));
             Proposition::Attribute(Box::new(match query.ranking() {
                 Some(pick) => renamed.ranked(pick.clone()),
                 None => renamed,
@@ -142,7 +143,8 @@ fn rename_proposition(
                 Some(inner.cardinality()),
             )
             .with_layer(change_term(inner.layer(), map))
-            .with_deduced(change_term(inner.deduced(), map));
+            .with_deduced(change_term(inner.deduced(), map))
+            .with_by(change_term(inner.by(), map));
             Proposition::OptionalAttribute(Box::new(match inner.ranking() {
                 Some(pick) => renamed.ranked(pick.clone()),
                 None => renamed,

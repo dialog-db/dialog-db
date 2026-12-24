@@ -238,6 +238,12 @@ pub struct AnalyzedRule {
     /// (`DeductiveRule::within_layer`) is planned under its source's
     /// identity and the layer it reads in. `None` for every other rule.
     pub plan_key: Option<Arc<(Entity, Vec<u8>)>>,
+    /// The entity of the rule this one was split from, for a head that
+    /// keeps no origin of its own: a head of a folding rule, which folds
+    /// its own body (`DeductiveRule::heads`). What a read that asks which
+    /// rule a fact came through is told (`DeductiveRule::source`). `None`
+    /// for every other rule.
+    pub source: Option<Entity>,
 }
 
 /// A rule body as its author spelled it.
@@ -347,6 +353,7 @@ impl AnalyzedRule {
             writes: None,
             shaped: true,
             plan_key: None,
+            source: None,
         }
     }
 
@@ -974,6 +981,7 @@ pub(crate) fn analyze_head(
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         plan_key: None,
+        source: None,
     })
 }
 
