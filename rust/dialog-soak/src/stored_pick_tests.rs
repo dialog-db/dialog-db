@@ -2,6 +2,9 @@
 //! into the relation it picks of: every stored value is ranked (#1487), at
 //! the round trips of the plain read of them.
 
+// One writer commits here, so no commit loses its branch's race.
+#![allow(deprecated)]
+
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Relation as CorpusRelation, Value};
