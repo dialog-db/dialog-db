@@ -127,6 +127,8 @@ mod integration_tests;
 mod format_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod many_negated_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
