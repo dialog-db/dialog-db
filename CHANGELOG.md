@@ -1266,7 +1266,10 @@ Both answer `7` in both layers. A read that names no layer, or is written
 `:in _`, answers it once, and a fold counts it once. A definition of many
 members costs a row for each layer, not one for each choice of layers. What
 a value stands by is the newest of its derivations. A deduction that lies in
-no one layer is reported only where its value is answered in none.
+no one layer is reported only where its value is answered in none. One
+entry can name the layers of several deductions of a value together, more
+than any one of them read, and the report of a live query can keep entries of
+earlier evaluations.
 
 A definition that reads a relation derived on a cycle of rules is still
 placed by one derivation of each row: the newest, then the one read from
@@ -1398,6 +1401,92 @@ What this changes for you:
 
 Why: a rule stored under 0.6 cannot be told what its author meant after
 the fact, so the stored form has to say it before the release.
+
+### Breaking: an effect fires on the relation in its head alone
+
+[#1361](https://github.com/dialog-db/dialog-db/pull/1361), for [#1339](https://github.com/dialog-db/dialog-db/issues/1339).
+
+An effect names what it fires on in its head, `(effect (?x :c/done ?v) …)`,
+and is stored with it (`dialog.rule/trigger`). It fired on every relation
+its body reads. It now fires on the one in its head. The other premises are
+read when it fires, and none of them fires it.
+
+What this changes for you:
+
+- A premise that comes to hold after the head's fact fires nothing, whether
+  it is asserted, derived, written by another effect, or an `unless` whose
+  fact is retracted. Written in one commit with the head's fact, in any
+  order, it is read.
+- An effect writes for the facts of its head that are new, and no longer
+  again for every older one that holds.
+- A head that is a concept fires when the concept comes to hold for an
+  entity and when any field of it changes. It may come to hold by a
+  retraction, where an `unless` of it clears. A retraction of the head's own
+  fact fires nothing.
+- A head whose value is optional, `(?x :t/one (option ?k))`, fires when a
+  value is asserted. It also fired for an entity with no value, when
+  another premise came.
+- A fact a pull brings in a durable layer fires the effects on it, at the
+  first commit through the stack after the pull, as one in the primary does.
+  It fired nothing itself, and was read when another premise came. An
+  `induce` fires on it too. Two cases still lose it
+  ([#1370](https://github.com/dialog-db/dialog-db/issues/1370)): a commit on
+  the branch alone made between the pull and that commit, and a layer whose
+  tree does not read then, as on a replica that is offline. The commit
+  lands, and the layer is logged. Where both replicas wrote the layer, that
+  first commit reads both sides; one after it reads one side alone until the
+  two are merged, and an effect that needed the other loses its firing, as
+  before.
+- A derived row that comes to hold as a pull installs or retracts a rule
+  fires at the first commit after the pull. A rule retracted by the
+  commit itself still answers within it
+  ([#1356](https://github.com/dialog-db/dialog-db/issues/1356)), so a row
+  that holds without it fires nothing. Editing a rule, which retracts one
+  and installs another, loses such a row, and fires on what the rule as it
+  was derives from the facts of that commit, as it did before.
+- **Rewrite** an effect that needs two stored facts which may come in either
+  order. This one also shipped when the address came last, and no longer
+  does:
+
+  ```clj
+  (effect (?x :order/paid true) :name :app/ship
+    (?x :order/address ?a)
+    (assert (?x :order/shipping ?a)))
+  ```
+
+  Name the two as a concept and make it the head. It fires once, at the
+  second of the two:
+
+  ```clj
+  (concept (?x :order/ready {:address ?a})
+    (?x :order/paid true)
+    (?x :order/address ?a))
+  (effect (?x :order/ready {:address ?a}) :name :app/ship
+    (assert (?x :order/shipping ?a)))
+  ```
+
+- An `induce` with no `:on` fires on every premise, as before.
+- Installing an effect still fires it on the facts that hold already, and so
+  does the first commit after a pull that brought it.
+- A commit that installs an effect was refused, `InductionDivergence`, where
+  the effect fed itself through a premise that is not its head. It lands
+  now. One that feeds itself through its head is refused as before.
+- `InductiveRule::trigger_premises`, `DynamicAttributeQuery::reading` and
+  `OptionalAttributeQuery::reading` are new.
+
+Why: the head says what an effect answers to. An effect that ran whenever
+anything it reads changed wrote at times its author did not name.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes form, nothing is rewritten, no
+  rule moves its identity, and there is nothing to run. An effect an older
+  release stored, or a peer's, fires on its head alone from the first
+  commit on this release. What it wrote before stays.
+- An older release reads what this one writes, and goes on firing an effect
+  on every premise. While replicas of both releases share a space, what the
+  older one writes that way syncs to the others. Upgrade them together
+  where that matters.
 
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
@@ -2483,6 +2572,39 @@ name a rule what it is not.
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
 
+### In a browser, a read of a large object goes on when nobody waits for it
+
+For [#1397](https://github.com/dialog-db/dialog-db/issues/1397).
+
+A response whose body nobody reads keeps its connection once it is above
+about two megabytes, and over HTTP/1.1 a browser opens six to a host. A scan
+over large values asks for sixteen ahead, so a query that read something else
+between two of its rows could wait for ever. A request to S3 now runs in a
+task of its own there, which reads the body and frees the connection.
+
+What this changes for you:
+
+- A cold read over large values finishes in a browser. Nothing
+  changes natively, where a client opens the connections it needs.
+- Each object is asked for once. While 16 MB of bodies lie unread, or sixteen
+  requests have no answer yet, another is sent only once its reader waits for
+  it.
+- Bodies are held in memory until they are read, in each thread. What that
+  takes grows with the size of the objects and with how many are asked for at
+  once and then left: at most those, and 16 MB and sixteen objects more. With
+  values of 5 MB, one scan held 75 MB, three scans read in turn 220 MB, and
+  forty reads waited for and then left 200 MB. Forty tree blocks of 50 kB
+  are 2 MB. The browser held about 2 MB of each open response before.
+- A block read that is dropped ends its request, in a browser and natively,
+  and the same block read later is asked for afresh. The site kept the first
+  request, and with it a connection.
+- In a browser, `dialog_effects::blob::Read` answers once the whole body is
+  there, not with its headers. Its reader gave the body as one chunk before
+  as well.
+
+Why: a value of any size may arrive from a peer, and no value may stop a
+replica from reading.
+
 ### A write takes a listing within the claim's, whatever order its cases are written in
 
 [#1306](https://github.com/dialog-db/dialog-db/pull/1306), fixing
@@ -3237,6 +3359,53 @@ What this changes for you:
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value under cardinality many is one
+entry that holds both writes. A merge took an entry the other side had
+changed as one it had removed, and passed on only the writes the receiver
+had not seen. A write both sides held was dropped that way, and a later merge
+could drop the fact, on every replica and for good. Two replicas and one
+remote were enough. Saving a record writes its many-valued fields again,
+changed or not, and installing a rule again writes all of its facts, so either
+could be lost whole. A cardinality one value was lost the same way when two
+replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of
+a fact, each covering some of its writes, the second was worked out from the
+entry as it stood before the first, and the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- One way to lose a fact is left,
+  [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
+  commit writes two values of one attribute of an entity and one of them is
+  retracted, a merge can take the other away too. Written in two commits,
+  both are safe.
+- Nothing is repaired. A fact already lost is not brought back by the
+  upgrade: assert it again. A retracted fact that stayed is there until it is
+  retracted again.
+- A fact that lost only one of its writes still answers, but which revision
+  wrote it last can read wrong.
+- A group is safe only once every replica in it is upgraded. An older one can
+  still lose a fact, or bring a retracted one back, and the others take that
+  over.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  An older release reads what this one writes, and there is nothing to run.
+- Facts already lost do not return with the upgrade, and a group is safe only
+  once every replica is upgraded, since an older one passes its losses on.
+
 ### A value read through a fact-level `(option …)` keeps its type
 
 [#1077](https://github.com/dialog-db/dialog-db/issues/1077).
@@ -3706,6 +3875,53 @@ What this changes for you:
 
 Why: an answer an author cannot write back is a second spelling of the same fact, and a client that copies an answer into a document wrote something the notation does not read as the fact it saw.
 
+### Breaking: a rule reading a relation a variable names answers, and one that can look nothing up is refused
+
+[#1416](https://github.com/dialog-db/dialog-db/pull/1416), which fixes
+[#1256](https://github.com/dialog-db/dialog-db/issues/1256).
+
+A premise whose relation is a variable or a blank, such as `?r(this) = v`
+beside `x/n(this) = n`, is read once another premise binds its entity, its
+value or its relation, in every order the premises are written in.
+Beside a concept premise, one that also names a constant layer, as with
+`:in memory:`, still reads that whole layer first
+([#1366](https://github.com/dialog-db/dialog-db/issues/1366)).
+
+What this changes for you:
+
+- A rule with such a premise answers. Every read of what it concludes, and
+  of what other rules derive from that, failed with `Empty selector`, also
+  where another rule or a stored fact answers it.
+- A `cause` is nothing to look up by, nor is a layer: a read by the primary
+  alone reads every fact of the database. A rule whose read is constrained
+  by its `cause` alone, or by a layer and a `cause`, is refused where it is
+  compiled and committed, `TypeError::RequiredBindings`.
+- A premise whose relation, entity and value are all blank, positive or
+  under `unless`, is refused there too, `TypeError::UnconstrainedRead`.
+  The variant is new: a `match` that lists every variant of `TypeError`
+  needs an arm for it.
+
+Why: scans of one entity were merged, each run on its own, and one under a
+variable relation then had nothing to look up by. The refused kinds passed
+the check, and either failed every read that reached them or, by a layer,
+read the whole database; planning one could overflow, a panic in a debug
+build.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A stored or
+  synced rule of the refused kinds is set aside and reported under
+  `dialog.rule/invalid`, and other rules and facts of what it concludes
+  answer. An older release reads what this one writes, and still fails
+  reads of a rule with a variable relation.
+- One of the refused kinds did answer before: a rule whose read names a
+  layer and a `cause` and nothing else, which only the JSON or the Rust
+  API can write. It read the whole layer, since a `cause` is not looked up
+  by. It is now set aside and reported as above. Write it again with a
+  relation, an entity or a value the read is looked up by: name the
+  relation, or bind one of the three by another premise. A query, which is
+  no rule, still reads everything in a constant layer.
+
 ### Breaking: a deduction says nowhere its conclusion goes
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025). The maintainer: "Who may say where a write goes: inductive rules may; a UI handler may not; a concept may not, since a deduced fact is in no layer".
@@ -4055,6 +4271,32 @@ Why: data a replica did not write must not stop it committing, and what is accep
 #### Compatibility and migration
 
 - Nothing stored changes, and nothing is rewritten. A rule already stored whose head writes a reserved attribute stays stored; its firings are set aside and reported. Such a rule can no longer be written again by this release, which refuses it at the commit.
+
+### The rows a body builds no longer double with each member read with a blank
+
+[#1414](https://github.com/dialog-db/dialog-db/pull/1414), the first part of
+[#1390](https://github.com/dialog-db/dialog-db/issues/1390).
+
+A body reading many relations with a blank value or a blank entity,
+`(?t :n/a* _) (_ :n/b _)` and so on, built a row for each choice of what the
+blanks meet: `2^n` equal rows for `n` members of two values each, a cost
+another replica could cause by writing a second value. After each such member the rows that bind the same
+are now made one for each layer they were read from, as for members read
+`:in _`.
+
+What this changes for you:
+
+- Answers and counts are as before: equal rows were counted once already.
+- Two kinds of blank still multiply the rows with each member: a concept read
+  by a pattern, `(?t :c/k* {:v _})`, and an entry read with a blank key,
+  `(?t :n/e {_ _})`.
+- Two blank members of many values each still build a row for each pair of
+  their values: only the growth with the number of members is gone.
+- `Match::standing()` of such a row is the newest over all choices of the
+  blanks, where it was that of one of them.
+- `dialog_query::Conjunction::placed` is set for such a body too.
+
+Why: what another replica writes may not stop a working one.
 
 ### A read does not bind its own layer, and an optional value binds none
 
@@ -4473,6 +4715,44 @@ layers a stack holds or react to one appearing.
   session:` and `channel:` declarations are now listed by
   `Stack::set_aside` (see the entry below); nothing is rewritten and
   nothing needs running.
+
+### Breaking: a recursion follows a chain of facts of any length
+
+[#1406](https://github.com/dialog-db/dialog-db/pull/1406), for
+[#1307](https://github.com/dialog-db/dialog-db/issues/1307).
+
+A recursion was refused after 1,000 rounds, and it takes a round for each
+link of a chain, so a chain of more than about 1,000 facts failed every read
+of what the rule derives. A recursion that only passes on the values facts
+hold ends by itself, and has no limit now. One that makes values, through a
+formula say, is refused only once more than 1,000 steps of one derivation came
+back to a place it was at: a row alike in everything but the values made. The
+steps are followed from the thousandth round on, so a recursion that ends
+before it pays nothing for the check.
+
+What this changes for you:
+
+- What a chain leads to, and how far along it each thing is, answers for a
+  chain of any length.
+- A recursion that counts without end, or that counts its steps round a cycle
+  of facts, is refused as before with `EvaluationError::FixpointDivergence`.
+  That takes about 2,000 rounds, and round a cycle of N facts up to about
+  N + 2,000, not 1,000.
+- A recursion that counts up from 0 about one thing answers for a bound up to
+  1,999, and is still refused above it where it is read afresh. The exact bound
+  is no promise: a later release may move it. As before, a subscription whose
+  bound only grows, a higher one added beside the lower, may go on answering
+  past the limit where a fresh read is refused.
+  [#1375](https://github.com/dialog-db/dialog-db/issues/1375) is to end that.
+- A subscription to such a count no longer hangs when a commit, or a peer,
+  replaces the bound with a far larger one. It counted on to the new bound,
+  however far; it is now refused where a fresh read is, and answers again once
+  the bound is lowered.
+- `concept::query::fixpoint::MAX_ROUNDS` is gone. The limit is
+  `concept::query::growth::MAX_REVISITS`.
+
+Why: a peer writes as many facts as it likes, and a limit that first shows
+when they are read stops a replica that worked.
 
 ### Breaking: a handler is written under the key HTML gives its event, and only in a view
 
@@ -5933,6 +6213,33 @@ call on his behalf the same day, so that no phase keeps the old prefix.
   as data that spells `(notation/read …)`, a notebook cell's source, is
   data: applied again, it is refused as naming no concept, and is fixed
   by writing `syntax/read`.
+
+### A read of one value that names one variable twice answers where the two agree
+
+[#1427](https://github.com/dialog-db/dialog-db/pull/1427), which fixes
+[#1417](https://github.com/dialog-db/dialog-db/issues/1417).
+
+A premise of cardinality one whose terms name one variable twice, such as
+`p/b` of `?this` is `?this`, failed on the first fact whose terms differ.
+One such fact, a peer's included, failed every read of the rule. Now it is
+no row, as it is for a premise of cardinality many.
+
+What this changes for you:
+
+- Such a read answers the rows whose terms agree, where it failed with
+  `Cannot assign variable`. This holds for the subject, the value, the layer
+  and the cause, in a select, a rule, under a subscription and in each layer.
+- The value elected is the one compared: a subject whose agreeing value was
+  superseded answers nothing.
+- An effect with such a premise concludes of the subjects that agree. Where
+  one differed, the effect was set aside for the whole commit, and reported.
+
+Why: data must not break a working replica.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An effect that concluded nothing in an earlier
+  commit is not run again for it.
 
 ### A deduced field of no declared type that may be missing is read back where it is absent
 

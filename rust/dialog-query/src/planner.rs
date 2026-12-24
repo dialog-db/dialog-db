@@ -195,7 +195,7 @@ impl Planner {
         let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
         let mut steps = vec![];
-        let mut cost = 0;
+        let mut cost: usize = 0;
         let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
         // What each remaining negation was found to be, its cost or, inside,
         // `None` where it is not feasible, until something more is bound. A
@@ -283,7 +283,8 @@ impl Planner {
             // The variables already bound when this step runs, before
             // it contributes its own binds.
             let step_env = bound.clone();
-            cost += step_cost;
+            // A premise with no estimate costs `usize::MAX`.
+            cost = cost.saturating_add(step_cost);
             bound.extend(&binds);
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
@@ -311,8 +312,7 @@ impl Planner {
             }
         }
 
-        let placed =
-            steps.len() > 1 && steps.iter().filter(|step| step.by_place()).nth(1).is_some();
+        let placed = steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
         Ok(Conjunction {
             steps,
             cost,
