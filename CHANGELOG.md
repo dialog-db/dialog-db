@@ -2473,7 +2473,11 @@ read waits for one round trip and not two.
 
 What this changes for you:
 
-- No answer changes, and nothing in the API.
+- No answer changes.
+- `CorpusExt` has a new required method, `read_shared_route`, so an
+  implementation of the trait outside this workspace has to write it.
+  `PersistentTree::read_shared_route`, which it calls here, is new and
+  public too.
 - A replica that holds part of a tree fetches less on its first read, by
   how many rules have nothing to do with the read.
 - A read of a relation some rule derives still asks for every rule to be
