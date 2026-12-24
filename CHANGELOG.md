@@ -1615,6 +1615,34 @@ one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
 
+### Writing the number a cell already answers with changes nothing, whatever other number stands beside it
+
+[#1426](https://github.com/dialog-db/dialog-db/issues/1426).
+
+A cardinality one cell can hold several claims at once, such as a `4` and a
+`4.3` two replicas wrote. A read answers with one of them, the elected claim,
+and writing the value it answers with is meant to do nothing. The write
+looked for any claim that reads as the written number instead. With `4`
+elected it could pick the `4.3`, which a reader of whole numbers sees as 4
+too. It then retired the `4`, wrote it again, and gave it the version of the
+`4.3`.
+
+What this changes for you:
+
+- Such a write commits nothing in the primary and in durable layers, as it
+  already did in session layers.
+- A write that does change the cell no longer copies the version of another
+  number that reads as the written one. Two values that share a version can
+  be taken for each other when replicas merge.
+
+Why: what a write replaces has to be the claim a read answers with.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form. A
+  number that was given another's version before keeps it until it is replaced
+  or retracted.
+
 ### A refusal of a stored rule names its variables as its author wrote them
 
 [#1185](https://github.com/dialog-db/dialog-db/pull/1185), superseding the draft [#1056](https://github.com/dialog-db/dialog-db/pull/1056) (milestone "0.6 · Source maps").
@@ -5736,6 +5764,29 @@ ranks in the head, so it cannot express this.
   the greatest rank. Read a notebook that uses `max` with this release or
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
+
+### A rule may have any number of premises
+
+[#1412](https://github.com/dialog-db/dialog-db/pull/1412), for
+[#1277](https://github.com/dialog-db/dialog-db/issues/1277).
+
+Each premise of a rule was read inside the next, and the stack a read took
+grew with the premises. Reading a rule with a few hundred overflowed it, which
+ends the process. The premises of a long rule are now run from a list, and the
+stack a read takes no longer grows with them.
+
+What this changes for you:
+
+- A rule of any number of premises answers a select, a subscription and a
+  commit. A chain of 200 relations, each derived by a rule of 30 premises, is
+  read with about 700 KiB of stack in an optimised native build.
+- Rules of up to 8 premises run as they did. A longer one gives the same rows
+  and reads the same facts when it did.
+- Planning still takes time that grows faster than the premises: 1,500
+  formulas that each read the one before take about a minute.
+
+Why: a rule arrives from a peer without the check its author met, and none a
+peer can write may end the process.
 
 ### Decimal rules require an explicit choice when precision could be lost
 
