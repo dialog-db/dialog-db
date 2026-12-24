@@ -132,6 +132,11 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     ensure!(refused.is_empty(), "{refused:?}");
     let mut found = Vec::new();
     for tree in &trees {
+        // What is said of a form is no part of what it expands to.
+        let tree = match tree {
+            Syntax::Said(form, _) => form,
+            tree => tree,
+        };
         // A form may stand for several rules, a view that repeats a part
         // of its markup for two: each is compared with the primitive
         // form it was, once.

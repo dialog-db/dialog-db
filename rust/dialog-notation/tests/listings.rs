@@ -945,9 +945,9 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
         "(?t :c/any (max ?v))",
     ] {
         for write in [
-            "(effect (?t :c/label ?l) :name :app/e READ (assert (?t :out/v* ?v)))",
-            "(effect (?t :c/label ?l) :name :app/e READ (retract (?t :out/v* ?v)))",
-            "(effect (?t :c/label ?l) :name :app/e READ (assert (?t :out/k {?l ?v})))",
+            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
+            "(effect (?t :c/label ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
             "(deduce (?t :out/v* ?v) (?t :c/label ?l) READ)",
             "(deduce (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
             "(view/html (?t :app/button [:button {:onclick (:send/v! {:x ?v})} ?l])

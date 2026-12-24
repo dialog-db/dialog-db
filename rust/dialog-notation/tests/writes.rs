@@ -345,7 +345,7 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
         )?,
         vec![
             "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
-            "rule:8s7HwEudZGJqAFy3AEx4xWLDjeVhSzSeHEkbggnn5TW1",
+            "rule:BcCGVaModBUNBXvuV9sZXVdr1PjpaNLNmpxoPKj3qQyd",
             "rule:9aDaqUo6ocSWjDXKWxQvpUa2Toqo9oiRh2CW5M3Q1P2t",
             "rule:A55tEcChuBfH7srqYwsM1qpvhs5FPMCjvkLShEyCstAS",
             "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",

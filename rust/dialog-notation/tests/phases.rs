@@ -326,7 +326,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             .collect()
     };
     let words: [(&str, &[&str]); 4] = [
-        ("effect", &["effect"; 5]),
+        ("effect", &["effect"; 3]),
         ("deduce", &["deduce", "the"]),
         ("deduce*", &["deduce*", "deduce*"]),
         (
@@ -987,7 +987,7 @@ fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
     assert!(matches!(&refused.refusal, Some(Error::Undeclared(name)) if name == ":grocery/price"));
     assert_eq!(
         refused.path,
-        vec![Segment::Item(9), Segment::Item(3), Segment::Item(2)]
+        vec![Segment::Item(9), Segment::Item(1), Segment::Item(2)]
     );
     let span = refused.span.expect("a place");
     let lines: Vec<&str> = text.lines().collect();

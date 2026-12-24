@@ -810,7 +810,7 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
         ("\"x\"", "entity", "e:1"),
     ] {
         let tied = format!("(?t :c/any ?n) (?v = {constant}) (unless (?t :c/one ({kind} ?v)))");
-        let effect = tied.replacen("?n)", "?n) :name :app/e", 1);
+        let effect = tied.replacen("?n)", "?n) @name :app/e", 1);
         for stored in [constant, other] {
             let mut notebook = open(&[
                 &format!("(deduce (?t :out/v* ?v) {tied})"),

@@ -1293,7 +1293,7 @@ mod tests {
 (claim (:draft/text text) :xyz.draft/text)
 (claim (:seen/text text) :xyz.seen/text)
 
-(effect (?t :draft/text ?x) @name :draft/copy
+(effect (?t :draft/text ?x)
   (assert (?t :todo/text ?x)))
 
 (select (?t :todo/text ?x))

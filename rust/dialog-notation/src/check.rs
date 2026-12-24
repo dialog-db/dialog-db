@@ -2278,8 +2278,8 @@ mod tests {
             (
                 r#"(claim (:m/tag text) :xyz.m/tag)
                    (claim (:n/v natural) :xyz.n/v)
-                   (effect (?t :n/v 3) @name :m/seen (assert (?t :m/tag "seen")))
-                   (effect (?t :n/v 3) @name :m/seen (assert (?t :m/tag "seen")))"#,
+                   (effect (?t :n/v 3) (assert (?t :m/tag "seen")))
+                   (effect (?t :n/v 3) (assert (?t :m/tag "seen")))"#,
                 1,
             ),
         ] {
