@@ -837,9 +837,9 @@ pub(crate) struct QueryEnv<'a> {
     /// evaluation continues (or rebuilds into) the retained answer
     /// table instead of computing a throwaway one.
     fixpoint: Option<(Entity, Continuation)>,
-    /// The `derives` key whose rules but this one are left out (see
-    /// [`alone`](Self::alone)).
-    alone: Option<Arc<(Entity, Entity)>>,
+    /// The `derives` key whose rules but these are left out (see
+    /// [`only`](Self::only)).
+    only: Option<Arc<(Entity, Vec<Entity>)>>,
     /// Whether any line can fetch what it lacks (see
     /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
     /// refused when none can. Asked of the env's routes on the first hint,
@@ -976,7 +976,7 @@ impl<'a> QueryEnv<'a> {
             reporting,
             shared,
             fixpoint: None,
-            alone: None,
+            only: None,
             fetches: Arc::default(),
             memo: Memo::default(),
             env,
@@ -1154,15 +1154,17 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
-    /// This environment reading `rule` as the only rule filed under the
+    /// This environment reading `rules` as the only rules filed under the
     /// `derives` key `on`. Every other key reads all of its own.
-    pub(crate) fn alone(&self, on: &Entity, rule: &Entity) -> Self {
-        let mut alone = self.clone();
-        alone.alone = Some(Arc::new((on.clone(), rule.clone())));
+    pub(crate) fn only(&self, on: &Entity, rules: &[Entity]) -> Self {
+        let mut rules = rules.to_vec();
+        rules.sort();
+        let mut only = self.clone();
+        only.only = Some(Arc::new((on.clone(), rules)));
         // What this read leaves out is no report of the one beside it.
-        alone.reporting = false;
-        alone.shared = Report::default();
-        alone
+        only.reporting = false;
+        only.shared = Report::default();
+        only
     }
 
     /// The staged layers holding writes bound for the primary: the
@@ -1579,7 +1581,7 @@ impl Clone for QueryEnv<'_> {
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
-            alone: self.alone.clone(),
+            only: self.only.clone(),
             fetches: self.fetches.clone(),
             memo: Memo::default(),
             env: self.env,
@@ -3402,7 +3404,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
-            alone: self.alone.as_deref().cloned(),
+            only: self.only.clone(),
         }
     }
 
@@ -4239,14 +4241,14 @@ impl<'a> QueryEnv<'a> {
         for layer in self.rule_layers() {
             rules.extend(self.staged_rules(layer, index, key, manifest));
         }
-        let alone = match (index, self.alone.as_deref()) {
-            (Index::Deriving, Some((on, rule))) if on == key => Some(rule),
+        let only = match (index, self.only.as_deref()) {
+            (Index::Deriving, Some((on, rules))) if on == key => Some(rules),
             _ => None,
         };
         let mut resolved = Vec::with_capacity(rules.len());
         for rule in rules {
             match rule {
-                Ok((rule, _)) if alone.is_some_and(|alone| rule.this() != *alone) => {}
+                Ok((rule, _)) if only.is_some_and(|only| !only.contains(&rule.this())) => {}
                 Ok(rule) => resolved.push(rule),
                 Err((rule, reason)) => skipped.push(Entry::RuleSkipped {
                     rule,

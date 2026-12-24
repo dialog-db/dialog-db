@@ -1719,3 +1719,78 @@ async fn it_writes_beside_a_rule_that_never_settles_on_the_filesystem() -> Resul
     let root = tempfile::tempdir()?;
     writes_beside_a_rule_that_never_settles(filesystem_session_with_peer(root.path()).await?).await
 }
+
+/// Whether a rule settles is asked of a whole collection, whatever cell is
+/// written, and takes every round the engine allows. A commit asks it once
+/// for a rule, and once more where another rule derives the collection too,
+/// to tell which of them it is: however many entries it writes, itself or
+/// by a rule, over however many the collection holds.
+#[dialog_common::test]
+async fn it_asks_once_a_commit_whether_a_rule_settles() -> Result<()> {
+    use crate::repository::branch::transaction::RAISED;
+
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    for (by_rule, beside) in [(false, false), (false, true), (true, false), (true, true)] {
+        for writes in [1, 6] {
+            let context = format!("by a rule {by_rule}, beside {beside}, {writes} writes");
+            let repo = test_repo(&peers.0, &peers.1).await;
+            let branch = repo.branch("main").open().perform(env).await?;
+            let line = Line::Branch(Box::new(branch.clone()));
+            let mut rules = Changes::new();
+            let raising = counting_up(Cell::Entry)?;
+            raising.clone().assert(&mut rules);
+            counting()?.assert(&mut rules);
+            if beside {
+                Cell::Entry.deriving()?.assert(&mut rules);
+            }
+            line.commit(env, count("doc.tags/a", 1)?).await?;
+            line.commit(env, rules).await?;
+
+            let mut written = Changes::new();
+            for n in 0..writes {
+                let (the, of, is) = match by_rule {
+                    true => (
+                        "cmd.write/target",
+                        format!("cmd:{n}"),
+                        Value::Entity(entity(&format!("doc:{n}"))),
+                    ),
+                    false => ("doc.tags/a", format!("doc:{n}"), Value::UnsignedInt(3)),
+                };
+                AttributeStatement {
+                    the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
+                    of: entity(&of),
+                    is,
+                    cardinality: Some(Cardinality::One),
+                }
+                .assert(&mut written);
+            }
+            let before = RAISED.with(|raised| raised.get());
+            match by_rule {
+                true => line.dispatch(env, written).await?,
+                false => line.commit(env, written).await?,
+            }
+            let asked = RAISED.with(|raised| raised.get()) - before;
+            assert_eq!(asked, 1 + usize::from(beside), "{context}");
+
+            for n in 0..writes {
+                let selector = Selector::new()
+                    .the("doc.tags/a".parse()?)
+                    .of(entity(&format!("doc:{n}")));
+                let rows = branch.claims().select(selector).perform(env).await?;
+                let rows: Vec<_> = rows.try_collect().await?;
+                let mut held = Vec::new();
+                for row in rows {
+                    held.push(row.to_owned()?.is);
+                }
+                assert!(held.contains(&Value::UnsignedInt(3)), "{context}: {held:?}");
+            }
+            assert_eq!(
+                set_aside_for(&line, env, raising.this()).await?.len(),
+                1,
+                "{context}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -283,6 +283,7 @@ where
     // half of the bound: what a cycle that does not settle is made of,
     // whatever its period. Noted only once a run is that long.
     let mut late: BTreeSet<Entity> = BTreeSet::new();
+    let mut derives = Derives::default();
     while !stimulus.is_empty() {
         round += 1;
         if round > MAX_ROUNDS {
@@ -334,6 +335,7 @@ where
             aside = Vec::new();
             unplaced.clear();
             asserted = Vec::new();
+            derives = Derives::default();
             round = 0;
             continue;
         }
@@ -462,7 +464,7 @@ where
 
         // Which rules derive the relations the round's heads write: the
         // view stands for the whole round.
-        let mut derives = Derives::default();
+        derives.next_round();
 
         // Close the touched set over derivation: a base-fact write
         // reaches inductive rules premised on the derived concepts it
@@ -1932,9 +1934,13 @@ async fn fire_seeded<'a>(
     #[cfg(test)]
     let read = oracle::rows_read();
     #[cfg(test)]
+    let raised = super::RAISED.with(|raised| raised.get());
+    #[cfg(test)]
     oracle::agrees(rule, transient_head, rows, view, before, emits).await?;
     #[cfg(test)]
     oracle::forget_rows(oracle::rows_read() - read);
+    #[cfg(test)]
+    super::RAISED.with(|count| count.set(raised));
     Ok(())
 }
 

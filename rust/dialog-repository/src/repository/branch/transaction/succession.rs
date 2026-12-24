@@ -57,6 +57,8 @@ use futures_util::TryStreamExt;
 use futures_util::future::try_join;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
+use std::mem::take;
+use std::slice::from_ref;
 
 /// Settle a transaction's writes for its commit against `sources`,
 /// read with `overlay`. A write under cardinality one succeeds the
@@ -232,7 +234,7 @@ impl ReadSettlement {
                 }
                 let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
                     .with_layers(vec![prefix.clone()]);
-                derived_candidates(&view, the, of, derived).await
+                derived_candidates(&view, the, of, derived, &mut known.diverged).await
             };
             let (claims, concluded) = try_join(claims, concluded).await?;
             if let Some(claims) = claims {
@@ -349,7 +351,7 @@ pub(crate) async fn resolve_against(
         let list = head.take_cell(&the, &of);
         let concluded = async {
             let derived = derives.at(view, &the).await?;
-            derived_candidates(view, &the, &of, derived).await
+            derived_candidates(view, &the, &of, derived, &mut derives.diverged).await
         };
         let (claims, concluded) = try_join(claims_of(view, &the, &of), concluded).await?;
         // The values written that the view holds already.
@@ -580,6 +582,11 @@ pub(crate) struct Derives {
     staged: HashSet<Entity>,
     /// The keys each relation is derived under, by attribute.
     keys: HashMap<CorpusRelation, Keys>,
+    /// The rules that did not settle, by the `derives` key they are filed
+    /// under. Whether rules settle is asked of a relation whole, whichever
+    /// cell is read, and the answer takes every round the engine allows: it
+    /// is asked once, and stands for the writes that follow.
+    diverged: HashMap<Entity, Vec<Raised>>,
 }
 
 /// Which rules derive a relation.
@@ -611,6 +618,15 @@ impl Keys {
 }
 
 impl Derives {
+    /// What is known still once the view has moved on by a round of the
+    /// same commit: the rules that did not settle.
+    pub(crate) fn next_round(&mut self) {
+        *self = Self {
+            diverged: take(&mut self.diverged),
+            ..Self::default()
+        };
+    }
+
     /// Which rules derive `the` at this point of the settlement.
     async fn at(
         &mut self,
@@ -621,10 +637,8 @@ impl Derives {
             Some(known) => *known,
             None => {
                 let keys = Keys::of(the);
-                let known = Derived {
-                    own: rules_under(line, &keys.own).await?,
-                    entries: rules_under(line, &keys.entries).await?,
-                };
+                let (own, entries) = rules_filed(line, &keys).await?;
+                let known = Derived { own, entries };
                 self.line.insert(the.clone(), known);
                 known
             }
@@ -659,8 +673,19 @@ impl Derives {
 /// the rule index alone, at the key each is filed under, without assembling
 /// the relation's bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    let keys = Keys::of(the);
-    Ok(rules_under(view, &keys.own).await? || rules_under(view, &keys.entries).await?)
+    let (own, entries) = rules_filed(view, &Keys::of(the)).await?;
+    Ok(own || entries)
+}
+
+/// Whether some rule `view` knows is filed under each of `keys`. The two are
+/// looked for together, as neither waits for the other: one after the other,
+/// a replica that holds little of the index waits twice.
+async fn rules_filed(view: &QueryEnv<'_>, keys: &Keys) -> Result<(bool, bool), CommitError> {
+    try_join(
+        rules_under(view, &keys.own),
+        rules_under(view, &keys.entries),
+    )
+    .await
 }
 
 /// Whether some rule `view` knows is filed under the `derives` key `on`.
@@ -671,6 +696,12 @@ async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, C
     view.rules_derive(on)
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many reads of what rules conclude raised an error.
+    pub(crate) static RAISED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the rules deriving a cell conclude for it.
@@ -690,6 +721,7 @@ struct Concluded {
 
 /// What rules deriving a cell raised: an error of theirs or of the data they
 /// read, not of the store.
+#[derive(Clone)]
 struct Raised {
     /// The rule that raises it, or every rule deriving the relation where
     /// none raises it without the others.
@@ -701,6 +733,12 @@ struct Raised {
 }
 
 impl Raised {
+    /// Whether the rules do not settle, which holds of every cell of the
+    /// relation, as any other error need not.
+    fn diverges(&self) -> bool {
+        matches!(self.error, EvaluationError::FixpointDivergence { .. })
+    }
+
     /// Note each rule in `aside` with why, once however many cells it is
     /// read for.
     fn set_aside(&self, aside: &mut Vec<(Entity, String)>) {
@@ -731,6 +769,7 @@ async fn derived_candidates(
     the: &CorpusRelation,
     of: &Entity,
     derived: Derived,
+    diverged: &mut HashMap<Entity, Vec<Raised>>,
 ) -> Result<Concluded, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
     let own = derived
@@ -752,48 +791,99 @@ async fn derived_candidates(
         if rules.installed().is_empty() {
             continue;
         }
-        match candidates_of(view, &read).await? {
-            Ok(candidates) => concluded.candidates.extend(candidates),
-            Err(error) => {
-                let Some((_, field)) = read.predicate.attribute_field() else {
-                    continue;
-                };
-                let concludes = field.the().clone();
-                let rules = match Reach::of(&concludes).on_entity() {
-                    Some(on) => {
-                        let rules = view
-                            .rules_deriving(&on)
-                            .await
-                            .map_err(|error| failed(&error))?;
-                        let known = concluded.raised.len();
-                        if rules.len() > 1 {
-                            for rule in &rules {
-                                let alone = view.alone(&on, rule);
-                                if let Err(error) = Box::pin(candidates_of(&alone, &read)).await? {
-                                    concluded.raised.push(Raised {
-                                        rules: vec![rule.clone()],
-                                        concludes: concludes.clone(),
-                                        error,
-                                    });
-                                }
-                            }
-                        }
-                        if concluded.raised.len() > known {
-                            continue;
-                        }
-                        rules
-                    }
-                    None => Vec::new(),
-                };
-                concluded.raised.push(Raised {
-                    rules,
-                    concludes,
-                    error,
-                });
+        let Some((_, field)) = read.predicate.attribute_field() else {
+            continue;
+        };
+        let concludes = field.the().clone();
+        let on = Reach::of(&concludes).on_entity();
+        if let Some(on) = &on
+            && let Some(known) = diverged.get_mut(on)
+        {
+            let raised = raised_by(view, &read, on, &concludes, None, known).await?;
+            if !raised.is_empty() {
+                concluded.raised.extend(raised);
+                continue;
             }
+        }
+        match (candidates_of(view, &read).await?, on) {
+            (Ok(candidates), _) => concluded.candidates.extend(candidates),
+            (Err(error), Some(on)) => {
+                let known = diverged.entry(on.clone()).or_default();
+                let raised = raised_by(view, &read, &on, &concludes, Some(error), known).await?;
+                concluded.raised.extend(raised);
+            }
+            (Err(error), None) => concluded.raised.push(Raised {
+                rules: Vec::new(),
+                concludes,
+                error,
+            }),
         }
     }
     Ok(concluded)
+}
+
+/// Which of the rules filed under `on` raise an error where `read` asks them
+/// through `view`, where a read of them all raised `error` or `diverged`
+/// says some do not settle. Those are asked no more, and join `diverged`
+/// where the read finds them; the others are asked for each cell, without
+/// them, so what a write settles to does not depend on which cell of the
+/// relation was written before it.
+async fn raised_by(
+    view: &QueryEnv<'_>,
+    read: &ConceptQuery,
+    on: &Entity,
+    concludes: &The,
+    mut error: Option<EvaluationError>,
+    diverged: &mut Vec<Raised>,
+) -> Result<Vec<Raised>, CommitError> {
+    let mut rules = view
+        .rules_deriving(on)
+        .await
+        .map_err(|error| CommitError::Succession(error.to_string()))?;
+    // A rule the transaction took out raises nothing.
+    diverged.retain(|raised| raised.rules.iter().all(|rule| rules.contains(rule)));
+    let mut raised = diverged.clone();
+    rules.retain(|rule| !raised.iter().any(|known| known.rules.contains(rule)));
+    while !rules.is_empty() {
+        let error = match error.take() {
+            Some(error) => error,
+            None if raised.is_empty() => break,
+            None => match Box::pin(candidates_of(&view.only(on, &rules), read)).await? {
+                Ok(_) => break,
+                Err(error) => error,
+            },
+        };
+        let mut found = Vec::new();
+        if rules.len() > 1 {
+            for rule in &rules {
+                let alone = view.only(on, from_ref(rule));
+                if let Err(error) = Box::pin(candidates_of(&alone, read)).await? {
+                    found.push(Raised {
+                        rules: vec![rule.clone()],
+                        concludes: concludes.clone(),
+                        error,
+                    });
+                }
+            }
+        }
+        if found.is_empty() {
+            found.push(Raised {
+                rules: rules.clone(),
+                concludes: concludes.clone(),
+                error,
+            });
+        }
+        if !found.iter().any(Raised::diverges) {
+            raised.extend(found);
+            break;
+        }
+        // The rest is asked again without those that do not settle.
+        found.retain(Raised::diverges);
+        rules.retain(|rule| !found.iter().any(|known| known.rules.contains(rule)));
+        diverged.extend(found.iter().cloned());
+        raised.extend(found);
+    }
+    Ok(raised)
 }
 
 /// The candidates `read` sees through `view`, or, inside, what the rules or
@@ -827,7 +917,11 @@ async fn candidates_of(
                 reason,
             }));
         }
-        Err(error) => return Ok(Err(error)),
+        Err(error) => {
+            #[cfg(test)]
+            RAISED.with(|raised| raised.set(raised.get() + 1));
+            return Ok(Err(error));
+        }
     };
     Ok(Ok(rows
         .into_iter()

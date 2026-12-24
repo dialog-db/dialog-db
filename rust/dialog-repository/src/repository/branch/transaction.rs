@@ -22,7 +22,7 @@ use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
-pub(crate) use succession::{settle, stored_claims};
+pub(crate) use succession::{RAISED, settle, stored_claims};
 pub use transact::Transact;
 
 use crate::Channel;

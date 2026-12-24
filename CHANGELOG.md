@@ -323,6 +323,9 @@ What this changes for you:
   rule derives failed with `CommitError::Read`. A read of what the rule
   derives fails as before, and a block or a layer that cannot be read still
   fails the commit.
+- Finding that a rule never settles takes as long as a read of all it
+  derives. A commit finds it once for each relation or collection it writes
+  one of, however many values it writes there.
 - An inductive rule's write lands so too beside a rule that never settles.
   For any other error the match that makes it is set aside, as before.
 - A commit still asks by key whether a rule derives what it writes. Only
@@ -342,7 +345,9 @@ What this changes for you:
   `CommitError::InductionDivergence` where the store holds both values and one
   is the newest, as it was where the store held one. Before, it landed: the
   second write was lost, so the rules seemed to settle. A replica that holds
-  such rules commits as before, with a rule set aside.
+  such rules commits as before, with a rule set aside. One rule that reads
+  a cell and writes two values into it is set aside from its first firing;
+  before, from its second.
 - Not fixed here (#1363): such rules never come to rest between two replicas,
   as before in most cases, and now also where both start from the same value
   and the rules arrive together.
