@@ -14,49 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a concept can be given other members, and is held as its definitions are, not as the first one was
-
-(#1355)
-
-A session refused a definition of a concept whose record has other members
-than an earlier one's, also after the earlier one was retracted, while a new
-session took it. Now both are taken, in every session and order.
-
-What this changes for you:
-
-- `Error::Unlike` is gone. Two definitions of other members both answer; of a
-  concept that holds one value a subject, one record is elected whole, which
-  may be the older definition's. The check warns, naming the other definition
-  and the `(retract rule:…)` that takes it away.
-- To change a concept's members, retract the old definition and write the new
-  one, in one text or in two.
-- Once its last definition is retracted a concept's name is no relation: a
-  read or a write through it is `Error::Undeclared` until it is defined or
-  claimed again.
-- A claim of the name of a concept that is defined is refused,
-  `Error::Supplants`, under the concept's own attribute too: it was taken, and
-  every read of the concept was then ambiguous. Retract the concept's rules
-  and write the claim and the concept, in one text or in two.
-
-Why: the same text was refused or taken depending on what the session had read.
-
-Compatibility: nothing stored is rewritten and no rule has another identity.
-
-### A value read through a claim of `any` is refused into a listing however it is written
-
-(#1368)
-
-A value read through a claim of `any` was refused where a rule or an effect
-asserted it into a listing, `[:done]`, and taken where one retracted it,
-wrote it under a key, or sent it from a view.
-
-What this changes for you:
-
-- Those are `Error::Unlisted` at the check too. Read the value through a
-  claim of the listing as well, or tie it to a listed case, `(?v = :done)`.
-
-Why: an unlisted case was stored under a claim that does not list it.
-
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -11302,6 +11259,49 @@ Why: a rule could not say a value by its shape, so a command could not be
 given a record, an entity could not be derived from one, and a syntax tree
 could not be taken apart in a rule. The pattern is the notation's struct
 with variables in it, one thing both ways.
+
+### Breaking: a concept can be given other members, and is held as its definitions are, not as the first one was
+
+(#1355)
+
+A session refused a definition of a concept whose record has other members
+than an earlier one's, also after the earlier one was retracted, while a new
+session took it. Now both are taken, in every session and order.
+
+What this changes for you:
+
+- `Error::Unlike` is gone. Two definitions of other members both answer; of a
+  concept that holds one value a subject, one record is elected whole, which
+  may be the older definition's. The check warns, naming the other definition
+  and the `(retract rule:…)` that takes it away.
+- To change a concept's members, retract the old definition and write the new
+  one, in one text or in two.
+- Once its last definition is retracted a concept's name is no relation: a
+  read or a write through it is `Error::Undeclared` until it is defined or
+  claimed again.
+- A claim of the name of a concept that is defined is refused,
+  `Error::Supplants`, under the concept's own attribute too: it was taken, and
+  every read of the concept was then ambiguous. Retract the concept's rules
+  and write the claim and the concept, in one text or in two.
+
+Why: the same text was refused or taken depending on what the session had read.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+
+### A value read through a claim of `any` is refused into a listing however it is written
+
+(#1368)
+
+A value read through a claim of `any` was refused where a rule or an effect
+asserted it into a listing, `[:done]`, and taken where one retracted it,
+wrote it under a key, or sent it from a view.
+
+What this changes for you:
+
+- Those are `Error::Unlisted` at the check too. Read the value through a
+  claim of the listing as well, or tie it to a listed case, `(?v = :done)`.
+
+Why: an unlisted case was stored under a claim that does not list it.
 
 ### A value can be a composite: a map, a record or a list, held as one value and read in place
 
