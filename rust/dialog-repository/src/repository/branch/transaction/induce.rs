@@ -939,7 +939,6 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
-    head: Option<Revision>,
     footprint: TriggerFootprint,
     /// Each durable layer's committed tree, by the layer's name,
     /// dispatched as the primary's is.
@@ -1254,11 +1253,10 @@ impl<'a> Dispatch<'a> {
     /// the trigger footprint at it (cached per head; one range scan over
     /// each of `dialog.rule/on` and `dialog.rule/reads` on a miss).
     async fn resolve<Env: RuleEnv>(view: View<'a>, env: &Env) -> Result<Dispatch<'a>, CommitError> {
-        let Some(head) = view.revision().cloned() else {
+        let Some(head) = view.revision() else {
             // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
-                head: None,
                 footprint: TriggerFootprint::default(),
                 layers: Vec::new(),
                 held: OverlayTriggers::default(),
@@ -1266,7 +1264,7 @@ impl<'a> Dispatch<'a> {
         };
 
         let cache = view.rule_cache();
-        let footprint = match cache.footprint(&head) {
+        let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
                 let mut footprint = TriggerFootprint::default();
@@ -1286,7 +1284,6 @@ impl<'a> Dispatch<'a> {
         };
         Ok(Dispatch {
             view,
-            head: Some(head),
             footprint,
             layers: Vec::new(),
             held: OverlayTriggers::default(),
@@ -1355,7 +1352,7 @@ impl<'a> Dispatch<'a> {
     /// where the footprint or the cache says; `None` where the tree is to
     /// be read.
     fn known(&self, index: Watch, key: &Entity) -> Option<Vec<Entity>> {
-        let Some(head) = &self.head else {
+        let Some(head) = self.view.revision() else {
             return Some(Vec::new());
         };
         let cache = self.view.rule_cache();
@@ -1375,7 +1372,7 @@ impl<'a> Dispatch<'a> {
         key: &Entity,
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
-        let Some(head) = &self.head else {
+        let Some(head) = self.view.revision() else {
             return Ok(Vec::new());
         };
         let the = match index {
@@ -1594,7 +1591,7 @@ impl<'a> Dispatch<'a> {
             return true;
         }
         for (_, line) in self.lines() {
-            let Some(head) = &line.head else {
+            let Some(head) = line.view.revision() else {
                 continue;
             };
             match line.view.rule_cache().transient(concept, head) {
@@ -1746,7 +1743,7 @@ impl<'a> Dispatch<'a> {
             + ConditionalSync
             + 'static,
     {
-        if self.head.is_none() {
+        if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
         let claims = committed(&self.view, source_selector(entity), env).await?;

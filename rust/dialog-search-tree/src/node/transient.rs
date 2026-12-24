@@ -803,6 +803,44 @@ where
         Ok(())
     }
 
+    /// Takes out the ops below `edge`, to which the left edge of this node
+    /// rose. They are all in the first link, whose range began at the old
+    /// edge.
+    pub(crate) fn take_below<K>(
+        &mut self,
+        edge: &[u8],
+    ) -> Result<Vec<NoveltyEntry<Value>>, DialogSearchTreeError>
+    where
+        K: self::Key,
+    {
+        let Some(link) = self.links.first_mut() else {
+            return Ok(Vec::new());
+        };
+        let mut shed = Shed::default();
+        link.consolidate(&mut shed);
+        let below = match &*link {
+            LinkNovelty::Open { run, .. } | LinkNovelty::Cached { entries: run, .. } => {
+                run.first().is_some_and(|entry| entry.key.as_slice() < edge)
+            }
+            LinkNovelty::Sealed(buffer) => match buffer.keys::<K>()?.next_key()? {
+                Some((_, key)) => key < edge,
+                None => false,
+            },
+        };
+        let mut taken = Vec::new();
+        if below {
+            let entries = link.lift::<K>(&mut shed)?;
+            let split = entries.partition_point(|entry| entry.key.as_slice() < edge);
+            taken.extend(entries.drain(..split));
+        }
+        self.absorb(shed);
+        self.total -= taken.len();
+        if let Some(weight) = self.weight.as_mut() {
+            *weight -= taken.iter().map(novelty_entry_weight).sum::<usize>();
+        }
+        Ok(taken)
+    }
+
     /// Re-homes ops after the separator at link `at`'s left edge moved to
     /// `bound` (a min-move edit in the subtree below). A rise strands ops in
     /// link `at` whose keys now sort below the bound: they belong to link

@@ -341,6 +341,9 @@ pub struct FormReport {
 pub enum Did {
     /// Facts asserted.
     Asserted(ConceptStatement),
+    /// A fact written about a definition of the form, said on it with a
+    /// key of no namespace, `@name :todo/card`.
+    Related(crate::Meta),
     /// Facts retracted: what [`stage`] says of every retraction, and once
     /// the commit has told what it found ([`DocumentReport::told`]), as
     /// [`apply`] has it do, those that were stored in the layer the
@@ -541,6 +544,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asserted(statement.clone()));
                 transaction.assert(statement.clone())
             }
+            Step::Relate(meta) => {
+                did.push(Did::Related(meta.clone()));
+                transaction.assert(meta.clone())
+            }
             Step::Retract(statement) => {
                 did.push(Did::Retracted(statement.clone()));
                 transaction.retract(statement.clone())
@@ -580,7 +587,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 let facts: Vec<_> = stored
                     .rows
                     .into_iter()
-                    .filter(|claim| claim.the().to_string().starts_with(RULE_FACTS))
+                    .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
                 if !facts.iter().any(|claim| {
                         *claim.the()
@@ -605,12 +612,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                     return Err(ApplyError::Generated(rule.clone()));
                 }
                 for claim in facts {
-                    // The rule's storage, withdrawn as the engine's own.
-                    transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
-                        the: claim.the.clone().into(),
-                        of: claim.of.clone(),
-                        is: claim.is.clone(),
-                    });
+                    transaction = withdraw(transaction, &claim);
                 }
                 did.push(Did::Uninstalled(rule.clone()));
                 transaction
@@ -648,6 +650,23 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
+
+/// Whether a fact of `the` about a rule goes when the rule is retracted:
+/// what it is stored as, and what its form said of it under
+/// `dialog.meta/`, which no document can retract on its own.
+fn goes_with_rule(the: &str) -> bool {
+    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// `transaction` with the fact `claim` of a rule withdrawn, as the
+/// engine's own.
+fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
+    let (the, of, is) = (claim.the.clone().into(), claim.of.clone(), claim.is.clone());
+    match claim.the().to_string().starts_with(RULE_FACTS) {
+        true => transaction.retract(dialog_query::rule::statement::RuleFact { the, of, is }),
+        false => transaction.retract(crate::Meta { the, of, is }),
+    }
+}
 
 /// The effects stored firing on `trigger` that a revoke of `name` takes,
 /// every one on it where `name` is `None`, retracted in `transaction` as
@@ -696,7 +715,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         let facts: Vec<_> = stored
             .rows
             .into_iter()
-            .filter(|claim| claim.the().to_string().starts_with(RULE_FACTS))
+            .filter(|claim| goes_with_rule(&claim.the().to_string()))
             .collect();
         // The label of the entity's own body: a peer may have stored
         // another beside it, which says nothing of this effect.
@@ -731,12 +750,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             continue;
         }
         for claim in facts {
-            // The rule's storage, withdrawn as the engine's own.
-            transaction = transaction.retract(dialog_query::rule::statement::RuleFact {
-                the: claim.the.clone().into(),
-                of: claim.of.clone(),
-                is: claim.is.clone(),
-            });
+            transaction = withdraw(transaction, &claim);
         }
         revoked.push(rule);
     }
