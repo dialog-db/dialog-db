@@ -95,6 +95,57 @@ async fn it_edits_a_tree_of_wide_values_after_a_delete() -> Result<()> {
     edited(2, 90, [&[4, 8, 12, 16, 20], &[14, 23, 2, 0]], [12, 5]).await
 }
 
+/// A delete of the first key of an index node moves the node's edge to the
+/// right. A write buffered in the node below the new edge is still read, and
+/// the key can be written again.
+#[dialog_common::test]
+async fn it_reads_a_write_buffered_below_the_edge_a_delete_moves() -> Result<()> {
+    let storage = Blocks::new();
+    let manifest = Manifest {
+        fanout_n: 1,
+        max_segment: 200,
+        frame_ceiling_factor: 1,
+        ..Manifest::default()
+    };
+    let mut edit = TransientTree::<TreeKey, Vec<u8>>::empty_with_manifest(test_subject(), manifest);
+    for at in [16, 17, 13, 0] {
+        edit = edit.insert(key(at), vec![1], &storage).await?;
+    }
+    let mut delta = Delta::zero();
+    let tree = edit.persist(&mut delta)?;
+    store(&mut delta, &storage);
+
+    let mut edit = HitchhikerTree::open(&tree).with_op_buf_size(1 << 20);
+    for at in [15, 18] {
+        edit = edit.insert(key(at), vec![2], &storage).await?;
+    }
+    let mut delta = Delta::zero();
+    let tree = Tree::at(test_subject(), edit.persist(&mut delta)?);
+    store(&mut delta, &storage);
+
+    let mut delta = Delta::zero();
+    let tree = tree
+        .edit()
+        .delete(&key(13), &storage)
+        .await?
+        .persist(&mut delta)?;
+    store(&mut delta, &storage);
+    assert_eq!(tree.get(&key(15), &storage).await?, Some(vec![2]));
+
+    let mut delta = Delta::zero();
+    let tree = tree
+        .edit()
+        .insert(key(15), vec![3], &storage)
+        .await?
+        .persist(&mut delta)?;
+    store(&mut delta, &storage);
+    assert_eq!(tree.get(&key(15), &storage).await?, Some(vec![3]));
+    let rows = tree.stream_range(key(15)..=key(15), &storage);
+    let rows: Vec<_> = rows.try_collect().await?;
+    assert!(matches!(&rows[..], [row] if row.value == [3]));
+    Ok(())
+}
+
 fn xorshift(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
@@ -177,6 +228,14 @@ async fn program(seed: u64) -> Result<Option<String>> {
                 expected.len()
             )));
         }
+        // A read of one key goes down one path, where a scan sees every
+        // buffer on its way.
+        for at in 0..span as u32 {
+            let key = key(at);
+            if tree.get(&key, &storage).await?.as_ref() != expected.get(&key) {
+                return Ok(Some(format!("round {round}: a read of key {at} is wrong")));
+            }
+        }
     }
     // The tree these entries make on their own, whatever led to it.
     let mut alone = empty();
@@ -196,8 +255,11 @@ async fn program(seed: u64) -> Result<Option<String>> {
 #[dialog_common::test]
 async fn it_edits_a_tree_in_any_order_over_split_frames() -> Result<()> {
     let count = std::env::var("PROGRAMS").map_or(Ok(400), |count| count.parse())?;
+    let from = std::env::var("FROM").map_or(Ok(0), |from| from.parse())?;
     let mut wrong = Vec::new();
-    for seed in 0..count {
+    // Seed 7340 is the first to lift a write past a piece of a split frame
+    // that could have stayed as it is stored.
+    for seed in [7340].into_iter().chain(from..from + count) {
         if let Some(what) = program(seed).await? {
             wrong.push(format!("seed {seed}, {what}"));
         }
