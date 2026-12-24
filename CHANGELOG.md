@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
+
+[#1442](https://github.com/dialog-db/dialog-db/pull/1442), for
+[#1431](https://github.com/dialog-db/dialog-db/issues/1431).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. A young branch therefore
+stores one entry, the first fact it ever wrote, and holds the rest in the
+buffer. A pull that took over a retraction of that first fact deleted the
+entry, and the buffer above it was dropped with it: facts nobody had
+retracted, the replica's own among them, and their history. It took a pull
+between two sides that had each made eight commits or more since they last
+met, by the side that had made more.
+
+What this changes for you:
+
+- A deletion inside the tree moves the writes buffered over what it empties
+  to where they still belong, so a pull loses none of them.
+- Upgrade every replica of a space. An older one can still lose facts in such
+  a pull, and the loss reaches the replicas that pull it.
+- Facts already lost do not come back, nor by pulling a replica that still
+  has them: the damaged replica counts them as seen. Assert them again.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  0.5.0 reads what this release writes, and there is nothing to run.
+
 ### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
 
 [#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
