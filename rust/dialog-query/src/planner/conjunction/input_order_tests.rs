@@ -32,8 +32,11 @@ use dialog_storage::provider::storage::VolatileSpace;
 /// How many entities each case stores.
 const THINGS: usize = 40;
 
+/// Named at different lengths: the table of a recursion holds its rows by
+/// keys that begin with a length, so it is in the entities' order where
+/// they are of one length, and not here.
 fn thing(at: usize) -> Entity {
-    format!("id:thing-{at:03}").parse().expect("an entity")
+    format!("id:thing-{at}").parse().expect("an entity")
 }
 
 /// An entity too long to stand in the key of a fact whose value it is.
@@ -168,7 +171,17 @@ async fn things() -> Result<(Branch, Operator)> {
             .assert(the!("long/plain").of(long(at)).is(at as u64))
             .assert(the!("pair/a").of(this.clone()).is(at as u64))
             .assert(the!("pair/b").of(this.clone()).is(back as u64))
-            .assert(the!("pair-of/a").of(this).is(back as u64));
+            .assert(the!("pair-of/a").of(this.clone()).is(back as u64))
+            .assert(
+                the!("ring/next")
+                    .of(this.clone())
+                    .is(thing((at + 17) % THINGS)),
+            );
+        if at >= THINGS / 2 {
+            transaction = transaction
+                .assert(the!("ring/to").of(thing(0)).is(this.clone()))
+                .assert(the!("ring/to").of(this.clone()).is(this));
+        }
     }
     transaction.commit().publish().perform(&operator).await?;
     Ok((branch, operator))
@@ -195,9 +208,10 @@ fn assert_answers(rows: &[Match], things: impl Iterator<Item = usize>, times: us
         })
         .collect();
     told.sort();
-    let expected: Vec<String> = things
+    let mut expected: Vec<String> = things
         .flat_map(|at| vec![thing(at).to_string(); times])
         .collect();
+    expected.sort();
     assert_eq!(told, expected);
 }
 
@@ -404,6 +418,68 @@ async fn it_merges_an_optional_derived_relation() -> Result<()> {
     .await?;
     assert_answers(&rows, 0..THINGS, 1);
     assert!(rows.iter().all(|row| row.value_of("value").is_some()));
+    Ok(())
+}
+
+/// Rules on a cycle: `ring/to` of a thing is each one that its
+/// `ring/next` leads to, which is all of them.
+fn around() -> Result<RuleRegistry> {
+    let to = || -> Result<ConceptDescriptor> {
+        Ok(ConceptDescriptor::try_from(vec![(
+            "value",
+            AttributeDescriptor::new(the!("ring/to"), "", Cardinality::Many, None),
+        )])?)
+    };
+    let of = |the: Relation, of: &str, is: &str| {
+        let many = Some(Cardinality::Many);
+        reading(the, Term::<Entity>::var(of), Term::var(is), many)
+    };
+    let mut rules = RuleRegistry::new();
+    rules.register(DeductiveRule::new(
+        to()?,
+        vec![of(the!("ring/next"), "this", "value")],
+    )?)?;
+    rules.register(DeductiveRule::new(
+        to()?,
+        vec![
+            of(the!("ring/to"), "this", "between"),
+            of(the!("ring/next"), "between", "value"),
+        ],
+    )?)?;
+    Ok(rules)
+}
+
+/// A relation on a cycle of rules is merged on its value, of one entity,
+/// and on its entity, read as a fact and as an attribute concept.
+#[dialog_common::test]
+async fn it_merges_a_relation_on_a_cycle_of_rules() -> Result<()> {
+    let to = |of: Term<Entity>, is: &str| {
+        scan(
+            Term::from(the!("ring/to")),
+            of,
+            Term::var(is),
+            Cardinality::Many,
+        )
+    };
+    let concept = reading(
+        the!("ring/to"),
+        Term::<Entity>::var("this"),
+        Term::var("to"),
+        Some(Cardinality::Many),
+    );
+    for (premise, times) in [
+        (to(Term::from(thing(0)), "this"), 1),
+        (to(Term::var("this"), "to"), THINGS),
+        (concept, THINGS),
+    ] {
+        let rows = merged(
+            vec![premise, read(the!("thing/plain"), "plain")],
+            around()?,
+            Match::new(),
+        )
+        .await?;
+        assert_answers(&rows, 0..THINGS, times);
+    }
     Ok(())
 }
 
