@@ -14,6 +14,21 @@ says how to cut a release.
 
 ## Unreleased
 
+### A write reads the nodes its buffered writes go to together
+
+[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
+
+When the writes buffered in an index node outgrow it, it hands the largest
+groups to its children. It read those children one after another, and over a
+remote each took a round trip. It now reads them together, level by level.
+
+What this changes for you:
+
+- A commit or a merge that has to fetch such nodes waits for fewer round trips.
+  The nodes it reads and the tree it writes are the same.
+
+Why: which children take writes is known before any of them is read.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
@@ -151,7 +166,8 @@ What this changes for you:
   written into a listing is refused, `Error::Unlisted`, as the value is.
 - A value computed by `coalesce` and written into a type is stored only
   where its source is of the type. A case that a listing does not list is
-  still let through ([#1316](https://github.com/dialog-db/dialog-db/issues/1316)).
+  refused by a change of its own
+  ([#1564](https://github.com/dialog-db/dialog-db/pull/1564)).
 
 Why: what a definition binds is a fact about that definition, and a peer
 may add another at any time. A type taken from it made a reader's identity
@@ -159,6 +175,8 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
+- A body accepted in more orders (#1571) is stored as any rule is. Nothing
+  is rewritten, and there is nothing to run.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
   hold the earlier form of a reader beside the new one: both answer, and
@@ -1849,7 +1867,8 @@ This one also showed where the delete only took a key out of its leaf.
 
 What this changes for you:
 
-- An edit after such a delete succeeds, and every buffered write is read.
+- An edit after such a delete succeeds, and every buffered write is read,
+  unless an earlier release had damaged the tree already (below).
 - Neither fault was seen at the default tree sizes, in trees of up to three
   million entries. Trees of small nodes show both at once.
 
@@ -1858,10 +1877,14 @@ Why: a buffered write is an entry of the tree like any other.
 #### Compatibility and migration
 
 - What a replica stores and syncs keeps its form, and nothing is rewritten.
-- A tree that such a delete has already damaged is not repaired. In it a look-up
-  of a key finds nothing where a scan finds its value. Some keys are found again
-  after further edits near them, most are not. This was seen in trees of small
-  nodes alone: no way to it is known at the default sizes.
+- A tree that such a delete has already damaged is not repaired. Mostly a scan
+  of it no longer finds what was written. More rarely a look-up of a key finds
+  nothing where a scan finds its value, or the tree reads right and an edit of
+  it still fails, with "Forced index run member was not an index node" or
+  "Fused subtrees had mismatched heights". Such a tree can refuse every further
+  commit ([#1577](https://github.com/dialog-db/dialog-db/issues/1577)). This was
+  seen in trees of small nodes alone: no way to it is known at the default
+  sizes.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
@@ -2795,43 +2818,6 @@ What this changes for you:
 Why: replicas hold part of a tree and fetch the rest on demand, so what a
 read fetches may not grow with rules it has nothing to do with.
 
-### Breaking: an attribute on a form that nothing reads is refused
-
-[#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
-
-An attribute written on an `induce`, `effect`, `deduce`, `deduce*`,
-`concept` or `view/html` that nothing reads there was ignored. `(induce
-{:when … :assert … :in :session})` reads as a rule that writes into the
-session, and it wrote into the primary. It is now refused at the check, as
-it is since #1239 on a form that writes once.
-
-What this changes for you:
-
-- `Error::Unread(attributes)` refuses these forms too, with any attribute
-  but `:name`, `:on` and a `:description` that is text. It names each,
-  sorted.
-- A layer is written inside the fact: `(assert (?t :a/u ?x :in
-  :session))`.
-- `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
-- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on every
-  rule, `Error::Unnamed`. It was on an effect alone.
-- The `:name` of a `deduce` is stored nowhere, and a `deduce` that says
-  another than the relation it derives into is taken with a warning, as an
-  `induce` with a name and no `:on` is.
-- A rule about syntax, a `deduce` that reads `(expand …)`, is held to the
-  same: it takes a `:name` and a `:description`, and nothing else.
-- A `claim` refuses a `:description` that is not text, with
-  `Error::Unread`, and one said twice. Both were ignored.
-
-Why: what the notation accepts means what it says.
-
-#### Compatibility and migration
-
-- A rule installed from a form with an attribute nothing reads stays
-  installed and runs as before: the attribute was never stored. Nothing is
-  rewritten, and there is nothing to run. Checking the document again
-  refuses it.
-
 ### Breaking: the rows of a view are what they show, whatever leads to them
 
 [#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes
@@ -2899,6 +2885,43 @@ What this changes for you:
 
 Why: whether a view was right depended on what its rows happened to show and
 on the order of its premises, and one that was wrong was accepted.
+
+### Breaking: an attribute on a form that nothing reads is refused
+
+[#1544](https://github.com/dialog-db/dialog-db/pull/1544), for [#1240](https://github.com/dialog-db/dialog-db/issues/1240).
+
+An attribute written on an `induce`, `effect`, `deduce`, `deduce*`,
+`concept` or `view/html` that nothing reads there was ignored. `(induce
+{:when … :assert … :in :session})` reads as a rule that writes into the
+session, and it wrote into the primary. It is now refused at the check, as
+it is since #1239 on a form that writes once.
+
+What this changes for you:
+
+- `Error::Unread(attributes)` refuses these forms too, with any attribute
+  but `:name`, `:on` and a `:description` that is text. It names each,
+  sorted.
+- A layer is written inside the fact: `(assert (?t :a/u ?x :in
+  :session))`.
+- `:on` on a `deduce` is refused as before, `Error::Untriggerable`.
+- A `:name` that is no keyword, `5` or `"n"` or `_`, is refused on every
+  rule, `Error::Unnamed`. It was on an effect alone.
+- The `:name` of a `deduce` is stored nowhere, and a `deduce` that says
+  another than the relation it derives into is taken with a warning, as an
+  `induce` with a name and no `:on` is.
+- A rule about syntax, a `deduce` that reads `(expand …)`, is held to the
+  same: it takes a `:name` and a `:description`, and nothing else.
+- A `claim` refuses a `:description` that is not text, with
+  `Error::Unread`, and one said twice. Both were ignored.
+
+Why: what the notation accepts means what it says.
+
+#### Compatibility and migration
+
+- A rule installed from a form with an attribute nothing reads stays
+  installed and runs as before: the attribute was never stored. Nothing is
+  rewritten, and there is nothing to run. Checking the document again
+  refuses it.
 
 ### A select's head fold is named by what it folds, not by how it is written
 
@@ -3077,6 +3100,91 @@ name a rule what it is not.
   before. So does this release a body a peer wrote whose label no rule
   it labels holds, such as a trigger the rule does not read. Nothing
   need be run.
+
+### Breaking: a head states its format level, and this release mints level 1, which a 0.5 release refuses
+
+[#1545](https://github.com/dialog-db/dialog-db/pull/1545), for [#1446](https://github.com/dialog-db/dialog-db/issues/1446).
+
+A branch head (`Revision`) carries format fields, `Revision::format`:
+`code, length, value` integers, as a search-tree node's manifest
+carries its tree's settings. The one field is the format level, a
+number a reader compares against the highest level it reads
+(`READS_UP_TO`). A head at a higher level, or one carrying an odd field
+code the reader does not know, is refused wherever a head is taken: a
+pull (adopting, fast-forwarding or merging), observing a remote,
+creating a branch at a revision or resetting one to it, a push onto a remote (whose head is
+verified first), opening or refreshing a branch, a commit's base, a
+race merge's re-read, a transaction run again after a lost race, a
+snapshot of a revision, and a download of one. A fetch still hands the
+revision out. A head refused for its level never enters a branch handle,
+not for a moment: every handle keeps the head it held, so a read or
+commit through one afterwards is refused again rather than reading the
+newer tree. A head is never minted over one this release does not read.
+The level lives in the head, which a branch's revision cell holds, and
+nowhere in the tree: a revision's in-tree record is what it was. A stack
+layer has no cell of its own and is found only through its pointer in
+the primary's tree, so the primary's level gates it.
+This release mints level 1 and reads up to level 1. Level 0 is what
+0.5.0 wrote, a head carrying no fields; level 1 is what a release
+reading level 0 alone would misread or read in part: a label outside the
+subset 0.5 stores, which it skips as a corrupt entry; a map, a list, a
+record or a set, whose type it does not know; a rule body in formats 4 to
+6, which it sets aside. Every head this release
+mints is at level 1, including one minted over a level-0 head, and a
+merge is at the higher of its two sides.
+
+What this changes for you:
+
+- New: `Revision::format` (`Fields`), `Fields::level`, `READS_UP_TO`
+  and `MINTS` (both 1), and `Revision::readable()`. Building a
+  `Revision` by struct literal needs the new field.
+- Changed: `Revision::advance` and `Revision::merge` return
+  `Result<Revision, HistoryError>`, refusing to mint over a head this
+  release does not read.
+- Changed: `Repository::snapshot`, `Repository::snapshot_in` and
+  `Snapshot::new` return `Result<Snapshot, ResolveError>`, refusing a
+  revision this release does not read.
+- New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
+  `HistoryError::UnknownField { code }`, carried as the
+  `DialogCorpusError` variants of the same names; `ResolveError::NewerFormat`,
+  `ResolveError::UnknownField` and `ResolveError::MalformedHead` for a
+  local head (`Branch::open`, `Branch::refresh`, a commit). Creating a
+  branch at such a revision is refused with `BranchError::Refused`.
+  Resetting a branch to one is refused with `Rejection::Unsupported`, and
+  downloading one with `DownloadError::Resolve`.
+  Matching these enums exhaustively needs the new arms.
+
+Why: a release that writes what an older one would misread needs a way
+to stop the older one before it reads, without rewriting stored trees.
+The level is a number compared, not a field recognized: a known field
+read whatever its value is a silent misreading, as the search tree's
+manifest showed with `value_encoding`.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. Heads and records an older release stored read
+  as level 0, and the first commit on a branch mints level 1 over them.
+- **Upgrade every replica of a space together.** Every head this release
+  mints carries the level-1 field, signed. 0.5.0 does not know the field and
+  reads such a head as one with a bad signature (`InvalidSignature`); the
+  release cut from `release/0.5` refuses it by its level
+  (`NewerFormat { level: 1, reads_up_to: 0 }`). Neither reads it in part:
+  from the first commit this release pushes to a branch, a replica on 0.5
+  can neither pull that branch nor push to it, and goes on answering and
+  committing from what it holds. Once upgraded it pulls, merges and pushes
+  what it wrote meanwhile.
+- A replica of this release that only pulls leaves a level-0 head as it is,
+  so replicas on 0.5 go on reading that branch until this release writes to
+  it.
+- A replica on 0.5.0 that fetched such a head kept it without its level. After
+  the upgrade, `pull().assuming_upstream()` fails with `InvalidSignature` on
+  that branch until a plain pull or a fetch has asked the remote once.
+- Do not open the storage of an upgraded replica with 0.5.0 again: it checks
+  a head it takes from a remote, not the one in its own storage. The release
+  cut from `release/0.5` refuses to open such a branch.
+- Trees are laid out as before: a revision record encodes and is
+  signed as an older release's, whatever the head's level, so an older
+  release verifies it, and a commit writes the blocks it wrote before.
 
 ### In a browser, a read of a large object goes on when nobody waits for it
 
@@ -3538,6 +3646,27 @@ forging `dialog.concept/transient` turned a concept into a command. What the
 engine keeps is written by the engine alone, refused where an author can
 act on it, at the check, at install and at the commit.
 
+### Breaking: an effect on an entry of a collection is refused as one
+
+[#1553](https://github.com/dialog-db/dialog-db/pull/1553), for [#1524](https://github.com/dialog-db/dialog-db/issues/1524).
+
+`(effect (?x :todo/tags* {"home" ?v}) …)` was refused with `no premise under
+:when reads it`, which its head does. The refusal says now that an effect
+cannot fire on an entry of a collection yet, and what to write instead.
+
+What this changes for you:
+
+- The refusal is `Error::EntryTrigger`, of the kind `entry-trigger`, where it
+  was `Error::Untriggered`. It is new, so a `match` over every `Error` has to
+  name it.
+- It is the same for an entry named in full, `:on :app.todo.tags/home`.
+- Written with no trigger, `(induce {:when #{(?x :todo/tags* {"home" ?v})}
+  :assert #{(?x :todo/home ?v)}})`, the rule is taken as before. It fires on a
+  write of any relation its premises read.
+- An effect on a trigger no premise reads is refused as before.
+
+Why: a refusal has to say something its author can act on.
+
 ### A window over a keyed collection read by its entries reads a window's worth too
 
 [#1116](https://github.com/dialog-db/dialog-db/pull/1116) (branch `wip/m3-attribute-bound`).
@@ -3937,6 +4066,56 @@ What this changes for you:
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
+### Breaking: what a `coalesce` gives is held to the claim it is written into
+
+[#1564](https://github.com/dialog-db/dialog-db/pull/1564), for
+[#1316](https://github.com/dialog-db/dialog-db/issues/1316).
+
+A `coalesce` gives its source or its fallback. The check of a write looked at
+the source alone, and not at whether it is a listed case. So a rule could store
+`:huge` under a claim that lists `[:done :todo]`.
+
+What this changes for you:
+
+- A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
+  into a claim of `[:done :todo]` is refused at the check, with
+  `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
+  fallback that is a variable, a member of a record, written in place or by an
+  equality, an entry of a keyed collection, a retraction and a command a page
+  sends.
+- A record given whole is held to the members its claim declares: `"none"` or
+  `{:b 2}` as the fallback of a `{:a text}` is refused with `Error::Mistyped`.
+  So is a record with a member read as `any`, and a value read as `any`: the
+  engine does not narrow a record given whole to the claim's members. Read the
+  members by name, with their types. A member written by its name is taken and
+  narrowed, but for one a pattern takes out of a plain `any`
+  ([#1580](https://github.com/dialog-db/dialog-db/issues/1580)).
+- A key that names no member of the record, `{:a "s" "k" 1}`, and a set are
+  refused there too.
+- Where `coalesce`s give each other in a ring, what else gives any of them is
+  held to the claim.
+- A source read as `any` or `keyword` is refused there too, as it is when it is
+  written with no `coalesce`. Read it as the cases: `(?t :c/any ([:done :todo]
+  ?u))`.
+- A fallback of another type, `"none"` where the claim is a `natural`, is
+  refused with `Error::Mistyped`.
+- A fallback that does not fit is refused also where the source is always there,
+  so that it is never given. Such a rule ran before. One that a peer stored
+  still does.
+- The error names the source or the fallback that does not fit, and what to
+  write. It is in the new field `given` of `Unlisted` and `Mistyped`.
+- The error for an unlisted value says to type the variable where it is read,
+  `([:done :todo] ?v)`. That is now taken in a premise of a view and of an
+  `(induce {:when …})` too, where it was refused as not built.
+
+Why: what a claim lists is all it holds, whichever way a value comes in.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no identity moves and there is nothing to run. A
+  rule stored before is not checked again, and answers what it answered. Its
+  text is refused where it is submitted anew.
+
 ### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
 
 [#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
@@ -4074,6 +4253,25 @@ What this changes for you:
 
 Why: what the check accepts must run, and data a peer writes must not
 change what unrelated data answers.
+
+### The order of reads that may be missing does not decide whether a body is accepted
+
+[#1571](https://github.com/dialog-db/dialog-db/pull/1571), for [#1535](https://github.com/dialog-db/dialog-db/issues/1535).
+
+One value read by facts that may each be missing, two of them of number
+types and one of another kind, was accepted or refused by the order they
+were written in: `(?p :a/text (option ?x)) (?p :a/natural (option ?x))
+(?p :a/integer (option ?x))` was accepted, and refused with the text last.
+
+What this changes for you:
+
+- Such a body is accepted in every order. It matches where every one of the
+  facts is missing, as the accepted order did: no value is of all the types.
+- Two number types that may both be missing, with no read of another kind
+  beside them, stay refused, `Error::Unsupported`, in the same words in
+  either order.
+
+Why: premises have no order, so none may decide what is accepted.
 
 ### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
 
@@ -4270,6 +4468,24 @@ accepted and answered less than the same read in a select.
   the upgrade with nothing run, and v0.5.0 reads the rules this release
   stores as before (it answers their keyed reads from written entries
   alone).
+
+### `(max ?v)` and `(min ?v)` read a relation that is derived from itself
+
+[#1477](https://github.com/dialog-db/dialog-db/pull/1477), for [#1378](https://github.com/dialog-db/dialog-db/issues/1378).
+
+`(?x :k/r* (max ?v))` in a rule's body, where a rule of `:k/r*` reads `:k/r*`,
+picks among every value the rules derive for `?x`, stored values included, as
+it does for a relation no rule reads itself.
+
+What this changes for you:
+
+- Such a rule was accepted, and every read of it failed: "is derived on a
+  cycle of rules, whose rows keep no layer, cause, pick ...". It answers now,
+  asked once and live. So do the engine's `last` and `top`.
+- A read that binds the layer, the cause or whether a fact was deduced is
+  still refused of such a relation, with the same error less the pick.
+
+Why: what the check accepts must answer.
 
 ### A value read as two types no value is of is refused by name at the check, and a select whose first read takes a record apart joins
 
@@ -4551,6 +4767,27 @@ What this changes for you:
 - A rule concluding several `(syntax …)`, one of which is no core form, `(syntax (assert ?a)) (syntax (frobnicate ?a))`, `(syntax 42)` or `(syntax (select …))`, is refused, `Error::Refused`, as the single conclusion is, said as that form; nothing of its use is written. The member was dropped and the others applied.
 
 Why: a rule concludes one fact a conclusion everywhere else; `all` was a form a document could write and the notation read in a way of its own.
+
+### A relation dialog derives of its revisions is read under any type that takes its values
+
+[#1590](https://github.com/dialog-db/dialog-db/pull/1590), for [#689](https://github.com/dialog-db/dialog-db/issues/689).
+
+`(claim (:rev/edition natural) :dialog.revision/edition)` answers a row for
+each revision. A claim over such a relation answered only under the exact type
+that dialog concludes it under, width included, and nothing under any other.
+
+What this changes for you:
+
+- An edition reads as `natural`, `integer`, `float` and `any`, each as it
+  reads a stored number, in a `select`, a concept, a rule and a standing read.
+- Under a type that takes no such value, `text` say, it answers nothing, as a
+  stored number does.
+
+Why: the type of a claim says how a value is read, and it says the same of a
+value that is derived.
+
+Compatibility: nothing stored is rewritten. A rule already stored that reads
+such a relation under another type starts to answer.
 
 ### The check refuses what the commit would: writes into `dialog.`, invalid attribute names, channel deductions, unlisted cases through a variable
 
