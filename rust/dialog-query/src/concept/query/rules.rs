@@ -30,7 +30,7 @@ use crate::rule::deductive::within::Within;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 /// When a rule was installed, in the order the program analysis sets
 /// rules aside: the newest rule of a cycle goes first, since the rules
@@ -97,9 +97,10 @@ pub struct ConceptRules {
     /// evaluation while nothing is stored under those attributes.
     exact: Option<Arc<Exact>>,
     /// The stored-facts branch of a relation some installed rule says the
-    /// elector of ([`DeductiveRule::gathering`]), made when first asked
-    /// for.
-    gathering: OnceLock<Option<DeductiveRule>>,
+    /// elector of ([`DeductiveRule::gathering`]), `None` where none does.
+    /// Behind a pointer, since every read moves and clones the bundle and
+    /// most hold none.
+    gathering: Option<Arc<DeductiveRule>>,
 }
 
 /// The one rule that derives every derived attribute of a selecting
@@ -157,7 +158,7 @@ impl ConceptRules {
             program: None,
             continuation: None,
             exact: None,
-            gathering: OnceLock::new(),
+            gathering: None,
         }
     }
 
@@ -172,16 +173,7 @@ impl ConceptRules {
     /// The rule reading every stored claim, where some installed rule
     /// names an elector.
     fn gathers(&self) -> Option<&DeductiveRule> {
-        if !self
-            .installed
-            .iter()
-            .any(|rule| rule.write_elect().is_some())
-        {
-            return None;
-        }
-        self.gathering
-            .get_or_init(|| DeductiveRule::gathering(self.implicit.conclusion()))
-            .as_ref()
+        self.gathering.as_deref()
     }
 
     /// Attach the covering rule a selecting concept evaluates exactly by
@@ -266,6 +258,9 @@ impl ConceptRules {
                 self.installs[position] = installed;
             }
         } else {
+            if self.gathering.is_none() && rule.write_elect().is_some() {
+                self.gathering = DeductiveRule::gathering(self.implicit.conclusion()).map(Arc::new);
+            }
             self.installed.push(rule);
             self.installs.push(installed);
             self.plans.write().unwrap().clear();
@@ -297,6 +292,13 @@ impl ConceptRules {
         if self.installed.len() != before {
             self.plans = Arc::new(RwLock::new(HashMap::new()));
             self.exact = None;
+            if self
+                .installed
+                .iter()
+                .all(|rule| rule.write_elect().is_none())
+            {
+                self.gathering = None;
+            }
         }
         self
     }

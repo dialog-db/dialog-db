@@ -14,83 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a stored rule can say how its relation elects
-
-For [#1237](https://github.com/dialog-db/dialog-db/issues/1237).
-
-A deduction's write takes `elect` beside its value: `{"apply": "max",
-"member": "at"}` elects the candidate whose record holds the greatest `at`,
-`min` the least, and without a `member` the value itself is ranked. It is
-said of the relation. Every rule concluding the relation derives its
-candidates, and a read elects among all of them, those of a rule that names
-no elector included. Every fact stored in a cell is a candidate too, in every
-layer, whichever of them would stand in a relation with no elector. In a
-keyed collection a rule says it of the entry whose key it writes, or of every
-entry where its key is a variable.
-
-In the notation the elector is written where it was, `(concept (?p
-:app/latest {:at (max ?t)}) …)`, and is stored in that definition's one rule.
-It was a pair of rules electing among that definition's own matches, so a
-second definition with no elector could answer over a greater one.
-
-What this changes for you:
-
-- `rule::write::Write` has a new public field, `elect: Option<Elect>`. A
-  `Write` built field by field needs `elect: None`.
-- `TypeError` has a new variant, `WriteElect`. An elector is refused in an
-  induction, in a retraction, beside a fold, for an aggregate other than
-  `max` and `min`, on a relation that holds every value, and by a member that
-  the value written never holds.
-- In the notation, a `deduce` may name an elector in its head as a `concept`
-  does. A second definition of a relation that names another elector is
-  refused, `Error::Electors`, in one document and in a later one. To change
-  the elector, retract the rule that names it in the same document. An elector
-  on a starred relation, `:app/top*`, is refused, `Error::ElectsEvery`; it was
-  accepted, and the relation answered one record of the many its name says.
-- Two replicas that each stored a value in such a relation without having
-  seen the other's elect among both. A smaller value stored in a layer does
-  not hide a greater one in another under `max`. A write still replaces the
-  older value its own layer holds.
-- Values rank in their own order, whatever values a type lists. A record
-  without the member ranks below every one that has it, and a tie goes to
-  the newest.
-- Rules that name two electors of one relation, which a pull can bring
-  together, each elect among their own candidates. The ordinary election
-  then picks among those and the candidates of rules that name none.
-- An elector counts for a read only when the read's type reads what its rule
-  derives.
-- A rule that reads a relation it helps to elect, directly or through other
-  rules, is set aside and reported under `dialog.rule/quarantined`, as one
-  that negates what it derives is. A read of every value counts as well,
-  `app/latest*` for one: a rule that reads it and derives a candidate works
-  while no rule elects, and is set aside once one does. Of the rules that
-  read the relation on the cycle, the one installed last is set aside.
-- In a keyed collection with an entry on a cycle, a rule may read another
-  entry that elects, as long as that entry reads nothing of the collection's
-  cycle. Where it does, the elector's rule and one that reads the entry do not
-  stand together, and the one installed last is set aside. So a rule that
-  answered can stop when a pull brings an elector installed before it, and it
-  is then the rule reported under `dialog.rule/quarantined`.
-
-Why: the greatest of a relation's candidates was picked by one rule among
-its own, so a second rule of the relation was not compared with it.
-
-#### Compatibility and migration
-
-- Nothing is rewritten, and a rule that names no elector keeps its body and
-  its identity.
-- The pair of rules an earlier release stored for `(max ?t)` or `(min ?t)`
-  answers as it did. Evaluating the same text again stores the new rule beside
-  the pair, and the pair's record is one candidate among the others: retract
-  the pair with `(retract rule:…)` to be rid of it. An older release reads the
-  pair and not the new rule, so the relation answers there from the pair for as
-  long as it is kept, and from neither once it is retracted.
-- A rule that names one is stored in format 6. A release that does not read
-  that format, 0.5.0 included, sets the whole rule aside and reports it, so
-  the relation answers there without its candidates.
-- A peer's rule whose elector is refused here is set aside whole and reported
-  under `dialog.rule/invalid`.
-
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
@@ -7250,6 +7173,83 @@ What this changes for you:
 Why: the maintainer's word, "more forms add things to keep in
 mind/context": a line already says each of these, so the wrapper was a
 second spelling of one thing.
+
+### Breaking: a stored rule can say how its relation elects
+
+For [#1237](https://github.com/dialog-db/dialog-db/issues/1237).
+
+A deduction's write takes `elect` beside its value: `{"apply": "max",
+"member": "at"}` elects the candidate whose record holds the greatest `at`,
+`min` the least, and without a `member` the value itself is ranked. It is
+said of the relation. Every rule concluding the relation derives its
+candidates, and a read elects among all of them, those of a rule that names
+no elector included. Every fact stored in a cell is a candidate too, in every
+layer, whichever of them would stand in a relation with no elector. In a
+keyed collection a rule says it of the entry whose key it writes, or of every
+entry where its key is a variable.
+
+In the notation the elector is written where it was, `(concept (?p
+:app/latest {:at (max ?t)}) …)`, and is stored in that definition's one rule.
+It was a pair of rules electing among that definition's own matches, so a
+second definition with no elector could answer over a greater one.
+
+What this changes for you:
+
+- `rule::write::Write` has a new public field, `elect: Option<Elect>`. A
+  `Write` built field by field needs `elect: None`.
+- `TypeError` has a new variant, `WriteElect`. An elector is refused in an
+  induction, in a retraction, beside a fold, for an aggregate other than
+  `max` and `min`, on a relation that holds every value, and by a member that
+  the value written never holds.
+- In the notation, a `deduce` may name an elector in its head as a `concept`
+  does. A second definition of a relation that names another elector is
+  refused, `Error::Electors`, in one document and in a later one. To change
+  the elector, retract the rule that names it in the same document. An elector
+  on a starred relation, `:app/top*`, is refused, `Error::ElectsEvery`; it was
+  accepted, and the relation answered one record of the many its name says.
+- Two replicas that each stored a value in such a relation without having
+  seen the other's elect among both. A smaller value stored in a layer does
+  not hide a greater one in another under `max`. A write still replaces the
+  older value its own layer holds.
+- Values rank in their own order, whatever values a type lists. A record
+  without the member ranks below every one that has it, and a tie goes to
+  the newest.
+- Rules that name two electors of one relation, which a pull can bring
+  together, each elect among their own candidates. The ordinary election
+  then picks among those and the candidates of rules that name none.
+- An elector counts for a read only when the read's type reads what its rule
+  derives.
+- A rule that reads a relation it helps to elect, directly or through other
+  rules, is set aside and reported under `dialog.rule/quarantined`, as one
+  that negates what it derives is. A read of every value counts as well,
+  `app/latest*` for one: a rule that reads it and derives a candidate works
+  while no rule elects, and is set aside once one does. Of the rules that
+  read the relation on the cycle, the one installed last is set aside.
+- In a keyed collection with an entry on a cycle, a rule may read another
+  entry that elects, as long as that entry reads nothing of the collection's
+  cycle. Where it does, the elector's rule and one that reads the entry do not
+  stand together, and the one installed last is set aside. So a rule that
+  answered can stop when a pull brings an elector installed before it, and it
+  is then the rule reported under `dialog.rule/quarantined`.
+
+Why: the greatest of a relation's candidates was picked by one rule among
+its own, so a second rule of the relation was not compared with it.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and a rule that names no elector keeps its body and
+  its identity.
+- The pair of rules an earlier release stored for `(max ?t)` or `(min ?t)`
+  answers as it did. Evaluating the same text again stores the new rule beside
+  the pair, and the pair's record is one candidate among the others: retract
+  the pair with `(retract rule:…)` to be rid of it. An older release reads the
+  pair and not the new rule, so the relation answers there from the pair for as
+  long as it is kept, and from neither once it is retracted.
+- A rule that names one is stored in format 6. A release that does not read
+  that format, 0.5.0 included, sets the whole rule aside and reports it, so
+  the relation answers there without its candidates.
+- A peer's rule whose elector is refused here is set aside whole and reported
+  under `dialog.rule/invalid`.
 
 ### A document is applied by the notation's own driver, its forms a sequence
 
