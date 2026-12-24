@@ -2699,7 +2699,7 @@ What this changes for you:
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
-### A rule whose head says a value that may be missing is refused, whichever read it comes from
+### Breaking: a rule whose head says a value that may be missing is refused, whichever read it comes from
 
 [#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), fixes [#1358](https://github.com/dialog-db/dialog-db/issues/1358).
 
