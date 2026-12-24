@@ -310,46 +310,56 @@ async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
     Ok(())
 }
 
-/// A number tied to a concept's field whose variable the concept's body
-/// reads as two declared number types, `float` and `float32`, is refused
-/// at the check as `Unsupported`, as one tied to the variable is: written
-/// in the field or tied to it by `=`, in either order of the body's
-/// reads. A field read from a relation of no declared type and from a
-/// `float32` one is a `float32`: the undeclared read is a hole the other
-/// fills (#1071), so a number tied to it is accepted, in either order
-/// (`type_hole.rs` checks what it answers). A concept whose field is read
-/// as one type is accepted too.
+/// A number tied to a concept's field, written in the field or tied to it
+/// by `=`, is compared as it is written, whatever number types the concept's
+/// body reads the field as and in whatever order: what a definition reads
+/// types no reader. `0.1` is no `float32`, so it meets the one kept as
+/// `float32` where the reader says that type, or the concept's claim does.
 #[dialog_common::test]
-async fn it_refuses_a_number_tied_to_a_field_read_as_two_number_types() -> Result<()> {
-    let mut wrong = Vec::new();
-    let reads = [
-        "(select (?p :c/k {:x 0.1}))",
-        "(select (?p :c/k {:x ?x}) (?x = 0.1))",
+async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
+    let facts = [
+        ("xyz.a/f", "x:1", Value::Float(0.5)),
+        ("xyz.a/f32", "x:1", Value::Float(0.5)),
+        ("xyz.a/any", "x:1", Value::Float(0.5)),
+        ("xyz.a/f", "x:2", Value::Float(f64::from(0.1_f32))),
+        ("xyz.a/f32", "x:2", Value::Float(f64::from(0.1_f32))),
+        ("xyz.a/any", "x:2", Value::Float(f64::from(0.1_f32))),
     ];
-    for concept in [
-        "(concept (?p :c/k {:x ?x}) (?p :a/f ?x) (?p :a/f32 ?x))",
-        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x) (?p :a/f ?x))",
+    for body in [
+        "(?p :a/f ?x) (?p :a/f32 ?x)",
+        "(?p :a/f32 ?x) (?p :a/f ?x)",
+        "(?p :a/any ?x) (?p :a/f32 ?x)",
+        "(?p :a/f32 ?x) (?p :a/any ?x)",
+        "(?p :a/f32 ?x)",
     ] {
-        for read in reads {
-            let refused = refusals(&format!("{concept} {read}"));
-            if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
-                wrong.push(format!("{concept} {read}: {refused:?}"));
+        for claim in ["", "(claim (:c/k {:x float32}) :xyz.c/k)"] {
+            // Read as a `float` too, the field is one, and fits no such claim.
+            if !claim.is_empty() && body.contains(":a/f ") {
+                continue;
+            }
+            let mut notebook = notebook(&facts).await?;
+            let concept = format!("{claim} (concept (?p :c/k {{:x ?x}}) {body})");
+            answered(&mut notebook, &concept).await?;
+            let rounded: &[&str] = match claim {
+                "" => &[],
+                _ => &["x:2"],
+            };
+            for (read, subjects) in [
+                ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),
+                ("(select (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
+                ("(select (?p :c/k {:x 0.1}))", rounded),
+                ("(select (?p :c/k {:x ?x}) (?x = 0.1))", rounded),
+                ("(select (?p :c/k {:x (float32 0.1)}))", &["x:2"]),
+                ("(select (?p :c/k {:x (float32 ?x)}) (?x = 0.1))", &["x:2"]),
+            ] {
+                assert_eq!(
+                    answered(&mut notebook, read).await?,
+                    set(subjects),
+                    "{concept} {read}"
+                );
             }
         }
     }
-    for concept in [
-        "(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f32 ?x))",
-        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x) (?p :a/any ?x))",
-        "(concept (?p :c/k {:x ?x}) (?p :a/f32 ?x))",
-    ] {
-        for read in reads {
-            let refused = refusals(&format!("{concept} {read}"));
-            if !refused.is_empty() {
-                wrong.push(format!("{concept} {read}: {refused:?}"));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
 

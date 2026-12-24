@@ -524,6 +524,11 @@ pub(crate) struct TriggerFootprint {
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
 
+/// Rules read as if they were not stored, each with the layer it is
+/// stored in; `None` for none, as in every read but one of the state
+/// before a pull.
+pub(crate) type Without = Option<Arc<Vec<(Entity, Entity)>>>;
+
 /// The rule facts of the layers a rule set was assembled over: what the
 /// set is a function of, so a later read whose layers hold the same rule
 /// facts is served it.
@@ -547,6 +552,9 @@ pub(crate) struct RuleKey {
     /// for a read that asks which of them raises. Shared, as a key is made,
     /// compared and dropped for every read and nearly none holds one.
     pub(crate) only: Option<Arc<(Entity, Vec<Entity>)>>,
+    /// The rules of the lines read as if they were not stored, each with
+    /// the layer it is stored in.
+    pub(crate) without: Without,
 }
 
 /// How many heads a rule cache holds the trigger footprint of
@@ -1601,6 +1609,7 @@ mod tests {
             overlays: Vec::new(),
             staged: Vec::new(),
             only: None,
+            without: None,
         }
     }
 

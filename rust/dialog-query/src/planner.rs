@@ -311,8 +311,7 @@ impl Planner {
             }
         }
 
-        let placed =
-            steps.len() > 1 && steps.iter().filter(|step| step.by_place()).nth(1).is_some();
+        let placed = steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
         Ok(Conjunction {
             steps,
             cost,
