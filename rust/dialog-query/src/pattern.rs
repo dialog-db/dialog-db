@@ -1683,7 +1683,7 @@ pub(crate) fn take_apart(
 }
 
 mod set;
-pub use set::{SetPart, SetPattern, SetPatternError, Specificity};
+pub use set::{SetPart, SetPattern, SetPatternError, Specificity, Unordered, Why};
 pub(crate) use set::{parted, telling};
 
 #[cfg(test)]

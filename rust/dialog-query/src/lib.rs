@@ -229,7 +229,7 @@ pub use optional::OptionalAttributeQuery;
 pub use parameters::*;
 pub use pattern::{
     ListPattern, MapPattern, MapPatternError, Pattern, SetPart, SetPattern, SetPatternError, Shape,
-    Specificity,
+    Specificity, Unordered, Why,
 };
 pub use planner::*;
 pub use predicate::*;

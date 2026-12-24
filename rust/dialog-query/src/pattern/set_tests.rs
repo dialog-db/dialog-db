@@ -7,7 +7,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::tests::{Operator, entity, read, store, text, unify, var};
+use super::tests::{Operator, entity, optional, read, store, text, unify, var};
 use super::*;
 use crate::corpus::{Composite, Entity};
 use crate::query::Application as _;
@@ -230,6 +230,31 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
             Apart,
         ),
         (open_map(&[("a", x())]), open_map(&[("a", y())]), Apart),
+        // A member that may be absent says less than one that is
+        // there, and nothing where the other takes the key in its
+        // rest. Two maps that may each lack their one key both hold
+        // the map without either.
+        (
+            open_map(&[("a", optional("a"))]),
+            open_map(&[("a", var("a"))]),
+            Less,
+        ),
+        (
+            open_map(&[("a", optional("a"))]),
+            open_map(&[("b", optional("b"))]),
+            Level,
+        ),
+        (
+            closed_map(&[("a", optional("a"))]),
+            closed_map(&[("b", optional("b"))]),
+            Level,
+        ),
+        (closed_map(&[("a", optional("a"))]), closed_map(&[]), Less),
+        (
+            closed_map(&[("a", optional("a"))]),
+            closed_map(&[("b", var("b"))]),
+            Apart,
+        ),
         // Of another kind.
         (
             open_map(&[("a", var("a"))]),

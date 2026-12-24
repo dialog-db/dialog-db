@@ -48,6 +48,7 @@ use crate::corpus::{Composite, Value};
 use crate::error::EvaluationError;
 use crate::selection::Match;
 use crate::term::Term;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use dialog_corpus::CompositePart;
 
@@ -160,6 +161,47 @@ pub enum SetPatternError {
         /// The other.
         second: String,
     },
+}
+
+/// Two parts of a set pattern that have no order, by their places among
+/// the parts given ([`SetPattern::order`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unordered {
+    /// Why the two have no order.
+    pub why: Why,
+    /// The place of one of the two: of the part written alone, where
+    /// the other is a run.
+    pub first: usize,
+    /// The place of the other.
+    pub second: usize,
+}
+
+/// Why two parts of a set pattern have no order: what each
+/// [`SetPatternError`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// See [`SetPatternError::EqualSpecificity`].
+    EqualSpecificity,
+    /// See [`SetPatternError::PartAndRun`].
+    PartAndRun,
+    /// See [`SetPatternError::CannotTell`].
+    CannotTell,
+}
+
+impl Unordered {
+    /// The refusal of the two parts, each as it is written: `first`
+    /// and `second` are what the parts at [`Self::first`] and
+    /// [`Self::second`] are written as.
+    pub fn said_of(&self, first: String, second: String) -> SetPatternError {
+        match self.why {
+            Why::EqualSpecificity => SetPatternError::EqualSpecificity { first, second },
+            Why::PartAndRun => SetPatternError::PartAndRun {
+                part: first,
+                run: second,
+            },
+            Why::CannotTell => SetPatternError::CannotTell { first, second },
+        }
+    }
 }
 
 /// How specific one pattern is beside another: which of the two a value
@@ -333,7 +375,7 @@ fn constant(value: &Value, written: &Pattern) -> Specificity {
             None => Specificity::Unknown,
         };
     }
-    match written.untyped().take_apart(value, &mut Match::new()) {
+    match loose(written).take_apart(value, &mut Match::new()) {
         Ok(true) => Specificity::More,
         Ok(false) => Specificity::Apart,
         Err(_) => Specificity::Unknown,
@@ -489,25 +531,40 @@ fn maps<'a>(
     let (closed, other_closed) = (this.rest().is_none(), other.rest().is_none());
     let (mut more, mut less, mut unknown) = (false, false, false);
     for (key, part) in this.entries() {
+        let optional = part.optional_member().is_some();
         match other.entries().iter().find(|(named, _)| named == key) {
             Some((_, other_part)) => {
-                match compare(part, other_part, met, other_met) {
-                    Specificity::Apart => return Specificity::Apart,
-                    Specificity::More => more = true,
-                    Specificity::Less => less = true,
-                    Specificity::Unknown => unknown = true,
-                    Specificity::Level => {}
+                match (optional, other_part.optional_member().is_some()) {
+                    // Both may be absent, and each takes any value.
+                    (true, true) => {}
+                    // A member that may be absent says less than one
+                    // that is there.
+                    (true, false) => less = true,
+                    (false, true) => more = true,
+                    (false, false) => match compare(part, other_part, met, other_met) {
+                        Specificity::Apart => return Specificity::Apart,
+                        Specificity::More => more = true,
+                        Specificity::Less => less = true,
+                        Specificity::Unknown => unknown = true,
+                        Specificity::Level => {}
+                    },
                 }
                 // A comparison that stopped early left the rest of the
                 // two parts unread.
                 meet(part, met);
                 meet(other_part, other_met);
             }
-            // A key the other leaves to its rest, and one it cannot
-            // hold.
+            // A key the other cannot hold: a member that may be absent
+            // is then absent, and the other, which says so, says more.
+            None if other_closed && optional => {
+                less = true;
+                meet(part, met);
+            }
             None if other_closed => return Specificity::Apart,
+            // A key the other leaves to its rest: a member that may be
+            // absent and takes any value says nothing of it either.
             None => {
-                more = true;
+                more |= !optional;
                 meet(part, met);
             }
         }
@@ -516,10 +573,12 @@ fn maps<'a>(
         if this.entries().iter().any(|(named, _)| named == key) {
             continue;
         }
-        if closed {
-            return Specificity::Apart;
+        let optional = other_part.optional_member().is_some();
+        match (closed, optional) {
+            (true, true) => more = true,
+            (true, false) => return Specificity::Apart,
+            (false, optional) => less |= !optional,
         }
-        less = true;
         meet(other_part, other_met);
     }
     // A map of exactly its entries says more than one that takes
@@ -546,6 +605,30 @@ impl SetPattern {
     /// pattern is the same in whatever order they are given.
     pub fn new(parts: impl IntoIterator<Item = SetPart>) -> Result<Self, SetPatternError> {
         let parts: Vec<SetPart> = parts.into_iter().collect();
+        let ordered = Self::order(&parts).map_err(|unordered| {
+            let (first, second) = (
+                parts[unordered.first].to_string(),
+                parts[unordered.second].to_string(),
+            );
+            unordered.said_of(first, second)
+        })?;
+        let mut slots: Vec<Option<SetPart>> = parts.into_iter().map(Some).collect();
+        Ok(Self {
+            parts: ordered
+                .into_iter()
+                .filter_map(|at| slots[at].take())
+                .collect(),
+        })
+    }
+
+    /// The order a set pattern keeps `parts` in, as the place of each
+    /// among them: a member is in the first part, in that order, it
+    /// fits. Two parts that can hold one member with neither the more
+    /// specific have no order ([`Unordered`]).
+    ///
+    /// This is what [`SetPattern::new`] is made by, for a caller that
+    /// keeps what its parts are written as beside the patterns.
+    pub fn order(parts: &[SetPart]) -> Result<Vec<usize>, Unordered> {
         let count = parts.len();
         // `above[this][other]`: `this` takes a member before `other`.
         let mut above = vec![vec![false; count]; count];
@@ -567,24 +650,28 @@ impl SetPattern {
                         }) => {}
                     Specificity::Level => {
                         return Err(match (first.run, second.run) {
-                            (false, true) => SetPatternError::PartAndRun {
-                                part: first.to_string(),
-                                run: second.to_string(),
+                            (true, false) => Unordered {
+                                why: Why::PartAndRun,
+                                first: other,
+                                second: this,
                             },
-                            (true, false) => SetPatternError::PartAndRun {
-                                part: second.to_string(),
-                                run: first.to_string(),
+                            (false, true) => Unordered {
+                                why: Why::PartAndRun,
+                                first: this,
+                                second: other,
                             },
-                            _ => SetPatternError::EqualSpecificity {
-                                first: first.to_string(),
-                                second: second.to_string(),
+                            _ => Unordered {
+                                why: Why::EqualSpecificity,
+                                first: this,
+                                second: other,
                             },
                         });
                     }
                     Specificity::Unknown => {
-                        return Err(SetPatternError::CannotTell {
-                            first: first.to_string(),
-                            second: second.to_string(),
+                        return Err(Unordered {
+                            why: Why::CannotTell,
+                            first: this,
+                            second: other,
                         });
                     }
                 }
@@ -608,21 +695,16 @@ impl SetPattern {
             let Some(next) = next else {
                 // Each is below another: the parts are more specific
                 // than one another in a circle.
-                return Err(SetPatternError::CannotTell {
-                    first: parts[left[0]].to_string(),
-                    second: parts[left[1 % left.len()]].to_string(),
+                return Err(Unordered {
+                    why: Why::CannotTell,
+                    first: left[0],
+                    second: left[1 % left.len()],
                 });
             };
             left.retain(|part| *part != next);
             ordered.push(next);
         }
-        let mut slots: Vec<Option<SetPart>> = parts.into_iter().map(Some).collect();
-        Ok(Self {
-            parts: ordered
-                .into_iter()
-                .filter_map(|at| slots[at].take())
-                .collect(),
-        })
+        Ok(ordered)
     }
 
     /// The parts, in the pattern's own order: a member is in the first
@@ -672,11 +754,7 @@ impl SetPattern {
         &self,
         members: impl Iterator<Item = Value>,
     ) -> Result<Option<Vec<Vec<Value>>>, EvaluationError> {
-        let fits: Vec<Pattern> = self
-            .parts
-            .iter()
-            .map(|part| part.pattern.untyped())
-            .collect();
+        let fits: Vec<Pattern> = self.parts.iter().map(|part| loose(&part.pattern)).collect();
         let mut held: Vec<Vec<Value>> = self.parts.iter().map(|_| Vec::new()).collect();
         for member in members {
             let mut place = None;
@@ -789,6 +867,20 @@ impl SetPattern {
     }
 }
 
+/// `pattern` as a member is asked to fit it: no variable typed, since
+/// the type a variable declares is compared after a set is parted, and
+/// a member of a map that may be absent still one that may.
+fn loose(pattern: &Pattern) -> Pattern {
+    pattern.map_terms(&|term| match term.name() {
+        Some(name) if term.is_optional() => {
+            Term::typed_var(name, Kind::from(Primitive::ALL).optional())
+        }
+        Some(name) => Term::var(name),
+        None if term.is_variable() => Term::blank(),
+        None => term.clone(),
+    })
+}
+
 /// `pattern` with its variables unnamed: each called by the place it is
 /// first written at, so two patterns that differ only in what their
 /// variables are called are written alike.
@@ -842,25 +934,31 @@ fn overlap(this: &Pattern, other: &Pattern) -> Option<Pattern> {
 /// The pattern members are told by where a set or a list is parted by
 /// one ([`parted`]): `pattern` as it is written whatever its variables
 /// are called. A variable written once says nothing a blank does not,
-/// and is one; a variable written again is called by the place it is
-/// first written at.
+/// and is one; a variable written again, and a member of a map that may
+/// be absent, is called by the place it is first written at.
 pub(crate) fn telling(pattern: &Pattern) -> Pattern {
     let mut written: Vec<(&str, usize)> = Vec::new();
     for term in pattern.terms() {
         if let Some(name) = term.name() {
+            // A member of a map that may be absent says so of its key,
+            // which a blank does not.
+            let times = 1 + usize::from(term.is_optional());
             match written.iter_mut().find(|(known, _)| *known == name) {
-                Some((_, times)) => *times += 1,
-                None => written.push((name, 1)),
+                Some((_, seen)) => *seen += times,
+                None => written.push((name, times)),
             }
         }
     }
-    let again: Vec<&str> = written
+    let kept: Vec<&str> = written
         .iter()
         .filter(|(_, times)| *times > 1)
         .map(|(name, _)| *name)
         .collect();
     pattern.map_terms(&|term| match term.name() {
-        Some(name) => match again.iter().position(|known| *known == name) {
+        Some(name) => match kept.iter().position(|known| *known == name) {
+            Some(at) if term.is_optional() => {
+                Term::typed_var(at.to_string(), Kind::from(Primitive::ALL).optional())
+            }
             Some(at) => Term::var(at.to_string()),
             None => Term::blank(),
         },

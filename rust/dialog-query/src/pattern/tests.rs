@@ -2737,7 +2737,7 @@ fn it_keeps_a_bytes_constant_apart_from_a_composite_of_the_same_bytes() {
 }
 
 /// A member whose variable may be absent: `?tag`, of text or nothing.
-fn optional(name: &str) -> Pattern {
+pub(super) fn optional(name: &str) -> Pattern {
     Pattern::Term(Term::<Option<String>>::var(name).into())
 }
 
