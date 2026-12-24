@@ -103,6 +103,8 @@ cargo nextest ──spawns──▶ wbg-pool (shim, one per test)
   the module from its opener, which two pages of one site may do once both
   set `document.domain`, and posts it to its worker. What one test
   compiled, the next finds compiled. A tab that gets no module loads it.
+  That each still has an origin of its own is tested in
+  `dialog-storage/tests/origin_isolation.rs`, which CI runs.
 - The page (or worker harness) reports the libtest-formatted result back
   over `fetch`; the shim prints it and exits with the appropriate status,
   byte-compatible with the stock runner's output on both success and

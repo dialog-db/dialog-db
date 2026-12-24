@@ -23,11 +23,6 @@ web-sys = { version = "0.3", features = [
   "ResizeObserver",
   "Storage",
   "console",
-  "WorkerGlobalScope",
-  "WorkerNavigator",
-  "StorageManager",
-  "FileSystemDirectoryHandle",
-  "FileSystemGetFileOptions",
 ] }
 
 [workspace]
