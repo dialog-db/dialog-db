@@ -1,0 +1,5 @@
+(?p :z/title ?h) (?p :z/has* ?v1) (?v1 :z/by ?v5) (?p :z/block* ?v4) (?v4 :z/by ?v5) (?view = [:main [:ul ... #{[:li [:b ?v5] [:ul ... #{[:li [:b ?v1]]}]]}]])
+(?p :z/title ?h) (?p :z/has* ?v1) (?v1 :z/by ?v5) (?p :z/block* ?v4) (?v4 :z/by ?v5) (?view = [:main [:ul ... #{[:li [:b ?v5] [:ul ... #{[:li [:b ?v1]]}] [:ul ... #{[:li [:b ?v4]]}]]}]])
+(?p :z/title ?h) (?p :z/has* ?v1) (?v1 :z/by ?v5) (?p :z/block* ?v4) (?v4 :z/by ?v5) (?v4 :z/tag* ?v8) (?view = [:main [:ul ... #{[:li [:b ?v5] [:ul ... #{[:li [:b ?v1]]}] [:ul ... #{[:li [:b ?v8]]}]]}]])
+(?p :z/title ?h) (?p :z/has* ?v1) (?v1 :z/by ?v5) (?view = [:main [:ul ... #{[:li [:b ?v5] [:ul ... #{[:li [:b ?v1]]}]]}]])
+(?p :z/title ?h) (?p :z/has* ?v1) (?v1 :z/by ?v5) (?p :z/block* ?v4) (?v4 :z/by ?v5) (?v5 :z/name ?n) (?view = [:main [:ul ... #{[:li [:b ?n] [:ul ... #{[:li [:b ?v1]]}] [:ul ... #{[:li [:b ?v4]]}]]}]])

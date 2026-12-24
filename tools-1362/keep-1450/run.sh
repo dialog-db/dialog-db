@@ -1,6 +1,8 @@
 # run.sh WORKTREE SEED COUNT ORDERS FACTSEED [loops]: random views, drawn and judged
 # run.sh WORKTREE hand: the cases by hand
+# run.sh WORKTREE two: rows reached by two ways (hc10 to hc12), drawn and not judged
 S=${S:?the directory of the worktrees}; K=$S/keep-1450; O=$S/out-1450; mkdir -p $O; t=$1
+if [ "$2" = two ]; then for n in 10 11 12; do (cd $S/$t/rust/dialog-notation && FACTS=$K/hf$n.txt CASES=$K/hc$n.txt $S/zv-$t view::zz_own::zz_case --exact --nocapture 2>&1 | grep -a "=>"); done; exit; fi
 if [ "$2" = hand ]; then n=hand; cp $K/hand.txt $O/c-hand; cp $K/hand-facts.txt $O/f-hand
 else n=$2-$5$6; python3 $K/gen.py $2 $3 $4 $6 > $O/c-$n; python3 $K/facts.py $5 ${6:+2} > $O/f-$n; fi
 sed 's/^[^\t(]*\t//' $O/c-$n > $O/b-$n
