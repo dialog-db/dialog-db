@@ -37,19 +37,31 @@ What this changes for you:
   refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
   as before.
 - One body on one trigger is one effect, whatever it is called. Given two
-  names it is one rule that goes by both, and `(retract (effect …))` by
-  either takes the rule and every name of it. `@name _` takes every effect on
-  the trigger, as `:name _` did.
+  names it is one rule that goes by both. `(retract (effect …))` by one takes
+  that name, and the rule goes with its last: until then it stands and fires,
+  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
+  renamed by giving it the new name and revoking the old, in either order.
+  `@name _` takes every effect on the trigger with all its names, as
+  `:name _` did.
 - Several effects on one trigger may go by one name, as before: each fires,
-  and a revoke by the name takes them all.
+  and a revoke by the name takes it of them all.
+- An effect defined, revoked and defined again in one document stands, by the
+  name it was given last. The second definition was passed over as a repeat of
+  the first.
 - An effect may have no name. It is retracted by `@name _` or by its entity.
 - A name a peer said of an effect finds it, as one of your own does. It did
   not before, when the name was in the body.
 - A rule about syntax cannot name the effect it writes: neither `:name` nor
   `@name` is taken in its template. Name the form that uses the rule,
   `(app/toggle … @name :app.todo/flip)`.
-- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` and
-  `UNREVOCABLE` are gone, and `Error::NameWithin` is a new case to match.
+- An `induce` with a name and no `:on` is taken with a warning, as before: its
+  name is stored now, and no revoke finds it by it, as a revoke asks for the
+  trigger first.
+- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
+  `Error::NameWithin` is a new case to match.
+- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
+  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
+  write `(retract rule:…)`, which takes both.
 
 Why: a name points at a definition, and is changed without changing what it
 points at. As part of the body, one effect under two names was two rules, and
@@ -62,6 +74,8 @@ both fired.
   another entity than it has now. Until it is upgraded such an effect does
   not fire, is reported under `dialog.rule/invalid`, and is still found by its
   name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+  A stored name that no keyword spells, which only a peer can have written, is
+  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
 - `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
   with any rule it moves. A fact of a relation of your own about the rule,
   `@my/tag`, stays on the entity it was written on.

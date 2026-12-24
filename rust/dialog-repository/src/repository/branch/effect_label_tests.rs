@@ -310,6 +310,74 @@ async fn an_upgrade_moves_an_effects_names_with_it_on_a_filesystem_branch() -> R
     upgrade_scenario(&session, &peer).await
 }
 
+/// A `dialog.rule/name` no name can be made of, which a peer wrote, stops
+/// no upgrade: it is left out and reported, and the rule moves with the
+/// names it has.
+async fn misnamed_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let flip = tagger().labeled(label("doc/title"))?;
+    let from: Entity = "rule:one".parse()?;
+    let mut misnamed: Vec<Value> = ["a/é", "a/b#c", "a/b/c", "1/2"].map(symbol).into();
+    misnamed.push(Value::String("app/text".into()));
+    misnamed.push(Value::Bytes(vec![1, 2]));
+    let mut changes = Changes::new();
+    let mut record = |the: &str, is: Value| -> Result<()> {
+        let many = dialog_corpus::Cardinality::Many;
+        changes.record(the.parse()?, from.clone(), is, many);
+        Ok(())
+    };
+    let body = with(&flip.encode(), "name", "app/flip")?;
+    record("dialog.rule/source", Value::Bytes(body))?;
+    record("dialog.rule/trigger", symbol("doc/title"))?;
+    record("dialog.rule/name", symbol("app/flip"))?;
+    for name in &misnamed {
+        record("dialog.rule/name", name.clone())?;
+    }
+    arrive(&branch, session, changes).await?;
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let to = flip.this();
+    assert_eq!(upgraded.reinstalled, [(from.clone(), to.clone())]);
+    assert_eq!(upgraded.misnamed.len(), misnamed.len());
+    for name in misnamed {
+        assert!(
+            upgraded.misnamed.contains(&(from.clone(), name.clone())),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        values(&branch, session, "dialog.meta/name", &to).await?,
+        [keyword("app/flip")]
+    );
+    assert!(
+        values(&branch, session, "dialog.rule/name", &from)
+            .await?
+            .is_empty()
+    );
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert_eq!((again.misnamed, again.revision), (vec![], None));
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn an_upgrade_leaves_out_what_is_no_name_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    misnamed_scenario(&session, &peer).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `an_effect_is_stored_with_its_trigger_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn an_upgrade_leaves_out_what_is_no_name_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    misnamed_scenario(&session, &peer).await
+}
+
 /// The rules `branch` holds and does not read, as `dialog.rule/invalid`
 /// answers them.
 async fn invalid<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<Vec<Entity>> {

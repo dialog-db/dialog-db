@@ -1407,6 +1407,14 @@ fn revoked(effect: &Syntax, relations: &Relations) -> Result<Syntax, Refusal> {
         _ => return refused(Vec::new()),
     };
     let [said] = said else {
+        if said.is_empty() {
+            let error = Error::Refused(format!(
+                "{effect} revokes no effect, as it does not say which: `@name :app.todo/flip` takes \
+                 those of the name on the trigger, `@name _` every one on it, and `(retract \
+                 rule:…)` one by its entity, whether or not it has a name"
+            ));
+            return Err((Vec::new(), error));
+        }
         return refused(Vec::new());
     };
     let ("name", [name]) = (said.key.as_str(), said.values.as_slice()) else {

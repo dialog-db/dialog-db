@@ -480,6 +480,17 @@ fn revoked(did: &[Did]) -> Vec<Entity> {
     }
 }
 
+/// The effects a report says a revoke took a name of and left.
+fn kept(did: &[Did]) -> Vec<Entity> {
+    did.iter()
+        .filter_map(|did| match did {
+            Did::Revoked { kept, .. } => Some(kept.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 /// What a report says a revoke found set aside.
 fn strayed(did: &[Did]) -> Vec<(Entity, Stray)> {
     did.iter()
@@ -617,11 +628,11 @@ where
     Ok(())
 }
 
-/// Two effects of one body under two names are one rule with two names,
-/// and a name a peer said of it arrives as a peer's data does and is a
-/// name as any other. A revoke by any one of them takes the rule, and
-/// every name said of it.
-async fn any_name_finds_the_effect<S: PeerSpace + 'static>(
+/// Two effects of one body under two names are one rule with two names, and
+/// a name a peer said of it, landed as a peer's data is, is a name as any
+/// other. A revoke by one of them takes that name, and the rule stands and
+/// fires by those left; it goes with the last, whichever that is.
+async fn goes_with_its_last_name<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     branch: Branch,
 ) -> Result<()>
@@ -631,31 +642,129 @@ where
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let other = FLIP.replace(":app.todo/flip", ":app.todo/invert");
-    for name in ["app.todo/flip", "app.todo/invert", "peer.todo/turn"] {
+    let names = ["app.todo/flip", "app.todo/invert", "peer.todo/turn"];
+    for first in 0..names.len() {
         let flip = desk.install(FLIP).await?;
         assert_eq!(desk.install(&other).await?, flip, "one rule");
         let mut changes = dialog_corpus::Changes::new();
-        changes.record(
-            "dialog.meta/name".parse()?,
-            flip.clone(),
+        for is in [
             keyword("peer.todo/turn"),
-            dialog_corpus::Cardinality::Many,
-        );
+            // No name, so nothing the effect stands by.
+            Value::String("peer.todo/turn".into()),
+        ] {
+            changes.record(
+                "dialog.meta/name".parse()?,
+                flip.clone(),
+                is,
+                dialog_corpus::Cardinality::Many,
+            );
+        }
         dialog_repository::helpers::arrive(&desk.branch, &desk.operator, changes).await?;
         desk.branch.refresh(&desk.operator).await?;
-        assert_eq!(desk.stored(&flip, "name").await?.len(), 3);
+        assert_eq!(desk.stored(&flip, "name").await?.len(), 4);
 
         let (did, _) = desk
             .apply("(retract (effect :todo/toggle! @name :app.todo/seen))")
             .await?;
-        assert!(revoked(&did).is_empty(), "no name of it: {did:?}");
+        assert_eq!((revoked(&did), kept(&did)), (vec![], vec![]), "{did:?}");
+        for at in 0..names.len() {
+            let name = names[(first + at) % names.len()];
+            let (did, _) = desk
+                .apply(&format!("(retract (effect :todo/toggle! @name :{name}))"))
+                .await?;
+            assert!(strayed(&did).is_empty(), "{did:?}");
+            let last = at + 1 == names.len();
+            let (gone, stands) = match last {
+                true => (vec![flip.clone()], vec![]),
+                false => (vec![], vec![flip.clone()]),
+            };
+            assert_eq!((revoked(&did), kept(&did)), (gone, stands), "{name}");
+            let left = desk.stored(&flip, "name").await?;
+            assert_eq!(left.len(), if last { 0 } else { 3 - at }, "{left:?}");
+            assert!(
+                !left
+                    .iter()
+                    .any(|left| left.contains(name) && !left.contains('"'))
+            );
+            assert_eq!(
+                desk.stored(&flip, "source").await?.len(),
+                usize::from(!last)
+            );
+            desk.apply("(assert (todo:1 :todo/status false))").await?;
+            desk.apply("(:todo/toggle! {:item todo:1})").await?;
+            assert_eq!(
+                desk.rows("(select (todo:1 :todo/status ?s))").await?,
+                vec![format!("(todo:1 :todo/status {})", !last)]
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A name is changed by giving the new one and revoking the old, in one
+/// document and in two, whichever is written first: the effect stands by
+/// the new name and fires. `@name _` takes it with every name.
+async fn renames<S: PeerSpace + 'static>(operator: Peer<S, Session>, branch: Branch) -> Result<()>
+where
+    Peer<S, Session>: Writer,
+{
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let new = FLIP.replace(":app.todo/flip", ":app.todo/invert");
+    let revoke = "(retract (effect :todo/toggle! @name :app.todo/flip))";
+    let flip = one_induced(FLIP)?.this();
+    for texts in [
+        vec![FLIP.to_string(), format!("{new} {revoke}")],
+        vec![FLIP.to_string(), format!("{revoke} {new}")],
+        vec![FLIP.to_string(), new.clone(), revoke.to_string()],
+        vec![FLIP.to_string(), revoke.to_string(), new.clone()],
+        // Defined, revoked and defined again: the last is no repeat.
+        vec![format!("{FLIP} {revoke} {new}")],
+        vec![format!("{FLIP} {new} {revoke}")],
+        vec![format!("{FLIP} {revoke} {new} {revoke}")],
+    ] {
+        for text in &texts {
+            desk.apply(text).await?;
+        }
+        assert_eq!(
+            desk.stored(&flip, "name").await?,
+            vec![format!("({flip} :rule/name* :app.todo/invert)")],
+            "{texts:?}"
+        );
+        assert_eq!(desk.stored(&flip, "source").await?.len(), 1, "{texts:?}");
+        desk.apply("(assert (todo:1 :todo/status false))").await?;
+        let sent = check(&mut desk.analyzer, "(:todo/toggle! {:item todo:1})");
+        assert!(sent.diagnostics().is_empty(), "{:?}", sent.diagnostics());
+        desk.apply("(:todo/toggle! {:item todo:1})").await?;
+        assert_eq!(
+            desk.rows("(select (todo:1 :todo/status ?s))").await?,
+            vec!["(todo:1 :todo/status true)"],
+            "{texts:?}"
+        );
         let (did, _) = desk
-            .apply(&format!("(retract (effect :todo/toggle! @name :{name}))"))
+            .apply("(retract (effect :todo/toggle! @name _))")
             .await?;
-        assert_eq!(revoked(&did), vec![flip.clone()], "{name}");
-        assert!(strayed(&did).is_empty(), "{did:?}");
+        assert_eq!(revoked(&did), vec![flip.clone()]);
         assert!(desk.stored(&flip, "name").await?.is_empty());
-        assert!(desk.stored(&flip, "source").await?.is_empty());
+    }
+    // Under one name, defined, revoked and defined again.
+    desk.apply(&format!("{FLIP} {revoke} {FLIP}")).await?;
+    assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
+    assert_eq!(desk.stored(&flip, "name").await?.len(), 1);
+    // Retracted by its entity between, it stands too.
+    desk.apply("(retract (effect :todo/toggle! @name _))").await?;
+    desk.apply(&format!("{FLIP} (retract {flip}) {new}")).await?;
+    assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
+    desk.apply("(retract (effect :todo/toggle! @name _))").await?;
+    // And revoked again: the second revoke is no repeat of the first, for a
+    // definition stands between.
+    for text in [
+        format!("{FLIP} {revoke} {FLIP} {revoke}"),
+        format!("{FLIP} {revoke} {FLIP} {revoke} {FLIP} {revoke}"),
+    ] {
+        desk.apply(&text).await?;
+        assert!(desk.stored(&flip, "source").await?.is_empty(), "{text}");
+        assert!(desk.stored(&flip, "name").await?.is_empty(), "{text}");
     }
     Ok(())
 }
@@ -797,19 +906,19 @@ async fn it_revokes_an_effect_defined_in_the_same_document_on_a_filesystem_branc
 
 /// On the volatile provider.
 #[dialog_common::test]
-async fn any_name_of_an_effect_finds_it_on_a_volatile_branch() -> Result<()> {
+async fn an_effect_goes_with_its_last_name_on_a_volatile_branch() -> Result<()> {
     let (operator, branch) = volatile().await?;
-    any_name_finds_the_effect(operator, branch).await
+    goes_with_its_last_name(operator, branch).await
 }
 
 /// On the filesystem provider. Native only, as
 /// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn any_name_of_an_effect_finds_it_on_a_filesystem_branch() -> Result<()> {
+async fn an_effect_goes_with_its_last_name_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
-    any_name_finds_the_effect(operator, branch).await
+    goes_with_its_last_name(operator, branch).await
 }
 
 /// On the volatile provider.
@@ -1270,4 +1379,121 @@ async fn an_old_form_rule_a_peer_stored_loads_on_a_filesystem_branch() -> Result
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
     an_old_form_rule_loads(operator, branch).await
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_renames_an_effect_in_either_order_on_a_volatile_branch() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    renames(operator, branch).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_renames_an_effect_in_either_order_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    renames(operator, branch).await
+}
+
+/// An `induce` given a name and no trigger is taken with a warning: a
+/// revoke finds an effect by its trigger, so none finds it by the name.
+#[dialog_common::test]
+fn it_warns_of_a_name_on_a_rule_with_no_trigger() -> Result<()> {
+    let warned = |text: &str| -> Result<Vec<String>> {
+        let mut all = Vec::new();
+        for check in [check, dialog_notation::check_forms] {
+            let mut analyzer = analyzer()?;
+            check(&mut analyzer, CLAIMS);
+            let checked = check(&mut analyzer, text);
+            assert_eq!(checked.refusals().next(), None);
+            let said = checked.diagnostics().iter();
+            let said: Vec<String> = said
+                .filter(|said| said.message.contains(dialog_notation::UNREVOCABLE))
+                .map(|said| said.message.clone())
+                .collect();
+            all.push(said);
+        }
+        assert_eq!(all[0], all[1]);
+        Ok(all.remove(0))
+    };
+    let said = warned(UNTRIGGERED)?;
+    assert!(
+        matches!(said.as_slice(), [one] if one.contains("@name :app.todo/x")),
+        "{said:?}"
+    );
+    assert!(warned(FLIP_INDUCE)?.is_empty());
+    assert!(warned(FLIP)?.is_empty());
+    Ok(())
+}
+
+/// What is refused says what to write: a `:name` of what is no name is not
+/// told to write that same value after `@name`, and a revoke that names no
+/// effect says how each is taken, one without a name too.
+#[dialog_common::test]
+fn it_says_what_to_write_of_a_name() -> Result<()> {
+    let text = FLIP.replace("@name :app.todo/flip", ":name 5");
+    let refused = refusal(&text)?;
+    assert!(matches!(&refused, Error::NameWithin(name) if name == "5"));
+    assert!(!refused.to_string().contains("@name 5"), "{refused}");
+    let refused = refusal("(retract (effect :todo/toggle!))")?.to_string();
+    for way in ["@name :app.todo/flip", "@name _", "(retract rule:"] {
+        assert!(refused.contains(way), "{refused}");
+    }
+    Ok(())
+}
+
+/// One replica revokes the last name an effect has there while another,
+/// that has not heard of it, gives it a new one. Once each has the other's,
+/// whichever pulled first, both hold the same: the effect stands, by its new
+/// name alone.
+#[dialog_common::test]
+async fn two_replicas_agree_on_an_effect_renamed_and_revoked_at_once() -> Result<()> {
+    for here_first in [true, false] {
+        let (operator, profile) = dialog_peer::helpers::test_session_with_peer().await;
+        let repo = dialog_peer::helpers::test_repo(&operator, &profile).await;
+        let here = repo.branch("here").open().perform(&operator).await?;
+        let there = repo.branch("there").open().perform(&operator).await?;
+        here.set_upstream(&there).perform(&operator).await?;
+        there.set_upstream(&here).perform(&operator).await?;
+        let pull = async |into: &Branch| -> Result<()> {
+            into.pull(dialog_repository::Download::MinimalRanges)
+                .perform(&operator)
+                .await?;
+            Ok(())
+        };
+        let mut ours = Desk::new(operator.clone(), here.clone())?;
+        let mut theirs = Desk::new(operator.clone(), there.clone())?;
+        ours.apply(CLAIMS).await?;
+        let flip = ours.install(FLIP).await?;
+        pull(&there).await?;
+        theirs.apply(CLAIMS).await?;
+
+        let (did, _) = ours
+            .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+            .await?;
+        assert_eq!(revoked(&did), vec![flip.clone()]);
+        theirs
+            .apply(&FLIP.replace(":app.todo/flip", ":app.todo/invert"))
+            .await?;
+        let order = match here_first {
+            true => [&here, &there],
+            false => [&there, &here],
+        };
+        for branch in order {
+            pull(branch).await?;
+        }
+        for desk in [&mut ours, &mut theirs] {
+            assert_eq!(desk.stored(&flip, "source").await?.len(), 1);
+            assert_eq!(desk.stored(&flip, "trigger").await?.len(), 1);
+            assert_eq!(
+                desk.stored(&flip, "name").await?,
+                vec![format!("({flip} :rule/name* :app.todo/invert)")],
+                "here first: {here_first}"
+            );
+        }
+    }
+    Ok(())
 }
