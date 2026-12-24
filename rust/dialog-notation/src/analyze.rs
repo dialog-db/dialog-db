@@ -177,7 +177,18 @@ impl State {
             }
         }
         self.record_sends(&primitives);
-        let diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        // The warnings on the forms taken, after the refusals.
+        let warned: Vec<Diagnostic> = phased
+            .warned
+            .into_iter()
+            .filter(|(at, _)| !refused.contains_key(at))
+            .flat_map(|(at, said)| said.into_iter().map(move |said| (at, said)))
+            .map(|(at, said)| {
+                Diagnostic::warned(Some(trees[at].clone()), vec![Segment::Item(at)], said)
+            })
+            .collect();
+        let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        diagnostics.extend(warned);
         (primitives, diagnostics)
     }
 
@@ -640,7 +651,7 @@ impl Analyzer {
 
     /// Read a document that lets go definitions of the concepts `leaving`
     /// with each of them reading as its claim says: a write of what one
-    /// binds is refused, wherever in the document it is.
+    /// binds is not warned of by it, wherever in the document it is.
     pub(crate) fn leave(&mut self, leaving: BTreeSet<Concept>) {
         self.state.relations.leave(leaving);
         crate::phase::document::settle_reads(&mut self.state.relations);

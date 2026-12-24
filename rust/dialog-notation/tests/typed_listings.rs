@@ -895,3 +895,58 @@ async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() 
     }
     Ok(())
 }
+
+/// A concept with no written claim gives its value no type, so a rule may
+/// not write one into a claim that lists cases. A listing written on what
+/// is read says the cases: the rule is taken, for a member and for a plain
+/// value, and a definition that comes later brings in no other case.
+#[dialog_common::test]
+async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
+    for (head, bare, read) in [
+        ("(?t :k/w* ?v)", "(?t :k/w* ?v)", "(?t :k/w* (TYPE ?v))"),
+        (
+            "(?t :k/w* {:v ?v})",
+            "(?t :k/w* {:v ?v})",
+            "(?t :k/w* {:v (TYPE ?v)})",
+        ),
+    ] {
+        let first = format!("(concept {head} (?t :c/entity* ?v))");
+        let refused = rules(&format!("{first} (deduce (?t :out/done* ?v) {bare})"))?;
+        assert!(
+            matches!(refused, Err(Some(Error::Unlisted(_)))),
+            "{bare}: {refused:?}"
+        );
+        let listed = read.replace("TYPE", "[:done :todo]");
+        let keyword = read.replace("TYPE", "keyword");
+        let mut notebook = open(&[
+            &first,
+            &format!("(deduce (?t :out/done* ?v) {listed})"),
+            &format!("(deduce (?t :out/v* ?v) {keyword})"),
+            &format!("(concept {head} (?t :c/any ?v))"),
+            "(assert (t:1 :c/entity* :done))",
+            "(assert (t:2 :c/entity* :huge))",
+            "(assert (t:3 :c/any :todo))",
+            "(assert (t:4 :c/any \"todo\"))",
+        ])
+        .await?;
+        let mut done = notebook.submit("(select (?t :out/done* ?v))").await?.0;
+        done.sort();
+        assert_eq!(
+            done,
+            ["(t:1 :out/done* :done)", "(t:3 :out/done* :todo)"],
+            "{listed}"
+        );
+        let mut found = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "(t:1 :out/v* :done)",
+                "(t:2 :out/v* :huge)",
+                "(t:3 :out/v* :todo)"
+            ],
+            "{keyword}"
+        );
+    }
+    Ok(())
+}
