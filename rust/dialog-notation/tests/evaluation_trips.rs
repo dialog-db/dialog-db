@@ -27,8 +27,12 @@ use dialog_varsig::Principal as _;
 
 use crate::claimed_names_cost::REMOTE;
 
-/// How many claims the database holds, and facts beside them.
+/// How many claims the database holds.
 const HELD: usize = 400;
+
+/// How many facts it holds of each claim: enough beside the claims that
+/// storing them leaves the tree as deep as it was.
+const FACTS: usize = 20;
 
 /// Where a document's names come from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,7 +55,7 @@ fn claim(at: usize) -> String {
 }
 
 fn uses(at: usize) -> String {
-    format!("(assert (new:{at} :k{at}/v \"new\")) (select (id:{at} :k{at}/v ?x))\n")
+    format!("(assert (new:{at} :k{at}/v \"new\")) (select (id:{at}-3 :k{at}/v ?x))\n")
 }
 
 /// The documents measured.
@@ -69,7 +73,7 @@ fn documents() -> Vec<(&'static str, String)> {
             "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
              (claim (:k400/loud text) :app.k400/loud)
              (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
-             (assert (id:99 :k99/v \"new\")) (select (id:7 :k400/loud ?x))"
+             (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))"
                 .to_string(),
         ),
     ]
@@ -119,10 +123,28 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     upstream.set_upstream(served).perform(&operator).await?;
     let claims: String = (0..HELD).map(claim).collect();
     let mut held = claims.clone();
-    for at in 0..HELD {
-        held.push_str(&format!("(assert (id:{at} :k{at}/v \"{at:0>400}\"))\n"));
-    }
+    held.push_str("(assert (id:0 :k0/v \"first\"))");
     apply(&upstream, &check(&mut Analyzer::new()?, &held), &operator).await?;
+    let mut facts = dialog_corpus::Changes::new();
+    for at in 0..HELD {
+        for of in 0..FACTS {
+            use dialog_corpus::Update as _;
+            facts.record(
+                format!("app.k{at}/v").parse()?,
+                format!("id:{at}-{of}").parse()?,
+                dialog_corpus::Value::String(format!("{at:0>200}")),
+                dialog_corpus::Cardinality::Many,
+            );
+        }
+    }
+    upstream
+        .transaction()
+        .integrate(facts)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    upstream.refresh(&operator).await?;
     for layer in 1..layers {
         let layer: dialog_corpus::Entity = format!("memory:l{layer}").parse()?;
         upstream
@@ -255,6 +277,6 @@ async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
             }
         }
     }
-    assert_eq!(dearer, [(3, "one name", 1), (3, "one name", 1)]);
+    assert_eq!(dearer, []);
     Ok(())
 }
