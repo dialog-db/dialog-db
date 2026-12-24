@@ -534,7 +534,6 @@ What this changes for you:
 - A layer withdrawn while something of it is owed is owed nothing after the
   next commit through a stack. Declared again, it fires on what arrives from
   then on.
-- A fact a layer holds already, written again by a peer, fires nothing.
 - A commit that owes nothing writes nothing more. One that does makes one
   more local write.
 

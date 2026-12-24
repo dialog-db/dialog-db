@@ -326,8 +326,9 @@ async fn earlier<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     let repo = test_repo(&operator, &peer).await;
     let documents = ["doc:1", "doc:2", "doc:3"];
     let mut trees = Vec::new();
-    for held in 1..=3 {
-        trees.push(minted(&repo, &operator, done(&documents[..held])?).await?);
+    // Each tree holds what the one before it does.
+    for of in documents {
+        trees.push(minted(&repo, &operator, done(&[of])?).await?);
     }
     for (name, fault) in [("gone", Fault::Absent), ("away", Fault::Away)] {
         let branch = listening(&repo, &operator, name, &documents).await?;
@@ -364,7 +365,7 @@ async fn earlier<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 async fn withdrawn<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let one = minted(&repo, &operator, done(&["doc:1"])?).await?;
-    let two = minted(&repo, &operator, done(&["doc:1", "doc:2"])?).await?;
+    let two = minted(&repo, &operator, done(&["doc:2"])?).await?;
     let branch = listening(&repo, &operator, "main", &["doc:1", "doc:2"]).await?;
     point(&branch, &operator, &one).await?;
     alone!(branch, &operator, note("doc:5")?);

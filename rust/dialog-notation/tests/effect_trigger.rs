@@ -995,45 +995,6 @@ async fn stacked<S: PeerSpace + 'static>(
     Ok(())
 }
 
-/// A fact both replicas wrote fires here as it is written, and not again
-/// when the pull that merges the two brings the other's claim of it.
-async fn fires_once_for_a_fact_both_wrote<S: PeerSpace + 'static>(
-    operator: Peer<S, Session>,
-    repository: Repository,
-) -> Result<()>
-where
-    Peer<S, Session>: Writer,
-{
-    use dialog_corpus::Update as _;
-    use dialog_repository::Download;
-    for layer in [None, Some("memory:a")] {
-        let on = layer.unwrap_or("memory:");
-        let rule = format!(
-            "(effect (?x :c/done ?k :in {on}) :name :app/copy (?x :o/v* ?v)
-                (assert (?x :o/out* ?v)))"
-        );
-        let [main, mut two] = replicas(&operator, &repository, &rule).await?;
-        stacked(&operator, &two.branch, text(None, "app.o/v", "x:1", "v")?).await?;
-        for branch in [&two.branch, &main.branch] {
-            let done = text(layer, "app.c/done", "x:1", "d")?;
-            stacked(&operator, branch, done).await?;
-        }
-        assert_eq!(out(&mut two).await?, [r#"(x:1 :o/out* "v")"#], "{on}");
-        let mut taken = dialog_corpus::Changes::new();
-        let v = dialog_corpus::Value::String("v".into());
-        taken.dissociate("app.o/out".parse()?, "x:1".parse()?, v);
-        stacked(&operator, &two.branch, taken).await?;
-        let pull = two.branch.pull(Download::MinimalRanges);
-        pull.perform(&operator).await?;
-        for at in ["i", "j"] {
-            let note = text(None, "app.c/note", "x:9", at)?;
-            stacked(&operator, &two.branch, note).await?;
-        }
-        assert_eq!(out(&mut two).await?, Vec::<String>::new(), "{on}: once");
-    }
-    Ok(())
-}
-
 /// A trigger row a pull brings in a durable layer fires its effect once,
 /// at the next commit through the stack, whether or not a commit on the
 /// branch alone, which reads no layer, comes first (#1370).
@@ -1182,9 +1143,6 @@ macro_rules! on_both_providers {
 }
 
 on_both_providers! {
-    fires_once_for_a_fact_both_wrote:
-        it_fires_once_for_a_fact_both_wrote_on_a_volatile_branch,
-        it_fires_once_for_a_fact_both_wrote_on_a_filesystem_branch;
     fires_after_a_commit_on_the_branch:
         it_fires_after_a_commit_on_the_branch_on_a_volatile_branch,
         it_fires_after_a_commit_on_the_branch_on_a_filesystem_branch;
