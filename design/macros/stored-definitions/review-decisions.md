@@ -8,10 +8,10 @@ Where his words are quoted, the record is:
 
 - `design/notation-requirements.md` on `docs/notation-requirements`
   (`2af68291`), cited as "requirements" with its line.
-- `design/macros/design-clauses.md` on `claude/spec-001-inner-forms`
-  (`5fd44817`), cited as "clauses" with its line.
+- `design/macros/design-clauses.md` at commit `5fd44817` (the branch of
+  specification 001), cited as "clauses" with its line.
 - `design/macros/handover-2026-12-23.md` and
-  `design/specification/001-rules-about-syntax.md` on the same branch,
+  `design/specification/001-rules-about-syntax.md` at the same commit,
   cited as "handover" and "specification 001".
 - `design/stored-definitions/journal.md` on this branch, cited as
   "journal".
