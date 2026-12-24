@@ -1457,6 +1457,8 @@ The short `deduce` goes, decided (2026-12-24, 23:40Z). Asked "Should the short d
 - What it changes in this work, which the question did not show him and he is told: specification 001 and the brief write every rule about syntax with the short `deduce`. They become `concept`, ``(concept (?f :syntax/expansion* `(assert (?who :app/greeting ?text))) (?f :syntax/form `(app/greet ?who ?text)))``, or the map form. The session takes `concept`, by his answer, to confirm.
 - Not built. Filed as a task; the prelude is the 0.6 side's.
 
+A command is invoked, the word (2026-12-24, 23:50Z). His words: "Also don't use word send foo/bar! is not sending a command it's invoking a command". So in every text of this work `(:todo/add! {…})` invokes a command; "send", "sent" and "a send" are not used of it. The chapter of 2026-12-07 says "sending" and is out of date in that too.
+
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
