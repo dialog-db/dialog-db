@@ -9,7 +9,7 @@ use std::iter::once;
 
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, History as _};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
@@ -3262,6 +3262,20 @@ impl QueryEnv<'_> {
             .read_shared_route(cover, reads)
             .await
             .map_err(|error| EvaluationError::Store(format!("derives index lookup: {error:?}")))
+    }
+
+    /// Read the record of the revision the first line is at. A commit made on
+    /// it that writes anything reads the record, for the revision it mints,
+    /// once it knows that it does; what fails here fails there.
+    pub(crate) async fn read_parent(&self) {
+        if let Some(view) = self.sources.first().map(Source::as_view)
+            && let Some(parent) = view.revision()
+        {
+            let _ = view
+                .history(self.env)
+                .revision_record(&parent.version())
+                .await;
+        }
     }
 
     /// Whether a layer rules are read from that is held in memory has a
