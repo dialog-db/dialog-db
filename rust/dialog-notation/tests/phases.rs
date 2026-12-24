@@ -1273,35 +1273,6 @@ fn it_refuses_an_attribute_whose_domain_has_no_dot() -> Result<()> {
     Ok(())
 }
 
-/// A concept that derives an entry of a claimed keyed collection by its
-/// key is refused naming the head to write, which is accepted. A claim of
-/// the collection is there, so the refusal asks for none (#1425).
-#[dialog_common::test]
-async fn it_names_the_head_that_derives_a_keyed_entry() -> Result<()> {
-    let concept = |head: &str| {
-        format!(
-            "(claim (:b/rank text) :app.bug/rank)
-             (claim (:k/e {{text text}}) :app.keyed)
-             (concept {head} (?p :b/rank ?t))"
-        )
-    };
-    for head in [
-        r#"(?p :k/e {"latest" ?t})"#,
-        r#"(?p :k/e {"latest" (max ?t)})"#,
-    ] {
-        let refused = refusals(&concept(head))?;
-        assert!(
-            matches!(refused.as_slice(), [Error::Refused(message)]
-                if message.contains("`:app.keyed/latest`")
-                    && !message.contains("declare a claim for it")),
-            "{head}: {refused:?}"
-        );
-    }
-    let written = refusals(&concept("(?p :app.keyed/latest ?t)"))?;
-    assert!(written.is_empty(), "{written:?}");
-    Ok(())
-}
-
 /// A concept's relation is the claim declared for it, or written in
 /// full in its head, or, where no claim declares its name, the claim it
 /// infers (`tests/inferred.rs`). One whose record no claim of its name

@@ -431,3 +431,75 @@ async fn it_evaluates_a_definition_again_beside_a_peers_elector() -> Result<()> 
     assert_eq!(rows(&mut one, SELECT).await?, before);
     Ok(())
 }
+
+/// A `concept` that derives an entry of a claimed keyed collection is
+/// refused, and the refusal writes the `deduce` that derives it (#1425):
+/// what it says to write is accepted, elector and all, and the collection
+/// answers the entry, read whole and by its key.
+#[dialog_common::test]
+async fn it_writes_the_deduction_of_a_keyed_entry_a_concept_cannot_define() -> Result<()> {
+    for (value, member, body, answered) in [
+        ("integer", "?t", "(?p :p/dflt ?t)", "2"),
+        ("any", "{:at (max ?t)}", "(?p :e/at* ?t)", "{:at 5}"),
+        ("any", "{:at (min ?t)}", "(?p :e/at* ?t)", "{:at 1}"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let collection = format!("(claim (:k/e {{text {value}}}) :app.keyed)");
+        for document in [CLAIMS, FACTS, &collection] {
+            notebook.submit(document).await?;
+        }
+        let rule = format!(r#"(?p :k/e {{"latest" {member}}}) {body}"#);
+        let written = format!("(deduce {rule})");
+        let refused = notebook
+            .submit(&format!("(concept {rule})"))
+            .await
+            .map_err(|error| error.downcast::<Refused>());
+        assert!(
+            matches!(&refused, Err(Ok(Refused::Refused(message)))
+                if message.ends_with(&written) && !message.contains("declare a claim")),
+            "{rule}: {refused:?}"
+        );
+        notebook.submit(&written).await?;
+        for select in [
+            r#"(select (?p :k/e {"latest" ?v}))"#,
+            "(select (?p :k/e {?k ?v}))",
+        ] {
+            assert_eq!(
+                rows(&mut notebook, select).await?,
+                [format!(r#"(p:1 :k/e {{"latest" {answered}}})"#)],
+                "{written}: {select}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An elector ranks a value only an optional premise binds, and a subject
+/// without one answers the record without the member, as the same head with
+/// no elector does.
+#[dialog_common::test]
+async fn it_elects_a_member_that_may_be_missing() -> Result<()> {
+    for (member, answered) in [("(max ?t)", 8), ("(min ?t)", 3)] {
+        let mut notebook = Notebook::open().await?;
+        for document in [
+            CLAIMS,
+            FACTS,
+            "(assert (p:2 :p/dflt 2))",
+            &format!(
+                "(concept (?p :app/latest {{:at {member}}})
+                   (?p :p/dflt ?d) (?p :p/lo* (option ?t)))"
+            ),
+        ] {
+            notebook.submit(document).await?;
+        }
+        assert_eq!(
+            rows(&mut notebook, "(select (?p :app/latest ?v))").await?,
+            [
+                format!("(p:1 :app/latest {{:at {answered}}})"),
+                "(p:2 :app/latest {})".to_string()
+            ],
+            "{member}"
+        );
+    }
+    Ok(())
+}

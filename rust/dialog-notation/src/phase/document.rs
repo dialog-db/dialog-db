@@ -9,8 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use dialog_corpus::Value;
-
 use crate::Error;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
@@ -811,11 +809,10 @@ fn declare_concept(
             if relations.has_concept(name, &value) {
                 return Ok(None);
             }
-            if let Some(attributes) = entries_of(name, &head.form, relations) {
+            if let Some(rule) = as_deduction(tree, name, &head.form, relations) {
                 return Err(crate::Error::Refused(format!(
-                    "{tree} derives an entry of the keyed collection `:{name}` by its key, \
-                     which a concept's head does not write: write the entry's relation in \
-                     full in its head, {attributes}"
+                    "{tree} derives an entry of the keyed collection `:{name}`, which \
+                     `concept` does not define: write it with `deduce`, {rule}"
                 )));
             }
             Err(crate::Error::Refused(format!(
@@ -831,29 +828,23 @@ fn declare_concept(
     }
 }
 
-/// The relations, in full, of the entries `head` concludes by their text
-/// keys, where `name` is claimed as a keyed collection: `:app.keyed/latest`
-/// for `{"latest" ?t}`.
-fn entries_of(name: &str, head: &Syntax, relations: &Relations) -> Option<String> {
-    let claims = relations.declared(name);
-    let collection = claims
+/// The `concept` `tree` written as the `deduce` that derives the same
+/// entries, where `name` is claimed as a keyed collection and `head`
+/// concludes entries of it: `(deduce (?p :k/e {"latest" ?t}) …)`.
+fn as_deduction(tree: &Syntax, name: &str, head: &Syntax, relations: &Relations) -> Option<Syntax> {
+    relations
+        .declared(name)
         .iter()
         .find(|claim| matches!(claim.value, Type::Keyed { .. }))?;
-    let (_, _, Syntax::Map(entries)) = super::fact_parts(head)? else {
+    let (Some((_, _, Syntax::Map(_))), Syntax::Application(_, operand)) =
+        (super::fact_parts(head), tree)
+    else {
         return None;
     };
-    let attributes = entries
-        .iter()
-        .map(|(key, _)| match key {
-            Syntax::Constant(Value::String(key)) => {
-                let attribute = format!("{}/{key}", collection.the);
-                super::claim::validate_attribute(&attribute).ok()?;
-                Some(format!("`:{attribute}`"))
-            }
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!attributes.is_empty()).then(|| attributes.join(", "))
+    Some(Syntax::Application(
+        Box::new(Syntax::Reference("deduce".into())),
+        operand.clone(),
+    ))
 }
 
 /// The `:when` of a definition written as a map, as its terms,

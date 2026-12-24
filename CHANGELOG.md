@@ -7307,6 +7307,13 @@ What this changes for you:
   the elector, retract the rule that names it in the same document. An elector
   on a starred relation, `:app/top*`, is refused, `Error::ElectsEvery`; it was
   accepted, and the relation answered one record of the many its name says.
+- An elector over a value only an optional premise binds, `(concept (?p
+  :app/latest {:at (max ?y)}) … (?p :e/n (option ?y)))`, is accepted. It was
+  refused, though the same head without the elector was accepted. It answers a
+  record without the member where the value is absent, as that head does.
+- A `concept` that derives an entry of a claimed keyed collection, `(concept
+  (?p :k/e {"latest" ?t}) …)`, is still refused, and the refusal writes the
+  `deduce` that derives it. It asked for a claim that was there.
 - Two replicas that each stored a value in such a relation without having
   seen the other's elect among both. A smaller value stored in a layer does
   not hide a greater one in another under `max`. A write still replaces the
