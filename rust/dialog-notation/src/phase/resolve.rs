@@ -2977,13 +2977,16 @@ pub(crate) fn read_as_disjoint_types(
     // option is written, `(option ?y)`, `(option (float ?y))` or
     // `(option (option ?y))`; a record's member that may be missing
     // is read as its type and joins as any read does.
-    let mut asked: Vec<(usize, Vec<(String, String, bool)>, bool)> = Vec::new();
+    // The reads of the premise at a place, and whether their values are
+    // `required`.
+    type Asked = (usize, Vec<(String, String, bool)>, bool);
+    let mut asked: Vec<Asked> = Vec::new();
     for (at, name, word) in made {
         asked.push((at, vec![(name, word, false)], true));
     }
     for (at, premise) in premises.iter().enumerate() {
         // Reads that all may be missing are compared as they are written:
-        // which of them is left out follows that order.
+        // which of them is left out follows that order (#1535).
         let (must, may): (Vec<_>, Vec<_>) = typed_reads(&members_of(premise), relations)
             .into_iter()
             .partition(|(name, _, _)| required.contains(&find(&root, name)));
