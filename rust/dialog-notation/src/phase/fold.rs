@@ -1048,6 +1048,7 @@ fn lift_head(
             declared: claim.value.form().to_string(),
             bound: unfit,
             folds: true,
+            given: None,
         }))));
     }
     // Arithmetic making `out` of another kind than the head's claim is

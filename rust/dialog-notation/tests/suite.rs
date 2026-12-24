@@ -80,6 +80,8 @@ mod engine_rules;
 mod equalities;
 #[path = "every_place.rs"]
 mod every_place;
+#[path = "fallback_types.rs"]
+mod fallback_types;
 #[path = "float32_boundaries.rs"]
 mod float32_boundaries;
 #[path = "float32_class.rs"]
@@ -250,6 +252,8 @@ mod review_port_a_4;
 mod review_port_a_5;
 #[path = "review_port_a_6.rs"]
 mod review_port_a_6;
+#[path = "revision_relations.rs"]
+mod revision_relations;
 #[path = "round_trip.rs"]
 mod round_trip;
 #[path = "rule_identities.rs"]

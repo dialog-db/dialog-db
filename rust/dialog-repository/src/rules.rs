@@ -302,9 +302,6 @@ pub(crate) fn builtin_rules() -> &'static [DeductiveRule] {
     })
 }
 
-/// The built-in rules deriving the attribute concept `attribute`, each
-/// re-headed onto it: how a query over one attribute of a built-in
-/// concept sees the built-in derivation.
 /// The names of the `derives` keys a built-in rule is filed under,
 /// whatever the layers hold.
 pub(crate) fn builtin_derived() -> &'static HashSet<String> {
@@ -324,23 +321,28 @@ pub(crate) fn derived_relation(on: &Entity) -> Option<&str> {
     on.as_str().strip_prefix("on:")
 }
 
-pub(crate) fn builtin_deriving(attribute: &Entity) -> Vec<DeductiveRule> {
+/// The heads by which the built-in rules derive the relation whose
+/// trigger key is `on`: how a query over one attribute of a built-in
+/// concept sees the built-in derivation. They are every one, whatever
+/// type each concludes: which of them a read under a type takes is
+/// [`DeductiveRule::concludes_for`]'s to say, as it is of the rules a
+/// layer holds.
+pub(crate) fn builtin_deriving(on: &Entity) -> &'static [DeductiveRule] {
     static HEADS: OnceLock<HashMap<Entity, Vec<DeductiveRule>>> = OnceLock::new();
     HEADS
         .get_or_init(|| {
             let mut heads: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
             for rule in builtin_rules() {
                 for head in rule.heads().expect("built-in rules split per attribute") {
-                    heads
-                        .entry(ConceptDescriptor::of_attribute(&head.field).this())
-                        .or_default()
-                        .push(head.rule);
+                    for on in derives_keys(&ConceptDescriptor::of_attribute(&head.field)) {
+                        heads.entry(on).or_default().push(head.rule.clone());
+                    }
                 }
             }
             heads
         })
-        .get(attribute)
-        .cloned()
+        .get(on)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
