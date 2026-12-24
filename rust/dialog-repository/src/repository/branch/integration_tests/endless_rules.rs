@@ -141,7 +141,10 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
 /// the recursion reads, which it would without a limit, however many times
 /// each rule is tried; and nothing the second time, nor after a commit of
 /// something else.
-#[cfg(not(feature = "web-integration-tests"))]
+///
+/// Native only, as what it counts is asked for by the same code in a browser.
+/// That judging works there, and that what it found is used again, is
+/// `it_judges_no_more_for_a_change_the_recursion_does_not_read`.
 #[dialog_common::test]
 async fn it_fetches_for_judging_what_the_recursion_reads(s3: S3Address) -> Result<()> {
     let aside = fetched(&s3, true, "user/name").await?;
