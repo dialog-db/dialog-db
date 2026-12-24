@@ -950,3 +950,158 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
     }
     Ok(())
 }
+
+/// A type within `unless` leaves the reads outside it as they are, also
+/// where `=` ties its variable to a constant: a value written out is asked
+/// of its own type's candidates there, and the type is asked within. The
+/// subject holds a text beside the entity, and the text is elected.
+#[dialog_common::test]
+async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
+    let mut notebook = open(&[
+        "(claim (:c/entry {text any}) :xyz.c.entry)",
+        "(claim (:c/v any) :xyz.c/v)",
+        "(claim (:c/no any) :xyz.c/no)",
+        "(assert (t:1 :c/v :a))",
+        "(assert (t:1 :c/v \"a\"))",
+        "(assert (t:1 :c/entry {\"k\" :a}))",
+        "(assert (t:1 :c/entry {\"k\" \"a\"}))",
+        "(assert (t:1 :c/one :b))",
+        "(assert (t:2 :c/v :a))",
+        "(assert (t:2 :c/v \"a\"))",
+        "(assert (t:2 :c/entry {\"k\" :a}))",
+        "(assert (t:2 :c/entry {\"k\" \"a\"}))",
+        "(assert (t:2 :c/one :a))",
+    ])
+    .await?;
+    let elected = notebook.submit("(select (?t :c/v ?v))").await?.0;
+    assert!(
+        elected.iter().all(|row| row.contains("\"a\"")),
+        "{elected:?}"
+    );
+    let mut wrong = Vec::new();
+    let mut at = 0;
+    for read in ["(?t :c/v ?v)", "(?t :c/entry {\"k\" ?v})"] {
+        for tie in ["(?v = :a)", "(:a = ?v)", "(?v = ?w) (?w = :a)"] {
+            for (kind, asked) in [
+                ("([:c] ?v)", false),
+                ("([:a :c] ?v)", true),
+                ("(keyword ?v)", true),
+                ("(entity ?v)", true),
+                ("(text ?v)", false),
+                ("?v", true),
+            ] {
+                for optional in ["", "(?t :c/no (option ?o))"] {
+                    let unless = format!("(unless (?t :c/one {kind}))");
+                    let forms = [
+                        format!("{read} {tie} {unless} {optional}"),
+                        format!("{unless} {optional} {tie} {read}"),
+                    ];
+                    for body in forms {
+                        at += 1;
+                        let expected: &[&str] = if asked { &["t:1"] } else { &["t:1", "t:2"] };
+                        let lines = [
+                            format!("(deduce (?t :out/v* [{at} ?v]) {body})"),
+                            format!("(concept (?t :k/c{at} {{:v ?v}}) {body})"),
+                        ];
+                        for line in &lines {
+                            if let Err(why) = notebook.submit(line).await {
+                                wrong.push(format!("{line}: {why:#}"));
+                            }
+                        }
+                        for select in [
+                            format!("(select (?t :out/v* [{at} ?v]))"),
+                            format!("(select (?t :k/c{at} {{:v ?v}}))"),
+                            format!("(select {read} {})", body.replacen(read, "", 1)),
+                        ] {
+                            let rows = match notebook.submit(&select).await {
+                                Ok(rows) => rows.0,
+                                Err(why) => vec![format!("{why:#}")],
+                            };
+                            let right = rows.len() == expected.len()
+                                && expected.iter().all(|subject| {
+                                    rows.iter().any(|row| {
+                                        row.contains(&format!("({subject} "))
+                                            || row.contains(&format!("({subject})"))
+                                    })
+                                });
+                            if !right {
+                                wrong.push(format!("{select} [{body}]: {rows:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// The rule is one, whichever way its variable is tied to the constant and
+/// in whatever order its premises are written.
+#[dialog_common::test]
+fn it_is_one_rule_however_unless_and_its_constant_are_written() -> Result<()> {
+    for kind in ["([:c] ?v)", "?v", "(text ?v)"] {
+        let mut found = std::collections::BTreeSet::new();
+        for (tie, unless) in [
+            ("(?v = :a)", kind.to_string()),
+            ("(:a = ?v)", kind.to_string()),
+            ("(?v = ?w) (?w = :a)", kind.to_string()),
+            ("(?v = ?w) (?w = :a)", kind.replace("?v", "?w")),
+            ("(?a = :a) (?v = ?a)", kind.replace("?v", "?a")),
+        ] {
+            let unless = format!("(unless (?t :c/one {unless}))");
+            for body in [
+                format!("(?t :c/any ?v) {tie} {unless}"),
+                format!("{unless} {tie} (?t :c/any ?v)"),
+                format!("{tie} (?t :c/any ?v) {unless}"),
+            ] {
+                let rule = format!("(deduce (?t :out/v* ?v) {body})");
+                match rules(&rule)? {
+                    Ok(identities) => found.extend(identities),
+                    Err(why) => panic!("{rule}: {why:?}"),
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "{kind}: {found:?}");
+    }
+    Ok(())
+}
+
+/// A variable a type is written on outside `unless` keeps its `=`, and the
+/// rule is one whichever side the constant is written on.
+#[dialog_common::test]
+fn it_is_one_rule_whichever_side_the_constant_is_on() -> Result<()> {
+    for (read, constant) in [
+        ("(text ?v)", "\"t\""),
+        ("([:a :b] ?v)", ":a"),
+        ("(keyword ?v)", ":a"),
+    ] {
+        let of = |tie: String| {
+            rules(&format!(
+                "(deduce (?t :out/v* ?v) (?t :c/any {read}) {tie})"
+            ))
+        };
+        let one = of(format!("(?v = {constant})"))?;
+        assert!(
+            matches!(&one, Ok(found) if found.len() == 1),
+            "{read}: {one:?}"
+        );
+        for tie in [
+            format!("({constant} = ?v)"),
+            format!("({constant} = ?w) (?w = ?v)"),
+        ] {
+            assert_eq!(
+                one.as_ref().ok(),
+                of(tie.clone())?.as_ref().ok(),
+                "{read} {tie}"
+            );
+        }
+    }
+    Ok(())
+}
