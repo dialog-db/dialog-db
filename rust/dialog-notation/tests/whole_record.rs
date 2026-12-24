@@ -55,6 +55,14 @@ async fn refused(rule: &str) -> Result<()> {
 async fn it_refuses_a_whole_record_its_claim_does_not_describe() -> Result<()> {
     for source in ["in/r*", "in/more*", "in/may*", "in/kind*"] {
         refused(&format!("(deduce (?t :out/r* ?v) (?t :{source} ?v))")).await?;
+        for tie in ["(?v = ?e)", "(?e = ?v)", "(?v = ?m) (?m = ?e)"] {
+            refused(&format!("(deduce (?t :out/r* ?v) (?t :{source} ?e) {tie})")).await?;
+        }
+        // As a member of a record written out, it is no text either.
+        refused(&format!(
+            "(deduce (?t :out/r* {{:a ?a}}) (?t :{source} ?e) (?a = ?e))"
+        ))
+        .await?;
         refused(&format!(
             "(induce {{:when #{{(?t :{source} ?v)}} :assert #{{(?t :out/r* ?v)}}}})"
         ))
@@ -269,10 +277,13 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         ),
     ] {
         let program = format!("{facts} (deduce (?x :out/r* ?v) {read})");
-        let whole = misfit(&program).await?.whole.expect("a record is written");
+        let misfit = misfit(&program).await?;
         let Some(expected) = expected else {
+            // What a `coalesce` gives is said by the check of what it gives.
+            assert_eq!(misfit.given.is_some(), read.contains("coalesce"), "{read}");
             continue;
         };
+        let whole = misfit.whole.expect("a record is written");
         let quoted = quoted(&whole);
         let [of, as_written] = quoted[quoted.len() - 2..] else {
             panic!("{whole}");
@@ -426,8 +437,16 @@ async fn it_judges_both_values_a_coalesce_gives() -> Result<()> {
                ({{:source ?u :fallback {fallback}}} coalesce ?a) (?w = {{:a ?a}}))"
         )
     };
-    let whole = misfit(&listed(":huge")).await?.whole.expect("a record");
-    assert!(whole.contains("`:huge`"), "{whole}");
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let error = notebook
+        .submit(&listed(":huge"))
+        .await
+        .expect_err("`:huge`");
+    assert!(
+        matches!(error.downcast_ref::<Error>(), Some(Error::Unlisted(said)) if said.bound == ":huge"),
+        "{error:#}"
+    );
     assert!(
         concluded(&listed(":y"), "out/l*")
             .await?
@@ -595,7 +614,7 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
             premises += &format!(" (?t :in/z{at}* ?v)");
         }
         text += &format!(" (deduce (?t :out/z* ?v){premises})");
-        let checked = check(&mut Analyzer::new()?, &text);
+        let checked = check(&Analyzer::new()?, &text);
         let refusals: Vec<_> = checked.refusals().map(|told| &told.refusal).collect();
         match fits(sources, target) {
             Some(true) => assert!(refusals.is_empty(), "{text}: {refusals:?}"),
@@ -699,7 +718,7 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
             "rule:6nLSfUXqz2iEkRE6zV3u9i7oLeuA6TShWuYP7LrFY46r",
         ),
     ] {
-        let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS} {rule}"));
+        let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {rule}"));
         assert_eq!(checked.refusals().count(), 0, "{rule}");
         let found: Vec<String> = checked
             .steps()

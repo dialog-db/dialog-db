@@ -1238,6 +1238,7 @@ pub(crate) fn arithmetic_misfit(
             bound: misfit.bound,
             folds: false,
             whole: None,
+            given: None,
         }));
         (written, error)
     })
@@ -2893,7 +2894,17 @@ fn posted(
                             &types,
                             premises,
                             relations,
-                        ) {
+                        )
+                        .or_else(|| {
+                            super::resolve::unheld(
+                                &write,
+                                &Syntax::Variable(name.clone()),
+                                &field.kind,
+                                &types,
+                                premises,
+                                relations,
+                            )
+                        }) {
                             return Err(at(error));
                         }
                         if let Some(bound) = types.get(name)
@@ -2906,6 +2917,7 @@ fn posted(
                                 bound: unfit,
                                 folds: false,
                                 whole: None,
+                                given: None,
                             }))));
                         }
                         continue;

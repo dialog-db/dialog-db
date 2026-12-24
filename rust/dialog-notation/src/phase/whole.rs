@@ -8,7 +8,6 @@
 //! requires, none that one of them does not name, and each of the types they
 //! all give it. The refusal says a way to write the rule that is taken.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::claim::{Claim, Field, Relations, Type};
@@ -23,11 +22,10 @@ use crate::syntax::Syntax;
 type Members = [(String, Field)];
 
 /// What a rule binds: its premises, the type each variable is read as by what
-/// is written of the relations, what a `coalesce` gives left out, and those
-/// relations.
+/// is written of the relations, and those relations.
 pub(crate) struct Read<'a> {
     premises: &'a [Syntax],
-    types: Cow<'a, BTreeMap<String, Bound>>,
+    types: &'a BTreeMap<String, Bound>,
     relations: &'a Relations,
 }
 
@@ -35,8 +33,8 @@ pub(crate) struct Read<'a> {
 struct Said {
     /// What the member holds; `None` where nothing is said of it.
     held: Option<Bound>,
-    /// What a `coalesce` may give it, each of which it may be.
-    given: Vec<Bound>,
+    /// Whether a `coalesce` gives it.
+    given: bool,
     /// The variable that gives it, in a record written out.
     variable: Option<String>,
     /// Whether the record may lack it.
@@ -88,7 +86,7 @@ pub(crate) fn misfit(
         retracted,
     };
     match option(value).unwrap_or(value) {
-        Syntax::Variable(name) => write.whole(name, read, &mut BTreeSet::new()),
+        Syntax::Variable(name) => write.whole(name, read),
         // A retraction names some of the members, and takes back every
         // record that has them.
         Syntax::Map(entries) if !retracted => write
@@ -116,28 +114,15 @@ struct Write<'a> {
 }
 
 impl Write<'_> {
-    /// The refusal of the record `?name`, written whole, or of what a
-    /// `coalesce` gives it, those asked before among `asked`.
-    fn whole(&self, name: &str, read: &Read, asked: &mut BTreeSet<String>) -> Option<Mistyped> {
-        if !asked.insert(name.to_string()) {
+    /// The refusal of the record `?name`, written whole.
+    fn whole(&self, name: &str, read: &Read) -> Option<Mistyped> {
+        if read.coalesced(name) {
             return None;
         }
         let bound = read
             .types
             .get(name)
             .filter(|bound| **bound != Bound::Typed(Type::Any));
-        let sources = read.sources(name);
-        if !sources.is_empty() {
-            // It is the source or the fallback, so each has to fit, unless
-            // another premise reads it as one that does.
-            if bound.is_some_and(|bound| self.other(name, bound, read).is_none()) {
-                return None;
-            }
-            return sources.into_iter().find_map(|value| match value {
-                Syntax::Variable(given) => self.whole(given, read, asked),
-                value => self.other(name, &Bound::Written(value.clone()), read),
-            });
-        }
         match bound {
             Some(bound) => self.other(name, bound, read),
             None => match read.through(name) {
@@ -266,6 +251,7 @@ impl Write<'_> {
             bound: bound.map_or_else(|| "any".to_string(), Bound::said),
             folds: false,
             whole: Some(whole),
+            given: None,
         }
     }
 }
@@ -285,7 +271,7 @@ fn record_of(members: &Members) -> Record {
                 name.clone(),
                 Said {
                     held: Some(Bound::Typed(field.kind.clone())),
-                    given: Vec::new(),
+                    given: false,
                     variable: None,
                     optional: field.optional,
                 },
@@ -327,19 +313,9 @@ fn unfitted(declared: &Members, records: &[Record], read: &Read) -> Option<Why> 
                 .any(|variable| given_a_case(variable, listing, read.premises))
         };
         let held = met(said().filter_map(|said| said.held.clone()).collect());
-        // What a `coalesce` gives is any of its values, so each has to fit,
-        // unless another premise reads it as one that does.
-        let known = !matches!(held, None | Some(Bound::Typed(Type::Any)));
-        let given = || said().filter(|said| !said.given.is_empty());
-        let misfit = |given: &Bound| other_value(name, &field.kind, Some(given), &tied);
-        let fits = |said: &Said| said.given.iter().all(|given| misfit(given).is_none());
-        let why = match other_value(name, &field.kind, held.as_ref(), &tied) {
-            None if known => None,
-            _ if given().any(fits) => None,
-            why if known => why,
-            why => given()
-                .find_map(|said| said.given.iter().find_map(misfit))
-                .or(why),
+        let why = match said().any(|said| said.given) {
+            true => None,
+            false => other_value(name, &field.kind, held.as_ref(), &tied),
         };
         match why {
             Some(why @ Why::Open(..)) => {
@@ -486,23 +462,6 @@ impl<'a> Read<'a> {
         types: &'a BTreeMap<String, Bound>,
         relations: &'a Relations,
     ) -> Self {
-        let coalesced =
-            |premise: &Syntax| matches!(formula_parts(premise), Some((_, "coalesce", _)));
-        let types = match premises.iter().any(coalesced) {
-            false => Cow::Borrowed(types),
-            true => {
-                let others: Vec<Syntax> = premises
-                    .iter()
-                    .filter(|premise| !coalesced(premise))
-                    .cloned()
-                    .collect();
-                Cow::Owned(super::view::types_checked(
-                    &others,
-                    relations,
-                    Claim::written,
-                ))
-            }
-        };
         Read {
             premises,
             types,
@@ -510,55 +469,16 @@ impl<'a> Read<'a> {
         }
     }
 
-    /// The sources and the fallbacks of each `coalesce` that gives
-    /// `variable`, or one tied to it by an equality: it is one of them. In
-    /// the order of their text, whatever order the premises are in.
-    fn sources(&self, variable: &str) -> Vec<&'a Syntax> {
+    /// Whether a `coalesce` gives `variable`, or one tied to it by an
+    /// equality. What it gives is held to the claim before
+    /// ([`unheld`](super::resolve::unheld)), a record and its members alike,
+    /// so it is not asked again.
+    fn coalesced(&self, variable: &str) -> bool {
         let tied = tied_to(variable, self.premises);
-        let mut given: Vec<&Syntax> = self
-            .premises
-            .iter()
-            .filter_map(|premise| match formula_parts(premise)? {
-                (Syntax::Map(entries), "coalesce", Syntax::Variable(result))
-                    if tied.contains(result.as_str()) =>
-                {
-                    Some(entries.iter().map(|(_, value)| value))
-                }
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        given.sort_by_key(|value| value.to_string());
-        given
-    }
-
-    /// What `variable` may be where a `coalesce` gives it, through as many as
-    /// give one another; nothing where none does.
-    fn given(&self, variable: &str) -> Vec<Bound> {
-        let mut asked = BTreeSet::from([variable]);
-        let mut open = self.sources(variable);
-        let mut found = Vec::new();
-        while let Some(value) = open.pop() {
-            match value {
-                Syntax::Variable(name) => {
-                    if !asked.insert(name) {
-                        continue;
-                    }
-                    let further = self.sources(name);
-                    match further.is_empty() {
-                        true => found.push(
-                            self.types
-                                .get(name)
-                                .cloned()
-                                .unwrap_or(Bound::Typed(Type::Any)),
-                        ),
-                        false => open.extend(further),
-                    }
-                }
-                value => found.push(Bound::Written(value.clone())),
-            }
-        }
-        found
+        self.premises.iter().any(|premise| {
+            matches!(formula_parts(premise), Some((_, "coalesce", Syntax::Variable(result)))
+                if tied.contains(result.as_str()))
+        })
     }
 
     /// What each premise that binds a value held as `bound` says of the
@@ -580,13 +500,13 @@ impl<'a> Read<'a> {
                 let said = |value: &Syntax| match option(value).unwrap_or(value) {
                     Syntax::Variable(variable) => Said {
                         held: self.types.get(variable).cloned(),
-                        given: self.given(variable),
+                        given: self.coalesced(variable),
                         variable: Some(variable.clone()),
                         optional: self.may_miss(variable),
                     },
                     value => Said {
                         held: Some(Bound::Written(value.clone())),
-                        given: Vec::new(),
+                        given: false,
                         variable: None,
                         optional: false,
                     },

@@ -117,7 +117,9 @@ use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::Hydrated;
 use crate::rules::error::{Derived, Held, set_aside_cell};
-use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
+use crate::rules::{
+    TriggerFootprint, derives_attr, on_attr, reads_attr, source_attr, transient_attr,
+};
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
@@ -251,6 +253,7 @@ where
         rows,
         beside,
         rules,
+        dated,
     } = arrivals(view, reads, changes, env).await?;
     for (layer, rows) in rows {
         stimulus.land_in(layer, rows);
@@ -449,6 +452,7 @@ where
         // until the commit has landed, so what it concludes would fire.
         let on = on_attr();
         let reads = reads_attr();
+        let derives = derives_attr();
         let mut installed: BTreeSet<Entity> = BTreeSet::new();
         let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
         let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
@@ -460,6 +464,11 @@ where
                     installed.insert(a.of.clone());
                 }
                 Instruction::Assert(a, _) if a.the == reads => {
+                    installed_deductive.insert(a.of.clone());
+                }
+                // A rule whose index row alone arrived is dated anew, and
+                // another may be set aside for it.
+                Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
                     installed_deductive.insert(a.of.clone());
                 }
                 Instruction::Retract(Fact {
@@ -698,7 +707,9 @@ where
                 (true, Some(trigger)) => {
                     let before = trigger.derived(&expanded).then(|| match &previous {
                         Some((view, landing)) => before(view, *landing),
-                        None => arrivals_undone(&view, composite, stimulus.placed(&arrived)),
+                        None => {
+                            arrivals_undone(&view, composite, stimulus.placed(&arrived), &dated)
+                        }
                     });
                     // Boxed, so a commit that fires none does not carry it.
                     Box::pin(fire_triggered(
@@ -925,7 +936,6 @@ fn holder(layer: &Entity) -> Option<Holder> {
 /// in memory, as [`held`](Self::held).
 struct Dispatch<'a> {
     view: View<'a>,
-    head: Option<Revision>,
     footprint: TriggerFootprint,
     /// Each durable layer's committed tree, by the layer's name,
     /// dispatched as the primary's is.
@@ -1167,6 +1177,13 @@ static READS: LazyLock<Relation> = LazyLock::new(reads_attr);
 static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
 static TRANSIENT: LazyLock<Relation> = LazyLock::new(transient_attr);
 
+/// Read the rule triggers `view` holds, as its next induction does
+/// ([`Dispatch::resolve`]), which then finds them held by the head. What
+/// fails here is left to that one to fail.
+pub(super) async fn read_triggers<Env: RuleEnv>(view: View<'_>, env: &Env) {
+    let _ = Dispatch::resolve(view, env).await;
+}
+
 /// An index a rule is found by.
 #[derive(Clone, Copy)]
 enum Watch {
@@ -1224,11 +1241,10 @@ impl<'a> Dispatch<'a> {
     /// the trigger footprint at it (cached per head; one range scan over
     /// each of `dialog.rule/on` and `dialog.rule/reads` on a miss).
     async fn resolve<Env: RuleEnv>(view: View<'a>, env: &Env) -> Result<Dispatch<'a>, CommitError> {
-        let Some(head) = view.revision().cloned() else {
+        let Some(head) = view.revision() else {
             // A line with no commits has no committed rules.
             return Ok(Dispatch {
                 view,
-                head: None,
                 footprint: TriggerFootprint::default(),
                 layers: Vec::new(),
                 held: OverlayTriggers::default(),
@@ -1236,7 +1252,7 @@ impl<'a> Dispatch<'a> {
         };
 
         let cache = view.rule_cache();
-        let footprint = match cache.footprint(&head) {
+        let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
                 let mut footprint = TriggerFootprint::default();
@@ -1256,7 +1272,6 @@ impl<'a> Dispatch<'a> {
         };
         Ok(Dispatch {
             view,
-            head: Some(head),
             footprint,
             layers: Vec::new(),
             held: OverlayTriggers::default(),
@@ -1316,7 +1331,7 @@ impl<'a> Dispatch<'a> {
     /// where the footprint or the cache says; `None` where the tree is to
     /// be read.
     fn known(&self, index: Watch, key: &Entity) -> Option<Vec<Entity>> {
-        let Some(head) = &self.head else {
+        let Some(head) = self.view.revision() else {
             return Some(Vec::new());
         };
         let cache = self.view.rule_cache();
@@ -1336,7 +1351,7 @@ impl<'a> Dispatch<'a> {
         key: &Entity,
         env: &Env,
     ) -> Result<Vec<Entity>, CommitError> {
-        let Some(head) = &self.head else {
+        let Some(head) = self.view.revision() else {
             return Ok(Vec::new());
         };
         let the = match index {
@@ -1537,7 +1552,7 @@ impl<'a> Dispatch<'a> {
             return true;
         }
         for (_, line) in self.lines() {
-            let Some(head) = &line.head else {
+            let Some(head) = line.view.revision() else {
                 continue;
             };
             match line.view.rule_cache().transient(concept, head) {
@@ -1689,7 +1704,7 @@ impl<'a> Dispatch<'a> {
             + ConditionalSync
             + 'static,
     {
-        if self.head.is_none() {
+        if self.view.revision().is_none() {
             return Ok(None);
         }
         let selector = Selector::new().the(source_attr()).of(entity.clone());

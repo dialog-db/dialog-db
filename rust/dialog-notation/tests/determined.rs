@@ -20,8 +20,8 @@ use session::Notebook;
 
 /// The rule of `relation` `text` keeps as a shape.
 fn shaped(text: &str, relation: &str) -> Result<Shaped> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     let refused: Vec<String> = checked
         .refusals()
         .map(|diagnostic| diagnostic.message.clone())
@@ -42,8 +42,8 @@ fn shaped(text: &str, relation: &str) -> Result<Shaped> {
 /// The refusal `text` is checked to, where it is refused, and the steps
 /// it was checked to otherwise.
 fn refusal(text: &str) -> Result<(Option<Error>, usize)> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     let refusal = checked
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone());
@@ -274,9 +274,9 @@ const LISTED: &str = r#"
 /// The value of `list:1` a subscription of `notebook`'s list view folds
 /// its first frame to.
 async fn folded(notebook: &Notebook) -> Result<String> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{LISTED}\n(select (list:1 :list/view ?v))"),
     );
     let subscription: Subscription = checked
