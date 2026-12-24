@@ -13,9 +13,8 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::phase::claim::Concept;
 use crate::written::{Segment, Written};
-use dialog_corpus::Value;
+use dialog_corpus::{Entity, Value};
 
 /// What the three phases made of a text.
 #[derive(Debug, Clone)]
@@ -27,6 +26,8 @@ pub struct Checked {
     /// relation, the hash: [`Analyzer::spelled`] writes one as a person
     /// reads it.
     pub(crate) analyzed: Vec<Syntax>,
+    /// For each of `analyzed`, the top-level form it came of.
+    pub(crate) analyzed_forms: Vec<usize>,
     /// What the analyzed trees compile to, in the order written.
     /// Nothing when any part of the document is refused.
     pub(crate) steps: Vec<Step>,
@@ -125,6 +126,7 @@ impl Checked {
         (
             Checked {
                 analyzed: Vec::new(),
+                analyzed_forms: Vec::new(),
                 steps: Vec::new(),
                 step_forms: Vec::new(),
                 repeats: Vec::new(),
@@ -193,6 +195,147 @@ impl Checked {
         }
         failed
     }
+
+    /// Which definitions of the document a later form of it retracts by
+    /// their rules' entities, in the order written ([`Retracted`]). A rule
+    /// one form defines, a second retracts and a third writes again stands;
+    /// as it is installed where it is first written, its retraction is put
+    /// before that.
+    fn retracted(&mut self) -> Retracted {
+        // Each rule the document retracts after it defines it last, with
+        // the forms that retract it and those that define it.
+        let mut taken: BTreeMap<Entity, (BTreeSet<usize>, BTreeSet<usize>)> = BTreeMap::new();
+        let mut standing = BTreeSet::new();
+        for (step, retracts) in self.steps.iter().zip(&self.step_forms) {
+            let Step::Unrule(rule) = step else {
+                continue;
+            };
+            let defining: BTreeSet<usize> = self
+                .steps
+                .iter()
+                .zip(&self.step_forms)
+                .filter(|(step, _)| installs(step).as_ref() == Some(rule))
+                .map(|(_, at)| *at)
+                .collect();
+            let written: BTreeSet<usize> = self
+                .repeats
+                .iter()
+                .filter(|(_, earlier)| defining.contains(earlier))
+                .map(|(at, _)| *at)
+                .chain(defining.iter().copied())
+                .collect();
+            if written.iter().any(|at| at > retracts) {
+                standing.insert(rule.clone());
+            } else if !written.is_empty() {
+                let (by, _) = taken
+                    .entry(rule.clone())
+                    .or_insert_with(|| (BTreeSet::new(), written));
+                by.insert(*retracts);
+            }
+        }
+        // Of a form that stands for several rules, all go or none.
+        let mut found = Retracted::default();
+        for (rule, (by, written)) in &taken {
+            let of_one = |at: &usize| {
+                let from = self.repeats.iter().filter(|(form, _)| form == at);
+                let from: BTreeSet<usize> =
+                    from.map(|(_, earlier)| *earlier).chain([*at]).collect();
+                self.steps
+                    .iter()
+                    .zip(&self.step_forms)
+                    .filter(|(step, form)| from.contains(form) && !folds(step))
+                    .filter_map(|(step, _)| installs(step))
+                    .all(|other| taken.contains_key(&other))
+            };
+            if written.iter().all(of_one) {
+                found.gone.extend(written);
+                continue;
+            }
+            let relation = self
+                .steps
+                .iter()
+                .find(|step| installs(step).as_ref() == Some(rule))
+                .map(concluded)
+                .unwrap_or_default();
+            for at in by {
+                let error = Error::RetractedPart(rule.to_string(), relation.clone());
+                found.refused.entry(*at).or_insert(error);
+            }
+        }
+        if !standing.is_empty() {
+            let steps = std::mem::take(&mut self.steps);
+            let forms = std::mem::take(&mut self.step_forms);
+            let (first, then): (Vec<_>, Vec<_>) = steps.into_iter().zip(forms).partition(
+                |(step, _)| matches!(step, Step::Unrule(rule) if standing.contains(rule)),
+            );
+            (self.steps, self.step_forms) = first.into_iter().chain(then).unzip();
+        }
+        found
+    }
+
+    /// Say each of `refused` of its form of `trees`, before what is said of
+    /// a form after it.
+    fn refuse(&mut self, refused: BTreeMap<usize, Error>, trees: &[Syntax]) {
+        for (at, error) in refused {
+            let mut diagnostic =
+                Diagnostic::refused(trees.get(at).cloned(), vec![Segment::Item(at)], error);
+            diagnostic.span = diagnostic.place(&self.written);
+            let place = self.diagnostics.iter().position(|said| {
+                said.severity() != Severity::Error
+                    || matches!(said.path.first(), Some(Segment::Item(other)) if *other > at)
+            });
+            self.diagnostics
+                .insert(place.unwrap_or(self.diagnostics.len()), diagnostic);
+        }
+    }
+
+    /// Give back what `read`, this document read whole, has of the forms
+    /// `passed`, which this one was read without: each is applied where it
+    /// is written, before the form that retracts it.
+    fn put_back(&mut self, read: Checked, passed: &BTreeSet<usize>) {
+        fn between<T>(
+            kept: &mut Vec<T>,
+            forms: &mut Vec<usize>,
+            read: Vec<T>,
+            of: Vec<usize>,
+            passed: &BTreeSet<usize>,
+        ) {
+            for (item, at) in read.into_iter().zip(of) {
+                if passed.contains(&at) {
+                    // A rule's retraction put first stays first.
+                    let place = forms.iter().rposition(|form| *form <= at);
+                    let place = place.map_or(0, |place| place + 1);
+                    kept.insert(place, item);
+                    forms.insert(place, at);
+                }
+            }
+        }
+        between(
+            &mut self.steps,
+            &mut self.step_forms,
+            read.steps,
+            read.step_forms,
+            passed,
+        );
+        between(
+            &mut self.analyzed,
+            &mut self.analyzed_forms,
+            read.analyzed,
+            read.analyzed_forms,
+            passed,
+        );
+        between(
+            &mut self.declarations,
+            &mut self.declaration_forms,
+            read.declarations,
+            read.declaration_forms,
+            passed,
+        );
+        let repeats = read.repeats.into_iter();
+        self.repeats
+            .extend(repeats.filter(|(at, _)| passed.contains(at)));
+        self.repeats.sort();
+    }
 }
 
 /// Parse, analyze and compile `text`, by the definitions in force in
@@ -226,33 +369,52 @@ pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
 }
 
 fn checked(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
-    checked_leaving(analyzer, parsed, BTreeSet::new())
+    let again = parsed.clone();
+    let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
+    let Retracted { gone, refused } = checked.retracted();
+    if !refused.is_empty() {
+        checked.refuse(refused, &again.trees);
+        checked.steps.clear();
+        checked.step_forms.clear();
+        checked.analyzed.clear();
+        checked.analyzed_forms.clear();
+        checked.repeats.clear();
+        checked.landing = Landing::default();
+        return checked;
+    }
+    if !gone.is_empty() {
+        // Read again without the definitions it retracts after it writes
+        // them: what uses one is refused, wherever it is written.
+        let mut standing = checked_without(analyzer, again, gone.clone());
+        if standing.refusals().next().is_none() {
+            standing.retracted();
+            standing.put_back(checked, &gone);
+        }
+        checked = standing;
+    }
+    checked
 }
 
-/// [`checked`], of a document that lets go definitions of the concepts
-/// `leaving`. Which it lets go is known once its rules are compiled, so
-/// it is checked again where there are any: a write of what one of them
-/// binds is not warned of by the definition it retracts.
-fn checked_leaving(
+/// [`checked`], of a document read as if its forms `passed` were not
+/// written.
+fn checked_without(
     analyzer: &Analyzer,
     parsed: crate::parse::Parsed,
-    leaving: BTreeSet<Concept>,
+    passed: BTreeSet<usize>,
 ) -> Checked {
-    let again = parsed.clone();
     let (mut checked, trees) = Checked::of(analyzer, parsed);
     if checked.refusals().next().is_some() {
         return checked;
     }
     let mut trial = analyzer.clone();
-    let left = !leaving.is_empty();
-    if left {
-        trial.leave(leaving);
-    }
+    trial.retract_first(&trees, &passed);
+    let before = trial.retracts().then(|| trial.clone());
+    trial.pass_over(passed.clone());
     let analysis = trial.take(&trees);
     checked.diagnostics = analysis.diagnostics.clone();
     if checked.refusals().next().is_none() {
         // A refusal is among the diagnostics, which refuse the whole.
-        checked.declare(&trees, &trial, &BTreeSet::new());
+        checked.declare(&trees, &trial, &passed);
     }
     let mut steps = Vec::new();
     let mut forms = Vec::new();
@@ -325,7 +487,7 @@ fn checked_leaving(
         stored.sort_by_key(|(origin, _, _)| *origin);
         let mut pending = stored.into_iter().peekable();
         for (step, origin) in steps.iter().zip(&forms) {
-            if !matches!(step, Step::Unrule(_) | Step::Revoke { .. }) {
+            if !matches!(step, Step::Revoke { .. }) {
                 continue;
             }
             while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
@@ -333,24 +495,25 @@ fn checked_leaving(
             }
             // A rule the document defines again after retracting it
             // stands.
-            trial.retract(step, |rule| {
+            trial.revoke(step, |rule| {
                 pending.clone().any(|(_, _, rules)| rules.contains(rule))
             });
         }
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
         }
-        if !left && !trial.left().is_empty() {
-            return checked_leaving(analyzer, again, trial.left().clone());
-        }
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
+        unlike(&mut checked, &trees, &trial);
+        silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
         checked.steps = steps;
         checked.step_forms = forms;
+        checked.analyzed_forms = analysis.origin.clone();
         checked.repeats = analysis.repeats.clone();
-        checked.landing = trial.landing(analyzer, &trees, &BTreeSet::new());
+        let before = before.as_ref().unwrap_or(analyzer);
+        checked.landing = trial.landing(before, &trees, &BTreeSet::new());
     }
     checked
 }
@@ -506,6 +669,79 @@ fn unread(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer, refused:
         if !checked.diagnostics.contains(&diagnostic) {
             checked.diagnostics.push(diagnostic);
         }
+    }
+}
+
+/// A warning on each definition of a concept the document gives beside one
+/// of other members ([`Analyzer::unlike`]).
+fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
+    for (at, message) in analyzer.unlike() {
+        let mut diagnostic =
+            Diagnostic::warned(trees.get(at).cloned(), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// What the forms of a document that retract a rule by its entity come to
+/// ([`Checked::retracted`]).
+#[derive(Default)]
+struct Retracted {
+    /// The forms whose definitions a later form retracts: they do not stand
+    /// at the document's end.
+    gone: BTreeSet<usize>,
+    /// The forms refused, as each retracts one of several rules a form
+    /// before it stands for: a form is read whole or not at all, and what
+    /// uses the rules left would be held to the one retracted.
+    refused: BTreeMap<usize, Error>,
+}
+
+/// Whether `step` installs a rule a fold is derived by, which is stored
+/// beside the form that reads it and is no definition of the form's.
+fn folds(step: &Step) -> bool {
+    concluded(step).starts_with(&format!("{}.", crate::phase::fold::FOLDED))
+}
+
+/// The relation the rule `step` installs concludes, as Dialog-DB names it.
+fn concluded(step: &Step) -> String {
+    let concluded = match step {
+        Step::Deduce(rule) => rule.conclusion(),
+        Step::Induce(rule) => rule.conclusion(),
+        _ => return String::new(),
+    };
+    concluded
+        .with()
+        .iter()
+        .next()
+        .map(|(_, attribute)| attribute.the().to_string())
+        .unwrap_or_default()
+}
+
+/// The rule `step` installs, if it installs one.
+fn installs(step: &Step) -> Option<Entity> {
+    match step {
+        Step::Deduce(rule) => Some(rule.this()),
+        Step::Induce(rule) => Some(rule.this()),
+        _ => None,
+    }
+}
+
+/// A warning on each retraction of a rule that leaves another kept rule
+/// reading nothing ([`Analyzer::silenced`]).
+fn silenced(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
+    for (rule, message) in analyzer.silenced() {
+        let retracts = |tree: &Syntax| {
+            tree.applies() == Some("retract")
+                && matches!(tree.operand().map(|operand| operand.items.as_slice()),
+                    Some([Syntax::Constant(Value::Entity(found))]) if *found == rule)
+        };
+        let Some(at) = trees.iter().position(retracts) else {
+            continue;
+        };
+        let mut diagnostic =
+            Diagnostic::warned(trees.get(at).cloned(), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
     }
 }
 
@@ -732,21 +968,33 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
 pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
-    let mut leaving = BTreeSet::new();
-    // Once more at most: a document read as leaving some is given back.
-    loop {
-        match check_forms_leaving(analyzer, text, leaving) {
-            Ok(checked) => return checked,
-            Err(left) => leaving = left,
-        }
+    let mut checked = check_forms_without(analyzer, text, BTreeSet::new());
+    let Retracted { mut gone, refused } = checked.retracted();
+    let parted: BTreeSet<usize> = refused.keys().copied().collect();
+    if !parted.is_empty() {
+        // The retractions refused retract nothing.
+        checked = check_forms_without(analyzer, text, parted.clone());
+        gone = checked.retracted().gone;
     }
+    if !gone.is_empty() {
+        let passed = gone.union(&parted).copied().collect();
+        let mut standing = check_forms_without(analyzer, text, passed);
+        standing.retracted();
+        standing.put_back(checked, &gone);
+        checked = standing;
+    }
+    if !refused.is_empty() {
+        checked.refuse(refused, &parse_document(text).trees);
+    }
+    checked
 }
 
 /// [`check_forms`], of a document already on the branch, by an analyzer
-/// that reads it so ([`Analyzer::landed`]).
+/// that reads it so ([`Analyzer::landed`]). Every form of it is read, one
+/// that a later form retracts too: the branch says which rules stand.
 #[cfg(feature = "repository")]
 pub(crate) fn check_landed(reading: &Analyzer, text: &str) -> Checked {
-    let mut checked = check_forms(reading, text);
+    let mut checked = check_forms_without(reading, text, BTreeSet::new());
     let shapes = checked
         .steps
         .iter()
@@ -759,22 +1007,16 @@ pub(crate) fn check_landed(reading: &Analyzer, text: &str) -> Checked {
     checked
 }
 
-/// [`check_forms`], of a document that lets go definitions of the concepts
-/// `leaving` ([`checked_leaving`]). Where it lets go some and `leaving`
-/// names none, they are given back in place of the document.
-fn check_forms_leaving(
-    before: &Analyzer,
-    text: &str,
-    leaving: BTreeSet<Concept>,
-) -> Result<Checked, BTreeSet<Concept>> {
+/// [`check_forms`], of a document read as if its forms `passed` were not
+/// written.
+fn check_forms_without(before: &Analyzer, text: &str, passed: BTreeSet<usize>) -> Checked {
     let mut trial = before.clone();
     let analyzer = &mut trial;
-    let left = !leaving.is_empty();
-    if left {
-        analyzer.leave(leaving);
-    }
     let (mut checked, trees) = Checked::of(before, parse_document(text));
     checked.whole = false;
+    analyzer.retract_first(&trees, &passed);
+    let retracted = analyzer.retracts().then(|| analyzer.clone());
+    analyzer.pass_over(passed.clone());
     let analysis = analyzer.analyze_forms(&trees);
     checked
         .diagnostics
@@ -787,7 +1029,7 @@ fn check_forms_leaving(
         })
         .collect();
     let unread_forms = refused.clone();
-    let failed = checked.declare(&trees, analyzer, &refused);
+    let failed = checked.declare(&trees, analyzer, &refused.union(&passed).copied().collect());
     refused.extend(failed);
     let mut compiled: Vec<(usize, Syntax, Vec<Step>)> = Vec::new();
     let described_trees: Vec<(Syntax, usize)> = analysis
@@ -882,7 +1124,7 @@ fn check_forms_leaving(
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
         for step in steps.iter() {
-            analyzer.retract(step, |rule| {
+            analyzer.revoke(step, |rule| {
                 kept[at + 1..]
                     .iter()
                     .any(|(_, _, _, later)| later.contains(rule))
@@ -890,10 +1132,9 @@ fn check_forms_leaving(
         }
     }
     analyzer.undefine_refused(&refused);
-    if !left && !analyzer.left().is_empty() {
-        return Err(analyzer.left().clone());
-    }
     analyzer.settle_derived();
+    unlike(&mut checked, &trees, analyzer);
+    silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
             for step in steps {
@@ -931,6 +1172,7 @@ fn check_forms_leaving(
             continue;
         }
         checked.analyzed.push(tree);
+        checked.analyzed_forms.push(origin);
         checked
             .step_forms
             .extend(std::iter::repeat_n(origin, steps.len()));
@@ -954,9 +1196,10 @@ fn check_forms_leaving(
         spell(diagnostic, &names(&analysis.analyzed));
     }
     unread(&mut checked, &trees, analyzer, &refused);
+    let before = retracted.as_ref().unwrap_or(before);
     checked.landing = trial.landing(before, &trees, &refused);
     checked.landing.uncompiled = refused.difference(&unread_forms).copied().collect();
-    Ok(checked)
+    checked
 }
 
 /// `diagnostic` as a person reads it: a derived attribute it names is
@@ -1368,9 +1611,9 @@ mod tests {
             Error::ClaimLayer(..) => "claim-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
-            Error::Unlike(..) => "unlike",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
+            Error::RetractedPart(..) => "retracted-part",
             Error::ByName(..) => "by-name",
             Error::Shape(_) => "shape",
             Error::Unfilled(..) => "unfilled",
