@@ -8,18 +8,19 @@ use dialog_corpus::{Cardinality, Changes, Entity, Fact, Instruction, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_peer::{Peer, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::type_system::Type;
 use dialog_query::types::Type as ValueType;
 use dialog_query::{Parameters, Term};
 use dialog_remote_fs::FsAddress;
-use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::{FileSystem, storage::VolatileSpace};
 use dialog_storage::resource::Resource as _;
 use serde_json::json;
 
 use crate::helpers::{Counting, connect};
-use crate::{Download, RepositoryExt as _, SiteAddress};
+use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -27,11 +28,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The cards upstream holds, each in one of three states.
 const CARDS: usize = 2_000;
 
-/// How many rows a read of every card's state answers, how many blocks it
-/// fetches and the longest run of fetches one after another, over a replica
-/// that adopted a head of [`CARDS`] cards and holds none of its tree.
-/// `states` is the listing the read is typed by, none for a bare read.
-async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
+/// A replica that adopted a head of `held`, a commit each, and holds none of
+/// its tree, with the environment that counts what a read of it fetches.
+pub(super) async fn replica(
+    held: Vec<Changes>,
+) -> Result<(Branch, Counting<Peer<VolatileSpace, Session>>)> {
     let (session, peer) = test_session_with_peer().await;
     // One seed for every read, so that each is over a tree of one shape.
     let seed = Seed::new(1311);
@@ -59,25 +60,15 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    let held = (0..CARDS)
-        .map(|at| {
-            Ok(Instruction::Assert(
-                Fact {
-                    the: "card/state".parse()?,
-                    of: format!("id:{at}").parse()?,
-                    is: Value::Entity(["todo:", "doing:", "done:"][at % 3].parse()?),
-                },
-                Cardinality::One,
-            ))
-        })
-        .collect::<Result<Changes>>()?;
-    upstream
-        .transaction()
-        .integrate(held)
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
+    for held in held {
+        upstream
+            .transaction()
+            .integrate(held)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+    }
     upstream.push().perform(&operator).await?.context("push")?;
 
     peer.access()
@@ -106,7 +97,27 @@ async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
         .perform(&env)
         .await?
         .context("the replica adopts the head")?;
+    Ok((branch, env))
+}
 
+/// How many rows a read of every card's state answers, how many blocks it
+/// fetches and the longest run of fetches one after another, over a replica
+/// that adopted a head of [`CARDS`] cards and holds none of its tree.
+/// `states` is the listing the read is typed by, none for a bare read.
+async fn cold_read(states: Option<&[&str]>) -> Result<(usize, u64, usize)> {
+    let held = (0..CARDS)
+        .map(|at| {
+            Ok(Instruction::Assert(
+                Fact {
+                    the: "card/state".parse()?,
+                    of: format!("id:{at}").parse()?,
+                    is: Value::Entity(["todo:", "doing:", "done:"][at % 3].parse()?),
+                },
+                Cardinality::One,
+            ))
+        })
+        .collect::<Result<Changes>>()?;
+    let (branch, env) = replica(vec![held]).await?;
     let state = match states {
         None => Term::var("state"),
         Some(states) => {

@@ -227,6 +227,73 @@ async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
     Ok(())
 }
 
+/// What an `unless` keeps is what the same fact does not find outside it,
+/// for few subjects and for many, whoever holds the relations: a fact, a rule
+/// of each, or one rule that concludes both.
+#[dialog_common::test]
+async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
+    for many in [6, 15, 16, 40] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit(
+                "(claim (:b/a* any) :xyz.b/a) (claim (:b/c* any) :xyz.b/c)
+                 (deduce (?t :b/a* ?v :b/c* ?w) (?t :m/a* ?v) (?t :m/c* ?w))",
+            )
+            .await?;
+        let mut facts = String::new();
+        for at in 0..many {
+            let t = format!("s:{at}");
+            facts += &format!(
+                r#"(assert ({t} :m/go "k")) (assert ({t} :m/n {}))"#,
+                at % 3 + 3
+            );
+            for (relation, value) in [
+                ("a", ["5", "3", r#""5""#, "", "5.5"][at % 5]),
+                ("c", ["3", "5", "4", r#""3""#, "", "3"][at % 6]),
+            ] {
+                if !value.is_empty() {
+                    facts += &format!("(assert ({t} :m/{relation}* {value}))");
+                }
+            }
+            // Stored beside what the rule of both concludes.
+            if at % 4 == 0 {
+                facts += &format!("(assert ({t} :b/c* 3))");
+            }
+        }
+        notebook.submit(&facts).await?;
+        for fact in [
+            "(?x :m/a* 5 :m/c* 3)",
+            "(?x :d/a* 5 :d/c* 3)",
+            "(?x :d/a* 5 :m/c* 3)",
+            "(?x :b/a* 5 :b/c* 3)",
+            "(?x :b/a* 5 :m/c* 3)",
+            "(?x :m/a* _ :m/c* _)",
+            "(?x :b/a* _ :b/c* 3)",
+            // A variable the subject binds, in one relation and in both.
+            "(?x :m/a* ?n :m/c* 3)",
+            "(?x :m/a* ?n :m/c* ?n)",
+            r#"(?x :m/a* "5" :m/c* 4)"#,
+        ] {
+            let mut answers = Vec::new();
+            for body in ["", fact, &format!("(unless {fact})")] {
+                let select = format!(r#"(select (?x :m/go "k") (?x :m/n ?n) {body})"#);
+                answers.push(subjects(&notebook.submitted(&select).await?.0));
+            }
+            let [all, found, kept] = &answers[..] else {
+                unreachable!("three selects")
+            };
+            assert_eq!(all.len(), many);
+            assert_eq!(
+                kept,
+                &all.difference(found).cloned().collect(),
+                "{many} subjects: (unless {fact})"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The order the relations are written in makes no other rule.
 #[dialog_common::test]
 async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
