@@ -299,8 +299,9 @@ pub struct BufferedBatch {
     /// The root the batch opened over: the key its spine goes back into
     /// the slot under when the batch is [released](Self::release).
     base: NodeHash,
-    /// What the batch replaced, for a batch that amends it.
-    replaced: Replaced,
+    /// What the batch replaced, for a batch that amends it. Boxed, as every
+    /// future of a commit holds the batch.
+    replaced: Box<Replaced>,
     /// The values this batch spilled, staged until [`seal`](Self::seal)
     /// hands them to the caller's delta with the batch's nodes.
     staged: ArchiveDelta,
@@ -331,7 +332,7 @@ pub struct BufferedBatch {
 #[derive(Clone, Default)]
 pub struct SpineSlot {
     #[allow(clippy::type_complexity)]
-    slot: Arc<Mutex<Option<(NodeHash, BufferedCorpus, Replaced)>>>,
+    slot: Arc<Mutex<Option<(NodeHash, BufferedCorpus, Box<Replaced>)>>>,
 }
 
 /// A [`SpineSlot`] held without keeping it alive: upgrades to the slot
@@ -340,7 +341,7 @@ pub struct SpineSlot {
 #[derive(Clone, Default)]
 pub struct WeakSpineSlot {
     #[allow(clippy::type_complexity)]
-    slot: Weak<Mutex<Option<(NodeHash, BufferedCorpus, Replaced)>>>,
+    slot: Weak<Mutex<Option<(NodeHash, BufferedCorpus, Box<Replaced>)>>>,
 }
 
 impl Debug for WeakSpineSlot {
@@ -397,7 +398,7 @@ impl SpineSlot {
 
     /// Takes the held spine if it was persisted as `root`; a mismatch drops
     /// the stale spine.
-    fn take(&self, root: &NodeHash) -> Option<(BufferedCorpus, Replaced)> {
+    fn take(&self, root: &NodeHash) -> Option<(BufferedCorpus, Box<Replaced>)> {
         let mut slot = self.slot.lock().expect("spine slot lock");
         match slot.take() {
             Some((held_root, tree, replaced)) if &held_root == root => Some((tree, replaced)),
@@ -407,7 +408,7 @@ impl SpineSlot {
 
     /// Stores `tree` as the live spine for `root`, with what the batch that
     /// left it replaced.
-    fn put(&self, root: NodeHash, tree: BufferedCorpus, replaced: Replaced) {
+    fn put(&self, root: NodeHash, tree: BufferedCorpus, replaced: Box<Replaced>) {
         *self.slot.lock().expect("spine slot lock") = Some((root, tree, replaced));
     }
 
@@ -556,7 +557,7 @@ impl BufferedBatch {
         let (spine, mut replaced) = slot
             .as_ref()
             .and_then(|slot| slot.take(tree.root()))
-            .unwrap_or_else(|| (HitchhikerTree::open(tree), Replaced::default()));
+            .unwrap_or_else(|| (HitchhikerTree::open(tree), Box::default()));
         let (buffered, changed) = write_instructions_over(
             spine,
             &storage,
