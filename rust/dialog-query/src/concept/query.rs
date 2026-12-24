@@ -52,6 +52,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::mem;
+use std::num::NonZeroU16;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -1810,7 +1811,7 @@ impl ConceptQuery {
                                             standing,
                                             layer,
                                             deduced: true,
-                                            unbound: head.filter(|_| unbound),
+                                            unbound: head.filter(|_| unbound).map(Planned::at),
                                             source: Source::Shared(shared.clone(), index),
                                         };
                                         if placed.is_ok() {
@@ -1891,7 +1892,7 @@ impl ConceptQuery {
                                             standing,
                                             layer: placed.ok().flatten(),
                                             deduced: head.is_some(),
-                                            unbound: head.filter(|_| unbound),
+                                            unbound: head.filter(|_| unbound).map(Planned::at),
                                             source: Source::Owned(row),
                                         };
                                         match unplaced {
@@ -2938,9 +2939,26 @@ struct Candidate {
     /// Whether it holds within every layer, for a read binding each: a
     /// deduction of a body that reads each layer
     /// ([`ConceptRules::unbound`]), which its layer only says where to
-    /// answer. It is then the rule's place among those planned.
-    unbound: Option<usize>,
+    /// answer. It is then the rule's place among those planned, two bytes
+    /// so that a candidate is no larger for it.
+    unbound: Option<Planned>,
     source: Source,
+}
+
+/// The place of a rule among those a read plans ([`ConceptRules::planned`]).
+/// A place past the last that fits is not said.
+#[derive(Clone, Copy)]
+struct Planned(NonZeroU16);
+
+impl Planned {
+    fn at(place: usize) -> Self {
+        let place = u16::try_from(place).unwrap_or(u16::MAX);
+        Planned(NonZeroU16::MIN.saturating_add(place))
+    }
+
+    fn place(self) -> Option<usize> {
+        (self.0 != NonZeroU16::MAX).then(|| usize::from(self.0.get()) - 1)
+    }
 }
 
 /// The parameter an attribute read binds whether a fact was deduced to,
@@ -3443,7 +3461,7 @@ where
                 let open = Open {
                     places,
                     excluded,
-                    rule: candidate.unbound.and_then(&rule),
+                    rule: candidate.unbound.and_then(Planned::place).and_then(&rule),
                     relation: relation.to_string(),
                 };
                 opened.push((candidate, open));

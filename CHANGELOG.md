@@ -2741,6 +2741,50 @@ Why: the notation writes a chat's log as an attribute premise, so the
 page still read its channel's whole log at every scroll, which milestone
 3 rules out.
 
+### Breaking: a layer variable means one layer to every premise that holds it, whichever premise runs first
+
+Fixes #1423.
+
+A definition whose every member names its own layer, or is written
+`:in _`, holds within any one layer a read names. Read `:in ?l`, it held
+within the layer `?l` was bound to where another premise had bound it
+already, and only in the layer its facts lie in where it ran first. Which
+of the two ran first is the plan's choice, so one body gave different
+answers as a select, as a concept, and with its subject named.
+
+Now such a read leaves `?l` to the other premises that can bind it. What
+is still unbound once none is left is placed by all the layers those
+reads used together: in that one layer, or, where they used several, left
+out and reported as a deduction that lies in no one layer.
+
+```clj
+(deduce (?d :doc/every ?n) (?d :doc/note ?n :in _))
+; `:doc/note` lies in the session, `:doc/pick` names `:memory`.
+(select (?d :doc/pick ?l) (?d :doc/every ?n :in ?l))
+; Answered nothing. Now answers the notes, as `:in :memory` does.
+```
+
+What this changes for you:
+
+- A body with two or more premises sharing a layer variable, one of them
+  such a definition, may answer rows it did not. A stored rule with such
+  a body then concludes facts it did not.
+- Two such definitions sharing a layer nothing else binds answer only
+  where all the facts they read lie in one layer beside the primary, or
+  in the primary. Otherwise the select says what it left out.
+- `unless`, an optional field and a formula that hold such a variable run
+  after the premises that can bind it.
+- A read alone in its layer variable answers as before.
+
+Why: the order premises run in is chosen for cost, and may not decide
+what they mean.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten. A replica on
+  the older release goes on answering such a body by the order its plan
+  takes, so the two releases may answer it differently.
+
 ### A window whose bounds are facts reads a window's worth of its keyed list
 
 [#1102](https://github.com/dialog-db/dialog-db/pull/1102) (branch `wip/m3-key-bound`); the measurement is

@@ -234,23 +234,28 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
-        let opens = self.checks.as_deref().map_or(&[][..], PlanChecks::opens);
-        let selection: Pin<Box<dyn Selection + 'a>> = match opens.is_empty() {
-            true => Box::pin(selection),
-            false => share(Box::pin(selection), opens),
+        let opens = match self.checks.as_deref().map(PlanChecks::opens) {
+            None | Some([]) => {
+                let rows = match self.merge_variable() {
+                    Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
+                    None => self.fold_within(selection, env, descent),
+                };
+                return fitting(rows, conclusion);
+            }
+            Some(opens) => opens.to_vec(),
         };
+        let selection = share(Box::pin(selection), &opens);
         // Where every layer is settled at the end, the merge settles them
         // as the fold does.
-        let settles: Vec<Settle> = opens.to_vec();
         let last = self.steps.len();
         let merged = self
             .merge_variable()
-            .filter(|_| settles.iter().all(|settle| settle.at == last));
+            .filter(|_| opens.iter().all(|open| open.at == last));
         let rows = match merged {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
         };
-        let rows = settling(rows, env, &settles, last);
+        let rows = settling(rows, env, &opens, last);
         fitting(rows, conclusion)
     }
 
