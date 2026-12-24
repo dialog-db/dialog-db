@@ -3357,6 +3357,26 @@ log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
 
+### A browser's requests to an access service go on while large blobs lie unread
+
+[#1555](https://github.com/dialog-db/dialog-db/pull/1555), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
+
+In a browser, over HTTP/1.1, six blobs of about 2.5 MB or more opened from an
+access service and not read stopped every other request to it: a cell read or
+published and a block stored each failed after 30 seconds, for as long as the
+blobs lay unread. The body of a read is read on now whether or not anybody
+waits for it, as a read from S3 is.
+
+What this changes for you:
+
+- A push, a publish or a read beside blobs left open is answered.
+- The bodies are held in memory until they are read. 16 MB may lie unread, or
+  sixteen reads have no answer yet, over all S3 and access-service reads of a
+  thread, before another read is sent only once its reader waits for it.
+- Natively nothing changes.
+
+Why: a reader that is away must not stop the ones that are there.
+
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 
 The milestone "Macros as data", delivery (f), the driver half: the
