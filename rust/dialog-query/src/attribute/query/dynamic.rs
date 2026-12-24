@@ -249,6 +249,11 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_unconstrained`].
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.every().is_unconstrained()
+    }
+
     /// The read of every claim, the one this read elects among.
     fn every(&self) -> &AttributeQueryAll {
         match self {
@@ -469,6 +474,12 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
+        self.reading(of, is)
+    }
+
+    /// This read of the entity `of` and the value `is`, every other term
+    /// as it is: how a caller names a blank it needs bound.
+    pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
         let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,

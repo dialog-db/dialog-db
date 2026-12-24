@@ -10,20 +10,29 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::slice::from_ref;
+use std::sync::Arc;
+
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _, Value};
+use dialog_corpus::{
+    Changes, Entity, Relation as CorpusRelation, Statement as _, Value, memory_layer,
+};
+use dialog_effects::authority::Identify;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
+use dialog_query::rule::statement::Reach;
 use dialog_query::{
     AttributeQuery, AttributeStatement, Cardinality, DeductiveRule, DeductiveRuleDescriptor,
     Relation, Term,
 };
 use serde_json::json;
 
+use super::session::{Composite, QueryEnv, shared_metadata};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
+use crate::repository::source::{Live, View};
 use crate::{Branch, session_layer};
 
 fn relation(the: &str) -> Result<Relation> {
@@ -196,6 +205,55 @@ async fn standing<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
         .perform(session)
         .await?;
     assert_eq!(asked(&branch, session).await?, (2, 1), "a rule changed");
+    Ok(())
+}
+
+/// Whether a rule derives `l/title` where the state read is the one before
+/// `arrived` did: asked twice, so of storage and then of what was kept.
+async fn derived_without<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    arrived: &[&DeductiveRule],
+) -> Result<bool> {
+    let revision = branch.revision();
+    let view = View::at(Live::from(branch), revision.as_ref());
+    let identity = Identify.perform(session).await?;
+    let overlay = shared_metadata(from_ref(&view), &identity);
+    let mut composite = Composite::of(view.into_source());
+    let arrived: Vec<_> = arrived
+        .iter()
+        .map(|rule| (memory_layer(), rule.this()))
+        .collect();
+    composite.without = (!arrived.is_empty()).then(|| Arc::new(arrived));
+    let env = QueryEnv::over(composite, overlay, session);
+    let title = Reach::Relation("l/title".parse()?);
+    let derived = env.derives(&title).await?;
+    assert_eq!(env.derives(&title).await?, derived, "the kept answer");
+    Ok(derived)
+}
+
+/// A read of the state before a rule arrived finds no rule it brought, and
+/// still finds another that derives the relation; a read of the state now
+/// finds both. None is served what another keeps.
+#[dialog_common::test]
+async fn it_does_not_find_a_rule_read_as_not_yet_arrived() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let branch = repository.branch("main").open().perform(&session).await?;
+    let (one, other) = (rule("l/title", "s/title")?, rule("l/title", "s/name")?);
+    branch
+        .transaction()
+        .assert(&one)
+        .assert(&other)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    assert!(derived_without(&branch, &session, &[]).await?);
+    assert!(derived_without(&branch, &session, &[&one]).await?);
+    assert!(derived_without(&branch, &session, &[&other]).await?);
+    assert!(!derived_without(&branch, &session, &[&one, &other]).await?);
+    assert!(derived_without(&branch, &session, &[]).await?);
     Ok(())
 }
 

@@ -66,8 +66,8 @@ use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
-    Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting, assemble, builtin,
-    builtin_derived, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
+    Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting, Without, assemble,
+    builtin, builtin_derived, builtin_deriving, conclusion_attr, derived_relation, derives_attr,
     derives_keys, derives_selector, dormant_attr, error_attr, head_onto, invalid_attr,
     quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
 };
@@ -189,6 +189,10 @@ pub(crate) struct Composite {
     /// its commit settles it, so a settlement reads these in place of the
     /// layers `memories` holds, and the first line's session overlay live.
     pub(crate) unshared: Vec<(Entity, Ephemeral)>,
+    /// The deductive rules of `sources` read as if they were not stored,
+    /// each with the layer it is stored in: the ones that arrived, in a
+    /// read of the state before they did.
+    pub(crate) without: Without,
 }
 
 impl Composite {
@@ -416,6 +420,7 @@ impl<'a> QueryLayer<'a> {
             channels: Vec::new(),
             session: None,
             unshared: Vec::new(),
+            without: None,
         }
     }
 
@@ -875,6 +880,8 @@ struct SessionLayers {
     session: Option<Ephemeral>,
     /// See [`Composite::unshared`].
     unshared: Vec<(Entity, Ephemeral)>,
+    /// See [`Composite::without`].
+    without: Without,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -1012,10 +1019,12 @@ impl<'a> QueryEnv<'a> {
             channels,
             session,
             unshared,
+            without,
         } = composite;
         let layered = (!(memories.is_empty()
             && names.is_empty()
             && channels.is_empty()
+            && without.is_none()
             && session.is_none()))
         .then(|| {
             Arc::new(SessionLayers {
@@ -1024,6 +1033,7 @@ impl<'a> QueryEnv<'a> {
                 channels,
                 session,
                 unshared,
+                without,
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
@@ -1044,6 +1054,12 @@ impl<'a> QueryEnv<'a> {
         self.layered
             .as_deref()
             .map_or(&[], |layered| &layered.names)
+    }
+
+    /// The stored rules read as if they were not (see
+    /// [`Composite::without`]).
+    fn without(&self) -> Without {
+        self.layered.as_deref()?.without.clone()
     }
 
     /// The channels of the stack read through (see [`Composite::channels`]).
@@ -1150,6 +1166,37 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
+    /// This env reading `layers` in place of the ones it holds: over the
+    /// same lines and metadata, with nothing kept of what this one read
+    /// (which its own layers decided).
+    pub(crate) fn restaged(&self, layers: Vec<Staged>) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            layered: self.layered.clone(),
+            overlay: self.overlay.clone(),
+            layers,
+            format: Arc::new(OnceCell::new()),
+            demand: None,
+            reporting: false,
+            shared: Report::default(),
+            fixpoint: None,
+            fetches: self.fetches.clone(),
+            memo: Memo::default(),
+            env: self.env,
+        }
+    }
+
+    /// This env over `composite` in place of its own lines and memory
+    /// layers, reading `layers` (see [`restaged`](Self::restaged)).
+    pub(crate) fn recomposed(&self, composite: Composite, layers: Vec<Staged>) -> Self {
+        Self::over(composite, self.overlay.clone(), self.env).with_layers(layers)
+    }
+
+    /// The staged layers this env reads above its lines.
+    pub(crate) fn staged(&self) -> &[Staged] {
+        &self.layers
+    }
+
     /// The staged layers holding writes bound for the primary: the
     /// transaction's own writes, its earlier rounds of induction among
     /// them, as opposed to a layer's share or the loopback.
@@ -1234,6 +1281,7 @@ impl<'a> QueryEnv<'a> {
                 channels: self.channels().to_vec(),
                 session: None,
                 unshared: Vec::new(),
+                without: self.without(),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await
@@ -2739,13 +2787,38 @@ impl<'a> QueryEnv<'a> {
         Ok(entities)
     }
 
+    /// `entities`, rules the line at `line` stores, without the ones read
+    /// as if they were not stored (see [`Composite::without`]).
+    fn standing_rules(
+        &self,
+        line: usize,
+        mut entities: Vec<(Entity, Installed)>,
+    ) -> Vec<(Entity, Installed)> {
+        entities.retain(|(rule, _)| self.stands(line, rule));
+        entities
+    }
+
+    /// Whether `rule`, which the line at `line` stores, is read as stored
+    /// (see [`Composite::without`]).
+    fn stands(&self, line: usize, rule: &Entity) -> bool {
+        let Some(without) = self.without() else {
+            return true;
+        };
+        let layer = self.line_layer(line);
+        !without
+            .iter()
+            .any(|(holds, out)| *holds == layer && out == rule)
+    }
+
     async fn durable_rules(
         &self,
+        line: usize,
         source: &Source,
         index: Index,
         key: &Entity,
     ) -> Result<Vec<Resolved>, EvaluationError> {
         let rule_entities = self.durable_rule_entities(source, index, key).await?;
+        let rule_entities = self.standing_rules(line, rule_entities);
 
         // Each rule's `dialog.rule/source` is read from this line, which
         // is what says the rule is there; only decoding those bytes is
@@ -3239,13 +3312,14 @@ impl QueryEnv<'_> {
         let failed = |error: DialogCorpusError| {
             EvaluationError::Store(format!("derives index lookup: {error:?}"))
         };
-        for source in &self.sources {
+        for (line, source) in self.sources.iter().enumerate() {
             let mut rows = select_from_source(source, self.env, selector.clone())
                 .await
                 .map_err(failed)?;
             while let Some(row) = rows.try_next().await.map_err(failed)? {
                 match row.to_owned() {
-                    Ok(_) => return Ok(true),
+                    Ok(claim) if self.stands(line, &claim.of) => return Ok(true),
+                    Ok(_) => {}
                     Err(DialogCorpusError::CorruptEntry(reason)) => {
                         dialog_corpus::pass_over(row.key(), reason);
                     }
@@ -3445,6 +3519,7 @@ impl<'a> QueryEnv<'a> {
                 .enumerate()
                 .filter_map(held)
                 .collect(),
+            without: self.without(),
         }
     }
 
@@ -4213,7 +4288,7 @@ impl<'a> QueryEnv<'a> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
         for (line, source) in self.sources.iter().enumerate() {
-            rules.extend(self.durable_rules(source, index, key).await?);
+            rules.extend(self.durable_rules(line, source, index, key).await?);
             rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
         }
         for (_, memory) in self.memories() {
