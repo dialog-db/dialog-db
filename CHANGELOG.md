@@ -3101,6 +3101,80 @@ What this changes for you:
 Why: the order cases are written in says nothing about them, and each
 value of the narrower listing is one the claim takes.
 
+### Breaking: what an effect is called is a fact beside it, `@name`
+
+[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+
+An effect's name was a part of its body, and so of its identity. It is a
+`dialog.meta/name` fact beside the rule now, as the name of any definition
+is, and is written so:
+
+```clj
+(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
+  (?todo :todo/status ?s)
+  (?s boolean/not ?next)
+  (assert (?todo :todo/status ?next)))
+
+(retract (effect :todo/toggle! @name :app.todo/flip))
+```
+
+What this changes for you:
+
+- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
+  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
+  as before.
+- `@name :a, :b` was refused with the advice to write `@name*`, which is no
+  key. It says to write the form once for each name.
+- One body on one trigger is one effect, whatever it is called. Given two
+  names it is one rule that goes by both. `(retract (effect …))` by one takes
+  that name, and the rule goes with its last: until then it stands and fires,
+  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
+  renamed by giving it the new name and revoking the old, in either order.
+  `@name _` takes every effect on the trigger with all its names, as
+  `:name _` did.
+- One exception: two replicas that each revoke one of an effect's two names,
+  neither having heard of the other, leave it with none once merged, and it
+  fires on, on both. `@name _` or its entity takes it, and `(select (?r
+  :rule/trigger* ?t) (unless (?r :rule/name* _)))` lists the effects with no
+  name, with `(claim (:rule/trigger* any) :dialog.rule/trigger)` and `(claim
+  (:rule/name* any) :dialog.meta/name)`.
+- Several effects on one trigger may go by one name, as before: each fires,
+  and a revoke by the name takes it of them all.
+- An effect defined, revoked and defined again in one document stands, by the
+  name it was given last. The second definition was passed over as a repeat of
+  the first.
+- An effect may have no name. It is retracted by `@name _` or by its entity.
+- A name a peer said of an effect finds it, as one of your own does. It did
+  not before, when the name was in the body.
+- A rule about syntax cannot name the effect it writes: neither `:name` nor
+  `@name` is taken in its template. Name the form that uses the rule,
+  `(app/toggle … @name :app.todo/flip)`.
+- An `induce` with a name and no `:on` is taken with a warning, as before: its
+  name is stored now, and no revoke finds it by it, as a revoke asks for the
+  trigger first.
+- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
+  `Error::NameWithin` is a new case to match.
+- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
+  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
+  write `(retract rule:…)`, which takes both.
+
+Why: a name points at a definition, and is changed without changing what it
+points at. As part of the body, one effect under two names was two rules, and
+both fired.
+
+#### Compatibility and migration
+
+- No release stored an effect with a name, so nothing a release wrote moves.
+- A branch written by an unreleased build holds each named effect under
+  another entity than it has now. Until it is upgraded such an effect does
+  not fire, is reported under `dialog.rule/invalid`, and is still found by its
+  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
+  A stored name that no keyword spells, which only a peer can have written, is
+  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
+- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
+  with any rule it moves. A fact of a relation of your own about the rule,
+  `@my/tag`, stays on the entity it was written on.
+
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
 Milestone 1.2, C1 (R46 in `design/notation-requirements.md`). A claim
@@ -3359,80 +3433,6 @@ What this changes for you:
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
 in a select, answered the same read two ways.
-
-### Breaking: what an effect is called is a fact beside it, `@name`
-
-[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
-
-An effect's name was a part of its body, and so of its identity. It is a
-`dialog.meta/name` fact beside the rule now, as the name of any definition
-is, and is written so:
-
-```clj
-(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
-  (?todo :todo/status ?s)
-  (?s boolean/not ?next)
-  (assert (?todo :todo/status ?next)))
-
-(retract (effect :todo/toggle! @name :app.todo/flip))
-```
-
-What this changes for you:
-
-- `:name` on an `effect`, an `induce`, or the effect a retraction takes is
-  refused, `Error::NameWithin`: write `@name`. A `deduce`'s `:name` is taken
-  as before.
-- `@name :a, :b` was refused with the advice to write `@name*`, which is no
-  key. It says to write the form once for each name.
-- One body on one trigger is one effect, whatever it is called. Given two
-  names it is one rule that goes by both. `(retract (effect …))` by one takes
-  that name, and the rule goes with its last: until then it stands and fires,
-  and `Did::Revoked` lists it under `kept`, a new field. So an effect is
-  renamed by giving it the new name and revoking the old, in either order.
-  `@name _` takes every effect on the trigger with all its names, as
-  `:name _` did.
-- One exception: two replicas that each revoke one of an effect's two names,
-  neither having heard of the other, leave it with none once merged, and it
-  fires on, on both. `@name _` or its entity takes it, and `(select (?r
-  :rule/trigger* ?t) (unless (?r :rule/name* _)))` lists the effects with no
-  name, with `(claim (:rule/trigger* any) :dialog.rule/trigger)` and `(claim
-  (:rule/name* any) :dialog.meta/name)`.
-- Several effects on one trigger may go by one name, as before: each fires,
-  and a revoke by the name takes it of them all.
-- An effect defined, revoked and defined again in one document stands, by the
-  name it was given last. The second definition was passed over as a repeat of
-  the first.
-- An effect may have no name. It is retracted by `@name _` or by its entity.
-- A name a peer said of an effect finds it, as one of your own does. It did
-  not before, when the name was in the body.
-- A rule about syntax cannot name the effect it writes: neither `:name` nor
-  `@name` is taken in its template. Name the form that uses the rule,
-  `(app/toggle … @name :app.todo/flip)`.
-- An `induce` with a name and no `:on` is taken with a warning, as before: its
-  name is stored now, and no revoke finds it by it, as a revoke asks for the
-  trigger first.
-- `rule::canonical::Label` has a `trigger` alone. `Stray::Name` is gone, and
-  `Error::NameWithin` is a new case to match.
-- Retracting an `InductiveRule` as a statement, through the Rust API, takes the
-  rule and leaves its `dialog.meta/name` facts: retract them beside it, or
-  write `(retract rule:…)`, which takes both.
-
-Why: a name points at a definition, and is changed without changing what it
-points at. As part of the body, one effect under two names was two rules, and
-both fired.
-
-#### Compatibility and migration
-
-- No release stored an effect with a name, so nothing a release wrote moves.
-- A branch written by an unreleased build holds each named effect under
-  another entity than it has now. Until it is upgraded such an effect does
-  not fire, is reported under `dialog.rule/invalid`, and is still found by its
-  name to retract it. `Branch::upgrade_rules` moves it, and its name with it.
-  A stored name that no keyword spells, which only a peer can have written, is
-  left out and listed in `RulesUpgraded::misnamed`; the rule moves without it.
-- `Branch::upgrade_rules` moves what is said of a rule under `dialog.meta/`
-  with any rule it moves. A fact of a relation of your own about the rule,
-  `@my/tag`, stays on the entity it was written on.
 
 ### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
 
