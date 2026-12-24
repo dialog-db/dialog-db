@@ -1147,6 +1147,24 @@ The name of a variable in the canonical form, his objection (2026-12-24). What f
 - What a change costs: the name is in every stored body, so every rule's entity moves, and every test that pins an entity with it. Format 6 is not released and 0.5's rules are stored again for 0.6 in any case, so no store pays twice if it is done before the release. It is the engine's module and the rest of the 0.6 work pins entities, so it is to be done once, with whatever else the design of the value a form is changes in what is stored, and with the session that drives 0.6 told.
 - Decided: "Plain number". A canonical variable is `?0`, `?1`. Not built. Owed with it: what keeps a renamed local from meeting a head field its author named `0` while a rule is evaluated, which the tilde's lengthening does today; given to the design of the value a form is.
 
+The night of 2026-12-24: what is being built without him, and the calls taken for him. His words, going to sleep: "I don't want you to get blocked. I suspect you have enough to keep going and start implementing. If you're at a point where you can't do it because you need me maybe make a decision based on overall design and keep going. Just capture so we can align on it tomorrow."
+- Built tonight, each on a branch of its own cut from `feat/syntax-rules-engine-alone` (`5ce43ba6`), by a session of its own; nothing is merged and no pull request is opened:
+  - `feat/set-pattern-partition` (#1465): the set pattern as he decided it, one formula of the engine under it, `... PATTERN` in place of `(each PATTERN)`, `collection/apart` removed, the empty set put right on both ways of evaluating, the port's three rules that move one effect a step written as one pattern.
+  - `feat/syntax-rule-told-by-entity` (#1481, item 1): a compiled rule concludes the value alone, so a name is out of its body; a conflict is told by entity. Both ways of learning which rule an answer came through are tried and measured first.
+- Built by the session that drives 0.6, agreed on #1204: the reader's `@key value`, the comma, an effect's name as a fact beside it.
+- Not built, and why: anything stored or synced, which waits for the design of the value a form is and for his answer to what is stored.
+- Calls taken for him tonight, each an interim to confirm, with the other way:
+  1. `@name` gives `dialog.meta/name`, and `dialog.rule/name` goes. Other way: keep `dialog.rule/name`. Taken because it is his own proposal of the same thing under `#`, and one relation then names a rule, a concept and a claim alike.
+  2. The reader takes `@key value` out of a form's parts, as a node of its own. Other way: it stays among the parts and every pattern has to pass it. Taken from his "I would not like syntax rule to be aware of all relations user may want to assign".
+  3. A comma is a blank inside a set too; inside a call it gives another value after `@key* value` and is refused anywhere else. Other way: a blank everywhere.
+  4. A key with no star given two values, and `@key` with nothing after it, are refused.
+  5. In his formula, `:by` is a pattern known when the rule is compiled, and `:match` holds every member that fits. Other way: `:by` is a form read as a pattern when the rule runs, which a rule could then compute, and which no check where the rule is defined could cover.
+  6. "Equal specificity" is rejected only where the two parts can fit one member, and where the check cannot tell it rejects. Other way: any two parts of one shape are rejected, which would refuse `#{... (assert ?a) ... (retract ?r)}`.
+  7. "Not empty" of a run is said by a premise over the run's variable. Which premise is the building session's to pick.
+  8. Which rule an answer came through: whichever of the two ways measures cheaper and is sound; where they are close, the one that changes less.
+  9. The design of the value a form is says first what 0.6 has to carry of it, since 0.6 is the one break: `?0` for certain, and the canonical core form as the stored bytes if its measure allows.
+  10. The stored form of a claim with its name (#1484) is designed right after, as a short document of its own, for 0.6 to build.
+
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
