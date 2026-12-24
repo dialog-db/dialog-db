@@ -144,17 +144,21 @@ async fn it_says_of_an_edition_read_as_text_what_it_says_of_a_stored_number() ->
         .await?;
     for kind in ["text", "entity", "boolean"] {
         let mut said = Vec::new();
-        for relation in ["dialog.revision/edition", "app.y/n"] {
+        for (name, relation) in [
+            ("derived", "dialog.revision/edition"),
+            ("stored", "app.y/n"),
+        ] {
             let (rows, diagnostics) = notebook
                 .submit(&format!(
-                    "(claim (:as/{kind} {kind}) :{relation}) (select (?r :as/{kind} ?e))"
+                    "(claim (:{name}/{kind} {kind}) :{relation}) (select (?r :{name}/{kind} ?e))"
                 ))
                 .await?;
             assert_eq!(rows, Vec::<String>::new(), "{relation} as {kind}");
-            eprintln!("ZZ {kind} {relation}: {diagnostics:?}");
             said.push(diagnostics);
         }
+        // Today nothing is said of either.
         assert_eq!(said[0], said[1], "{kind}");
+        assert!(said[1].is_empty(), "{kind}: {said:?}");
     }
     Ok(())
 }
