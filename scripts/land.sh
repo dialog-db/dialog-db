@@ -4,12 +4,13 @@
 #   scripts/land.sh <pull request> <full head hash> <file with the message body>
 #
 # It refuses when the head is not the one that was approved, when a check is
-# not green, and when it does not merge cleanly. It does not read the review:
+# not green, when it does not merge cleanly, and when a test file of it would
+# never run. It does not read the review:
 # do that first (`.claude/rules/workstream.md`, "Review and merge"). The body
 # is at most three lines (`.claude/rules/commit-messages.md`).
 set -euo pipefail
 
-[[ $# -eq 3 ]] || { sed -n '2,9p' "$0" >&2; exit 2; }
+[[ $# -eq 3 ]] || { sed -n '2,10p' "$0" >&2; exit 2; }
 repo=repos/dialog-db/dialog-db
 base=feat/notation-integration
 number=$1 head=$2 message=$3
@@ -28,6 +29,17 @@ bad=$(gh api "$repo/commits/$head/check-runs?per_page=100" --jq \
 
 git fetch -q origin "$base" "$head"
 tried=$(git merge-tree --write-tree "origin/$base" "$head") || fail "it conflicts with $base"
+
+# A test file of dialog-notation that `tests/suite.rs` does not name never
+# runs. Its own checks do not tell when they ran before that program landed.
+tests=rust/dialog-notation/tests
+if git cat-file -e "$tried:$tests/suite.rs" 2>/dev/null; then
+  for file in $(git ls-tree --name-only "$tried" "$tests/" | grep '\.rs$'); do
+    name=$(basename "$file" .rs)
+    [[ "$name" == suite ]] || git show "$tried:$tests/suite.rs" | grep -qx "mod $name;" \
+      || fail "$file is not named in $tests/suite.rs, so its tests would never run"
+  done
+fi
 
 if [[ "$(gh api "$repo/pulls/$number" --jq .draft)" == true ]]; then
   gh api -X POST "$repo/pulls/$number/ccr/ready_for_review" >/dev/null
