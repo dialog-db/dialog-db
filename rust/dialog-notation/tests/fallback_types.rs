@@ -143,18 +143,43 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
         ("(?t :out/n* ?v)", "(?t :c/n ?u)"),
         ("(?t :out/n* ?v)", "(?t :c/any ?u)"),
     ] {
-        for (premise, fallback) in [("", "\"none\""), ("", ":none"), ("(?t :c/text ?f)", "?f")] {
+        for (premise, fallback, bound) in [
+            ("", "\"none\"", "text"),
+            ("", ":none", "keyword"),
+            ("(?t :c/text ?f)", "?f", "text"),
+        ] {
             let text = format!(
                 "(deduce {write} {source} {premise} \
                  ({{:source ?u :fallback {fallback}}} coalesce ?v))"
             );
             let error = refused(&text)?;
             assert!(
-                matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.declared == "natural"),
+                matches!(&error, Some(Error::Mistyped(mistyped))
+                    if mistyped.declared == "natural" && mistyped.bound == bound),
                 "{text}: {error:?}"
             );
         }
     }
+    Ok(())
+}
+
+/// A count gives 0 where nothing is counted, by a fallback no author wrote: a
+/// count written where a case or a text is held is refused as a natural.
+#[dialog_common::test]
+fn it_says_a_count_is_a_natural_and_no_fallback() -> Result<()> {
+    let premises = "(?t :c/text _) (?t :out/any* (count ?v))";
+    let error = refused(&format!("(deduce (?t :out/v* ?v) {premises})"))?;
+    assert!(
+        matches!(&error, Some(Error::Unlisted(unlisted)) if unlisted.bound == "natural"),
+        "{error:?}"
+    );
+    let claim = "(claim (:out/text* text) :xyz.out/text)";
+    let error = refused(&format!("{claim} (deduce (?t :out/text* ?v) {premises})"))?;
+    assert!(
+        matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
+        "{error:?}"
+    );
+    assert!(refused(&format!("(deduce (?t :out/n* ?v) {premises})"))?.is_none());
     Ok(())
 }
 

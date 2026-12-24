@@ -1306,7 +1306,14 @@ pub(crate) fn unheld(
                 match given {
                     Syntax::Variable(given) => open.push(given),
                     given if declared.misfit(given).is_some() => {
-                        found.insert((given.to_string(), None));
+                        // A case is said as written. Of any other value its
+                        // type is, as a refusal says what is given: a count
+                        // is a `coalesce` too, of a 0 no author wrote.
+                        let said = match declared {
+                            Type::Enum(_) if given.as_label().is_some() => given.to_string(),
+                            _ => Bound::Written(given.clone()).said(),
+                        };
+                        found.insert((said, None));
                     }
                     _ => {}
                 }
