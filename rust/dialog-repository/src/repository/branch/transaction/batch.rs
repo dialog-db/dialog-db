@@ -1679,6 +1679,7 @@ where
             })),
     )?;
     let operator = Identify.perform(env).await?;
+    let line = line(operator.profile(), &operator.did());
     let composite = match stack {
         Some(stack) => stack.composite.clone(),
         None => Composite::of(view.to_source()),
@@ -1825,13 +1826,14 @@ where
     // Beside everything the commit waits for from the first round to the
     // write: what is read ahead may hold what a read of the commit waits for,
     // so once begun it is run on or dropped, never left standing.
+    let parent = amend.is_none().then_some(line.1);
     let looked = deferred
         .is_some()
         .then(|| shared_metadata(from_ref(&view), &operator));
     let mut ahead = Box::pin(
         async {
             if let Some(overlay) = looked {
-                succession::look_ahead(composite.clone(), overlay, &written, env).await;
+                succession::look_ahead(composite.clone(), overlay, &written, parent, env).await;
             }
         }
         .fuse(),
@@ -2082,7 +2084,7 @@ where
                 .map(|deferred| (deferred, &mut aside)),
             rebuild: None,
         }
-        .perform(env, line),
+        .perform(env, |_, _| line.clone()),
         &mut ahead,
     )
     .await?;

@@ -7,9 +7,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter::once;
 
+use super::context::successor;
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
-use dialog_corpus::history::{Edition, History as _};
+use dialog_corpus::history::{Edition, History as _, Origin, Version};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
@@ -38,7 +39,7 @@ use dialog_query::source::{
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::{Either, select, try_join_all};
+use futures_util::future::{Either, join, select, try_join_all};
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -3264,17 +3265,34 @@ impl QueryEnv<'_> {
             .map_err(|error| EvaluationError::Store(format!("derives index lookup: {error:?}")))
     }
 
-    /// Read the record of the revision the first line is at. A commit made on
-    /// it that writes anything reads the record, for the revision it mints,
-    /// once it knows that it does; what fails here fails there.
-    pub(crate) fn read_parent(&self) -> Resume<'_, ()> {
+    /// Read what minting a revision under `origin` takes of the one the first
+    /// line is at: its record, and what its context says of `origin`. A commit
+    /// that writes anything reads them once it knows that it does; what fails
+    /// here fails there.
+    pub(crate) fn read_parent(&self, origin: Origin) -> Resume<'_, ()> {
         Resume::later(async move {
-            if let Some(source) = self.sources.first()
-                && let Some(parent) = source.as_view().revision()
-            {
-                let history = source.as_view().history(self.env);
-                let _ = history.revision_record(&parent.version()).await;
-            }
+            let Some(source) = self.sources.first() else {
+                return;
+            };
+            let source = source.as_view();
+            let Some(parent) = source.revision() else {
+                return;
+            };
+            let history = source.history(self.env);
+            let version = parent.version();
+            // A head minted before the region existed has its whole context
+            // read: not for a commit that may write nothing.
+            let context = async {
+                if parent.region {
+                    let version = Version::new(origin, parent.edition.successor());
+                    let (contexts, subject) = (source.contexts(), source.subject());
+                    let store = self.env;
+                    let history = || source.history(store);
+                    let _ = successor(Some(parent), version, &contexts, &subject, &store, history)
+                        .await;
+                }
+            };
+            let _ = join(history.revision_record(&version), context).await;
         })
     }
 

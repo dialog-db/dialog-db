@@ -40,7 +40,7 @@ use crate::repository::staged::squash;
 use crate::rules::{derived_relation, derives_attr, derives_selector, reads_attr};
 use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::{Provider, Resume};
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, Origin};
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, FactView, Instruction,
     Relation as CorpusRelation, Select, Selector, Value,
@@ -193,7 +193,7 @@ const AHEAD: usize = 16;
 ///
 /// Whether what they read is derived is asked beside their bodies too
 /// ([`derives_ahead`]): the `reads` facts of the rule index say what each rule
-/// reads. And the record of the revision the commit is made on is read beside
+/// reads. And what minting a revision takes of the one before it is read beside
 /// the cells ([`QueryEnv::read_parent`]), where a write may land.
 ///
 /// The commit asks for these one after another, each only once it is known to
@@ -204,6 +204,7 @@ pub(crate) fn look_ahead<'a>(
     composite: Composite,
     overlay: Ephemeral,
     staged: &'a Staged,
+    parent: Option<Origin>,
     env: &'a Erased,
 ) -> Resume<'a, ()> {
     Resume::later(async move {
@@ -213,7 +214,12 @@ pub(crate) fn look_ahead<'a>(
         let layer = staged.layer().unwrap_or(&primary);
         let line = &line;
         let bodies = &Box::pin(bodies_read(line)).shared();
-        let parent = &line.read_parent().shared();
+        let parent = async {
+            if let Some(origin) = parent {
+                line.read_parent(origin).await;
+            }
+        };
+        let parent = &Box::pin(parent).shared();
         let mut others = false;
         let mut cells = Vec::new();
         for (the, of, change) in staged.log() {
