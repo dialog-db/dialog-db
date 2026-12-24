@@ -29,6 +29,8 @@ mod number;
 mod pairs;
 #[path = "core_form_spike/read.rs"]
 mod read;
+#[path = "core_form_spike/scan.rs"]
+mod scan;
 #[path = "core_form_spike/value.rs"]
 mod value;
 #[path = "core_form_spike/version.rs"]
