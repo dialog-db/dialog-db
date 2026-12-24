@@ -131,7 +131,8 @@ impl Dropped {
             }
             kept.records.clone()
         };
-        let saved = write(records, bases, env).await;
+        // Boxed, since every commit holds room for it and few run it.
+        let saved = Box::pin(write(records, bases, env)).await;
         if saved.is_err() {
             self.0.write().unsaved = true;
         }

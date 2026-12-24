@@ -1041,7 +1041,8 @@ where
         let mut batch = batch.record(&store, entries).await?;
         for record in carried {
             let entries = record.entries(batch.manifest())?;
-            batch = batch.record(&store, entries).await?;
+            // Boxed, since every commit holds room for it and few carry one.
+            batch = Box::pin(batch.record(&store, entries)).await?;
         }
 
         // ONE seal covers the data writes and the record entries, into the

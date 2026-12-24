@@ -9,6 +9,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::ops::Range;
+
 use anyhow::Result;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{History as _, TreeHistory, Version, Walked, context_in, context_of};
@@ -20,6 +22,8 @@ use futures_util::{StreamExt as _, stream};
 use crate::helpers::test_repo;
 use crate::repository::memory::RepositoryMemoryExt as _;
 use crate::stack::merge_history_tests::Choices;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::stack::merge_history_tests::seeded_on_the_filesystem;
 use crate::{Branch, Download, HeldCaches, Index, NewRevision, PullError};
 
 /// Write a title of `of` on `branch`.
@@ -341,8 +345,7 @@ async fn it_carries_the_record_of_a_merge_it_dropped_on_the_filesystem() -> Resu
     for between in [Between::Nothing, Between::Restart] {
         let seed = Seed::new(8);
         let root = tempfile::tempdir()?;
-        let (env, profile) =
-            crate::stack::merge_history_tests::seeded_on_the_filesystem(&seed, root.path()).await?;
+        let (env, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
         carries_the_record(&env, &profile, between).await?;
     }
     Ok(())
@@ -351,7 +354,7 @@ async fn it_carries_the_record_of_a_merge_it_dropped_on_the_filesystem() -> Resu
 /// Replicas that write and pull each other in random order, several at the
 /// same moment, end with no hole in any history, and with the same data
 /// once they rest.
-async fn random_programs(seeds: std::ops::Range<u64>) -> Result<Vec<String>> {
+async fn random_programs(seeds: Range<u64>) -> Result<Vec<String>> {
     let mut failures = Vec::new();
     for seed in seeds {
         let keys = Seed::new(seed);
@@ -447,7 +450,6 @@ async fn it_reads_a_history_past_a_revision_with_no_record() -> Result<()> {
 async fn it_reads_a_history_past_a_revision_with_no_record_on_the_filesystem() -> Result<()> {
     let seed = Seed::new(7);
     let root = tempfile::tempdir()?;
-    let (env, profile) =
-        crate::stack::merge_history_tests::seeded_on_the_filesystem(&seed, root.path()).await?;
+    let (env, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
     reads_past_the_hole(&env, &profile).await
 }
