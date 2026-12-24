@@ -613,7 +613,21 @@ impl Conjunction {
             while let Some(first) = selection.next().await {
                 let first = first?;
                 let shape = fingerprint(&first);
+                // A merge runs each scan by what this row binds alone. One
+                // that needs what another step binds, as a scan of `?this`
+                // under a variable relation does, has nothing to look up by
+                // on its own: the fold runs it after that step.
+                let dependent = scans
+                    .iter()
+                    .zip(&shape)
+                    .any(|(scan, selector)| {
+                        matches!(scan, MergeInput::Scan(_)) && selector.is_none()
+                    })
+                    || optional
+                        .iter()
+                        .any(|optional| optional.query().resolved_selector(&first).is_err());
                 let balanced = match decided {
+                    _ if dependent => false,
                     Some(balanced) => balanced,
                     None => {
                         let balanced = self.scans_balanced_for(&first, env).await;
