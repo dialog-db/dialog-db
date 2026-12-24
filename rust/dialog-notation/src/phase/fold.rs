@@ -48,6 +48,14 @@ pub(crate) fn is_folded(relation: &str) -> bool {
     dialog_query::notation::fold::is_fold(relation)
 }
 
+/// Whether `relation` is one a select's head folds, of the family laid over
+/// its query alone ([`HEAD_FOLDED`]).
+pub(super) fn is_head_folded(relation: &str) -> bool {
+    relation
+        .strip_prefix(HEAD_FOLDED)
+        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
+}
+
 /// The aggregators a read's term takes, with the type of what each
 /// makes and its value over an empty group.
 const AGGREGATORS: [(&str, &str); 2] = [("count", "natural"), ("distinct", "any")];
@@ -345,7 +353,12 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
 /// A read among `others` of `variable`, or of a variable an equality
 /// ties to it, at a kind of number other than `kind`'s, with the type it
 /// reads: `(?b :board/limit ?n)` of an integer, beside a count's `?n`.
-fn mistyped(
+///
+/// Such a rule matches nothing though the two may be one number, as
+/// Dialog-DB does not meet a count with a number of another type there. A
+/// longer chain of ties is not refused: it answers in a view and in some
+/// rules.
+fn another_number(
     variable: &str,
     kind: &str,
     others: &[&Syntax],
@@ -405,11 +418,51 @@ fn mistyped(
     None
 }
 
+/// A premise among `others` that gives `variable`, or a variable equalities
+/// tie to it, directly or along a chain, a value that is no number, with the
+/// type of it: `(?b :board/title ?n)` of a text, beside a count's `?n`, or a
+/// formula that makes a text. A type that says no one kind of value, `any`
+/// among them, is not one. What a read gives a variable is what the check of
+/// two reads takes it to give ([`super::resolve::typed_reads`]), a type
+/// written on it among them, `(?b :board/title (text ?n))`.
+fn no_number(
+    variable: &str,
+    others: &[&Syntax],
+    relations: &Relations,
+) -> Option<(String, String)> {
+    let root = super::view::tied_classes(others.iter().copied());
+    let class_of = |name: &str| super::view::class_of(&root, name);
+    let tied = class_of(variable);
+    let is_told =
+        |name: &str, word: &str| class_of(name) == tied && super::resolve::holds_no_number(word);
+    for premise in others {
+        if premise.applies() == Some("unless") || folds(premise) {
+            continue;
+        }
+        let read = super::resolve::typed_reads(&super::resolve::members_of(premise), relations)
+            .into_iter()
+            .find(|(name, word, _)| is_told(name, word));
+        if let Some((_, word, _)) = read {
+            return Some((premise.to_string(), word));
+        }
+    }
+    // A value another premise makes, by a formula, is no read of a claim.
+    let others: Vec<Syntax> = others
+        .iter()
+        .filter(|premise| premise.applies() != Some("unless"))
+        .map(|premise| (*premise).clone())
+        .collect();
+    super::view::values_made(&others, relations)
+        .into_iter()
+        .find(|(_, name, word)| is_told(name, word))
+        .map(|(at, _, word)| (others[at].to_string(), word))
+}
+
 /// The relation a fold derives while its document is read, of the read
 /// `read` names; it is stored under the name made from the rule itself
-/// ([`renamed_by_rule`]). A hash of what it reads as resolved, the attribute its claim keeps it under
-/// (`claim.the`), the star, the key and the layer, and the aggregator's
-/// word. Two replicas claiming one written name for two attributes fold
+/// ([`renamed_by_rule`]). A hash of what it reads as resolved, the
+/// attribute its claim keeps it under (`claim.the`), the star, the key and
+/// the layer, and the aggregator's word. Two replicas claiming one written name for two attributes fold
 /// two relations, so a rule a peer stores never changes what a fold of
 /// another attribute answers.
 fn relation(read: &Read<'_>, word: &str) -> Result<String, Error> {
@@ -984,7 +1037,7 @@ fn lift_head(
              read the claims the concept reads"
         ))));
     }
-    let types = super::view::bound_types(rest, relations);
+    let types = super::view::types_checked(rest, relations, super::Claim::written);
     if let Some(bound) = types.get(&out)
         && let Some(unfit) = super::view::unfit(&claim.value, bound)
     {
@@ -1378,13 +1431,24 @@ fn folding(
     // match no count, as Dialog-DB refuses a variable read at two
     // kinds of number.
     if identity != "any"
-        && let Some((read, word)) = mistyped(out, identity, others, relations)
+        && let Some((read, word)) = another_number(out, identity, others, relations)
+            .or_else(|| no_number(out, others, relations))
     {
+        // What a formula makes is of no claim to declare otherwise.
+        let made = others
+            .iter()
+            .any(|other| other.to_string() == read && super::formula_parts(other).is_some());
+        let (gives, cure) = match made {
+            true => ("gives", String::new()),
+            false => (
+                "reads",
+                format!("declare that claim's type `{identity}`, or "),
+            ),
+        };
         return Err(Error::Refused(format!(
             "Dialog-DB refuses the rule: ?{out} is a count, a {identity}, by {premise}, \
-             and {read} reads it as {word}: no {identity} is of type {word}, so it would match \
-             nothing; declare that claim's type `{identity}`, or read the count into a \
-             variable of its own"
+             and {read} {gives} it as {word}: no {identity} is of type {word}, so it would match \
+             nothing; {cure}read the count into a variable of its own"
         )));
     }
     // The key of an entry folded is the read's own: a key a premise
@@ -1629,9 +1693,10 @@ mod tests {
         const TIES: usize = 40;
         let mut analyzer = Analyzer::new().unwrap();
         let checked = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:c/v* integer) :xyz.c/v) (claim (:out/m integer) :xyz.out/m)",
         );
+        analyzer.applied(&checked);
         assert_eq!(checked.refusals().count(), 0);
         let ties: String = (0..TIES).map(|at| format!(" (?a = ?b{at})")).collect();
         let select = format!("(select (?h :out/m (max ?n)) (?h :c/v* ?n){ties})");

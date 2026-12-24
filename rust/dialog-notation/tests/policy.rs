@@ -23,8 +23,8 @@ fn row(template: &str) -> String {
 }
 
 /// The first refusal of `text`, checked by `analyzer`.
-fn refusal(mut analyzer: Analyzer, text: &str) -> Option<Error> {
-    check(&mut analyzer, &format!("{TODOS}\n{text}"))
+fn refusal(analyzer: Analyzer, text: &str) -> Option<Error> {
+    check(&analyzer, &format!("{TODOS}\n{text}"))
         .refusals()
         .find_map(|diagnostic| diagnostic.refusal.clone())
 }
@@ -89,12 +89,12 @@ fn it_refuses_a_ui_view_checked_with_no_policy() -> Result<()> {
 /// refused as unchecked; with the HTML renderer's, it is placed.
 #[dialog_common::test]
 fn it_reads_a_view_under_its_display_where_it_is_laid_out() -> Result<()> {
-    let mut analyzer = html()?;
+    let analyzer = html()?;
     let text = format!(
         "{TODOS}\n{}\n(select (?t :todo/row {{:html ?row}}))",
         row("[:li ?title]")
     );
-    let checked = check(&mut analyzer, &text);
+    let checked = check(&analyzer, &text);
     let subscription = checked
         .steps()
         .iter()
@@ -138,8 +138,8 @@ fn it_checks_markup_an_equality_binds_under_the_policy() -> Result<()> {
             "(view/html (?b :board/page {template}) (?b :board/name ?n))"
         ))
     };
-    let checked = |mut analyzer: Analyzer, text: &str| {
-        dialog_notation::check(&mut analyzer, text)
+    let checked = |analyzer: Analyzer, text: &str| {
+        check(&analyzer, text)
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone())
     };
