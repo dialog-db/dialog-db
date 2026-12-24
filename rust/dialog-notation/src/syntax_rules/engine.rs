@@ -547,6 +547,14 @@ impl Rules {
         &self.lowered
     }
 
+    /// Each lowered rule as the engine compiled it, in the order the
+    /// rules were lowered: what a measurement of a rule's stored body
+    /// and identity reads (`tests/stored_definitions.rs`).
+    #[doc(hidden)]
+    pub fn compiled(&self) -> impl Iterator<Item = &DeductiveRule> {
+        self.compiled.iter().map(|(rule, _)| rule)
+    }
+
     /// Whether some rule's pattern applies `word`.
     pub fn takes(&self, word: &str) -> bool {
         self.words.contains(word)
