@@ -787,71 +787,117 @@ async fn it_answers_a_request_the_service_never_answers_as_unavailable(
     Ok(())
 }
 
-/// `left` blobs of `size` bytes are opened and not read; then a cell is
-/// resolved and published and a block put, and the blobs are read. Says
-/// how each request went and how long it took.
-async fn beside_unread(
+/// More than a browser buffers of a response nobody reads.
+const LARGE: usize = 2_500_000;
+
+/// How many connections a browser opens to one host over HTTP/1.1.
+const CONNECTIONS: u8 = 6;
+
+/// Blobs of [`LARGE`] bytes the service holds for `subject`.
+async fn large_blobs(
     service: &UcanServiceAddress,
-    left: u8,
-    size: usize,
-) -> anyhow::Result<Vec<String>> {
-    let (signer, subject) = owner().await;
-    let contents: Vec<Vec<u8>> = (0..left).map(|at| vec![at; size]).collect();
-    for content in &contents {
+    signer: &Ed25519Signer,
+    subject: &Subject,
+    count: u8,
+) -> anyhow::Result<Vec<Vec<u8>>> {
+    let blobs: Vec<Vec<u8>> = (0..count).map(|at| vec![at; LARGE]).collect();
+    for content in &blobs {
         let blob = subject.clone().writer().archive().blob();
-        let import = blob.import(Blake3Hash::hash(content), size as u64);
-        let mut sink = perform(service, &signer, import).await?;
+        let import = blob.import(Blake3Hash::hash(content), LARGE as u64);
+        let mut sink = perform(service, signer, import).await?;
         sink.write_all(content).await?;
         sink.finish().await?;
     }
-    let mut unread = Vec::new();
-    for content in &contents {
-        let read = subject.clone().reader().archive().blob();
-        unread.push(perform(service, &signer, read.read(Blake3Hash::hash(content))).await?);
-    }
-    let cell = CellScope::new(subject.clone(), "local", "head");
-    let mut said = Vec::new();
-    macro_rules! timed {
-        ($name:expr, $work:expr) => {{
-            let begun = dialog_common::time::now();
-            let limit = std::time::Duration::from_secs(400);
-            let went = match crate::socket::within(limit, $work).await {
-                Some(Ok(_)) => "answered".to_string(),
-                Some(Err(error)) => format!("FAILED {error:?}"),
-                None => "NO ANSWER".to_string(),
-            };
-            let took = dialog_common::time::now().duration_since(begun).unwrap_or_default();
-            said.push(format!("{}: {went} after {} ms", $name, took.as_millis()));
-        }};
-    }
-    timed!("resolve", perform(service, &signer, cell.clone().resolve()));
-    timed!("publish", perform(service, &signer, cell.publish(b"head".to_vec(), None)));
-    let block = subject.clone().writer().archive().catalog("index");
-    timed!("put", perform(service, &signer, block.put(Buffer::from(b"block".to_vec()))));
-    for (at, reader) in unread.into_iter().enumerate() {
-        timed!(format!("blob {at}"), async {
-            let (bytes, _) = drain(reader).await?;
-            anyhow::ensure!(bytes == contents[at], "{} bytes", bytes.len());
-            Ok(())
-        });
-    }
-    timed!("resolve once they are read", perform(service, &signer, cell.resolve()));
-    Ok(said)
+    Ok(blobs)
 }
 
-macro_rules! unread_probe {
-    ($name:ident, $left:expr, $size:expr) => {
-        #[dialog_common::test]
-        async fn $name(service: UcanServiceAddress) -> anyhow::Result<()> {
-            let said = beside_unread(&service, $left, $size).await?;
-            panic!("SAID {} of {}\n{}", $left, $size, said.join("\n"));
-        }
-    };
+/// `work`'s outcome, or a failure when it takes ten seconds, far less than
+/// a request waits for its answer.
+async fn in_time<T, E>(work: impl Future<Output = Result<T, E>>) -> anyhow::Result<T>
+where
+    anyhow::Error: From<E>,
+{
+    match crate::socket::within(std::time::Duration::from_secs(10), work).await {
+        Some(outcome) => Ok(outcome?),
+        None => anyhow::bail!("not answered in time"),
+    }
 }
-unread_probe!(probe_five_of_5_mb, 5, 5_000_000);
-unread_probe!(probe_six_of_1_mb, 6, 1_000_000);
-unread_probe!(probe_six_of_2_5_mb, 6, 2_500_000);
-unread_probe!(probe_six_of_5_mb, 6, 5_000_000);
+
+/// Large blobs opened and not read take no connection from the requests
+/// beside them: a cell is resolved and published and a block stored. The
+/// blobs are read whole afterwards, each from the answer that came, since
+/// the service refuses an invocation presented twice. In a browser each of
+/// the three failed once its 30 seconds had passed, for as long as the
+/// blobs lay unread.
+#[dialog_common::test]
+async fn it_answers_beside_blobs_left_unread(service: UcanServiceAddress) -> anyhow::Result<()> {
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, CONNECTIONS).await?;
+    let mut unread = Vec::new();
+    for content in &blobs {
+        let blob = subject.clone().reader().archive().blob();
+        let read = blob.read(Blake3Hash::hash(content));
+        unread.push(in_time(perform(&service, &signer, read)).await?);
+    }
+
+    let cell = CellScope::new(subject.clone(), "local", "head");
+    let empty = in_time(perform(&service, &signer, cell.clone().resolve())).await?;
+    assert_eq!(empty, None);
+    let publish = cell.publish(b"head".to_vec(), None);
+    let version = in_time(perform(&service, &signer, publish)).await?;
+    let block = subject.clone().writer().archive().catalog("index");
+    let put = block.put(Buffer::from(b"a block".to_vec()));
+    in_time(perform(&service, &signer, put)).await?;
+
+    for (reader, content) in unread.into_iter().zip(&blobs) {
+        let (served, _) = in_time(drain(reader)).await?;
+        assert!(served == *content, "{} bytes", served.len());
+    }
+    let held = in_time(perform(&service, &signer, cell.resolve())).await?;
+    let content = b"head".to_vec();
+    assert_eq!(held, Some(Edition { content, version }));
+    Ok(())
+}
+
+/// Blobs opened and dropped unread give back what they were counted for:
+/// more than may lie unread is opened in turn, and the next is answered.
+#[dialog_common::test]
+async fn it_reads_on_after_blobs_dropped_unread(service: UcanServiceAddress) -> anyhow::Result<()> {
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 2).await?;
+    for _ in 0..12 {
+        let blob = subject.clone().reader().archive().blob();
+        let read = blob.read(Blake3Hash::hash(&blobs[0]));
+        drop(in_time(perform(&service, &signer, read)).await?);
+    }
+    let blob = subject.reader().archive().blob();
+    let read = blob.read(Blake3Hash::hash(&blobs[1]));
+    let reader = in_time(perform(&service, &signer, read)).await?;
+    let (served, _) = in_time(drain(reader)).await?;
+    assert!(served == blobs[1], "{} bytes", served.len());
+    Ok(())
+}
+
+/// More blobs than may lie unread, 40 MB, opened by one reader and left:
+/// each is opened, as its reader waits for it, and read whole later.
+#[dialog_common::test]
+async fn it_opens_more_blobs_than_may_lie_unread(
+    service: UcanServiceAddress,
+) -> anyhow::Result<()> {
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 16).await?;
+    let mut unread = Vec::new();
+    for content in &blobs {
+        let blob = subject.clone().reader().archive().blob();
+        let read = blob.read(Blake3Hash::hash(content));
+        unread.push(in_time(perform(&service, &signer, read)).await?);
+    }
+    for (reader, content) in unread.into_iter().zip(&blobs) {
+        let (served, _) = in_time(drain(reader)).await?;
+        assert!(served == *content, "{} bytes", served.len());
+    }
+    Ok(())
+}
 
 /// A block read the service never answers, as one sent on a pooled
 /// connection a NAT forgot, is sent again on another connection and

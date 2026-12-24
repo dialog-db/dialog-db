@@ -88,7 +88,7 @@ pub(crate) async fn read(
     use futures::stream::FuturesUnordered;
 
     let mut copies = FuturesUnordered::new();
-    copies.push(invoke(answer, address, authorization, None));
+    copies.push(ask(answer, address, authorization));
     let mut sent = 1;
     loop {
         match crate::socket::within(RESEND_READ_AFTER, copies.next()).await {
@@ -102,14 +102,14 @@ pub(crate) async fn read(
                 if sent == MOST_READ_COPIES {
                     return Err(failed);
                 }
-                copies.push(invoke(answer, address, authorization, None));
+                copies.push(ask(answer, address, authorization));
                 sent += 1;
             }
             // Another copy is still waiting for its answer.
             Some(Some(Err(_))) => {}
             Some(None) => unreachable!("a copy is always waiting while none was answered"),
             None if sent < MOST_READ_COPIES => {
-                copies.push(invoke(answer, address, authorization, None));
+                copies.push(ask(answer, address, authorization));
                 sent += 1;
             }
             None => {}
@@ -169,6 +169,10 @@ pub(crate) struct Answer {
 enum Body {
     /// In a response, still to be read.
     Response(reqwest::Response),
+    /// In a response that is read whether or not anybody waits: a read's,
+    /// in a browser.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    Opened(dialog_remote_s3::Opened),
     /// Read already: a frame carries it whole.
     Bytes(Vec<u8>),
 }
@@ -207,6 +211,8 @@ impl Answer {
     pub async fn bytes(self) -> Result<Vec<u8>, S3Error> {
         match self.body {
             Body::Response(response) => Ok(response.bytes().await?.to_vec()),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            Body::Opened(opened) => Ok(opened.bytes().await?.to_vec()),
             Body::Bytes(bytes) => Ok(bytes),
         }
     }
@@ -215,6 +221,14 @@ impl Answer {
     pub fn source(self) -> BlobReader {
         match self.body {
             Body::Response(response) => Box::new(Source::from_response(response)),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            Body::Opened(opened) => Box::new(Source {
+                stream: Box::pin(futures_util::stream::once(async move {
+                    let body = opened.bytes().await;
+                    body.map(|bytes| bytes.to_vec())
+                        .map_err(|e| BlobError::Storage(e.to_string()))
+                })),
+            }),
             Body::Bytes(bytes) => Box::new(Source {
                 stream: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
             }),
@@ -257,6 +271,49 @@ pub(crate) async fn invoke(
     authorization: &UcanAuthorization,
     payload: Option<Vec<u8>>,
 ) -> Result<Answer, S3Error> {
+    let response = sending(answer, address, authorization, payload)?.await?;
+    let (status, headers) = (response.status(), response.headers().clone());
+    answered(address, status, &headers, Body::Response(response)).await
+}
+
+/// [`invoke`] a read, once. Its answer is an object, which its reader may
+/// leave for later.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+async fn ask(
+    answer: std::time::Duration,
+    address: &UcanAddress,
+    authorization: &UcanAuthorization,
+) -> Result<Answer, S3Error> {
+    invoke(answer, address, authorization, None).await
+}
+
+/// [`invoke`] a read, once. Its answer is an object, which its reader may
+/// leave for later, and in a browser a large body left unread holds its
+/// connection: six of them stop every other request to the service. So the
+/// body is read on beside the reader (see [`dialog_remote_s3::open`]).
+///
+/// Where much lies unread already the read is sent only once its reader
+/// waits, and the time it has for its answer begins then.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn ask(
+    answer: std::time::Duration,
+    address: &UcanAddress,
+    authorization: &UcanAuthorization,
+) -> Result<Answer, S3Error> {
+    let sending = sending(answer, address, authorization, None)?;
+    let opened = dialog_remote_s3::open(sending).await?;
+    let (status, headers) = (opened.status, opened.headers.clone());
+    answered(address, status, &headers, Body::Opened(opened)).await
+}
+
+/// The request that carries the invocation and `payload`, sent once it is
+/// polled, and given up on at its [`deadline`].
+fn sending(
+    answer: std::time::Duration,
+    address: &UcanAddress,
+    authorization: &UcanAuthorization,
+    payload: Option<Vec<u8>>,
+) -> Result<impl Future<Output = Result<reqwest::Response, S3Error>> + use<>, S3Error> {
     let limit = deadline(answer, payload.as_ref().map_or(0, Vec::len));
     let chain = authorization.invocation().chain();
     let url = labeled(address.endpoint(), chain);
@@ -272,26 +329,29 @@ pub(crate) async fn invoke(
             .header("Content-Type", OBJECT_MEDIA_TYPE)
             .body(payload);
     }
-    let Some(sent) = crate::socket::within(limit, request.send()).await else {
-        return Err(S3Error::Transport(format!(
-            "the service did not begin answering within {} ms",
-            limit.as_millis()
-        )));
-    };
-    let response = sent?;
+    Ok(async move {
+        let Some(sent) = crate::socket::within(limit, request.send()).await else {
+            return Err(S3Error::Transport(format!(
+                "the service did not begin answering within {} ms",
+                limit.as_millis()
+            )));
+        };
+        Ok(sent?)
+    })
+}
 
-    let status = response.status().as_u16();
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.trim_matches('"').to_string());
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-        .unwrap_or_default();
+/// What the service at `address` answered, by its head: the answer, or the
+/// error of a service that does not speak this exchange.
+async fn answered(
+    address: &UcanAddress,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: Body,
+) -> Result<Answer, S3Error> {
+    let status = status.as_u16();
+    let said = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let etag = said("etag").map(|value| value.trim_matches('"').to_string());
+    let content_type = said("content-type").unwrap_or_default();
 
     if (200..300).contains(&status) && content_type.starts_with(PERMIT_MEDIA_TYPE) {
         return Err(does_not_perform(
@@ -299,8 +359,10 @@ pub(crate) async fn invoke(
             "it answered a permit in place of the outcome",
         ));
     }
+    let answer = Answer { status, etag, body };
     if status == 400 {
-        let body = bounded(response).await?;
+        let mut body = answer.bytes().await?;
+        body.truncate(MAX_ERROR_BODY_BYTES);
         if let Ok(AuthorizeError::Malformed { detail }) = serde_json::from_slice(&body) {
             return Err(does_not_perform(
                 address,
@@ -309,11 +371,7 @@ pub(crate) async fn invoke(
         }
         return Err(read_refusal(status, &body));
     }
-    Ok(Answer {
-        status,
-        etag,
-        body: Body::Response(response),
-    })
+    Ok(answer)
 }
 
 /// The endpoint with the invocation's command and subject in its query,
@@ -343,13 +401,6 @@ fn does_not_perform(address: &UcanAddress, evidence: &str) -> S3Error {
             address.endpoint()
         ),
     })
-}
-
-/// At most [`MAX_ERROR_BODY_BYTES`] of a body.
-async fn bounded(response: reqwest::Response) -> Result<Vec<u8>, S3Error> {
-    let mut bytes = response.bytes().await?.to_vec();
-    bytes.truncate(MAX_ERROR_BODY_BYTES);
-    Ok(bytes)
 }
 
 /// Read the reason a request was refused, as the permit flow does: the
