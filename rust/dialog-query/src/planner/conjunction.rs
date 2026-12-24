@@ -1,5 +1,6 @@
 use super::Plan;
 use super::fit::{PlanChecks, fitting};
+use super::segments::{SEGMENT, Segments};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -255,7 +256,9 @@ impl Conjunction {
     }
 
     /// The nested-loop fold: each step feeds its output to the next,
-    /// and the reads the steps make are polled on `descent`.
+    /// and the reads the steps make are polled on `descent`. The steps of a
+    /// long plan are run in [`Segments`], so that they take no more stack
+    /// than those of a short one.
     fn fold_within<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -266,8 +269,8 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        if self.placed {
-            return self.fold_placed(selection, env, descent);
+        if self.placed || self.steps.len() > SEGMENT {
+            return self.fold_apart(selection, env, descent);
         }
         let Some(checks) = self.checks else {
             return self.steps.into_iter().fold(selection, |selection, plan| {
@@ -283,11 +286,13 @@ impl Conjunction {
             })
     }
 
-    /// [`fold_within`](Self::fold_within) where several steps can answer
-    /// one binding with several rows: each multiplies the rows of the ones
-    /// before it, so what comes out of it is kept to one row for each
-    /// binding and place.
-    fn fold_placed<'a, Env>(
+    /// [`fold_within`](Self::fold_within) for the plans whose steps are not
+    /// all nested in one another as they are. One of more than [`SEGMENT`]
+    /// steps is run in [`Segments`]. Where several steps can answer one
+    /// binding with several rows, each multiplies the rows of the ones before
+    /// it, so what comes out of it is kept to one row for each binding and
+    /// place.
+    fn fold_apart<'a, Env>(
         self,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
@@ -296,25 +301,36 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        let first = self.steps.iter().position(Plan::repeats);
-        let checks = self.checks;
-        self.steps
-            .into_iter()
-            .enumerate()
-            .fold(selection, |selection, (index, plan)| {
-                let selection = match &checks {
-                    Some(checks) => fitting(selection, checks.step(index)),
-                    None => selection,
-                };
-                let settles = first.is_some_and(|first| index > first) && plan.repeats();
-                let placed = plan.by_place();
-                let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
-                match (settles, placed) {
-                    (true, true) => settled(rows),
-                    (true, false) => settled_runs(rows),
-                    (false, _) => rows,
-                }
-            })
+        let first = match self.placed {
+            true => self.steps.iter().position(Plan::repeats),
+            false => None,
+        };
+        let Conjunction { steps, checks, .. } = self;
+        let count = steps.len();
+        let mut steps = steps.into_iter().enumerate();
+        let mut nest = |input: Pin<Box<dyn Selection + 'a>>| {
+            steps
+                .by_ref()
+                .take(SEGMENT)
+                .fold(input, |selection, (index, plan)| {
+                    let selection = match &checks {
+                        Some(checks) => fitting(selection, checks.step(index)),
+                        None => selection,
+                    };
+                    let settles = first.is_some_and(|first| index > first) && plan.repeats();
+                    let placed = plan.by_place();
+                    let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
+                    match (settles, placed) {
+                        (true, true) => settled(rows),
+                        (true, false) => settled_runs(rows),
+                        (false, _) => rows,
+                    }
+                })
+        };
+        if count <= SEGMENT {
+            return nest(selection);
+        }
+        Box::pin(Segments::over(selection, count.div_ceil(SEGMENT), nest))
     }
 
     /// The single variable every step is sorted on, if this conjunction is
@@ -613,7 +629,21 @@ impl Conjunction {
             while let Some(first) = selection.next().await {
                 let first = first?;
                 let shape = fingerprint(&first);
+                // A merge runs each scan by what this row binds alone. One
+                // that needs what another step binds, as a scan of `?this`
+                // under a variable relation does, has nothing to look up by
+                // on its own: the fold runs it after that step.
+                let dependent = scans
+                    .iter()
+                    .zip(&shape)
+                    .any(|(scan, selector)| {
+                        matches!(scan, MergeInput::Scan(_)) && selector.is_none()
+                    })
+                    || optional
+                        .iter()
+                        .any(|optional| optional.query().resolved_selector(&first).is_err());
                 let balanced = match decided {
+                    _ if dependent => false,
                     Some(balanced) => balanced,
                     None => {
                         let balanced = self.scans_balanced_for(&first, env).await;
