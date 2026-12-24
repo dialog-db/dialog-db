@@ -26,7 +26,7 @@ use dialog_storage::resource::Resource as _;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde_json::json;
 
-use crate::helpers::{Counting, connect};
+use crate::helpers::{Counting, Order, connect};
 use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
 
 #[cfg(target_arch = "wasm32")]
@@ -39,9 +39,13 @@ const ENTITIES: usize = 1000;
 /// other field is looked up entity by entity, and spread over the leaves.
 const HELD: usize = 40;
 
-/// The most round trips a read of the entities that hold the text may take.
-/// Looked up one after another, their leaves alone take 20 and more.
-const TRIPS: u64 = 12;
+/// The round trips a read of the entities that hold the text takes, in every
+/// order its blocks can be answered in. Looked up one after another, their
+/// leaves alone take 9.
+const TRIPS: usize = 7;
+
+/// The same for the commit whose effect reads them.
+const COMMIT_TRIPS: usize = 8;
 
 type Env = Counting<Peer<VolatileSpace, Session>>;
 
@@ -187,19 +191,14 @@ async fn cold_replica() -> Result<(Env, Branch)> {
 #[dialog_common::test]
 async fn it_looks_up_the_rows_a_read_holds_together() -> Result<()> {
     for cardinality in ["many", "one"] {
-        let (env, branch) = cold_replica().await?;
-        let rows: Vec<_> = branch
-            .query()
-            .select(query(cardinality)?)
-            .perform(&env)
-            .try_collect()
-            .await?;
-        assert_eq!(rows.len(), HELD);
-        let trips = env.round_trips();
-        assert!(
-            (1..=TRIPS).contains(&trips),
-            "{cardinality}: {trips} trips of {TRIPS}"
-        );
+        for order in Order::ALL {
+            let (env, branch) = cold_replica().await?;
+            let source = branch.query();
+            let read = source.select(query(cardinality)?).perform(&env);
+            let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+            assert_eq!(rows?.len(), HELD);
+            assert_eq!(rounds.len(), TRIPS, "{cardinality}, {order:?}: {rounds:?}");
+        }
     }
     Ok(())
 }
@@ -230,15 +229,14 @@ async fn it_fetches_nothing_for_a_read_that_has_its_blocks() -> Result<()> {
 /// A subscription's first poll reads as a query does.
 #[dialog_common::test]
 async fn it_looks_up_the_rows_a_subscription_holds_together() -> Result<()> {
-    let (env, branch) = cold_replica().await?;
-    let delta = branch
-        .subscribe(query("many")?)
-        .poll(&env)
-        .await?
-        .context("the first poll evaluates")?;
-    assert_eq!(delta.asserted.len(), HELD);
-    let trips = env.round_trips();
-    assert!((1..=TRIPS).contains(&trips), "{trips} trips of {TRIPS}");
+    for order in Order::ALL {
+        let (env, branch) = cold_replica().await?;
+        let mut subscription = branch.subscribe(query("many")?);
+        let (delta, rounds) = env.rounds(order, subscription.poll(&env)).await;
+        let delta = delta?.context("the first poll evaluates")?;
+        assert_eq!(delta.asserted.len(), HELD);
+        assert_eq!(rounds.len(), TRIPS, "{order:?}: {rounds:?}");
+    }
     Ok(())
 }
 
@@ -246,34 +244,36 @@ async fn it_looks_up_the_rows_a_subscription_holds_together() -> Result<()> {
 /// hand as well, and nothing else drives them.
 #[dialog_common::test]
 async fn it_looks_up_the_rows_an_effect_holds_together() -> Result<()> {
-    let (env, branch) = cold_replica().await?;
-    branch
-        .transaction()
-        .dispatch(AttributeStatement {
-            the: Relation::from("cell.copy/target".parse::<CorpusRelation>()?),
-            of: "id:command".parse()?,
-            is: Value::Entity("id:log".parse()?),
-            cardinality: Some(dialog_query::Cardinality::Many),
-        })
-        .commit()
-        .publish()
-        .perform(&env)
-        .await?;
-    let trips = env.round_trips();
-    assert!((1..=TRIPS).contains(&trips), "{trips} trips of {TRIPS}");
-    let logged: Vec<_> = branch
-        .claims()
-        .select(
-            dialog_corpus::Selector::new()
-                .the("log/width".parse()?)
-                .of("id:log".parse()?),
-        )
-        .to_owned()
-        .perform(&env)
-        .await?
-        .try_collect()
-        .await?;
-    assert_eq!(logged.len(), HELD, "the effect wrote each width it read");
+    for order in Order::ALL {
+        let (env, branch) = cold_replica().await?;
+        let commit = branch
+            .transaction()
+            .dispatch(AttributeStatement {
+                the: Relation::from("cell.copy/target".parse::<CorpusRelation>()?),
+                of: "id:command".parse()?,
+                is: Value::Entity("id:log".parse()?),
+                cardinality: Some(dialog_query::Cardinality::Many),
+            })
+            .commit()
+            .publish()
+            .perform(&env);
+        let (committed, rounds) = env.rounds(order, commit).await;
+        committed?;
+        assert_eq!(rounds.len(), COMMIT_TRIPS, "{order:?}: {rounds:?}");
+        let logged: Vec<_> = branch
+            .claims()
+            .select(
+                dialog_corpus::Selector::new()
+                    .the("log/width".parse()?)
+                    .of("id:log".parse()?),
+            )
+            .to_owned()
+            .perform(&env)
+            .await?
+            .try_collect()
+            .await?;
+        assert_eq!(logged.len(), HELD, "the effect wrote each width it read");
+    }
     Ok(())
 }
 
@@ -282,33 +282,31 @@ async fn it_looks_up_the_rows_an_effect_holds_together() -> Result<()> {
 /// makes it: the lookups were of rows that reader held.
 #[dialog_common::test]
 async fn it_leaves_no_lookup_to_another_read_when_a_reader_stops() -> Result<()> {
-    let mut fetched = Vec::new();
-    for taken in [1, 5] {
-        let (env, branch) = cold_replica().await?;
-        let rows: Vec<_> = branch
-            .query()
-            .select(query("many")?)
-            .perform(&env)
-            .take(taken)
-            .try_collect()
-            .await?;
-        assert_eq!(rows.len(), taken);
-        fetched.push(env.count("hydrate::Hydrate"));
-        if taken == 1 {
-            assert_eq!(
-                fetched[0],
-                env.round_trips(),
-                "one row is read a block at a time: nothing is fetched beside it"
-            );
+    for order in Order::ALL {
+        let mut fetched = Vec::new();
+        for taken in [1, 5] {
+            let (env, branch) = cold_replica().await?;
+            let source = branch.query();
+            let read = source.select(query("many")?).perform(&env);
+            let read = read.take(taken).try_collect::<Vec<_>>();
+            let (rows, rounds) = env.rounds(order, read).await;
+            assert_eq!(rows?.len(), taken);
+            if taken == 1 {
+                assert!(
+                    rounds.iter().all(|blocks| *blocks == 1),
+                    "one row is read a block at a time: {order:?}: {rounds:?}"
+                );
+            }
+            fetched.push(rounds.iter().sum::<usize>());
+            let queue = Provider::<Speculation>::execute(&env, ()).await;
+            assert_eq!(queue.pending(), 0, "after {taken} rows");
         }
-        let queue = Provider::<Speculation>::execute(&env, ()).await;
-        assert_eq!(queue.pending(), 0, "after {taken} rows");
+        assert!(
+            fetched[1] <= fetched[0] + 16,
+            "five rows: {} blocks, one: {}, {order:?}",
+            fetched[1],
+            fetched[0]
+        );
     }
-    assert!(
-        fetched[1] < fetched[0] + HELD as u64 / 2,
-        "five rows: {} blocks, one: {}",
-        fetched[1],
-        fetched[0]
-    );
     Ok(())
 }

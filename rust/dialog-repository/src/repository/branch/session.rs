@@ -864,8 +864,8 @@ pub(crate) struct Ahead {
     began: OnceLock<u64>,
     /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
     /// are the query's own: no other evaluation drives them, and they end
-    /// with it.
-    needed: PreloadQueue,
+    /// with it. Made for the first of them, as most queries hold none.
+    needed: OnceLock<Box<PreloadQueue>>,
     /// How many rows the query's premises hold ahead between them.
     held: AtomicUsize,
 }
@@ -879,7 +879,8 @@ impl Ahead {
 
     /// The next lookup of a row the query holds.
     pub(crate) fn needed(&self) -> Option<Selector<Constrained>> {
-        self.needed.next(true, false).map(|(selector, _)| selector)
+        let (selector, _) = self.needed.get()?.next(true, false)?;
+        Some(selector)
     }
 }
 
@@ -2464,10 +2465,14 @@ impl Provider<Preload> for QueryEnv<'_> {
         // where its rows are driven, and by nobody else's queue.
         if input.likelihood == Likelihood::Needed {
             return self.ahead.ambient.get().is_some()
-                && self.ahead.needed.preload(PreloadRequest {
-                    likelihood: Likelihood::Likely,
-                    ..input
-                });
+                && self
+                    .ahead
+                    .needed
+                    .get_or_init(Box::default)
+                    .preload(PreloadRequest {
+                        likelihood: Likelihood::Likely,
+                        ..input
+                    });
         }
         Provider::<Preload>::execute(self.env, input).await
     }
@@ -2484,13 +2489,13 @@ impl Provider<Lookahead> for QueryEnv<'_> {
             held: before - holding.before,
             ..Outlook::default()
         };
-        if !self.fetches() {
-            return outlook;
-        }
         let Some(ambient) = ahead.ambient.get() else {
             return outlook;
         };
         let began = ahead.began.get().copied().unwrap_or_default();
+        // Whether any line can fetch what it lacks is left to the first
+        // hint, which is refused where none can: a read of one row gives no
+        // hint, and asking the routes costs more than the rest of this.
         outlook.likelihood = match ambient.listening() {
             true => Some(Likelihood::Likely),
             false => (ambient.fetched() > began).then_some(Likelihood::Needed),

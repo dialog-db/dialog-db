@@ -38,15 +38,17 @@ const MERGE_COST_BALANCE: usize = 3;
 ///
 /// A number's estimate used to count far more than it holds, so nearly every
 /// read of one merged, and took a few round trips on a cold replica. Counted
-/// as they are, a number that a twentieth of the entities hold still takes
-/// fewer by the merge. Past that the loop, which looks up the rows it holds
-/// together, takes about as many and reads less.
+/// as they are, a number that a hundredth of the entities hold still takes
+/// fewer by the merge, and fewer blocks: the loop reads nearly a leaf an
+/// entity, and a leaf holds a few hundred facts. With the tree at hand the
+/// merge is the slower of the two well before that, by some milliseconds over
+/// 10,000 entities, which a round trip outweighs.
 ///
 /// The ratios say nothing of what the replica holds already. Merging only
 /// where blocks have to be fetched would take fewer round trips the first
 /// time and spare the time of a merge later, but the two plans read other
 /// blocks: the same read, asked again, would look up what it never fetched.
-const MERGE_NUMBER_BALANCE: usize = 20;
+const MERGE_NUMBER_BALANCE: usize = 100;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
 /// fact's cell: a scan of one value, or a range of them, under cardinality

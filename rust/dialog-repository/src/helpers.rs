@@ -21,6 +21,10 @@ use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 
+mod rounds;
+use rounds::Gate;
+pub use rounds::Order;
+
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
 // import them from there via the dev-dependency. `test_repo` is the one
@@ -282,6 +286,7 @@ use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
 use dialog_effects::memory::{Publish, Resolve};
+use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
 
@@ -313,6 +318,7 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    gate: Arc<Gate>,
     loads: Loads<P>,
 }
 
@@ -475,6 +481,7 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            gate: Arc::default(),
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -534,6 +541,20 @@ impl<P> Counting<P> {
     /// one after the other count as two, so this is never too low.
     pub fn round_trips(&self) -> u64 {
         self.forks.lock().longest_chain
+    }
+
+    /// Runs `work`, a read over this env, and counts the round trips it
+    /// takes by what waits for what: each remote block read is held until
+    /// the program can go no further, then all that is held is answered, in
+    /// `order`. Returns how many blocks each round fetched, one asked for
+    /// twice counted once.
+    ///
+    /// Unlike [`round_trips`](Self::round_trips), this does not count two
+    /// reads as two because chance answered one of them first. What a
+    /// program asks for may still depend on the order of the answers, so a
+    /// test asks in each ([`Order::ALL`]).
+    pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
+        self.gate.rounds(order, work).await
     }
 
     /// Total executions of effects whose type name contains `needle`
@@ -618,10 +639,13 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
+        let fetched = fetched.map(|request| request.digest.clone());
 
         // What costs a round trip, and what does not.
         //
@@ -640,6 +664,7 @@ impl<P> Counting<P> {
         } else if name.contains("archive::Get") {
             &self.reads
         } else {
+            let _running = self.gate.begin(None).await;
             return self.inner.execute(input).await;
         };
 
@@ -664,7 +689,9 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let running = self.gate.begin(fetched).await;
         let output = self.inner.execute(input).await;
+        drop(running);
         let mut open = gauge.lock();
         open.current -= 1;
         open.answered = open.answered.max(depth);

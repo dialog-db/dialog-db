@@ -142,6 +142,9 @@ where
                         refused = true;
                     }
                 }
+                if window.is_empty() {
+                    window.reserve(hold);
+                }
                 window.push_back(candidate);
             }
             yield base;
