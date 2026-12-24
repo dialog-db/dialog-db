@@ -503,3 +503,52 @@ async fn it_elects_a_member_that_may_be_missing() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two applications on one branch each write `:p/top`, claimed as
+/// attributes of their own, and define it with `max` in the head. Neither
+/// answers with what the other derives, in the session that wrote it or in
+/// a new one, whichever defined it first.
+#[dialog_common::test]
+async fn it_keeps_two_attributes_of_one_written_name_apart() -> Result<()> {
+    const READS: &str = "
+        (claim (:p/x* integer) :xyz.p/x)
+        (claim (:p/n text) :xyz.p/n)
+        (claim (:p/z* integer) :xyz.p/z)";
+    let ours = format!("{READS} (claim (:p/top {{:rank integer :n text}}) :app.p/top)");
+    let theirs = format!("{READS} (claim (:p/top {{:rank integer :n text}}) :other.p/top)");
+    const OURS: &str = "(concept (?x :p/top {:rank (max ?r) :n ?n}) (?x :p/x* ?r) (?x :p/n ?n))";
+    const THEIRS: &str = "(concept (?x :p/top {:rank (max ?r) :n \"other\"}) (?x :p/z* ?r))";
+    const TOP: &str = "(select (?x :p/top {:rank ?r :n ?n}))";
+
+    for ours_first in [true, false] {
+        let mut app = Notebook::open().await?;
+        app.submit(&ours).await?;
+        app.submit("(assert (p:1 :p/x* 1)) (assert (p:1 :p/x* 3)) (assert (p:1 :p/n \"a\")) (assert (p:1 :p/z* 99))")
+            .await?;
+        let mut other = Notebook::on(app.operator.clone(), app.branch.clone())?;
+        other.submit(&theirs).await?;
+        if ours_first {
+            app.submit(OURS).await?;
+            other.submit(THEIRS).await?;
+        } else {
+            other.submit(THEIRS).await?;
+            app.submit(OURS).await?;
+        }
+        let mut again = Notebook::on(app.operator.clone(), app.branch.clone())?;
+        again.submit(&ours).await?;
+        let own = vec!["(p:1 :p/top {:n \"a\" :rank 3})".to_string()];
+        assert_eq!(rows(&mut app, TOP).await?, own, "ours first: {ours_first}");
+        assert_eq!(
+            rows(&mut again, TOP).await?,
+            own,
+            "a new session, {ours_first}"
+        );
+        let foreign = vec!["(p:1 :p/top {:n \"other\" :rank 99})".to_string()];
+        assert_eq!(
+            rows(&mut other, TOP).await?,
+            foreign,
+            "ours first: {ours_first}"
+        );
+    }
+    Ok(())
+}
