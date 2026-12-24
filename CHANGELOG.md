@@ -14,76 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a report says which retracted facts were not stored
-
-(#1137)
-
-A retract of a fact only a rule derives was reported as retracted, and the
-fact went on being read.
-
-What this changes for you:
-
-- `Did::NotStored` is new: the facts a retract names that were not stored in
-  the layer it names. `Did::Retracted` holds only those that were. A match on
-  `Did` needs an arm for it.
-- A retract of a derived fact is still accepted: where the fact is stored
-  beside its derivation, it is taken.
-- If you stage a document yourself, have the transaction `tell` and give the
-  report what it told, with `DocumentReport::told`, once you have committed.
-  Until then every retract reads as `Did::Retracted`.
-
-Why: a check cannot know what is stored, and the commit does, whoever wrote
-the rule and whatever another writer took meanwhile.
-
-Compatibility: nothing stored changes.
-
-### Breaking: a retract of a name alone is refused
-
-(#1343)
-
-`(retract :todo/open)` of a concept was accepted and did nothing: a name is no
-rule's entity, and the concept went on answering.
-
-What this changes for you:
-
-- It is `Error::ByName` at the check, for any name, whether or not the session
-  has read a definition of it. The error gives the entity of each rule of that
-  name the session knows; retract those, `(retract rule:…)`.
-- A retract of any other entity no rule is stored under is taken as before,
-  and reported as `Did::NoRule`.
-
-Why: a name may be defined by several rules, some of them other writers', so
-which to take is the author's to say.
-
-Compatibility: nothing stored changes.
-
-### A commit can tell which retracted facts it found stored
-
-(#1137)
-
-A retraction of a fact that is not stored takes nothing: a rule derives it,
-another writer took it, or another layer holds it. The commit saw that and
-said nothing.
-
-What this changes for you:
-
-- `Transaction::tell(&retractions)`, and the same on a transaction through a
-  stack, has the commit put a `Retraction` in `retractions` for each fact the
-  transaction retracts without asserting it first: the layer, the fact, and
-  whether it was `held`.
-- For the primary and a durable layer, `held` is whether that layer stored the
-  fact. For a session layer it is whether any layer did, since a retraction
-  there hides what is stored beneath it.
-- What a rule retracts as the commit runs is not listed.
-- `BufferedBatch::apply_telling` is the same for a batch on a tree.
-
-Why: the commit reads a fact to take it out, so it knows at no further read,
-where a lookup before the commit costs one and can be overtaken by another
-writer.
-
-Compatibility: nothing stored changes, and a transaction that does not ask
-commits as before.
-
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -11515,6 +11445,76 @@ full evaluation to deductive rules that can derive for another entity
 than the one they read is not sound: a value derived at the entity
 read, or derived from another attribute written beside it, is missed
 as well.
+
+### Breaking: a report says which retracted facts were not stored
+
+(#1137)
+
+A retract of a fact only a rule derives was reported as retracted, and the
+fact went on being read.
+
+What this changes for you:
+
+- `Did::NotStored` is new: the facts a retract names that were not stored in
+  the layer it names. `Did::Retracted` holds only those that were. A match on
+  `Did` needs an arm for it.
+- A retract of a derived fact is still accepted: where the fact is stored
+  beside its derivation, it is taken.
+- If you stage a document yourself, have the transaction `tell` and give the
+  report what it told, with `DocumentReport::told`, once you have committed.
+  Until then every retract reads as `Did::Retracted`.
+
+Why: a check cannot know what is stored, and the commit does, whoever wrote
+the rule and whatever another writer took meanwhile.
+
+Compatibility: nothing stored changes.
+
+### Breaking: a retract of a name alone is refused
+
+(#1343)
+
+`(retract :todo/open)` of a concept was accepted and did nothing: a name is no
+rule's entity, and the concept went on answering.
+
+What this changes for you:
+
+- It is `Error::ByName` at the check, for any name, whether or not the session
+  has read a definition of it. The error gives the entity of each rule of that
+  name the session knows; retract those, `(retract rule:…)`.
+- A retract of any other entity no rule is stored under is taken as before,
+  and reported as `Did::NoRule`.
+
+Why: a name may be defined by several rules, some of them other writers', so
+which to take is the author's to say.
+
+Compatibility: nothing stored changes.
+
+### A commit can tell which retracted facts it found stored
+
+(#1137)
+
+A retraction of a fact that is not stored takes nothing: a rule derives it,
+another writer took it, or another layer holds it. The commit saw that and
+said nothing.
+
+What this changes for you:
+
+- `Transaction::tell(&retractions)`, and the same on a transaction through a
+  stack, has the commit put a `Retraction` in `retractions` for each fact the
+  transaction retracts without asserting it first: the layer, the fact, and
+  whether it was `held`.
+- For the primary and a durable layer, `held` is whether that layer stored the
+  fact. For a session layer it is whether any layer did, since a retraction
+  there hides what is stored beneath it.
+- What a rule retracts as the commit runs is not listed.
+- `BufferedBatch::apply_telling` is the same for a batch on a tree.
+
+Why: the commit reads a fact to take it out, so it knows at no further read,
+where a lookup before the commit costs one and can be overtaken by another
+writer.
+
+Compatibility: nothing stored changes, and a transaction that does not ask
+commits as before.
 
 ### A concept read copies no inner evaluation, and a concept's descriptor clones without copying its fields
 
