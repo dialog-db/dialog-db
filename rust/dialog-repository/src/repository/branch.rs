@@ -997,3 +997,8 @@ impl Branch {
         (entity, origin)
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod trips_beside_rules;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod trips_of_premises;

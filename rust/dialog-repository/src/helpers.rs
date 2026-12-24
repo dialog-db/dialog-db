@@ -606,10 +606,18 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        // Held for a count of trips by dependence, where one is made.
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        gate::BUSY.fetch_add(1, Ordering::SeqCst);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let digest = (&input as &dyn Any)
+            .downcast_ref::<dialog_network::HydrationRequest>()
+            .map(|request| format!("{:?}", request.digest));
 
         // What costs a round trip, and what does not.
         //
@@ -649,7 +657,16 @@ impl<P> Counting<P> {
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let run = match digest {
+            Some(digest) if gate::ON.load(Ordering::SeqCst) => Some(gate::hold(digest).await),
+            _ => None,
+        };
         let output = self.inner.execute(input).await;
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(run) = run {
+            gate::land(run).await;
+        }
         gauge.lock().current -= 1;
 
         output
@@ -1257,5 +1274,182 @@ mod prune_tests {
             .await?;
         assert_eq!(feature.revision(), cold.revision());
         Ok(())
+    }
+}
+
+/// Remote reads held until the program can go no further, then answered as
+/// one round: a count of round trips by dependence, not by the clock.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod gate {
+    use super::*;
+    use std::future::Future;
+    use std::mem::take;
+    use std::pin::pin;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    pub static ON: AtomicBool = AtomicBool::new(false);
+    /// Moves whenever any counted capability is asked, or a released read starts or ends.
+    pub static BUSY: AtomicU64 = AtomicU64::new(0);
+    /// Reads released and not yet back.
+    static RUNNING: AtomicU64 = AtomicU64::new(0);
+    /// A round's answers are read first and handed over in one tick.
+    static TOGETHER: AtomicBool = AtomicBool::new(false);
+    static HELD: Mutex<Vec<(String, oneshot::Sender<()>)>> = Mutex::new(Vec::new());
+    static BACK: Mutex<Vec<oneshot::Sender<()>>> = Mutex::new(Vec::new());
+    static ANSWERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Counts a released read, also where its future is dropped.
+    pub struct Run;
+    impl Run {
+        fn new() -> Self {
+            RUNNING.fetch_add(1, Ordering::SeqCst);
+            BUSY.fetch_add(1, Ordering::SeqCst);
+            Run
+        }
+    }
+    impl Drop for Run {
+        fn drop(&mut self) {
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            BUSY.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Before the remote read.
+    pub async fn hold(digest: String) -> Run {
+        // Asked for again: joins the request under way, as the peer's
+        // single flight by digest does, and is no trip of its own.
+        if ANSWERED.lock().contains(&digest) {
+            return Run::new();
+        }
+        let (send, wait) = oneshot::channel();
+        HELD.lock().push((digest, send));
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        let _ = wait.await;
+        Run::new()
+    }
+
+    /// After the remote read.
+    pub async fn land(run: Run) {
+        drop(run);
+        if TOGETHER.load(Ordering::SeqCst) {
+            let (send, wait) = oneshot::channel();
+            BACK.lock().push(send);
+            let _ = wait.await;
+        }
+    }
+
+    /// What `work` gives and the blocks asked for in each round. An even
+    /// `order` hands a round's answers over at once, an odd one hands them
+    /// over one at a time with the program running between; above 2 the
+    /// answers are shuffled by it. The statics are the process's: one count
+    /// at a time.
+    pub async fn rounds<T>(order: u64, work: impl Future<Output = T>) -> (T, Vec<Vec<String>>) {
+        let mut work = pin!(work);
+        let mut out = None;
+        let mut rounds = Vec::new();
+        let mut rng = order.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut below = move |n: usize| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as usize % n
+        };
+        HELD.lock().clear();
+        BACK.lock().clear();
+        ANSWERED.lock().clear();
+        RUNNING.store(0, Ordering::SeqCst);
+        TOGETHER.store(order.is_multiple_of(2), Ordering::SeqCst);
+        ON.store(true, Ordering::SeqCst);
+        // Runs the program until nothing moves and no released read is out.
+        // A released read nobody polls any more never ends, so stillness
+        // alone, long enough, settles it too.
+        macro_rules! settle {
+            () => {{
+                let (mut quiet, mut still, mut last) = (0, 0, 0);
+                while quiet < 3 && still < 60 && out.is_none() {
+                    for _ in 0..200 {
+                        tokio::select! { biased;
+                            made = &mut work, if out.is_none() => { out = Some(made); break }
+                            _ = tokio::task::yield_now() => {}
+                        }
+                    }
+                    if out.is_some() {
+                        break;
+                    }
+                    tokio::select! { biased;
+                        made = &mut work => { out = Some(made); break }
+                        _ = tokio::time::sleep(Duration::from_millis(2)) => {}
+                    }
+                    let now = BUSY.load(Ordering::SeqCst);
+                    if now == last {
+                        still += 1;
+                        if RUNNING.load(Ordering::SeqCst) == 0 {
+                            quiet += 1
+                        }
+                    } else {
+                        (quiet, still) = (0, 0);
+                    }
+                    last = now;
+                }
+            }};
+        }
+        loop {
+            settle!();
+            if out.is_some() {
+                break;
+            }
+            // Repeats that joined an answered request are no round.
+            let back = take(&mut *BACK.lock());
+            if !back.is_empty() {
+                for send in back {
+                    let _ = send.send(());
+                }
+                continue;
+            }
+            let mut held = take(&mut *HELD.lock());
+            held.retain(|(_, send)| !send.is_closed());
+            assert!(!held.is_empty(), "waits, and for no remote read");
+            let mut asked: Vec<String> = held.iter().map(|(digest, _)| digest.clone()).collect();
+            asked.sort();
+            asked.dedup();
+            ANSWERED.lock().extend(asked.iter().cloned());
+            rounds.push(asked);
+            match order {
+                0 | 1 => {}
+                2 => held.reverse(),
+                _ => (1..held.len())
+                    .rev()
+                    .for_each(|i| held.swap(i, below(i + 1))),
+            }
+            for (_, send) in held {
+                let _ = send.send(());
+                if !order.is_multiple_of(2) {
+                    settle!();
+                    if out.is_some() {
+                        break;
+                    }
+                }
+            }
+            if order.is_multiple_of(2) {
+                settle!();
+                let mut back = take(&mut *BACK.lock());
+                if order > 2 {
+                    (1..back.len())
+                        .rev()
+                        .for_each(|i| back.swap(i, below(i + 1)));
+                }
+                for send in back {
+                    let _ = send.send(());
+                }
+            }
+            if out.is_some() {
+                break;
+            }
+        }
+        ON.store(false, Ordering::SeqCst);
+        HELD.lock().clear();
+        BACK.lock().clear();
+        (out.expect("the work ended"), rounds)
     }
 }
