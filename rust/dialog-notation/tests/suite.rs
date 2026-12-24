@@ -24,6 +24,8 @@ mod answer_places;
 mod answer_shapes;
 #[path = "answers.rs"]
 mod answers;
+#[path = "answers_kept.rs"]
+mod answers_kept;
 #[path = "apply.rs"]
 mod apply;
 #[path = "bound_field.rs"]
