@@ -637,8 +637,10 @@ impl Derives {
             Some(known) => *known,
             None => {
                 let keys = Keys::of(the);
-                let (own, entries) = rules_filed(line, &keys).await?;
-                let known = Derived { own, entries };
+                let known = Derived {
+                    own: rules_under(line, &keys.own).await?,
+                    entries: rules_under(line, &keys.entries).await?,
+                };
                 self.line.insert(the.clone(), known);
                 known
             }
@@ -673,19 +675,8 @@ impl Derives {
 /// the rule index alone, at the key each is filed under, without assembling
 /// the relation's bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    let (own, entries) = rules_filed(view, &Keys::of(the)).await?;
-    Ok(own || entries)
-}
-
-/// Whether some rule `view` knows is filed under each of `keys`. The two are
-/// looked for together, as neither waits for the other: one after the other,
-/// a replica that holds little of the index waits twice.
-async fn rules_filed(view: &QueryEnv<'_>, keys: &Keys) -> Result<(bool, bool), CommitError> {
-    try_join(
-        rules_under(view, &keys.own),
-        rules_under(view, &keys.entries),
-    )
-    .await
+    let keys = Keys::of(the);
+    Ok(rules_under(view, &keys.own).await? || rules_under(view, &keys.entries).await?)
 }
 
 /// Whether some rule `view` knows is filed under the `derives` key `on`.
