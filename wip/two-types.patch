@@ -1,0 +1,145 @@
+From 57fc53ce9df7f00396d2995ab88c47b3c86f1b81 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Wed, 23 Dec 2026 01:47:39 +0000
+Subject: [PATCH] test: a rule writing one relation in two types derives both
+ values
+
+---
+ .../branch/one_relation_twice_tests.rs        | 114 ++++++++++++++++++
+ 1 file changed, 114 insertions(+)
+
+diff --git a/rust/dialog-repository/src/repository/branch/one_relation_twice_tests.rs b/rust/dialog-repository/src/repository/branch/one_relation_twice_tests.rs
+index 0fb26edda..789366ec4 100644
+--- a/rust/dialog-repository/src/repository/branch/one_relation_twice_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/one_relation_twice_tests.rs
+@@ -446,6 +446,101 @@ async fn heads_twice<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -
+     Ok(())
+ }
+ 
++/// A rule writing one relation from two fields of two types derives both
++/// values: read in two fields, in either order, or either alone. The rule
++/// is installed by a commit, and pulled from a peer.
++async fn types_twice<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
++    let number = |the: &str, cardinality: &str| json!({ "the": the, "as": "natural:", "cardinality": cardinality });
++    let twice = rule(
++        json!({ "a": text("x/v", true), "b": number("x/v", "many") }),
++        &json!({ "with": { "t": text("s/t", false), "n": number("s/n", "one") } }),
++        &json!({ "this": variable("this"), "t": variable("a"), "n": variable("b") }),
++    )?;
++    let repo = test_repo(session, peer).await;
++    let committed = repo.branch("committed").open().perform(session).await?;
++    commit(&committed, session, "s/t", false, &[], &[&twice]).await?;
++    let remote = repo.branch("remote").open().perform(session).await?;
++    let mut changes = Changes::new();
++    (&twice).assert(&mut changes);
++    arrive(&remote, session, changes).await?;
++    let pulled = repo.branch("pulled").open().perform(session).await?;
++    pulled
++        .pull(crate::Download::MinimalRanges)
++        .from(&remote)
++        .perform(session)
++        .await?;
++    let stored = repo.branch("stored").open().perform(session).await?;
++    for (branch, words, numbers) in [
++        (&committed, "s/t", "s/n"),
++        (&pulled, "s/t", "s/n"),
++        (&stored, "x/v", "x/v"),
++    ] {
++        for (the, is) in [
++            (words, Value::String("one".into())),
++            (numbers, Value::UnsignedInt(7)),
++        ] {
++            branch
++                .transaction()
++                .assert(AttributeStatement {
++                    the: Relation::from(the.parse::<CorpusRelation>()?),
++                    of: "id:a".parse()?,
++                    is,
++                    cardinality: Some(Cardinality::Many),
++                })
++                .commit()
++                .publish()
++                .perform(session)
++                .await?;
++        }
++    }
++    let mut wrong = Vec::new();
++    for (fields, terms) in [
++        (
++            json!({ "a": text("x/v", true), "b": number("x/v", "many") }),
++            json!({ "this": variable("this"), "a": variable("a"), "b": variable("b") }),
++        ),
++        (
++            json!({ "a": number("x/v", "many"), "b": text("x/v", true) }),
++            json!({ "this": variable("this"), "a": variable("a"), "b": variable("b") }),
++        ),
++        (
++            json!({ "a": text("x/v", true) }),
++            json!({ "this": variable("this"), "a": variable("a") }),
++        ),
++        (
++            json!({ "b": number("x/v", "many") }),
++            json!({ "this": variable("this"), "b": variable("b") }),
++        ),
++        (
++            json!({ "v": { "the": "x/v", "cardinality": "many" } }),
++            json!({ "this": variable("this"), "v": variable("v") }),
++        ),
++    ] {
++        let concept = json!({ "with": fields });
++        let names = bound(&terms);
++        let expected = read(&stored, session, &concept, &terms, &names).await?;
++        assert!(!expected.is_empty(), "{concept}");
++        for (how, branch) in [("committed", &committed), ("pulled", &pulled)] {
++            match read(branch, session, &concept, &terms, &names).await {
++                Ok(answered) if answered == expected => {}
++                other => wrong.push(format!("{how}: {concept}: {other:?}, stored {expected:?}")),
++            }
++        }
++    }
++    let concept = json!({ "with": {
++        "w": { "the": "dialog.rule/quarantined", "cardinality": "many" }
++    } });
++    let terms = json!({ "this": variable("this"), "w": variable("w") });
++    for (how, branch) in [("committed", &committed), ("pulled", &pulled)] {
++        let aside = read(branch, session, &concept, &terms, &["this", "w"]).await?;
++        if !aside.is_empty() {
++            wrong.push(format!("{how}: set aside: {aside:?}"));
++        }
++    }
++    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
++    Ok(())
++}
++
+ /// `y/w <- {p: x/v, q: x/v}`, as written.
+ fn reading_twice() -> Result<DeductiveRule> {
+     let concept = json!({ "with": { "p": text("x/v", false), "q": text("x/v", false) } });
+@@ -575,6 +670,25 @@ async fn it_reads_every_value_of_a_rule_writing_one_relation_twice_on_a_filesyst
+     heads_twice(&session, &peer).await
+ }
+ 
++#[dialog_common::test]
++async fn it_reads_every_value_of_a_rule_writing_one_relation_in_two_types_on_a_volatile_branch()
++-> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    types_twice(&session, &peer).await
++}
++
++/// Native only: see
++/// `it_reads_every_value_of_a_rule_writing_one_relation_in_two_types_on_a_volatile_branch`
++/// for the web run.
++#[cfg(not(target_arch = "wasm32"))]
++#[dialog_common::test]
++async fn it_reads_every_value_of_a_rule_writing_one_relation_in_two_types_on_a_filesystem_branch()
++-> Result<()> {
++    let root = tempfile::tempdir()?;
++    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
++    types_twice(&session, &peer).await
++}
++
+ #[dialog_common::test]
+ async fn it_answers_a_rule_reading_a_derived_relation_twice_on_a_volatile_branch() -> Result<()> {
+     let (session, peer) = test_session_with_peer().await;
+-- 
+2.43.0
+
