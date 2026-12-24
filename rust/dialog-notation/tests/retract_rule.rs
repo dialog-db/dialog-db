@@ -19,7 +19,7 @@ use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::{
-    Analyzer, ApplyError, Did, Error, Step, apply, check, check_forms, compile, parse,
+    Analyzer, ApplyError, Checked, Did, Error, Step, apply, check, check_forms, compile, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
@@ -41,6 +41,14 @@ const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
 const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
                                :assert #{(?t :todo/seen ?x)}})";
 
+/// Check `text` and tell `analyzer` it is on the branch, as a host does once
+/// it is applied: a later document is read beside what it defines.
+fn landed(analyzer: &mut Analyzer, text: &str) -> Checked {
+    let checked = check(analyzer, text);
+    analyzer.applied(&checked);
+    checked
+}
+
 /// The claim that reads the rule index `attribute`, every value of it.
 fn index_claim(attribute: &str) -> String {
     format!("(claim (:rule/{attribute}* any) :dialog.rule/{attribute})")
@@ -57,7 +65,7 @@ async fn submit<E: Writer>(
     text: &str,
 ) -> Result<Vec<String>, ApplyError> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
@@ -178,8 +186,8 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
             .is_empty()
     );
 
-    let checked = check(&mut analyzer, &format!("(retract {rule})"));
-    let applied = apply(branch, &checked, operator).await?;
+    let checked = check(&analyzer, &format!("(retract {rule})"));
+    let applied = apply(&mut analyzer, branch, &checked, operator).await?;
     let entity: Entity = rule.parse()?;
     assert!(
         applied.report.forms.iter().any(|form| form
@@ -312,7 +320,7 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
          (view/html (?t :todo/shout ?h) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
          (select (?t :todo/shout {:html ?h}))";
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         asked,
     );
     let subscription = checked
@@ -361,7 +369,7 @@ async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
         r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
-    let checked = check(&mut analyzer.clone(), "(select (?t :todo/loud ?x))");
+    let checked = check(&analyzer, "(select (?t :todo/loud ?x))");
     let query = checked
         .steps()
         .iter()
@@ -640,8 +648,8 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
     {
         let entity: Entity = gone.parse()?;
         let before = branch.revision();
-        let checked = check(&mut analyzer, &format!("(retract {gone})"));
-        let applied = apply(branch, &checked, operator).await?;
+        let checked = check(&analyzer, &format!("(retract {gone})"));
+        let applied = apply(&mut analyzer, branch, &checked, operator).await?;
         assert!(
             matches!(applied.report.forms.as_slice(), [form]
                 if matches!(form.did.as_slice(), [Did::NoRule(named)] if *named == entity)),
@@ -780,8 +788,8 @@ async fn it_takes_a_claim_of_a_concept_the_text_retracts() -> Result<()> {
         assert_eq!(first.submit(select).await?.0, ROWS);
 
         let mut analyzer = Analyzer::new()?;
-        check(&mut analyzer, BASE);
-        let rule = check(&mut analyzer, CONCEPT)
+        landed(&mut analyzer, BASE);
+        let rule = landed(&mut analyzer, CONCEPT)
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -886,7 +894,7 @@ const W: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/k ?v))";
 fn having(texts: &[&str]) -> Result<Analyzer> {
     let mut analyzer = Analyzer::new()?;
     for text in texts {
-        let checked = check(&mut analyzer, text);
+        let checked = landed(&mut analyzer, text);
         assert!(checked.diagnostics().is_empty(), "{text}: {checked:?}");
     }
     Ok(analyzer)
@@ -895,7 +903,7 @@ fn having(texts: &[&str]) -> Result<Analyzer> {
 /// The retraction of the rule `definition` is stored as, read after `KEPT`.
 fn retraction(definition: &str) -> Result<String> {
     let mut analyzer = having(&[KEPT])?;
-    let rule = check(&mut analyzer, definition)
+    let rule = landed(&mut analyzer, definition)
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -921,8 +929,8 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     ] {
         for text in [format!("{retract} {used}"), format!("{used} {retract}")] {
             let mut analyzer = having(&[KEPT, W])?;
-            let forms = check_forms(&mut analyzer.clone(), &text);
-            for checked in [check(&mut analyzer, &text), forms] {
+            let forms = check_forms(&analyzer, &text);
+            for checked in [landed(&mut analyzer, &text), forms] {
                 let refusals: Vec<_> = checked.refusals().collect();
                 assert!(
                     matches!(&refusals[..], [one] if matches!(one.refusal, Some(Error::Undeclared(..)))),
@@ -930,7 +938,7 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
                 );
             }
             // Refused whole, it retracted nothing.
-            let read = check(&mut analyzer, "(select (?x :k/w* {:m ?v}))");
+            let read = landed(&mut analyzer, "(select (?x :k/w* {:m ?v}))");
             assert!(read.refusals().next().is_none(), "{text}: {read:?}");
         }
     }
@@ -943,7 +951,7 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
             format!("{retract} (select (?x :k/w* {{:m ?v}})) {anew}"),
         ] {
             let mut analyzer = having(&[KEPT, W])?;
-            let checked = check(&mut analyzer, &text);
+            let checked = landed(&mut analyzer, &text);
             assert!(checked.refusals().next().is_none(), "{text}: {checked:?}");
         }
     }
@@ -986,16 +994,16 @@ fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
     ] {
         let mut analyzer = having(&[KEPT])?;
         for text in before {
-            assert!(check(&mut analyzer, text).refusals().next().is_none());
+            assert!(landed(&mut analyzer, text).refusals().next().is_none());
         }
-        let checked = check(&mut analyzer, claim);
+        let checked = landed(&mut analyzer, claim);
         let refusals: Vec<_> = checked.refusals().collect();
         assert_eq!(
             matches!(&refusals[..], [one] if matches!(one.refusal, Some(Error::Supplants(_, _, true)))),
             refused,
             "{before:?} {claim}: {refusals:?}"
         );
-        let read = check(&mut analyzer, "(select (?x :k/w* {:m ?v}))");
+        let read = landed(&mut analyzer, "(select (?x :k/w* {:m ?v}))");
         assert!(
             read.refusals().next().is_none(),
             "{before:?} {claim}: {read:?}"
@@ -1046,7 +1054,7 @@ fn it_names_one_relation_of_two_in_either_order() -> Result<()> {
             r#"(assert (x:1 :k/w {:m "q"}))"#,
             r#"(assert (x:1 :k/w* {:m "q"}))"#,
         ] {
-            let checked = check(&mut analyzer, write);
+            let checked = landed(&mut analyzer, write);
             let refusal = checked.refusals().next().and_then(|it| it.refusal.clone());
             match refusal {
                 Some(Error::Derived(derived)) => named.push(derived.relation.clone()),
@@ -1086,9 +1094,9 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
         }
         for text in texts {
             let mut analyzer = having(&[KEPT, definition])?;
-            assert!(check(&mut analyzer, reader).refusals().next().is_none());
-            let forms = check_forms(&mut analyzer.clone(), &text);
-            for checked in [check(&mut analyzer, &text), forms] {
+            assert!(landed(&mut analyzer, reader).refusals().next().is_none());
+            let forms = check_forms(&analyzer, &text);
+            for checked in [landed(&mut analyzer, &text), forms] {
                 assert!(checked.refusals().next().is_none(), "{text}: {checked:?}");
                 let said: Vec<String> = checked
                     .diagnostics()
@@ -1138,14 +1146,16 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
             notebook.submit(&text).await?;
             // The branch holds the rule or not, whatever the analyzer says.
             let rule = r.trim_start_matches("(retract ").trim_end_matches(')');
+            let mut asking = Analyzer::new()?;
             let checked = check(
-                &mut Analyzer::new()?,
+                &asking,
                 &format!(
                     "(claim (:rule/source any) :dialog.rule/source) \
                      (select ({rule} :rule/source ?s))"
                 ),
             );
-            let applied = apply(&notebook.branch, &checked, &notebook.operator).await?;
+            let applied =
+                apply(&mut asking, &notebook.branch, &checked, &notebook.operator).await?;
             let mut rows = 0;
             for form in applied.answers.forms {
                 rows += form.answered?.len();
@@ -1159,10 +1169,10 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
                 let text = with.join(" ");
                 let mut analyzer = having(&[KEPT])?;
                 if held {
-                    check(&mut analyzer, W);
+                    landed(&mut analyzer, W);
                 }
-                let apart = check_forms(&mut analyzer.clone(), &text);
-                for checked in [check(&mut analyzer, &text), apart] {
+                let apart = check_forms(&analyzer, &text);
+                for checked in [landed(&mut analyzer, &text), apart] {
                     let refusals: Vec<_> =
                         checked.refusals().map(|refusal| &refusal.refusal).collect();
                     match stands {
@@ -1204,7 +1214,7 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
     const FORM: &str = "(app/both :k/w* :k/z*)";
     const READS: [&str; 2] = ["(select (?x :k/w* {:m ?v}))", "(select (?x :k/z* {:m ?v}))"];
     let mut analyzer = having(&[KEPT, BOTH])?;
-    let rules: Vec<_> = check(&mut analyzer, FORM)
+    let rules: Vec<_> = landed(&mut analyzer, FORM)
         .steps()
         .iter()
         .filter_map(|step| match step {
@@ -1227,8 +1237,8 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
     };
     for uses in ["", READS[0], READS[1]] {
         let text = format!("{FORM} {uses} {retract}");
-        let whole = check(&mut having(&[KEPT, BOTH])?, &text);
-        let apart = check_forms(&mut having(&[KEPT, BOTH])?, &text);
+        let whole = check(&having(&[KEPT, BOTH])?, &text);
+        let apart = check_forms(&having(&[KEPT, BOTH])?, &text);
         for checked in [&whole, &apart] {
             let refusals: Vec<_> = checked.refusals().map(|refusal| &refusal.refusal).collect();
             assert!(
@@ -1297,13 +1307,13 @@ fn it_retracts_no_claim() -> Result<()> {
     let retract = format!("(retract {CLAIM})");
     for text in [format!("{CLAIM} {retract}"), format!("{retract} {CLAIM}")] {
         let mut analyzer = having(&[KEPT])?;
-        let checked = check(&mut analyzer, &text);
+        let checked = landed(&mut analyzer, &text);
         let refusals: Vec<_> = checked.refusals().map(|refusal| &refusal.refusal).collect();
         assert!(
             matches!(&refusals[..], [Some(Error::Unknown(..))]),
             "{text}: {refusals:?}"
         );
-        let read = check(&mut analyzer, "(select (?x :k/c ?v))");
+        let read = landed(&mut analyzer, "(select (?x :k/c ?v))");
         assert!(read.refusals().next().is_some());
     }
     Ok(())
@@ -1319,7 +1329,7 @@ fn it_names_what_the_definitions_left_read() -> Result<()> {
     let write = r#"(assert (x:1 :k/w* {:m "c"}))"#;
     let said = |texts: &[&str]| -> Result<String> {
         let mut analyzer = having(texts)?;
-        let checked = check(&mut analyzer, write);
+        let checked = landed(&mut analyzer, write);
         let refusal = checked.refusals().next().expect("a refusal");
         assert!(
             matches!(refusal.refusal, Some(Error::Derived(..))),
@@ -1348,7 +1358,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         let mut analyzer = Analyzer::new()?;
         submit(&mut analyzer, &branch, &operator, CONCEPTS).await?;
         for name in [":k/w*", ":k/w", ":todo/title", ":k/none"] {
-            let checked = check(&mut analyzer, &format!("(retract {name})"));
+            let checked = check(&analyzer, &format!("(retract {name})"));
             let refused: Vec<_> = checked
                 .refusals()
                 .filter_map(|d| d.refusal.clone())
@@ -1366,10 +1376,7 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
         for name in [":k/w*", ":k/w"] {
             let before = branch.revision();
             let text = format!("(retract {name})");
-            for checked in [
-                check(&mut analyzer, &text),
-                check_forms(&mut analyzer.clone(), &text),
-            ] {
+            for checked in [check(&analyzer, &text), check_forms(&analyzer, &text)] {
                 let refused: Vec<_> = checked
                     .refusals()
                     .filter_map(|d| d.refusal.clone())
@@ -1388,9 +1395,9 @@ async fn it_refuses_a_retract_by_a_name() -> Result<()> {
             .map(|rule| format!("(retract {rule})"))
             .collect();
         submit(&mut analyzer, &branch, &operator, &retract).await?;
-        let select = check(&mut analyzer, "(select (?t :k/w* ?x))");
+        let select = check(&analyzer, "(select (?t :k/w* ?x))");
         if select.refusals().next().is_none() {
-            let applied = apply(&branch, &select, &operator).await?;
+            let applied = apply(&mut analyzer, &branch, &select, &operator).await?;
             for form in applied.answers.forms {
                 assert_eq!(form.answered?.len(), 0, "the concept answers nothing");
             }

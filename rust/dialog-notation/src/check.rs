@@ -5,7 +5,7 @@
 //! analyzed trees. It gives what the document compiles to, and every
 //! diagnostic of every phase with where in the text it is.
 
-use crate::analyze::Analyzer;
+use crate::analyze::{Analyzer, Edition, Landing};
 use crate::{Error, Syntax};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,6 +55,12 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
+    /// What the document defines and retracts, which
+    /// [`Analyzer::applied`] puts in force.
+    pub(crate) landing: Landing,
+    /// What was in force in the analyzer it was checked by
+    /// ([`Analyzer::is_current`]).
+    pub(crate) edition: Edition,
 }
 
 /// What is said of each form, by the form.
@@ -119,7 +125,10 @@ impl Checked {
             .filter(|diagnostic| diagnostic.severity() == Severity::Error)
     }
 
-    fn of(mut parsed: crate::parse::Parsed) -> (Checked, Vec<Syntax>, Relations) {
+    fn of(
+        analyzer: &Analyzer,
+        mut parsed: crate::parse::Parsed,
+    ) -> (Checked, Vec<Syntax>, Relations) {
         let (relations, misplaced) = crate::relate::take(&mut parsed.trees);
         parsed
             .diagnostics
@@ -139,6 +148,8 @@ impl Checked {
                 declaration_forms: Vec::new(),
                 written: parsed.written,
                 diagnostics: parsed.diagnostics,
+                landing: Landing::default(),
+                edition: analyzer.edition(),
             },
             parsed.trees,
             relations,
@@ -374,15 +385,16 @@ impl Checked {
     }
 }
 
-/// Parse, analyze and compile `text`, with the definitions `analyzer`
-/// has been given.
+/// Parse, analyze and compile `text`, by the definitions in force in
+/// `analyzer`. It changes none: what the document defines is in force
+/// once its host says it is on the branch ([`Analyzer::applied`]).
 ///
 /// A later phase runs when the one before it refused nothing, so a
 /// refusal is not followed by the refusals it causes downstream. A
 /// document with a refusal in it is refused whole: it compiles to
-/// nothing, and `analyzer` keeps none of its definitions. To check it
-/// form by form, see [`check_forms`].
-pub fn check(analyzer: &mut Analyzer, text: &str) -> Checked {
+/// nothing, and defines nothing. To check it form by form, see
+/// [`check_forms`].
+pub fn check(analyzer: &Analyzer, text: &str) -> Checked {
     checked(analyzer, parse_document(text))
 }
 
@@ -392,7 +404,7 @@ pub fn check(analyzer: &mut Analyzer, text: &str) -> Checked {
 /// tree, never text the reader reads again, so nothing it holds can end
 /// a word, open a form or start a comment. A diagnostic says where by
 /// the way to its node alone: there is no text.
-pub fn check_trees(analyzer: &mut Analyzer, trees: Vec<Syntax>) -> Checked {
+pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
     checked(
         analyzer,
         crate::parse::Parsed {
@@ -403,10 +415,9 @@ pub fn check_trees(analyzer: &mut Analyzer, trees: Vec<Syntax>) -> Checked {
     )
 }
 
-fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
+fn checked(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
     let again = parsed.clone();
-    let mut trial = analyzer.clone();
-    let mut checked = checked_without(&mut trial, parsed, BTreeSet::new());
+    let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
     let Retracted { gone, refused } = checked.retracted();
     if !refused.is_empty() {
         checked.refuse(refused, &again.trees);
@@ -415,42 +426,39 @@ fn checked(analyzer: &mut Analyzer, parsed: crate::parse::Parsed) -> Checked {
         checked.analyzed.clear();
         checked.analyzed_forms.clear();
         checked.repeats.clear();
+        checked.landing = Landing::default();
         return checked;
     }
     if !gone.is_empty() {
         // Read again without the definitions it retracts after it writes
         // them: what uses one is refused, wherever it is written.
-        trial = analyzer.clone();
-        let mut standing = checked_without(&mut trial, again, gone.clone());
+        let mut standing = checked_without(analyzer, again, gone.clone());
         if standing.refusals().next().is_none() {
             standing.retracted();
             standing.put_back(checked, &gone);
         }
         checked = standing;
     }
-    if checked.refusals().next().is_none() {
-        *analyzer = trial;
-    }
     checked
 }
 
 /// [`checked`], of a document read as if its forms `passed` were not
-/// written. `analyzer` keeps what the document defines where it is not
-/// refused.
+/// written.
 fn checked_without(
-    analyzer: &mut Analyzer,
+    analyzer: &Analyzer,
     parsed: crate::parse::Parsed,
     passed: BTreeSet<usize>,
 ) -> Checked {
-    let (mut checked, trees, mut relations) = Checked::of(parsed);
+    let (mut checked, trees, mut relations) = Checked::of(analyzer, parsed);
     relations.retain(|at, _| !passed.contains(at));
     if checked.refusals().next().is_some() {
         return checked;
     }
     let mut trial = analyzer.clone();
     trial.retract_first(&trees, &passed);
+    let before = trial.retracts().then(|| trial.clone());
     trial.pass_over(passed.clone());
-    let analysis = trial.analyze(&trees);
+    let analysis = trial.take(&trees);
     checked.diagnostics = analysis.diagnostics.clone();
     if checked.refusals().next().is_none() {
         // A refusal is among the diagnostics, which refuse the whole.
@@ -546,14 +554,11 @@ fn checked_without(
             while let Some((at, tree, rules)) = pending.next_if(|(at, _, _)| at <= origin) {
                 trial.keep_stored(at, &tree, rules);
             }
-            for rule in trial.retracting(step) {
-                // A rule the document defines again after retracting it
-                // stands.
-                if pending.clone().any(|(_, _, rules)| rules.contains(&rule)) {
-                    continue;
-                }
-                trial.unrule(&rule);
-            }
+            // A rule the document defines again after retracting it
+            // stands.
+            trial.revoke(step, |rule| {
+                pending.clone().any(|(_, _, rules)| rules.contains(rule))
+            });
         }
         for (origin, tree, rules) in pending {
             trial.keep_stored(origin, &tree, rules);
@@ -568,7 +573,8 @@ fn checked_without(
         checked.step_forms = forms;
         checked.analyzed_forms = analysis.origin.clone();
         checked.repeats = analysis.repeats.clone();
-        *analyzer = trial;
+        let before = before.as_ref().unwrap_or(analyzer);
+        checked.landing = trial.landing(before, &trees, &BTreeSet::new());
     }
     checked
 }
@@ -1013,28 +1019,25 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
     Diagnostic::refused(written, vec![Segment::Item(origin)], error)
 }
 
-/// Parse, analyze and compile `text` form by form, with the definitions
-/// `analyzer` has been given. A form that is refused, by whichever
+/// Parse, analyze and compile `text` form by form, by the definitions in
+/// force in `analyzer`, of which it changes none ([`check`]). A form that is refused, by whichever
 /// phase, gives no tree, no step and no declaration, and every other
 /// form gives its own; each refusal says which form it is about, by its
-/// way and its place in the text. `analyzer` keeps the definitions of
-/// the forms that were not refused.
+/// way and its place in the text. What the document defines
+/// ([`Analyzer::applied`]) is what the forms not refused do.
 ///
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
-pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
-    let before = analyzer.clone();
+pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
     let mut checked = check_forms_without(analyzer, text, BTreeSet::new());
     let Retracted { mut gone, refused } = checked.retracted();
     let parted: BTreeSet<usize> = refused.keys().copied().collect();
     if !parted.is_empty() {
         // The retractions refused retract nothing.
-        *analyzer = before.clone();
         checked = check_forms_without(analyzer, text, parted.clone());
         gone = checked.retracted().gone;
     }
     if !gone.is_empty() {
-        *analyzer = before;
         let passed = gone.union(&parted).copied().collect();
         let mut standing = check_forms_without(analyzer, text, passed);
         standing.retracted();
@@ -1052,11 +1055,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
 ///
 /// A form refused for what is said of it defines nothing for the others
 /// either: they are read again without it, until a read refuses none so.
-fn check_forms_without(
-    analyzer: &mut Analyzer,
-    text: &str,
-    mut passed: BTreeSet<usize>,
-) -> Checked {
+fn check_forms_without(analyzer: &Analyzer, text: &str, mut passed: BTreeSet<usize>) -> Checked {
     let mut unsaid: Vec<Vec<(usize, Diagnostic)>> = Vec::new();
     loop {
         match read_forms(analyzer, text, &passed) {
@@ -1075,19 +1074,20 @@ fn check_forms_without(
     }
 }
 
-/// One read of the forms of `text` but `passed`: what they come to, or,
-/// with `analyzer` as it was, the refusals of what is said of some of
-/// them, each with its form.
+/// One read of the forms of `text` but `passed`: what they come to, or the
+/// refusals of what is said of some of them, each with its form.
 fn read_forms(
-    analyzer: &mut Analyzer,
+    before: &Analyzer,
     text: &str,
     passed: &BTreeSet<usize>,
 ) -> Result<Checked, Vec<(usize, Diagnostic)>> {
-    let (mut checked, trees, mut relations) = Checked::of(parse_document(text));
+    let mut trial = before.clone();
+    let analyzer = &mut trial;
+    let (mut checked, trees, mut relations) = Checked::of(before, parse_document(text));
     relations.retain(|at, _| !passed.contains(at));
     checked.whole = false;
-    let before = (!relations.is_empty()).then(|| analyzer.clone());
     analyzer.retract_first(&trees, passed);
+    let retracted = analyzer.retracts().then(|| analyzer.clone());
     analyzer.pass_over(passed.clone());
     let analysis = analyzer.analyze_forms(&trees);
     checked
@@ -1154,8 +1154,7 @@ fn read_forms(
         }
         let defined = checked.defined(rules, &analysis.repeats);
         let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
-        if let (false, Some(before)) = (diagnostics.is_empty(), before) {
-            *analyzer = before;
+        if !diagnostics.is_empty() {
             let names = names(&analysis.analyzed);
             return Err(diagnostics
                 .into_iter()
@@ -1229,18 +1228,12 @@ fn read_forms(
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }
-        for step in steps
-            .iter()
-            .filter(|step| matches!(step, Step::Revoke { .. }))
-        {
-            for rule in analyzer.retracting(step) {
-                if !kept[at + 1..]
+        for step in steps.iter() {
+            analyzer.revoke(step, |rule| {
+                kept[at + 1..]
                     .iter()
-                    .any(|(_, _, _, later)| later.contains(&rule))
-                {
-                    analyzer.unrule(&rule);
-                }
-            }
+                    .any(|(_, _, _, later)| later.contains(rule))
+            });
         }
     }
     analyzer.undefine_refused(&refused);
@@ -1310,6 +1303,11 @@ fn read_forms(
         spell(diagnostic, &names(&analysis.analyzed));
     }
     unread(&mut checked, &trees, analyzer, &refused);
+    let before = retracted.as_ref().unwrap_or(before);
+    // A form passed over defines nothing either: one refused for what is
+    // said of it is among them.
+    refused.extend(passed);
+    checked.landing = trial.landing(before, &trees, &refused);
     Ok(checked)
 }
 
@@ -1423,19 +1421,16 @@ mod tests {
             let quoted = |depth: usize| format!("{}x", "'".repeat(depth));
             // `(assert (xyz.note note:1 v: X))` holds X two forms down.
             for deep in [list(DEPTH - 2), quoted(DEPTH - 2)] {
-                let mut analyzer = Analyzer::new()?;
-                let checked = check(
-                    &mut analyzer,
-                    &format!("(assert (xyz.note note:1 v: {deep}))"),
-                );
+                let analyzer = Analyzer::new()?;
+                let checked = check(&analyzer, &format!("(assert (xyz.note note:1 v: {deep}))"));
                 assert!(checked.refusals().next().is_none() || checked.steps.is_empty());
                 for tree in &checked.analyzed {
                     let _ = tree.value();
                 }
             }
-            let mut analyzer = Analyzer::new()?;
+            let analyzer = Analyzer::new()?;
             let checked = check(
-                &mut analyzer,
+                &analyzer,
                 &format!(
                     "(rule (xyz.out ?t n: {}) (xyz.in ?t n: ?n))",
                     formula((DEPTH - 3) / 2)
@@ -1449,8 +1444,8 @@ mod tests {
                 format!("(select (xyz.note ?n v: {}))", quoted(DEPTH)),
                 format!("{}x{}", "(".repeat(2000), ")".repeat(2000)),
             ] {
-                let mut analyzer = Analyzer::new()?;
-                let checked = check(&mut analyzer, &format!("{deep}\n(select (xyz.a ?a n: ?n))"));
+                let analyzer = Analyzer::new()?;
+                let checked = check(&analyzer, &format!("{deep}\n(select (xyz.a ?a n: ?n))"));
                 let refusals: Vec<&Diagnostic> = checked.refusals().collect();
                 assert!(
                     matches!(refusals.as_slice(), [refused] if matches!(&refused.refusal, Some(Error::Read(why)) if why.contains("nested"))
@@ -1517,8 +1512,8 @@ mod tests {
             ),
         ];
         for (text, name) in refused {
-            let mut analyzer = Analyzer::new()?;
-            let checked = check(&mut analyzer, text);
+            let analyzer = Analyzer::new()?;
+            let checked = check(&analyzer, text);
             let refusals: Vec<&Diagnostic> = checked.refusals().collect();
             assert!(
                 refusals
@@ -1542,8 +1537,8 @@ mod tests {
             // Nothing under the namespace the notation had is its own.
             "(claim (:sel/n natural) :dialog.notation.select/n) (select (?x :sel/n ?y))",
         ] {
-            let mut analyzer = Analyzer::new()?;
-            let checked = check(&mut analyzer, text);
+            let analyzer = Analyzer::new()?;
+            let checked = check(&analyzer, text);
             assert!(
                 checked.refusals().next().is_none(),
                 "{text}: {:?}",
@@ -1582,11 +1577,11 @@ mod tests {
         // not taken for one an expansion made.
         let claims = "(claim (:a/n natural) :xyz.a/n) (claim (:b/m natural) :xyz.b/m)";
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
         );
         let plain = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             &format!("{claims} (select (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
         );
         assert_eq!(
@@ -1605,9 +1600,9 @@ mod tests {
     #[test]
     fn it_refuses_two_sites_named_alike() -> Result<(), Error> {
         let short = crate::compile::sites_named_with(0);
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let checked = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:a/n natural) :xyz.a/n)
              (claim (:b/n natural) :xyz.b/n)
              (claim (:c/n natural) :xyz.c/n)
@@ -1632,7 +1627,7 @@ mod tests {
     /// why; and the declarations. The same for every order of the forms
     /// is what a document means whatever order it is written in.
     fn meaning(text: &str) -> Result<(Vec<String>, Vec<String>), Error> {
-        let whole = check(&mut Analyzer::new()?, text);
+        let whole = check(&Analyzer::new()?, text);
         let mut said: Vec<String> = match whole.refusals().next() {
             Some(_) => {
                 let mut refused: Vec<String> = whole
@@ -1651,7 +1646,7 @@ mod tests {
                 trees
             }
         };
-        let forms = check_forms(&mut Analyzer::new()?, text);
+        let forms = check_forms(&Analyzer::new()?, text);
         let trees = crate::parse(text)?;
         let mut each: Vec<String> = Vec::new();
         for (at, tree) in trees.iter().enumerate() {
@@ -1836,7 +1831,7 @@ mod tests {
     #[test]
     fn it_declares_every_line_as_its_primitive_read() -> Result<(), Error> {
         let checked = check(
-            &mut Analyzer::new()?,
+            &Analyzer::new()?,
             r#"(claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/state* [:open :done]) :xyz.todo/state)
                (claim (:todo/list entity) :xyz.todo/list)
@@ -1887,9 +1882,9 @@ mod tests {
     /// `tests/descriptions.rs` pins the rule).
     #[dialog_common::test]
     fn it_gives_a_rule_the_comment_above_it_as_its_description() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let checked = check(
-            &mut analyzer,
+            &analyzer,
             "; How a list is kept.
 
 ; Something to do, on a list.
@@ -1978,9 +1973,9 @@ mod tests {
 
     #[dialog_common::test]
     fn it_gives_what_a_document_compiles_to_and_what_was_said_of_it() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let checked = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:todo/text text) :xyz.todo/text)\n(claim (:todo/add {:text text}) :xyz.todo/add)\n(assert (todo:1 :todo/text \"milk\"))\n(:todo/add! {:text \"eggs\"})\n",
         );
         assert_eq!(checked.refusals().count(), 0);
@@ -1998,9 +1993,9 @@ mod tests {
     /// not run on what an earlier one refused.
     #[dialog_common::test]
     fn it_says_where_each_phase_refuses() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
 
-        let misread = check(&mut analyzer, "(?a :a/n ?n)\n  (frobnicate ?a))");
+        let misread = check(&analyzer, "(?a :a/n ?n)\n  (frobnicate ?a))");
         let [refused] = misread.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", misread.diagnostics);
         };
@@ -2008,7 +2003,7 @@ mod tests {
         assert_eq!(started(refused), (1, 17));
 
         let unknown = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:a/n natural) :xyz.a/n)\n(select (?a :a/n ?n)\n  (frobnicate ?a))",
         );
         let [refused] = unknown.diagnostics.as_slice() else {
@@ -2025,7 +2020,7 @@ mod tests {
         );
 
         let unsupported = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:a/n natural) :xyz.a/n)\n  (select (?a :a/n ?n) (?n like \"x\"))",
         );
         let [refused] = unsupported.diagnostics.as_slice() else {
@@ -2041,9 +2036,9 @@ mod tests {
     /// that says them.
     #[dialog_common::test]
     fn it_refuses_what_a_record_and_three_dots_may_not_say() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let text = "(claim (:a/n natural) :xyz.a/n)\n  (f of: 1 of: 2)";
-        let checked = check(&mut analyzer, text);
+        let checked = check(&analyzer, text);
         let [refused] = checked.diagnostics.as_slice() else {
             panic!("one refusal of {text}: {:?}", checked.diagnostics);
         };
@@ -2065,9 +2060,9 @@ mod tests {
     /// keeps none of its definitions.
     #[dialog_common::test]
     fn it_keeps_no_definition_of_a_document_the_compiler_refuses() -> Result<(), Error> {
-        let mut analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?;
         let refused = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:item/n natural) :xyz.a/n)\n(select (?a :item/n ?n) (?n like \"x\"))",
         );
         assert!(matches!(
@@ -2078,7 +2073,7 @@ mod tests {
             Some(Error::Unsupported(_))
         ));
         assert!(refused.steps.is_empty());
-        let after = check(&mut analyzer, "(select (?i :item/n ?n))");
+        let after = check(&analyzer, "(select (?i :item/n ?n))");
         assert!(matches!(
             after
                 .refusals()
@@ -2111,7 +2106,7 @@ mod tests {
     /// read's field and one over a collection alike.
     #[dialog_common::test]
     fn it_gives_each_line_its_label_and_its_descriptor() -> Result<(), Error> {
-        let checked = check(&mut Analyzer::new()?, LIST);
+        let checked = check(&Analyzer::new()?, LIST);
         assert_eq!(checked.diagnostics, Vec::new());
         let concepts: Vec<&crate::Concept> = checked
             .declarations
@@ -2160,7 +2155,7 @@ mod tests {
 (deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
-        let checked = check(&mut Analyzer::new()?, &text);
+        let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics);
         assert_eq!(checked.declaration_forms, vec![0, 1, 2, 3, 4, 5]);
         assert_eq!(checked.step_forms.len(), checked.steps.len());
@@ -2190,12 +2185,12 @@ mod tests {
 (deduce (?t :listed/text ?x) (?t :todo/item {{:text ?x :list ?l}}))
 "
         );
-        let whole = check(&mut Analyzer::new()?, &text);
+        let whole = check(&Analyzer::new()?, &text);
         assert!(whole.refusals().count() > 0);
         assert!(whole.steps.is_empty());
 
         let mut analyzer = Analyzer::new()?;
-        let checked = check_forms(&mut analyzer, &text);
+        let checked = check_forms(&analyzer, &text);
         let [refusal] = checked.refusals().collect::<Vec<_>>()[..] else {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
@@ -2211,11 +2206,9 @@ mod tests {
                 .iter()
                 .any(|step| matches!(step, Step::Assert(_)))
         );
-        // The analyzer keeps what the other forms defined.
-        let after = check(
-            &mut analyzer,
-            "(select (?t :todo/item {:text ?x :list ?l}))",
-        );
+        // Applied, what the other forms defined is in force.
+        analyzer.applied(&checked);
+        let after = check(&analyzer, "(select (?t :todo/item {:text ?x :list ?l}))");
         assert_eq!(after.refusals().count(), 0);
         Ok(())
     }
@@ -2229,7 +2222,7 @@ mod tests {
 (select (?a :item/n ?n) (?n like \"x\"))
 (assert (item:1 :item/n 1))
 ";
-        let checked = check_forms(&mut Analyzer::new()?, text);
+        let checked = check_forms(&Analyzer::new()?, text);
         let [refusal] = checked.refusals().collect::<Vec<_>>()[..] else {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
@@ -2256,8 +2249,8 @@ mod tests {
                 .map(|said| (said.form.clone(), said.path.clone(), said.message.clone()))
                 .collect::<Vec<_>>()
         };
-        let whole = said(check(&mut Analyzer::new()?, &text));
-        let each = said(check_forms(&mut Analyzer::new()?, &text));
+        let whole = said(check(&Analyzer::new()?, &text));
+        let each = said(check_forms(&Analyzer::new()?, &text));
         assert_eq!(whole, each, "{text}");
         assert!(
             each.iter()
@@ -2293,8 +2286,8 @@ mod tests {
     fn it_says_a_compile_refusal_once_per_form() -> Result<(), Error> {
         let text = "(claim (:b/n text) :xyz.b/Name) (select (?t :b/n ?n))";
         for checked in [
-            check(&mut Analyzer::new()?, text),
-            check_forms(&mut Analyzer::new()?, text),
+            check(&Analyzer::new()?, text),
+            check_forms(&Analyzer::new()?, text),
         ] {
             let mut paths: Vec<_> = checked.refusals().map(|said| said.path.clone()).collect();
             let all = paths.len();
@@ -2326,7 +2319,7 @@ mod tests {
                 1,
             ),
         ] {
-            let checked = check(&mut Analyzer::new()?, text);
+            let checked = check(&Analyzer::new()?, text);
             assert!(
                 checked.refusals().next().is_none(),
                 "{text}: {:?}",
@@ -2339,14 +2332,13 @@ mod tests {
 
     /// A select whose head folds declares the claim of its fold for the
     /// document that asks it alone: a session running many selects, each
-    /// distinct, declares no more relations for them once the next
-    /// document is read, and the relations it holds are those it held
-    /// before them.
+    /// distinct, holds after they are applied the relations it held before
+    /// them.
     #[test]
-    fn it_forgets_a_head_folds_claim_when_the_next_document_is_read() -> Result<(), Error> {
+    fn it_keeps_no_head_folds_claim_of_an_applied_select() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
         let claims = check(
-            &mut analyzer,
+            &analyzer,
             "(claim (:c/v* integer) :xyz.c/v)
              (claim (:out/m integer) :xyz.out/m)",
         );
@@ -2355,11 +2347,11 @@ mod tests {
             "{:?}",
             claims.diagnostics()
         );
-        let _ = check(&mut analyzer, "");
+        analyzer.applied(&claims);
         let before = analyzer.relations().clone();
         for at in 0..50 {
             let select = check(
-                &mut analyzer,
+                &analyzer,
                 &format!("(select (?t :out/m (max ?v)) (?t :c/v* ?v) (?v = {at}))"),
             );
             assert!(
@@ -2367,14 +2359,9 @@ mod tests {
                 "{:?}",
                 select.diagnostics()
             );
-            assert_ne!(
-                analyzer.relations(),
-                &before,
-                "the select declares its fold"
-            );
+            analyzer.applied(&select);
+            assert_eq!(analyzer.relations(), &before);
         }
-        let _ = check(&mut analyzer, "");
-        assert_eq!(analyzer.relations(), &before);
         Ok(())
     }
 }
