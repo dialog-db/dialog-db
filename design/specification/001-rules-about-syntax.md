@@ -607,8 +607,8 @@ work without it that is to say we need to fill engine gaps."
   engine is changed, for every rule and not only for rules about syntax.
 
 As built on 2026-12-24, the engine alone does not yet evaluate every rule this
-specification allows. It gives what the faster way gives for 346 of 438
-compared parts. Features added to rules to get there, each open until Irakli
+specification allows. It evaluates the rules that port the core form, and gives
+what the faster way gives for 410 of 447 compared parts. Features added to rules to get there, each open until Irakli
 confirms it as a feature of rules: a list pattern that names its last items,
 `[?first ... ?between ?last]`; a pattern that each item of a run matches,
 `[... (each PATTERN)]`; a formula that gives a member of a collection and the
@@ -619,8 +619,12 @@ The reader keeps them as parts in order, and the pattern `... {?key ?value}`
 pairs them where it is matched, which the engine cannot say. Either the reader
 keeps them as named parts, or they are kept as facts about the form. Irakli, on
 2026-12-14: "idea is that :foo and other keywords on forms meant to be
-relations asserted on the form itself". Until this is decided, the rules that
-port the core form are evaluated only the faster way.
+relations asserted on the form itself". As built, an interim: the reader is
+unchanged, and each form a rule reads is kept with a second fact that holds its
+keyword pairs as named parts, by this rule: from the first part that is a
+keyword, two at a time while the first of the two is a keyword. That rule
+cannot be the reader's as it is, since it pairs the attribute and value of
+every fact, `(?e :name ?n)`.
 
 Open: a bound on what the engine spends matching one form. The faster way
 refuses a form that fits a pattern in too many ways. The engine has no such
