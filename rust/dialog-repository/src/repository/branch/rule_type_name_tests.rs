@@ -186,9 +186,9 @@ async fn wide_bound_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let bounded = demanding(serde_json::json!({
-        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
+        "type": { "natural": {} }, ">=": { "natural:": "1180591620717411303424" }
     }))?;
-    let unbounded = demanding(serde_json::json!({ "type": { "uint": {} } }))?;
+    let unbounded = demanding(serde_json::json!({ "type": { "natural": {} } }))?;
     assert_ne!(bounded.this(), unbounded.this(), "the bound is the rule's");
 
     let earlier = Entity::new()?;
@@ -307,7 +307,7 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
 ) -> Result<()> {
     let toggle = toggle(Some("channel:"))?;
     let bounded = demanding(serde_json::json!({
-        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
+        "type": { "natural": {} }, ">=": { "natural:": "1180591620717411303424" }
     }))?;
     let (before, bytes_before, this): (Entity, Vec<u8>, Entity) = if inductive {
         (
@@ -455,9 +455,9 @@ pub(super) async fn kept<S: PeerSpace>(
 /// negative it is derived as a natural
 /// (`it_reads_an_integer_type_whose_lower_bound_is_not_negative`).
 const BOUND_SPELLINGS: [(&str, i64, Value); 3] = [
-    ("int", -5, Value::SignedInt(-3)),
+    ("integer", -5, Value::SignedInt(-3)),
     ("float", 5, Value::Float(7.5)),
-    ("uint", 5, Value::UnsignedInt(7)),
+    ("natural", 5, Value::UnsignedInt(7)),
 ];
 
 /// A bound written as a whole number and as the float of that number is
@@ -1044,7 +1044,7 @@ async fn infinite_bound_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let int = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let int = demanding(serde_json::json!({ "type": { "integer": {} } }))?;
     let fresh = landed(session, peer, &[], Some(&int)).await?;
     let rows = derived(&fresh, session, &int).await?;
     assert!(!rows.is_empty(), "{{int}} derives: {rows:?}");
@@ -1155,9 +1155,9 @@ async fn one_refused_body_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let integer = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let integer = demanding(serde_json::json!({ "type": { "integer": {} } }))?;
     assert!(
-        demanding(serde_json::json!({ "type": { "uint": {} }, "<": { "integer:": 0 } })).is_err(),
+        demanding(serde_json::json!({ "type": { "natural": {} }, "<": { "integer:": 0 } })).is_err(),
         "no natural lies below 0, so the rule is refused here"
     );
     let repo = test_repo(session, peer).await;
@@ -1367,7 +1367,7 @@ async fn shared_entity_scenario<S: PeerSpace>(
     peer: &Peer<S>,
     left: Left,
 ) -> Result<()> {
-    let integer = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let integer = demanding(serde_json::json!({ "type": { "integer": {} } }))?;
     let shared = Entity::new()?;
     let moved = Value::Bytes(unhex(INTEGER_BEFORE.1));
     let mut facts: Vec<(String, Value)> = vec![
@@ -1529,7 +1529,7 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
     peer: &Peer<S>,
     bound: i64,
 ) -> Result<Vec<Value>> {
-    let rule = demanding(serde_json::json!({ "type": { "int": {} }, ">=": bound }))?;
+    let rule = demanding(serde_json::json!({ "type": { "integer": {} }, ">=": bound }))?;
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
     let mut transaction = branch.transaction().assert(&rule);
@@ -1607,7 +1607,7 @@ async fn it_reads_an_integer_type_beside_a_comparison_as_one_with_the_bound() ->
         }),
         serde_json::json!({
             "assert": "type",
-            "where": { "of": value(), "is": { "type": { "int": {} } } }
+            "where": { "of": value(), "is": { "type": { "integer": {} } } }
         }),
         serde_json::json!({ "assert": ">=", "where": { "of": value(), "with": 0 } }),
     ];
@@ -1617,7 +1617,7 @@ async fn it_reads_an_integer_type_beside_a_comparison_as_one_with_the_bound() ->
         Value::UnsignedInt(7),
         Value::String("7".into()),
     ];
-    let stated = demanding(serde_json::json!({ "type": { "int": {} }, ">=": 0 }))?;
+    let stated = demanding(serde_json::json!({ "type": { "integer": {} }, ">=": 0 }))?;
     let expected = vec![Value::UnsignedInt(7), Value::UnsignedInt(7)];
     assert_eq!(
         derived_from(&session, &peer, &stated, &values).await?,
@@ -1665,8 +1665,8 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
         Value::String("7".into()),
     ];
     for kind in [
-        serde_json::json!({ "type": { "int": {} } }),
-        serde_json::json!({ "type": { "int": {} }, ">=": 5 }),
+        serde_json::json!({ "type": { "integer": {} } }),
+        serde_json::json!({ "type": { "integer": {} }, ">=": 5 }),
     ] {
         let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
             "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
@@ -1688,7 +1688,7 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
             "{kind}"
         );
     }
-    let demanded = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let demanded = demanding(serde_json::json!({ "type": { "integer": {} } }))?;
     assert_eq!(
         derived_from(&session, &peer, &demanded, &values).await?,
         vec![
@@ -1707,8 +1707,8 @@ async fn it_finds_an_integer_on_one_side_of_an_integer_type() -> Result<()> {
 #[dialog_common::test]
 async fn it_counts_what_a_natural_field_reads_among_the_integers() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    let int = || serde_json::json!({ "type": { "int": {} } });
-    let uint = || serde_json::json!({ "type": { "uint": {} } });
+    let int = || serde_json::json!({ "type": { "integer": {} } });
+    let uint = || serde_json::json!({ "type": { "natural": {} } });
     let of = |kind: serde_json::Value| {
         serde_json::json!({
             "assert": "type",
@@ -1719,12 +1719,12 @@ async fn it_counts_what_a_natural_field_reads_among_the_integers() -> Result<()>
     for (when, unless, admits) in [
         (vec![int()], vec![], true),
         (
-            vec![serde_json::json!({ "type": { "int": {} }, ">=": -5 })],
+            vec![serde_json::json!({ "type": { "integer": {} }, ">=": -5 })],
             vec![],
             true,
         ),
         (
-            vec![serde_json::json!({ "type": { "int": {} }, "<=": 9 })],
+            vec![serde_json::json!({ "type": { "integer": {} }, "<=": 9 })],
             vec![],
             true,
         ),
@@ -1817,8 +1817,8 @@ fn below_zero(attribute: Option<&str>, kind: Option<&str>) -> Result<DeductiveRu
 /// naturals too) each derives what the comparison keeps of what the
 /// premise reads:
 ///
-/// - a variable typed `int` keeps -3;
-/// - a variable typed `uint` keeps -3 as well: the type a variable is
+/// - a variable typed `integer` keeps -3;
+/// - a variable typed `natural` keeps -3 as well: the type a variable is
 ///   given where an attribute premise binds it holds back no value the
 ///   attribute holds (the release before named types read such a premise
 ///   so too: its typed premises derive every value), so the comparison
@@ -1835,13 +1835,13 @@ async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
         Value::UnsignedInt(0),
         Value::UnsignedInt(7),
     ];
-    let int = below_zero(None, Some("int"))?;
+    let int = below_zero(None, Some("integer"))?;
     assert_eq!(
         derived_from(&session, &peer, &int, &values).await?,
         vec![Value::SignedInt(-3)],
         "an integer below zero"
     );
-    let uint = below_zero(None, Some("uint"))?;
+    let uint = below_zero(None, Some("natural"))?;
     assert_eq!(
         derived_from(&session, &peer, &uint, &values).await?,
         vec![Value::SignedInt(-3)],
@@ -1863,8 +1863,8 @@ async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
 async fn it_admits_a_value_past_a_type_bound() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let values = [Value::SignedInt(3), Value::SignedInt(7)];
-    let bounded = demanding(serde_json::json!({ "type": { "int": {} }, "<=": 5 }))?;
-    let plain = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let bounded = demanding(serde_json::json!({ "type": { "integer": {} }, "<=": 5 }))?;
+    let plain = demanding(serde_json::json!({ "type": { "integer": {} } }))?;
     let admitted = derived_from(&session, &peer, &plain, &values).await?;
     assert_eq!(admitted, values.to_vec(), "{{int}} admits both");
     assert_eq!(

@@ -245,7 +245,7 @@ async fn it_keeps_a_stored_rules_answers_and_gives_a_recompiled_one_a_new_identi
     let text = "(deduce (?p :dst/any ?t) (?p :a/t ?t) (?p :a/n (option ?n)) (?q :b/n ?n))";
     let now = compiled(text)?;
     let json = serde_json::to_string(&now)?;
-    let typed = r#"{"?":{"name":"?n","type":{"type":{"uint":{}}}}}"#;
+    let typed = r#"{"?":{"name":"?n","type":{"type":{"natural":{}}}}}"#;
     anyhow::ensure!(json.contains(typed), "{json}");
     // The option read's value, as the compile wrote it before: untyped.
     // The required read of `:b/n` keeps its type.

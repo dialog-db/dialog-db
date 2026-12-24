@@ -371,7 +371,7 @@ fn it_keeps_a_bound_past_64_bits_through_its_body() {
     // A narrow integer has one spelling, the number: its digits as text
     // are refused.
     for digits in ["5", "01180591620717411303424", "+1180591620717411303424"] {
-        let spelled = json!({ "type": { "uint": {} }, ">=": { "natural:": digits } });
+        let spelled = json!({ "type": { "natural": {} }, ">=": { "natural:": digits } });
         assert!(
             matches!(read_type(&spelled), Err(WireError::Bound { .. })),
             "{digits}: refused"
@@ -543,7 +543,7 @@ fn it_keeps_a_finite_bound_beside_an_infinity_that_bounds_nothing() {
         .expect("a bound");
     assert_eq!(
         demanding(&both).encode(),
-        demanding_spelled(json!({ "type": { "int": {} }, ">=": 5 })).encode()
+        demanding_spelled(json!({ "type": { "integer": {} }, ">=": 5 })).encode()
     );
 }
 
@@ -572,7 +572,7 @@ fn it_reads_an_infinity_a_release_before_stored_as_no_bound() {
             },
         ))
     };
-    let plain = demanding_spelled(json!({ "type": { "int": {} } }));
+    let plain = demanding_spelled(json!({ "type": { "integer": {} } }));
     for spelled in [
         stored(None, Some(bound(f64::INFINITY, true))),
         stored(None, Some(bound(f64::INFINITY, false))),
@@ -622,7 +622,8 @@ fn demanding_descriptor(is: Json) -> DeductiveRuleDescriptor {
 /// identity and one stored body.
 #[dialog_common::test]
 fn it_identifies_a_bound_however_its_integer_is_tagged() {
-    let bounded = |bound: Json| demanding_spelled(json!({ "type": { "int": {} }, ">=": bound }));
+    let bounded =
+        |bound: Json| demanding_spelled(json!({ "type": { "integer": {} }, ">=": bound }));
     for (first, second) in [
         (json!(5), json!({ "integer:": 5 })),
         (
@@ -667,7 +668,7 @@ fn it_names_a_bound_that_does_not_read() {
                     "assert": "type",
                     "where": {
                         "of": { "?": { "name": "value" } },
-                        "is": { "type": { "uint": {} }, ">=": bound }
+                        "is": { "type": { "natural": {} }, ">=": bound }
                     }
                 }
             ]
@@ -684,7 +685,7 @@ fn it_names_a_bound_that_does_not_read() {
         );
 
         let mut json = body_json(
-            &demanding_or_why(json!({ "type": { "uint": {} }, ">=": 5 }))
+            &demanding_or_why(json!({ "type": { "natural": {} }, ">=": 5 }))
                 .expect("a natural of at least 5 compiles")
                 .encode(),
         );
@@ -733,17 +734,17 @@ fn demanding_or_why(is: Json) -> Result<DeductiveRule, String> {
 #[dialog_common::test]
 fn it_refuses_bounds_no_value_of_the_type_lies_between() {
     for is in [
-        json!({ "type": { "uint": {} }, "<=": -1 }),
-        json!({ "type": { "uint": {} }, "<": 0 }),
-        json!({ "type": { "uint": {} }, ">=": -5, "<=": -1 }),
-        json!({ "type": { "int": {} }, ">=": 5, "<=": 3 }),
-        json!({ "type": { "int": {} }, ">": 3, "<": 3 }),
+        json!({ "type": { "natural": {} }, "<=": -1 }),
+        json!({ "type": { "natural": {} }, "<": 0 }),
+        json!({ "type": { "natural": {} }, ">=": -5, "<=": -1 }),
+        json!({ "type": { "integer": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "integer": {} }, ">": 3, "<": 3 }),
         // A whole float bound is written as an integer, so it is read as
         // one here too.
-        json!({ "type": { "uint": {} }, "<": 0.0 }),
-        json!({ "type": { "uint": {} }, "<=": -1.0 }),
-        json!({ "type": { "int": {} }, ">=": 5.0, "<=": 3.0 }),
-        json!({ "type": { "uint": {} }, "<": { "integer:": 0 } }),
+        json!({ "type": { "natural": {} }, "<": 0.0 }),
+        json!({ "type": { "natural": {} }, "<=": -1.0 }),
+        json!({ "type": { "integer": {} }, ">=": 5.0, "<=": 3.0 }),
+        json!({ "type": { "natural": {} }, "<": { "integer:": 0 } }),
         // Integer bounds out of order on floats are refused as written,
         // though the body would write them as floats.
         json!({ "type": { "float": {} }, ">=": 5, "<=": 3 }),
@@ -771,10 +772,10 @@ fn it_refuses_bounds_no_value_of_the_type_lies_between() {
         );
     }
     for is in [
-        json!({ "type": { "uint": {} }, "<=": 0 }),
-        json!({ "type": { "int": {} }, "<=": -1 }),
-        json!({ "type": { "uint": {}, "int": {} }, "<=": -1 }),
-        json!({ "type": { "int": {} }, ">=": 3, "<=": 3 }),
+        json!({ "type": { "natural": {} }, "<=": 0 }),
+        json!({ "type": { "integer": {} }, "<=": -1 }),
+        json!({ "type": { "natural": {}, "integer": {} }, "<=": -1 }),
+        json!({ "type": { "integer": {} }, ">=": 3, "<=": 3 }),
     ] {
         demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
     }
@@ -787,10 +788,10 @@ fn it_refuses_bounds_no_value_of_the_type_lies_between() {
 #[dialog_common::test]
 fn it_keeps_a_type_whose_other_members_lie_outside_its_bounds() {
     for is in [
-        json!({ "type": { "uint": {}, "text": {} }, "<=": -1 }),
-        json!({ "type": { "uint": {}, "text": {} }, "<": 0 }),
-        json!({ "type": { "int": {}, "text": {} }, ">=": 5, "<=": 3 }),
-        json!({ "type": { "uint": {}, "boolean": {} }, "<=": -1 }),
+        json!({ "type": { "natural": {}, "text": {} }, "<=": -1 }),
+        json!({ "type": { "natural": {}, "text": {} }, "<": 0 }),
+        json!({ "type": { "integer": {}, "text": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "natural": {}, "boolean": {} }, "<=": -1 }),
     ] {
         demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
     }
@@ -802,12 +803,12 @@ fn it_keeps_a_type_whose_other_members_lie_outside_its_bounds() {
 fn it_says_why_bounds_are_not_one_interval() {
     for (is, why) in [
         (
-            json!({ "type": { "int": {} }, ">=": 1.5, "<=": 5 }),
+            json!({ "type": { "integer": {} }, ">=": 1.5, "<=": 5 }),
             "a float and an integer",
         ),
         (
             json!({
-                "type": { "int": {} },
+                "type": { "integer": {} },
                 ">=": -3,
                 "<=": { "natural:": "340282366920938463463374607431768211455" }
             }),
@@ -829,7 +830,11 @@ fn it_says_why_bounds_are_not_one_interval() {
 /// number is the float. Bounds that are not whole keep their spelling.
 #[dialog_common::test]
 fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
-    for (member, written) in [("int", json!(5)), ("uint", json!(5)), ("float", json!(5.0))] {
+    for (member, written) in [
+        ("integer", json!(5)),
+        ("natural", json!(5)),
+        ("float", json!(5.0)),
+    ] {
         let one = demanding_or_why(json!({ "type": { member: {} }, ">=": 5 }))
             .unwrap_or_else(|error| panic!("{member}: {error}"));
         let other = demanding_or_why(json!({ "type": { member: {} }, ">=": 5.0 }))
@@ -849,7 +854,7 @@ fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
             "{member}: the same bytes again"
         );
     }
-    let fractional = demanding_or_why(json!({ "type": { "int": {} }, ">=": 5.5 }))
+    let fractional = demanding_or_why(json!({ "type": { "integer": {} }, ">=": 5.5 }))
         .expect("a fractional bound on integers compiles");
     assert_eq!(
         encode(&constraint_type(&fractional.encode()))[">="],
@@ -866,10 +871,10 @@ fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
 #[dialog_common::test]
 fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
     for is in [
-        json!({ "type": { "uint": {} }, ">": 5, "<": 6 }),
+        json!({ "type": { "natural": {} }, ">": 5, "<": 6 }),
         json!({ "type": { "float": {} }, ">=": 5.0, "<=": 3.0 }),
-        json!({ "type": { "uint": {} }, "<": -0.5 }),
-        json!({ "type": { "uint": {} }, ">": { "natural:": u128::MAX.to_string() } }),
+        json!({ "type": { "natural": {} }, "<": -0.5 }),
+        json!({ "type": { "natural": {} }, ">": { "natural:": u128::MAX.to_string() } }),
         json!({ "type": { "text": {} }, ">=": "b", "<=": "a" }),
     ] {
         demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
@@ -886,14 +891,14 @@ fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
 #[dialog_common::test]
 fn it_compiles_a_type_exactly_when_its_body_reads_back() {
     let members = [
-        json!({ "uint": {} }),
-        json!({ "int": {} }),
+        json!({ "natural": {} }),
+        json!({ "integer": {} }),
         json!({ "float": {} }),
-        json!({ "uint": {}, "int": {} }),
-        json!({ "int": {}, "float": {} }),
-        json!({ "uint": {}, "float": {} }),
-        json!({ "uint": {}, "option": {} }),
-        json!({ "uint": {}, "text": {} }),
+        json!({ "natural": {}, "integer": {} }),
+        json!({ "integer": {}, "float": {} }),
+        json!({ "natural": {}, "float": {} }),
+        json!({ "natural": {}, "option": {} }),
+        json!({ "natural": {}, "text": {} }),
         json!({ "text": {} }),
     ];
     let bounds = [
@@ -979,8 +984,8 @@ fn it_compiles_a_type_exactly_when_its_body_reads_back() {
 #[dialog_common::test]
 fn it_keeps_a_type_that_admits_absence_whatever_its_bounds() {
     for is in [
-        json!({ "type": { "uint": {}, "option": {} }, "<=": -1 }),
-        json!({ "type": { "int": {}, "option": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "natural": {}, "option": {} }, "<=": -1 }),
+        json!({ "type": { "integer": {}, "option": {} }, ">=": 5, "<=": 3 }),
     ] {
         demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
     }

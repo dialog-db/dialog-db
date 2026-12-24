@@ -84,8 +84,8 @@ const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
     ("text", Some(ValueType::String)),
-    ("uint", Some(ValueType::UnsignedInt)),
-    ("int", Some(ValueType::SignedInt)),
+    ("natural", Some(ValueType::UnsignedInt)),
+    ("integer", Some(ValueType::SignedInt)),
     ("float", Some(ValueType::Float)),
     ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
@@ -114,8 +114,8 @@ enum Legacy {
 
 /// A legacy type is read as this release builds it: a bound at the
 /// infinity that ends its side, which that release wrote and which bounds
-/// nothing, is dropped (see [`Type::with_interval`]), so `int <= inf` is
-/// read as `int` and has `int`'s spelling and identity.
+/// nothing, is dropped (see [`Type::with_interval`]), so `integer <= inf`
+/// is read as `integer` and has `integer`'s spelling and identity.
 impl From<Legacy> for Type {
     fn from(legacy: Legacy) -> Self {
         match legacy {
@@ -972,8 +972,16 @@ fn read_set(json: &Json) -> Result<Primitive, WireError> {
     Ok(primitive)
 }
 
-/// The set the variant `name` names.
+/// The set the variant `name` names. The integer types are written by the
+/// words an attribute's type and the notation say, `natural` and
+/// `integer`; `uint` and `int`, which builds before 0.6 wrote, are read
+/// as them.
 fn member(name: &str) -> Result<Primitive, WireError> {
+    let name = match name {
+        "uint" => "natural",
+        "int" => "integer",
+        name => name,
+    };
     let (_, value_type) = VARIANTS
         .iter()
         .find(|(variant, _)| *variant == name)
@@ -1605,10 +1613,10 @@ mod tests {
         }
         // The order a set's members are written in is not part of it.
         let forward: Type =
-            serde_json::from_str(r#"{"type": {"int": {}, "text": {}, "uint": {}}}"#)
+            serde_json::from_str(r#"{"type": {"integer": {}, "text": {}, "natural": {}}}"#)
                 .expect("reads");
         let backward: Type =
-            serde_json::from_str(r#"{"type": {"uint": {}, "text": {}, "int": {}}}"#)
+            serde_json::from_str(r#"{"type": {"natural": {}, "text": {}, "integer": {}}}"#)
                 .expect("reads");
         assert_eq!(stored(&forward), stored(&backward));
     }
@@ -1732,12 +1740,12 @@ mod tests {
             stored(&bounded(natural.clone(), natural))
         );
         let spelled = serde_json::json!({
-            "type": { "int": {} }, ">=": -3, "<=": { "natural:": 5 }
+            "type": { "integer": {} }, ">=": -3, "<=": { "natural:": 5 }
         });
         let read = read(&spelled).expect("one integer type holds both");
         assert_eq!(
             encode(&read),
-            serde_json::json!({ "type": { "int": {} }, ">=": -3, "<=": { "integer:": 5 } })
+            serde_json::json!({ "type": { "integer": {} }, ">=": -3, "<=": { "integer:": 5 } })
         );
     }
 
@@ -1842,7 +1850,7 @@ mod tests {
                 "starts-with",
             ),
             (
-                json!({"type": {"uint": {}}, "domain": {"is": "todo.list"}}),
+                json!({"type": {"natural": {}}, "domain": {"is": "todo.list"}}),
                 "domain",
             ),
             (
@@ -1866,7 +1874,7 @@ mod tests {
                 ">=",
             ),
             (json!({"type": {"text": {}}, "<": 5}), "<"),
-            (json!({"type": {"uint": {}}, ">=": "a"}), ">="),
+            (json!({"type": {"natural": {}}, ">=": "a"}), ">="),
             (json!({"type": {"boolean": {}}, ">=": true}), ">="),
             (json!({"type": {"option": {}}, "<=": 5}), "<="),
         ] {
@@ -1881,7 +1889,7 @@ mod tests {
             json!({"type": {"text": {}}, "starts-with": "todo.list/N"}),
             json!({"type": {"entity": {}}, "as": [{"concept:a": {}}, {"concept:b": {}}]}),
             json!({"type": {"symbol": {}, "option": {}}, ">=": {"symbol:": "a/b"}}),
-            json!({"type": {"uint": {}, "text": {}}, "<=": 5}),
+            json!({"type": {"natural": {}, "text": {}}, "<=": 5}),
         ] {
             let kind = read(&is).unwrap_or_else(|error| panic!("{is}: {error}"));
             assert_eq!(encode(&kind), is, "{is}: written as read");
