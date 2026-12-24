@@ -882,12 +882,19 @@ async fn a_set_pattern_that_cannot_part_a_set_is_refused_both_ways() -> Result<(
                 .with_context(|| format!("the case {name}"))?;
             let refused = Rules::of_by(&trees(rules)?, eval).map(|_| ());
             assert!(
-                match (&refused, equal) {
-                    (Err(Error::SetPattern(_, SetPatternError::EqualSpecificity { .. })), true) =>
-                        true,
-                    (Err(Error::SetPattern(_, SetPatternError::PartAndRun { .. })), false) => true,
-                    _ => false,
-                },
+                matches!(
+                    (&refused, equal),
+                    (
+                        Err(Error::SetPattern(
+                            _,
+                            SetPatternError::EqualSpecificity { .. }
+                        )),
+                        true
+                    ) | (
+                        Err(Error::SetPattern(_, SetPatternError::PartAndRun { .. })),
+                        false
+                    )
+                ),
                 "{name} by {eval:?}: {refused:?}"
             );
         }

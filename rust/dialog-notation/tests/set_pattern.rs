@@ -163,11 +163,19 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
             .filter_map(|refused| refused.refusal.clone())
             .collect();
         assert!(
-            match (refused.as_slice(), equal) {
-                ([Error::SetPattern(_, SetPatternError::EqualSpecificity { .. })], true) => true,
-                ([Error::SetPattern(_, SetPatternError::PartAndRun { .. })], false) => true,
-                _ => false,
-            },
+            matches!(
+                (refused.as_slice(), equal),
+                (
+                    [Error::SetPattern(
+                        _,
+                        SetPatternError::EqualSpecificity { .. }
+                    )],
+                    true
+                ) | (
+                    [Error::SetPattern(_, SetPatternError::PartAndRun { .. })],
+                    false
+                )
+            ),
             "{pattern}: {refused:?}"
         );
         assert!(

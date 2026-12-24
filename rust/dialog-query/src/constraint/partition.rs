@@ -41,14 +41,14 @@ const PARTITION_COST: usize = 1;
 #[serde(from = "Written")]
 pub struct Partition {
     /// The collection parted: a list or a set.
-    pub of: Term<Any>,
+    of: Term<Any>,
     /// The pattern members are told by, its variables unnamed.
     by: Pattern,
     /// The members that fit `by`.
     #[serde(rename = "match")]
-    pub matched: Term<Any>,
+    matched: Term<Any>,
     /// The members that do not.
-    pub rest: Term<Any>,
+    rest: Term<Any>,
 }
 
 /// A partition as it is written: read, its pattern is unnamed again, so
@@ -85,6 +85,21 @@ impl Partition {
     /// was first written at.
     pub fn by(&self) -> &Pattern {
         &self.by
+    }
+
+    /// The collection parted: a list or a set.
+    pub fn of(&self) -> &Term<Any> {
+        &self.of
+    }
+
+    /// What takes the members that fit the pattern.
+    pub fn matched(&self) -> &Term<Any> {
+        &self.matched
+    }
+
+    /// What takes the members that do not.
+    pub fn rest(&self) -> &Term<Any> {
+        &self.rest
     }
 
     /// Schema: `of` is consumed, so the planner orders the constraint

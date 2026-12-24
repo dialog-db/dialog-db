@@ -17,6 +17,8 @@ use crate::the;
 use crate::{ConceptDescriptor, DeductiveRule, Parameters};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
+use std::iter::once;
+use std::slice::from_ref;
 
 fn list(items: &[Value]) -> Value {
     Composite::list(items.iter().cloned())
@@ -41,7 +43,7 @@ fn blank() -> Pattern {
 /// `[kind, ..parts]`: a list whose first item is the text `kind`.
 fn tagged(kind: &str, parts: &[Pattern]) -> Pattern {
     Pattern::list(
-        std::iter::once(constant(text(kind)))
+        once(constant(text(kind)))
             .chain(parts.iter().cloned())
             .collect::<Vec<_>>(),
     )
@@ -50,7 +52,7 @@ fn tagged(kind: &str, parts: &[Pattern]) -> Pattern {
 /// The value `[kind, ..parts]`.
 fn effect(kind: &str, parts: &[Value]) -> Value {
     list(
-        &std::iter::once(text(kind))
+        &once(text(kind))
             .chain(parts.iter().cloned())
             .collect::<Vec<_>>(),
     )
@@ -559,13 +561,13 @@ fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
 
     let empty = Pattern::set([]).expect("a pattern");
     assert!(unify(&empty, &set(&[])).is_some());
-    assert!(unify(&empty, &set(&[a.clone()])).is_none());
+    assert!(unify(&empty, &set(from_ref(&a))).is_none());
 
     // `#{?m}` is a set of one.
     let one = Pattern::set([SetPart::one(var("m"))]).expect("a pattern");
     assert!(unify(&one, &set(&[])).is_none());
     assert_eq!(
-        unify(&one, &set(&[a.clone()]))
+        unify(&one, &set(from_ref(&a)))
             .expect("matches")
             .value_of("m"),
         Some(&a)
@@ -575,13 +577,13 @@ fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
     // `#{["item", ?a]}`.
     let item = Pattern::set([SetPart::one(tagged("item", &[var("a")]))]).expect("a pattern");
     assert_eq!(
-        unify(&item, &set(&[a.clone()]))
+        unify(&item, &set(from_ref(&a)))
             .expect("matches")
             .value_of("a"),
         Some(&text("a"))
     );
     assert!(unify(&item, &set(&[])).is_none());
-    assert!(unify(&item, &set(&[other.clone()])).is_none());
+    assert!(unify(&item, &set(from_ref(&other))).is_none());
     assert!(unify(&item, &set(&[a.clone(), other.clone()])).is_none());
     assert!(unify(&item, &set(&[a.clone(), b.clone()])).is_none());
 
@@ -594,7 +596,7 @@ fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
         let row = unify(&both, &set(&[other.clone(), a.clone()])).expect("matches");
         assert_eq!(row.value_of("a"), Some(&text("a")));
         assert_eq!(row.value_of("b"), Some(&text("o")));
-        assert!(unify(&both, &set(&[a.clone()])).is_none());
+        assert!(unify(&both, &set(from_ref(&a))).is_none());
         assert!(unify(&both, &set(&[a.clone(), b.clone(), other.clone()])).is_none());
         assert!(unify(&both, &set(&[a.clone(), other.clone(), text("more")])).is_none());
     }
@@ -605,8 +607,8 @@ fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
         let open = Pattern::set([SetPart::one(tagged("item", &[var("a")])), SetPart::run(run)])
             .expect("a pattern");
         assert!(unify(&open, &set(&[a.clone(), other.clone(), text("more")])).is_some());
-        assert!(unify(&open, &set(&[a.clone()])).is_some());
-        assert!(unify(&open, &set(&[other.clone()])).is_none());
+        assert!(unify(&open, &set(from_ref(&a))).is_some());
+        assert!(unify(&open, &set(from_ref(&other))).is_none());
         assert!(unify(&open, &set(&[a.clone(), b.clone()])).is_none());
     }
 
