@@ -206,17 +206,8 @@ pub(crate) async fn claims(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*root.hash()),
     );
-    let mut start = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::min()
-        .set_attribute(AttributeKeyPart::from(the));
-    let mut end = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::max()
-        .set_attribute(AttributeKeyPart::from(the));
-    if let Some(of) = of {
-        start = start.set_entity(EntityKeyPart::from(of));
-        end = end.set_entity(EntityKeyPart::from(of));
-    }
-    let (start, end) = (start.into_key(), end.into_key());
     let storage = store;
-    let entries = tree.stream_range(start..=end, &storage);
+    let entries = tree.stream_range(AttributeKey::claims(the, of), &storage);
     futures_util::pin_mut!(entries);
     let mut claims = Vec::new();
     while let Some(entry) = entries.next().await {
@@ -328,6 +319,14 @@ pub(crate) async fn pointer_claim(
 fn tree_reference(text: &str) -> Option<TreeReference> {
     let bytes: [u8; 32] = text.from_base58().ok()?.try_into().ok()?;
     Some(TreeReference::from(bytes))
+}
+
+/// The tree `value`, of a `dialog.branch/tree` fact, names.
+pub(crate) fn tree_named(value: &Value) -> Option<TreeReference> {
+    match value {
+        Value::String(text) => tree_reference(text),
+        _ => None,
+    }
 }
 
 /// The claim among `claims` that `last` elects: the one a read of the
