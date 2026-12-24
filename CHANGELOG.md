@@ -501,12 +501,15 @@ What this changes for you:
   A commit that writes any other value does not wait for it.
 - An inductive rule's write lands so too beside a rule that never settles.
   For any other error the match that makes it is set aside, as before.
-- A commit still asks by key whether a rule derives what it writes. Only
-  where one does, it reads which relations rules derive at all, as it did for
-  a relation before, and now for an entry too. The first commit on a replica
-  that holds nothing yet waits for no more reads one after another than where
-  no rule does: for a relation, two fewer than before. The answer is kept
-  until a rule changes, not until the next commit.
+- A commit looks a rule up only for a write that would change nothing as
+  stored, since only there can a rule's answer make it a change, or where a
+  rule it fires reads what it wrote. What a write may need is read ahead, at
+  once with what it does need, so a commit of several values waits for one
+  chain of reads and not for one a value. What is read ahead in vain neither
+  fails a commit nor holds it up.
+- Writing again the value stored already, where a rule concludes another over
+  it, is a change once. Written again after that it makes no revision, so
+  replicas whose effects write back what they read come to rest.
 - In a session layer too, an inductive rule's write of a value the layer holds
   under a newer one makes it the newest, and a retraction another rule makes in
   the same round does not take it out. Rules that write over each other there

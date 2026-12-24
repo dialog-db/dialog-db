@@ -15,15 +15,16 @@
 //! write is replayed in order over the claims the layer it writes holds
 //! for its cell; a succession retracts the newest of them and adds its
 //! value. What rules derive and what another layer holds decide one
-//! thing: whether a write of the value
-//! the newest claim holds already is a change. It is none where a read
+//! thing: whether a write of the value the newest claim holds already is
+//! a change. It is none where a read
 //! returns that claim, and writes nothing; where a read returns a derived
 //! value or another layer's, the claim is asserted again and becomes the
-//! newest. At commit, a cell no rule derives is left to the tree,
+//! newest. At commit a write is left to the tree,
 //! which elects among the cell's stored claims in the descent that
 //! writes the value ([`dialog_corpus::Instruction::Assert`] under
-//! [`Cardinality::One`]); the settlement here is for the cells rules
-//! derive, whose candidates the tree cannot see, and for a
+//! [`Cardinality::One`]); the settlement here is for a write the tree did
+//! nothing for, where rules derive its relation, for what a rule the
+//! commit fires reads, whose candidates the tree cannot see, and for a
 //! transaction's own reads. What a cell's writes settle to is squashed
 //! as one commit's writes are: an assertion a later retraction cancels
 //! leaves only the retraction, so a claim that lived only inside the

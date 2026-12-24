@@ -2105,6 +2105,91 @@ async fn it_comes_to_rest_on_the_filesystem() -> Result<()> {
     comes_to_rest(filesystem_session_with_peer(root.path()).await?).await
 }
 
+/// A stored value written again under one a rule concludes is a change once.
+/// The write makes it the newest, and an effect that reads the relation fires
+/// once, on each of two replicas that both make the write. Written a hundred
+/// times more it makes no revision and fires nothing, so what the relation
+/// stores does not grow with how often it is written. (That a sync which
+/// brings the other replica's write fires the effect again is #1439.)
+async fn rewrites_once<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let out: Entity = "channel:out".parse()?;
+    let telling: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "to": {
+            "the": "doc/told", "as": "Text", "cardinality": "one", "in": "channel:out"
+        } } },
+        "when": [{
+            "assert": { "with": { "from": {
+                "the": "doc/tag", "as": "Text", "cardinality": "one"
+            } } },
+            "where": { "this": var("this"), "from": var("to") }
+        }]
+    }))?;
+    for concluded in ["w", "d"] {
+        let repo = test_repo(&peers.0, &peers.1).await;
+        let upstream = repo.branch("upstream").open().perform(env).await?;
+        upstream
+            .transaction()
+            .assert(one("doc/first", "1")?)
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        let mut replicas = Vec::new();
+        for name in ["ours", "theirs"] {
+            let branch = repo.branch(name).open().perform(env).await?;
+            branch.set_upstream(&upstream).perform(env).await?;
+            replicas.push(branch.stack().perform(env).await?);
+        }
+        let mut rules = Changes::new();
+        concludes("doc/tag", "doc/label")?.assert(&mut rules);
+        telling.clone().assert(&mut rules);
+        for changes in [rules, one("doc/tag", "w")?, one("doc/label", concluded)?] {
+            replicas[0].assert(changes).perform(env).await?;
+        }
+        for stack in &replicas {
+            stack.sync(Download::MinimalRanges).perform(env).await?;
+        }
+        for (name, stack) in ["ours", "theirs"].iter().zip(&replicas) {
+            let context = format!("{name}, a rule concludes {concluded}");
+            let channel = stack.channel(&out)?;
+            let (told, held) = (channel.sequence(), stack.primary().revision());
+            stack.assert(one("doc/tag", "w")?).perform(env).await?;
+            let landed = stack.primary().revision();
+            assert_ne!(landed, held, "{context}: the write is a change");
+            assert_eq!(channel.sequence(), told + 1, "{context}: it fires once");
+            for _ in 0..100 {
+                stack.assert(one("doc/tag", "w")?).perform(env).await?;
+            }
+            assert_eq!(
+                stack.primary().revision(),
+                landed,
+                "{context}: written again"
+            );
+            assert_eq!(channel.sequence(), told + 1, "{context}: fires no more");
+            let line = Line::Stack(stack.clone());
+            assert_eq!(
+                line.read(env, Cell::Attribute).await?,
+                text("w"),
+                "{context}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_rewrites_once() -> Result<()> {
+    rewrites_once(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_rewrites_once_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    rewrites_once(filesystem_session_with_peer(root.path()).await?).await
+}
+
 /// What a commit reads ahead and turns out not to need neither fails it nor
 /// holds it up. A write of a new value needs no rule's answer; the read ahead
 /// asks for one, of a store that fails or that never answers.
