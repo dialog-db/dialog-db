@@ -433,3 +433,50 @@ async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
     )])
     .await
 }
+
+/// A rule on a cycle is withdrawn, and a fact written, with one poll for
+/// both. The search follows the rules as they stand after, and its join on
+/// the state before meets the rule that was, where a read in a layer of what
+/// a cycle derives is refused. The query is then read whole.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<()> {
+    let cycle = "(deduce (?x :d/r* ?z) (?x :d/r* ?y) (?y :g/p ?z))";
+    let rules = "(deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))
+        (concept (?x :o/row* {:y ?y :v ?v :w ?w})
+            (?x :g/a ?v) (?x :g/p ?y) (?y :d/b* ?w) (unless (?x :d/r* e:2)))";
+    let mut space = space().await?;
+    for document in [GRAPH, rules, "(assert (e:2 :g/p e:3))"] {
+        space.submit(document).await?;
+    }
+    let asked = check(&mut space.analyzer.clone(), "(select (e:2 :o/row* ?r))");
+    let Some(Step::Query(query)) = asked
+        .steps()
+        .iter()
+        .find(|step| matches!(step, Step::Query(_)))
+    else {
+        bail!("{:?}", asked.refusals().collect::<Vec<_>>());
+    };
+    let concluded = check(&mut space.analyzer.clone(), cycle);
+    let Some(Step::Deduce(rule)) =
+        (concluded.steps().iter()).find(|step| matches!(step, Step::Deduce(_)))
+    else {
+        bail!("{:?}", concluded.refusals().collect::<Vec<_>>());
+    };
+    let _standing = Live::over(space.stack.clone()).standing(&**query)?;
+    let mut kept = space.stack.subscription(query.select.clone());
+    kept.poll(&space.env).await?;
+    space.submit(cycle).await?;
+    kept.poll(&space.env).await?;
+
+    let withdrawal = space.stack.transaction().retract(&**rule);
+    withdrawal.commit().publish().perform(&space.env).await?;
+    space.branch.refresh(&space.env).await?;
+    for write in ["(assert (e:2 :g/a 5))", "(assert (e:2 :g/a 6))"] {
+        space.submit(write).await?;
+        kept.poll(&space.env).await?;
+        let mut fresh = space.stack.subscription(query.select.clone());
+        fresh.poll(&space.env).await?;
+        assert_eq!(said(query, kept.results())?, said(query, fresh.results())?);
+    }
+    Ok(())
+}

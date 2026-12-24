@@ -1330,12 +1330,11 @@ where
 
     /// Whether some layer beside the primary's tree holds facts now.
     fn holds_beside(&self) -> bool {
-        let Composite {
-            sources, memories, ..
-        } = self.composite();
-        sources.len() > 1
-            || !self.branch.overlay().is_empty()
-            || memories.iter().any(|(_, memory)| !memory.is_empty())
+        !self.branch.overlay().is_empty()
+            || self.stack.as_ref().is_some_and(|stack| {
+                !stack.durables().sources().is_empty()
+                    || (stack.memories().iter()).any(|(_, memory)| !memory.is_empty())
+            })
     }
 
     /// The composite as the last evaluation read it: the branch at its
@@ -6679,6 +6678,81 @@ mod tests {
             );
             assert_eq!(failing.results(), reference.results());
         }
+        Ok(())
+    }
+
+    /// A store that does not read a block fails the poll that needs it. The
+    /// search for the rows a change reaches gives up where the state before
+    /// cannot be read, and the poll then reads the query whole: whichever
+    /// block does not read, the poll raises the store's error or answers what
+    /// a clean one does, and one that raised it answers so once the store
+    /// reads again.
+    #[dialog_common::test]
+    async fn it_raises_a_storage_error_a_maintained_poll_meets() -> anyhow::Result<()> {
+        use crate::helpers::Failing;
+        use crate::repository::caches::HeldCaches;
+        use concepts::{Badge, Manager, Name, Report};
+        use dialog_query::Query;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let manager: Entity = "id:manager".parse()?;
+        let mut seed = branch
+            .transaction()
+            .assert(Badge::of(manager.clone()).is("A-1"));
+        for index in 0..400 {
+            let report: Entity = format!("id:report-{index}").parse()?;
+            seed = seed.assert(Name::of(report.clone()).is(format!("Report {index}")));
+            if index < 3 {
+                seed = seed.assert(Manager::of(report).is(manager.clone()));
+            }
+        }
+        seed.commit().publish().perform(&operator).await?;
+
+        let mut subscriptions = Vec::new();
+        for _ in 0..65 {
+            let mut subscription = branch.subscribe(Query::<Report>::default());
+            subscription.poll(&operator).await?.expect("initial");
+            subscriptions.push(subscription);
+        }
+        branch
+            .transaction()
+            .retract(Badge::of(manager.clone()).is("A-1"))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let cold = || HeldCaches::of(&operator).release(branch.of());
+        cold();
+        let recording = Failing::new(operator.clone());
+        let mut reference = subscriptions.pop().expect("one subscription");
+        reference.poll(&recording).await?.expect("covered write");
+        assert_eq!(reference.maintenances(), 1, "the poll was maintained");
+        assert!(reference.results().is_empty());
+        let nodes = recording.asked();
+        assert!(!nodes.is_empty() && nodes.len() <= subscriptions.len());
+
+        let mut raised = 0;
+        for (node, mut subscription) in nodes.into_iter().zip(subscriptions) {
+            cold();
+            let failing = Failing::new(operator.clone());
+            failing.fail(node);
+            match subscription.poll(&failing).await {
+                Ok(_) => {}
+                Err(EvaluationError::Store(reason)) if reason.contains("the disk failed") => {
+                    raised += 1;
+                    assert_eq!(subscription.results().len(), 3, "as they were");
+                    failing.heal();
+                    subscription.poll(&failing).await?;
+                }
+                Err(error) => anyhow::bail!("the store's own error, got {error:?}"),
+            }
+            assert!(failing.failed() > 0, "the poll read the block");
+            assert_eq!(subscription.results(), reference.results());
+        }
+        assert!(raised > 0, "some block is read by the poll alone");
         Ok(())
     }
 }

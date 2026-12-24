@@ -48,7 +48,7 @@ use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
 
 use crate::attribute::{Cardinality, Relation};
-use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::{ConceptQuery, read_within};
 use crate::corpus::Fact;
 use crate::error::EvaluationError;
@@ -338,14 +338,33 @@ struct States<'a, Env, Before> {
 
 impl<'a, Env, Before> States<'a, Env, Before>
 where
-    Before: Fn() -> Option<&'a Env>,
+    Env: crate::Scope<'a>,
+    Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    /// The environment of `side`, or `None` when there is no state
-    /// before the change to read.
-    fn on(&self, side: Side) -> Option<&'a Env> {
+    /// The heads `body` has on `side` from the bound match
+    /// ([`sideways_heads`]), or `None` where they cannot be found: also
+    /// where there is no state before the change to read, or reading it
+    /// fails. That state is the caller's to have, not the query's to
+    /// answer from: a rule withdrawn since may be one no read there can be
+    /// joined through, and what is wrong with the store the caller learns
+    /// where it evaluates the query whole.
+    async fn joined(
+        &self,
+        side: Side,
+        body: Body<'_>,
+        plans: &mut Plans,
+        matched: Match,
+        scope: &Environment,
+    ) -> Result<Option<BTreeSet<Entity>>, EvaluationError> {
         match side {
-            Side::Before => (self.before)(),
-            Side::After => Some(self.after),
+            Side::Before => {
+                let Some(env) = (self.before)() else {
+                    return Ok(None);
+                };
+                let found = sideways_heads(body, plans, matched, scope, env).await;
+                Ok(found.unwrap_or(None))
+            }
+            Side::After => sideways_heads(body, plans, matched, scope, self.after).await,
         }
     }
 }
@@ -383,8 +402,7 @@ where
     let key = root.key();
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
-    let Some(mut affected) = reached(vec![root], Some(key.clone()), &changes, &states).await?
-    else {
+    let Some(mut affected) = reached(vec![root], Some(&key), &changes, &states).await? else {
         return Ok(None);
     };
     Ok(affected.remove(&key).map(Heads::into_union))
@@ -475,15 +493,21 @@ impl Target {
         (self.concept.this(), self.within.clone())
     }
 
-    /// Whether a read of the concept keeps one of the values its rules say
-    /// for an entity.
-    fn keeps_one(&self) -> bool {
-        let one =
-            |field: &ConceptFieldDescriptor| field.descriptor().cardinality() == Cardinality::One;
+    /// Whether some field of the concept picks one of an entity's values.
+    fn picks(&self) -> bool {
         self.concept.with().iter().any(|(_, f)| f.pick().is_some())
-            || (self.concept.attribute_field()).is_some_and(|(_, field)| one(field))
+    }
+
+    /// Whether the concept is a relation read as one value.
+    fn is_one_valued(&self) -> bool {
+        let field = self.concept.attribute_field();
+        field.is_some_and(|(_, field)| field.descriptor().cardinality() == Cardinality::One)
     }
 }
+
+/// A rule of a [`Target`] as its body is evaluated, with the reads of
+/// derived relations its attribute premises make.
+type Reading = (DeductiveRule, Vec<DerivedRead>);
 
 /// The candidate heads of every concept reachable from `roots`, by
 /// concept and the layer it is read in, or `None` when the set cannot be bounded.
@@ -496,7 +520,7 @@ impl Target {
 /// concept: no body reads that one.
 async fn reached<'a, Env, Before>(
     roots: Vec<Target>,
-    asked: Option<TargetKey>,
+    asked: Option<&TargetKey>,
     changes: &[Change<'_>],
     states: &States<'a, Env, Before>,
 ) -> Result<Option<HashMap<TargetKey, Heads>>, EvaluationError>
@@ -506,22 +530,19 @@ where
 {
     // Collect the reachable concepts and their resolved rules, each
     // with the reads of derived relations its attribute premises make.
-    let mut rules_of: HashMap<TargetKey, Vec<(DeductiveRule, Vec<DerivedRead>)>> = HashMap::new();
+    // And whether a body reading the target keeps one of its values.
+    let mut rules_of: HashMap<TargetKey, (Vec<Reading>, bool)> = HashMap::new();
     let mut targets_of: HashMap<TargetKey, HashSet<TargetKey>> = HashMap::new();
-    let mut one_valued: HashSet<TargetKey> = HashSet::new();
     let mut queue = roots;
     while let Some(target) = queue.pop() {
         let key = target.key();
         if rules_of.contains_key(&key) {
             continue;
         }
-        let keeps_one = target.keeps_one();
+        let (picks, one_valued) = (target.picks(), target.is_one_valued());
         let bundle = Provider::<SelectRules>::execute(states.after, target.concept).await?;
         if bundle.recursion().is_some() {
             return Ok(None);
-        }
-        if keeps_one {
-            one_valued.insert(key.clone());
         }
         // The bodies the read evaluates, so that the joins below read each
         // member in the layer the derivation reads it in.
@@ -535,7 +556,7 @@ where
                 // read's: neither the joins below nor the entity's rows
                 // read again say what the query answers. #1423 is to give
                 // the two one answer, and this can go then.
-                if unbound && asked.as_ref() != Some(&key) {
+                if unbound && asked != Some(&key) {
                     return Ok(None);
                 }
                 bodies
@@ -563,8 +584,14 @@ where
             }
             rules.push((rule, derived));
         }
+        // A body reading the target keeps one of what its rules derive for
+        // an entity. Where it is stored alone, the changed claims of its
+        // cell stand on both sides already. What the query asks for itself
+        // is read by no body.
+        let derived = rules.len() > 1 || rules.iter().any(|(_, reads)| !reads.is_empty());
+        let keeps_one = asked != Some(&key) && (picks || (one_valued && derived));
         targets_of.insert(key.clone(), targets);
-        rules_of.insert(key, rules);
+        rules_of.insert(key, (rules, keeps_one));
     }
 
     // Bottom-up: a concept computes once every target it applies
@@ -588,7 +615,8 @@ where
         }
         for target in &ready {
             let mut heads = Heads::default();
-            for (rule, derived) in &rules_of[target] {
+            let (rules, keeps_one) = &rules_of[target];
+            for (rule, derived) in rules {
                 if rule.analysis().is_entity_local() && derived.is_empty() {
                     local_heads(&rule.analysis().premises, changes, &mut heads);
                     continue;
@@ -603,7 +631,7 @@ where
                     None => return Ok(None),
                 }
             }
-            if one_valued.contains(target) {
+            if *keeps_one {
                 heads = heads.on_both();
             }
             affected.insert(target.clone(), heads);
@@ -812,10 +840,10 @@ where
                     continue;
                 }
                 for side in bind.sides(change.exists) {
-                    let Some(env) = states.on(side) else {
-                        return Ok(None);
-                    };
-                    match sideways_heads(body, &mut plans, matched.clone(), &scope, env).await? {
+                    match states
+                        .joined(side, body, &mut plans, matched.clone(), &scope)
+                        .await?
+                    {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -850,10 +878,10 @@ where
                     ) {
                         continue;
                     }
-                    let Some(env) = states.on(side) else {
-                        return Ok(None);
-                    };
-                    match sideways_heads(body, &mut plans, matched, &scope, env).await? {
+                    match states
+                        .joined(side, body, &mut plans, matched, &scope)
+                        .await?
+                    {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -893,10 +921,10 @@ where
                     continue;
                 }
                 for side in &sides {
-                    let Some(env) = states.on(*side) else {
-                        return Ok(None);
-                    };
-                    match sideways_heads(body, &mut plans, matched.clone(), &scope, env).await? {
+                    match states
+                        .joined(*side, body, &mut plans, matched.clone(), &scope)
+                        .await?
+                    {
                         Some(found) => heads.on(*side).extend(found),
                         None => return Ok(None),
                     }
