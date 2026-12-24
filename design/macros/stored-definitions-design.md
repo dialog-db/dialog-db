@@ -233,10 +233,14 @@ The envelope is today's (`rust/dialog-query/src/rule/body.rs:1-6`):
 { "format": 7, "rule": { "deduce": writes, "when": [premise, …] } }
 ```
 
-in dag-cbor, as one bytes value. "A body is written in the lowest format
-that can say it" (`body.rs:32-33`). So a rule with no form pattern is
-written in format 6 as today, byte for byte, and only a rule that holds
-a form pattern is in format 7.
+in dag-cbor, as one bytes value. Today every body is written in format 6
+(`WRITES_FORMAT`, `body.rs:118`). Formats 4 and 5 lived side by side:
+"A body is written in the lowest format that can say it, so a rule that
+holds a pattern is written in format 5 and every other rule in format 4
+… byte for byte as the release before wrote it" (`body.rs:32-36`).
+**Proposed**: formats 6 and 7 live side by side the same way. A rule
+with no form pattern is written in format 6 as today, byte for byte, and
+only a rule that holds a form pattern is in format 7.
 
 **What format 7 adds.** Where format 5 and 6 allow a pattern under
 `match` (a premise's `is`, a write's `is`, a formula's cell;
