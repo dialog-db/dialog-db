@@ -127,6 +127,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+pub(crate) mod unused_rules_tests;
+#[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
 mod cold_listing_tests;

@@ -84,6 +84,7 @@ wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+js-sys = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -96,7 +97,7 @@ tokio = { workspace = true, features = [
     "sync",
     "macros",
     "rt",
-    "rt-multi-thread",
+    "rt-multi-thread", "test-util",
 ] }
 
 [[bench]]
