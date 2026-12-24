@@ -23,7 +23,7 @@ pass. The design's own test (`stored_definitions_design`) was run too:
 Assumptions, since nobody could be asked. "The specification" is
 `design/specification/001-rules-about-syntax.md` at commit `5fd44817`.
 The maintainer's words are those in
-`design/macros/design-clauses.md` on that branch. "The prototype" is
+`design/macros/design-clauses.md` at the same commit. "The prototype" is
 `rust/dialog-notation/tests/stored_definitions_design.rs`.
 
 ## Verdict
