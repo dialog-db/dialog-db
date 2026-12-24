@@ -515,41 +515,168 @@ async fn it_keeps_the_other_value_of_a_commit_when_one_is_retracted() -> Result<
     Ok(())
 }
 
-/// One commit replaces a value and retracts the one it put there, which is
-/// one retraction in the history. It takes out the value that was replaced,
-/// though that is not the one it retracts.
+const RED: usize = 0;
+const BLUE: usize = 1;
+const GREEN: usize = 2;
+
+/// A value of one cell and how it is written, or none when it is retracted.
+type Told = (usize, Option<Cardinality>);
+
+/// The instruction that does as `told`.
+fn instruction((is, cardinality): Told) -> Result<Instruction> {
+    let fact = Fact {
+        the: "test/cell".parse()?,
+        of: "id:0".parse()?,
+        is: Value::String(is.to_string()),
+    };
+    Ok(match cardinality {
+        Some(cardinality) => Instruction::Assert(fact, cardinality),
+        None => Instruction::Retract(fact),
+    })
+}
+
+/// The changes that do as `told`.
+fn changes((is, cardinality): Told) -> Result<Changes> {
+    let (the, of) = ("test/cell".parse()?, "id:0".parse()?);
+    let is = Value::String(is.to_string());
+    let mut changes = Changes::new();
+    match cardinality {
+        Some(cardinality) => changes.associate(the, of, is, cardinality),
+        None => changes.dissociate(the, of, is),
+    };
+    Ok(changes)
+}
+
+/// A commit takes values out of a cell by a replacement that does not last:
+/// it retracts the value it put there, or replaces that too. Each value it
+/// took out stays out on every replica, and each it left stands, though one
+/// commit wrote them all, and though the other replica writes or retracts
+/// one of them (#1419). A commit made in passes does the same.
 #[dialog_common::test]
-async fn it_takes_out_a_value_replaced_and_retracted_in_one_commit() -> Result<()> {
-    let (session, peer) = test_session_with_peer().await;
-    for beside in [0, 12] {
-        let mut replicas = Replicas::open(&session, &peer, 2).await?;
-        let fact = |is: &str| -> Result<Fact> {
-            Ok(Fact {
-                the: "test/cell".parse()?,
-                of: "id:0".parse()?,
-                is: Value::String(is.to_string()),
-            })
-        };
-        replicas.step(&Set(0, 0, 1)).await?;
-        replicas.step(&Pull(1, 0)).await?;
-        let batch = [
-            Instruction::Assert(fact("2")?, Cardinality::One),
-            Instruction::Retract(fact("2")?),
-        ];
-        replicas.branches[0]
-            .commit(stream::iter(batch))
-            .perform(&session)
-            .await?;
-        assert!(replicas.cells(0).await?.is_empty(), "the cell is empty");
-        replicas.seen[0].covered.insert(0);
-        for _ in 0..beside {
-            replicas.step(&Put(0, vec![4])).await?;
-            replicas.step(&Put(1, vec![5])).await?;
+async fn it_takes_out_a_value_whose_replacement_did_not_last() -> Result<()> {
+    let provisioned = test_session_with_peer().await;
+    let one = |is| (is, Some(Cardinality::One));
+    let many = |is| (is, Some(Cardinality::Many));
+    let out = |is| (is, None);
+    let batches = [
+        vec![one(RED), out(RED)],
+        vec![one(BLUE), out(BLUE)],
+        vec![one(RED), out(RED), one(BLUE), out(BLUE)],
+        vec![one(RED), one(GREEN)],
+        vec![one(RED), one(GREEN), out(GREEN)],
+        vec![one(RED), one(BLUE), out(BLUE)],
+    ];
+    let mut wrong = Vec::new();
+    for stood in [vec![BLUE], vec![RED, BLUE], vec![RED, BLUE, GREEN]] {
+        for batch in &batches {
+            for amended in [false, true] {
+                for other in [None, Some(many(RED)), Some(out(RED))] {
+                    for beside in [0, 12] {
+                        let stood: Vec<Told> = stood.iter().map(|is| many(*is)).collect();
+                        let found =
+                            did_not_last(&provisioned, &stood, batch, amended, other, beside);
+                        if let Err(error) = found.await {
+                            wrong.push(error.to_string());
+                        }
+                    }
+                }
+            }
         }
-        replicas.step(&Put(1, vec![5])).await?;
-        replicas.close().await?;
-        assert!(replicas.cells(1).await?.is_empty(), "with {beside} beside");
     }
+    ensure!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Replica 0 writes `stood`, replica 1 pulls it, 0 commits `batch` and 1
+/// commits `other`, each with `beside` commits more, and they pull each
+/// other: both hold what 0 left, with what `other` did.
+async fn did_not_last<S: PeerSpace>(
+    (session, peer): &(Peer<S, Session>, Peer<S>),
+    stood: &[Told],
+    batch: &[Told],
+    amended: bool,
+    other: Option<Told>,
+    beside: usize,
+) -> Result<()> {
+    let replicas = Replicas::open(session, peer, 2).await?;
+    let [ours, theirs] = &replicas.branches[..] else {
+        anyhow::bail!("two replicas");
+    };
+    let pad = |pad: String| -> Result<Instruction> {
+        let fact = Fact {
+            the: "test/pad".parse()?,
+            of: format!("pad:{pad}").parse()?,
+            is: Value::String("pad".repeat(60)),
+        };
+        Ok(Instruction::Assert(fact, Cardinality::Many))
+    };
+    let pull = async |to: &Branch, from: &Branch| -> Result<()> {
+        let pull = to.pull(Download::MinimalRanges).from(from);
+        pull.perform(session).await?;
+        Ok(())
+    };
+    let first: Vec<_> = stood
+        .iter()
+        .copied()
+        .map(instruction)
+        .collect::<Result<_>>()?;
+    ours.commit(stream::iter(first)).perform(session).await?;
+    pull(theirs, ours).await?;
+
+    if amended {
+        // The first pass writes something else, so that there is a commit to
+        // amend whether or not the cell changes in the next.
+        let mut first = Changes::new();
+        first.associate(
+            "test/pad".parse()?,
+            "pad:first".parse()?,
+            Value::String("pad".to_string()),
+            Cardinality::Many,
+        );
+        let commit = ours.transaction().assert(first).commit();
+        let mut passes = commit.perform(session).await?;
+        for told in batch {
+            let commit = passes.transaction().assert(changes(*told)?).commit();
+            passes = commit.amend().perform(session).await?;
+        }
+        passes.publish().perform(session).await?;
+    } else {
+        let batch: Vec<_> = batch
+            .iter()
+            .copied()
+            .map(instruction)
+            .collect::<Result<_>>()?;
+        ours.commit(stream::iter(batch)).perform(session).await?;
+    }
+    let mut left = replicas.cells(0).await?;
+    if let Some(other) = other {
+        let commit = theirs.commit(stream::iter([instruction(other)?]));
+        commit.perform(session).await?;
+        match other {
+            (is, Some(_)) => left.insert((0, is)),
+            (is, None) => left.remove(&(0, is)),
+        };
+    }
+    for index in 0..beside {
+        for (name, branch) in [("ours", ours), ("theirs", theirs)] {
+            let pad = pad(format!("{name}-{index}"))?;
+            branch.commit(stream::iter([pad])).perform(session).await?;
+        }
+    }
+    for _ in 0..2 {
+        pull(theirs, ours).await?;
+        pull(ours, theirs).await?;
+    }
+    let held = [replicas.cells(0).await?, replicas.cells(1).await?];
+    ensure!(
+        held.iter().all(|held| *held == left),
+        "{held:?}, not {left:?}: {stood:?}, {batch:?}, amended: {amended}, other: {other:?}, {beside} beside"
+    );
     Ok(())
 }
 

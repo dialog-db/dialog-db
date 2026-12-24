@@ -63,6 +63,9 @@ use crate::{NUMBER_BAND, encode_key_value_owned};
 
 pub mod distribution;
 pub mod rekey;
+mod replaced;
+
+use replaced::Replaced;
 
 /// The corpus: the body of claims a branch holds, in the search tree, keyed
 /// for the entity-, attribute- and value-ordered scans.
@@ -1953,6 +1956,7 @@ where
     // re-assert citing what it overrode.
     let version = stamp.version();
     let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
+    let mut replaced = Replaced::default();
     let mut changed = false;
     let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
         let key = record.key(version, manifest);
@@ -2165,6 +2169,7 @@ where
                 // is, and its versions become the new claim's cause, as a
                 // replacement's superseded versions do.
                 let mut superseded_versions: Vec<Version> = Vec::new();
+                let written_key = entity_key.into_key();
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
                     // A claim this batch asserted carries the batch's own
@@ -2188,6 +2193,11 @@ where
                             cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
+                        replaced
+                            .withdraw(&fact, &key, stamp, &transient, storage)
+                            .await?;
+                    } else if version.is_some() {
+                        replaced.replace(&written_key, key.clone(), versions.clone());
                     }
                     superseded_versions = versions;
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
@@ -2204,6 +2214,9 @@ where
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some() {
+                        replaced.replace(&written_key, key, versions.clone());
+                    }
                     superseded_versions.extend(versions);
                 }
 
@@ -2289,6 +2302,11 @@ where
                         cause: Cause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
+                    if standing.versions().any(|standing| standing == version) {
+                        replaced
+                            .withdraw(&fact, &entity_key, stamp, &transient, storage)
+                            .await?;
+                    }
                 }
 
                 // Observed-remove semantics: retraction deletes the
@@ -2331,6 +2349,7 @@ where
                 },
                 Stamp::Fresh(_) | Stamp::Unversioned => record,
             };
+            let record = fold_record(&replaced.take(&key), record);
             if let Some(coverage) = record.coverage_entry(version) {
                 entries.push(coverage);
             }
@@ -2340,6 +2359,7 @@ where
             let entry = record.into_datum(version);
             entries.push((key, entry));
         }
+        entries.extend(replaced.into_entries(stamp, &transient, storage).await?);
         transient = transient.write_all(entries, storage).await?;
     }
 
