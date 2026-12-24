@@ -69,13 +69,14 @@ worktree. Both sweeps ran on one CPU (Intel Xeon @ 2.80GHz, flags
 `d50fffc067019f18`), so the comparison held instructions to the plain
 tolerance, with no cross-CPU allowance.
 
-The perf sweep ran two rounds at each commit, base and head of a round
+The perf sweep ran three rounds at each commit, base and head of a round
 at the same time in separate worktrees, each built once.
 
 | round | base against the files | head against the files | head against the base's sweep of that round |
 |---|---|---|---|
 | 1 | PASSES | FAILS | FAILS |
 | 2 | PASSES | FAILS | FAILS |
+| 3 | PASSES | FAILS | FAILS |
 
 Every failing comparison names the same two rows of `rule-ranked` and no
 other.
@@ -88,17 +89,17 @@ columns are in parts in a hundred:
 
 | scenario | metric | recorded | base, by round | head, by round | base over recorded (worst round) | head over recorded (worst round) | head over base (medians) |
 |---|---|--:|--:|--:|--:|--:|--:|
-| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 | 37,040,899 / 37,054,864 | +0.053 | +1.230 | +1.161 |
-| rule-ranked | instructions | 50,416,629 | 50,427,413 / 50,482,091 | 50,950,825 / 50,763,635 | +0.130 | +1.060 | +0.798 |
-| rule-ranked | allocator.alloc.calls | 44,475 | 44,497 / 44,497 | 44,498 / 44,498 | +0.049 | +0.052 | +0.002 |
-| rule-ranked | allocator.free.calls | 43,483 | 43,505 / 43,505 | 43,506 / 43,506 | +0.051 | +0.053 | +0.002 |
-| rule-ranked | allocator.realloc.calls | 636 | 636 / 635 | 635 / 636 | +0.000 | +0.000 | +0.000 |
-| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 | 11,698,142 / 11,698,286 | +0.004 | +2.385 | +2.381 |
-| rule-ranked | allocator.realloc.from.bytes | 1,920,149 | 1,920,149 / 1,919,957 | 1,919,981 / 1,920,149 | +0.000 | +0.000 | +0.001 |
-| rule-ranked | archive.get | 0 | 0 / 0 | 0 / 0 | n/a | n/a | n/a |
-| rule-ranked | archive.get.bytes | 0 | 0 / 0 | 0 / 0 | n/a | n/a | n/a |
-| rule-ranked | archive.put | 0 | 0 / 0 | 0 / 0 | n/a | n/a | n/a |
-| rule-ranked | archive.put.bytes | 0 | 0 / 0 | 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 / 36,630,363 | 37,040,899 / 37,054,864 / 37,042,995 | +0.070 | +1.230 | +1.144 |
+| rule-ranked | instructions | 50,416,629 | 50,427,413 / 50,482,091 / 50,458,392 | 50,950,825 / 50,763,635 / 50,770,075 | +0.130 | +1.060 | +0.618 |
+| rule-ranked | allocator.alloc.calls | 44,475 | 44,497 / 44,497 / 44,497 | 44,498 / 44,498 / 44,498 | +0.049 | +0.052 | +0.002 |
+| rule-ranked | allocator.free.calls | 43,483 | 43,505 / 43,505 / 43,505 | 43,506 / 43,506 / 43,506 | +0.051 | +0.053 | +0.002 |
+| rule-ranked | allocator.realloc.calls | 636 | 636 / 635 / 636 | 635 / 636 / 636 | +0.000 | +0.000 | +0.000 |
+| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 / 11,426,286 | 11,698,142 / 11,698,286 / 11,698,286 | +0.004 | +2.385 | +2.380 |
+| rule-ranked | allocator.realloc.from.bytes | 1,920,149 | 1,920,149 / 1,919,957 / 1,920,149 | 1,919,981 / 1,920,149 / 1,920,149 | +0.000 | +0.000 | +0.000 |
+| rule-ranked | archive.get | 0 | 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | archive.get.bytes | 0 | 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | archive.put | 0 | 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
+| rule-ranked | archive.put.bytes | 0 | 0 / 0 / 0 | 0 / 0 / 0 | n/a | n/a | n/a |
 
 The allowance is one part in a hundred on the instructions outside the
 allocator (and 50,000 instructions), and one part in a hundred or 16 calls
@@ -121,17 +122,17 @@ little room (last three columns in parts in a hundred):
 
 | scenario | metric | recorded | base, by round | head, by round | base over recorded (worst round) | head over recorded (worst round) | head over base (medians) |
 |---|---|--:|--:|--:|--:|--:|--:|
-| subscribe-recursive | allocator.alloc.calls | 859,949 | 865,954 / 865,954 | 865,954 / 865,954 | +0.698 | +0.698 | +0.000 |
-| subscribe-recursive | allocator.free.calls | 847,518 | 853,523 / 853,523 | 853,523 / 853,523 | +0.709 | +0.709 | +0.000 |
-| subscribe-recursive | allocator.alloc.bytes | 391,379,517 | 391,475,597 / 391,475,597 | 391,475,597 / 391,475,597 | +0.025 | +0.025 | +0.000 |
-| subscribe-recursive | instructions.outside_allocator | 407,131,524 | 407,443,922 / 407,398,896 | 407,343,979 / 407,384,069 | +0.077 | +0.062 | -0.014 |
-| subscribe-recursive | instructions | 630,715,473 | 625,045,802 / 630,742,994 | 638,610,140 / 624,090,128 | +0.004 | +1.252 | +0.550 |
+| subscribe-recursive | allocator.alloc.calls | 859,949 | 865,954 / 865,954 / 865,954 | 865,954 / 865,954 / 865,954 | +0.698 | +0.698 | +0.000 |
+| subscribe-recursive | allocator.free.calls | 847,518 | 853,523 / 853,523 / 853,523 | 853,523 / 853,523 / 853,523 | +0.709 | +0.709 | +0.000 |
+| subscribe-recursive | allocator.alloc.bytes | 391,379,517 | 391,475,597 / 391,475,597 / 391,475,597 | 391,475,597 / 391,475,597 / 391,475,597 | +0.025 | +0.025 | +0.000 |
+| subscribe-recursive | instructions.outside_allocator | 407,131,524 | 407,443,922 / 407,398,896 / 407,380,087 | 407,343,979 / 407,384,069 / 407,544,423 | +0.077 | +0.101 | -0.004 |
+| subscribe-recursive | instructions | 630,715,473 | 625,045,802 / 630,742,994 / 629,299,696 | 638,610,140 / 624,090,128 / 626,503,975 | +0.004 | +1.252 | -0.444 |
 
 ## Every row that moved
 
 Asked: every row where head differs from base outside the spread of the
 rounds. Read strictly (head's values and base's do not overlap),
-41 gated rows of 824 qualify, but with so few rounds that
+14 gated rows of 824 qualify, but with so few rounds that
 test is weak: the README of `dialog-perf` gives six calls and 2 KB as what
 one binary moves between sweeps, and most of these rows differ by one to
 three calls. The rows that differ by a tenth of a part in a hundred or
@@ -139,56 +140,35 @@ more are these 3:
 
 | scenario | metric | recorded | base, by round | head, by round | head less base (medians) | parts in a hundred |
 |---|---|--:|--:|--:|--:|--:|
-| query-member | instructions.outside_allocator | 86,418,226 | 86,427,688 / 86,443,075 | 86,627,783 / 86,485,134 | +121,077 | +0.140 |
-| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 | 11,698,142 / 11,698,286 | +272,012 | +2.381 |
-| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 | 37,040,899 / 37,054,864 | +425,153 | +1.161 |
+| query-member | instructions.outside_allocator | 86,418,226 | 86,427,688 / 86,443,075 / 86,419,839 | 86,627,783 / 86,485,134 / 86,592,045 | +164,357 | +0.190 |
+| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 / 11,426,286 | 11,698,142 / 11,698,286 / 11,698,286 | +272,000 | +2.380 |
+| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 / 36,630,363 | 37,040,899 / 37,054,864 / 37,042,995 | +418,904 | +1.144 |
+
+`query-member` does not reach the changed block, and its row is within
+its allowance (one part, and one more for the layout spread the catalog
+records for it, 0.26 between sweeps of one binary). Its three head
+values spread by 0.17 among themselves. It reads as that layout spread;
+that was not traced further.
 
 All of them, for completeness. None but `rule-ranked`'s is past its
 allowance:
 
 | scenario | metric | recorded | base, by round | head, by round | head less base (medians) | parts in a hundred |
 |---|---|--:|--:|--:|--:|--:|
-| commit-batch | allocator.alloc.bytes | 155,782,185 | 155,781,709 / 155,781,745 | 155,782,605 / 155,782,549 | +850 | +0.001 |
-| commit-batch | allocator.alloc.calls | 161,171 | 161,168 / 161,170 | 161,173 / 161,172 | +3 | +0.002 |
-| commit-derived | instructions.outside_allocator | 58,687,923 | 58,680,016 / 58,681,229 | 58,694,974 / 58,684,610 | +9,169 | +0.016 |
-| commit-hot-key | allocator.alloc.calls | 111,485 | 111,487 / 111,488 | 111,485 / 111,484 | -3 | -0.003 |
-| commit-rows | allocator.free.calls | 107,097 | 107,096 / 107,096 | 107,098 / 107,097 | +1 | +0.001 |
-| commit-succeed | allocator.alloc.calls | 106,637 | 106,638 / 106,639 | 106,640 / 106,641 | +2 | +0.002 |
-| commit-succeed | instructions.outside_allocator | 284,804,796 | 284,751,625 / 284,723,084 | 284,840,460 / 284,780,309 | +73,030 | +0.026 |
-| concept-optional | allocator.alloc.bytes | 29,875,763 | 29,878,787 / 29,878,787 | 29,876,179 / 29,876,179 | -2,608 | -0.009 |
-| concept-optional | allocator.alloc.calls | 82,130 | 82,133 / 82,133 | 82,132 / 82,132 | -1 | -0.001 |
-| concept-optional | allocator.free.calls | 81,399 | 81,402 / 81,402 | 81,401 / 81,401 | -1 | -0.001 |
-| number-range-wide | instructions.outside_allocator | 19,206,768 | 19,215,233 / 19,203,287 | 19,203,120 / 19,202,625 | -6,387 | -0.033 |
-| query-member | allocator.alloc.bytes | 26,118,654 | 26,118,750 / 26,118,750 | 26,118,086 / 26,118,086 | -664 | -0.003 |
-| query-member | allocator.alloc.calls | 81,099 | 81,102 / 81,102 | 81,101 / 81,101 | -1 | -0.001 |
-| query-member | allocator.free.calls | 80,685 | 80,688 / 80,688 | 80,687 / 80,687 | -1 | -0.001 |
-| query-member | instructions.outside_allocator | 86,418,226 | 86,427,688 / 86,443,075 | 86,627,783 / 86,485,134 | +121,077 | +0.140 |
-| read-sibling | instructions.outside_allocator | 15,044,173 | 15,052,930 / 15,050,996 | 15,047,414 / 15,047,905 | -4,303 | -0.029 |
-| rule-dispatch | allocator.alloc.bytes | 287,019,460 | 287,044,052 / 287,043,996 | 287,043,520 / 287,043,976 | -276 | -0.000 |
-| rule-dispatch | allocator.free.calls | 419,887 | 421,395 / 421,394 | 421,393 / 421,393 | -1 | -0.000 |
-| rule-dispatch | instructions.outside_allocator | 426,537,835 | 426,633,618 / 426,701,404 | 426,795,909 / 426,844,454 | +152,670 | +0.036 |
-| rule-overlay | allocator.alloc.bytes | 57,632,338 | 57,674,402 / 57,673,738 | 57,673,074 / 57,673,074 | -996 | -0.002 |
-| rule-overlay | allocator.alloc.calls | 278,960 | 279,375 / 279,374 | 279,373 / 279,373 | -1 | -0.001 |
-| rule-overlay | allocator.free.calls | 278,236 | 278,651 / 278,650 | 278,649 / 278,649 | -1 | -0.001 |
-| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 | 11,698,142 / 11,698,286 | +272,012 | +2.381 |
-| rule-ranked | allocator.alloc.calls | 44,475 | 44,497 / 44,497 | 44,498 / 44,498 | +1 | +0.002 |
-| rule-ranked | allocator.free.calls | 43,483 | 43,505 / 43,505 | 43,506 / 43,506 | +1 | +0.002 |
-| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 | 37,040,899 / 37,054,864 | +425,153 | +1.161 |
-| rule-recursive | allocator.alloc.bytes | 680,925,582 | 680,924,798 / 680,924,798 | 680,925,462 / 680,926,126 | +996 | +0.000 |
-| rule-recursive | allocator.alloc.calls | 773,601 | 773,632 / 773,632 | 773,633 / 773,634 | +1 | +0.000 |
-| rule-recursive | allocator.free.calls | 773,183 | 773,214 / 773,214 | 773,215 / 773,216 | +1 | +0.000 |
-| subscribe-premise | instructions.outside_allocator | 3,786,421 | 3,787,006 / 3,787,424 | 3,787,672 / 3,787,559 | +400 | +0.011 |
-| subscribe-recursive | instructions.outside_allocator | 407,131,524 | 407,443,922 / 407,398,896 | 407,343,979 / 407,384,069 | -57,385 | -0.014 |
-| subscribe-repoll | allocator.alloc.bytes | 6,694,685 | 6,694,893 / 6,694,893 | 6,694,157 / 6,694,157 | -736 | -0.011 |
-| subscribe-repoll | allocator.alloc.calls | 10,719 | 10,728 / 10,728 | 10,726 / 10,726 | -2 | -0.019 |
-| subscribe-repoll | allocator.free.calls | 10,107 | 10,116 / 10,116 | 10,114 / 10,114 | -2 | -0.020 |
-| subscribe-repoll | instructions.outside_allocator | 6,995,922 | 6,995,491 / 6,996,040 | 6,992,928 / 6,992,838 | -2,882 | -0.041 |
-| subscribe-repoll-wide | allocator.free.calls | 14,827 | 14,836 / 14,836 | 14,835 / 14,835 | -1 | -0.007 |
-| subscribe-repoll-wide | instructions.outside_allocator | 13,041,271 | 13,044,630 / 13,041,268 | 13,039,801 / 13,038,950 | -3,573 | -0.027 |
-| subscribe-sequence | allocator.alloc.bytes | 22,382,492 | 22,382,160 / 22,382,160 | 22,382,580 / 22,382,524 | +392 | +0.002 |
-| subscribe-sequence | allocator.alloc.calls | 86,099 | 86,099 / 86,099 | 86,101 / 86,100 | +1 | +0.002 |
-| transaction-reads | allocator.free.calls | 139,887 | 139,890 / 139,890 | 139,889 / 139,889 | -1 | -0.001 |
-| transaction-reads | instructions.outside_allocator | 184,360,221 | 184,301,437 / 184,300,671 | 184,320,182 / 184,384,082 | +51,078 | +0.028 |
+| number-range-wide | instructions.outside_allocator | 19,206,768 | 19,215,233 / 19,203,287 / 19,205,550 | 19,203,120 / 19,202,625 / 19,202,875 | -2,675 | -0.014 |
+| query-member | instructions.outside_allocator | 86,418,226 | 86,427,688 / 86,443,075 / 86,419,839 | 86,627,783 / 86,485,134 / 86,592,045 | +164,357 | +0.190 |
+| read-sibling | instructions.outside_allocator | 15,044,173 | 15,052,930 / 15,050,996 / 15,050,875 | 15,047,414 / 15,047,905 / 15,048,416 | -3,091 | -0.021 |
+| rule-ranked | allocator.alloc.bytes | 11,425,806 | 11,426,286 / 11,426,118 / 11,426,286 | 11,698,142 / 11,698,286 / 11,698,286 | +272,000 | +2.380 |
+| rule-ranked | allocator.alloc.calls | 44,475 | 44,497 / 44,497 / 44,497 | 44,498 / 44,498 / 44,498 | +1 | +0.002 |
+| rule-ranked | allocator.free.calls | 43,483 | 43,505 / 43,505 / 43,505 | 43,506 / 43,506 / 43,506 | +1 | +0.002 |
+| rule-ranked | instructions.outside_allocator | 36,604,662 | 36,624,091 / 36,621,365 / 36,630,363 | 37,040,899 / 37,054,864 / 37,042,995 | +418,904 | +1.144 |
+| subscribe-repoll | allocator.alloc.bytes | 6,694,685 | 6,694,893 / 6,694,893 / 6,694,893 | 6,694,157 / 6,694,157 / 6,694,157 | -736 | -0.011 |
+| subscribe-repoll | allocator.alloc.calls | 10,719 | 10,728 / 10,728 / 10,728 | 10,726 / 10,726 / 10,726 | -2 | -0.019 |
+| subscribe-repoll | allocator.free.calls | 10,107 | 10,116 / 10,116 / 10,116 | 10,114 / 10,114 / 10,114 | -2 | -0.020 |
+| subscribe-repoll | instructions.outside_allocator | 6,995,922 | 6,995,491 / 6,996,040 / 6,996,017 | 6,992,928 / 6,992,838 / 6,992,034 | -3,179 | -0.045 |
+| subscribe-repoll-wide | allocator.free.calls | 14,827 | 14,836 / 14,836 / 14,836 | 14,835 / 14,835 / 14,835 | -1 | -0.007 |
+| subscribe-repoll-wide | instructions.outside_allocator | 13,041,271 | 13,044,630 / 13,041,268 / 13,043,981 | 13,039,801 / 13,038,950 / 13,039,785 | -4,196 | -0.032 |
+| transaction-reads | instructions.outside_allocator | 184,360,221 | 184,301,437 / 184,300,671 / 184,302,772 | 184,320,182 / 184,384,082 / 184,405,619 | +82,645 | +0.045 |
 
 Block counts, archive bytes, engine steps and outcomes:
 None: no block count, byte count of the archive, engine step or outcome differs between head and base in any scenario, in any round.
@@ -200,21 +180,10 @@ did not overlap:
 
 | scenario | metric | recorded | base, by round | head, by round | head less base (medians) | parts in a hundred |
 |---|---|--:|--:|--:|--:|--:|
-| commit-batch | instructions | 302,885,183 | 302,860,883 / 302,871,627 | 302,983,841 / 302,929,950 | +90,640 | +0.030 |
-| export-walk | instructions | 27,915,777 | 27,900,437 / 28,006,323 | 27,898,144 / 27,889,713 | -59,451 | -0.213 |
-| first-query | instructions | 1,635,377 | 1,731,449 / 1,746,649 | 1,613,228 / 1,706,700 | -79,085 | -4.548 |
-| number-point | instructions | 24,648,635 | 24,639,534 / 24,531,215 | 24,190,562 / 24,363,591 | -308,298 | -1.254 |
-| number-range-mixed | instructions | 7,489,449 | 7,443,077 / 7,389,303 | 7,445,803 / 7,487,310 | +50,366 | +0.679 |
-| number-scan | instructions | 26,188,393 | 26,064,718 / 26,066,332 | 26,079,617 / 26,077,272 | +12,919 | +0.050 |
-| query-join | instructions | 61,096,734 | 61,079,027 / 61,078,393 | 61,197,895 / 61,081,814 | +61,144 | +0.100 |
-| read-point | instructions | 16,394,612 | 16,302,561 / 16,372,705 | 16,407,591 / 16,516,647 | +124,486 | +0.762 |
-| rule-overlay | instructions | 210,852,043 | 212,000,573 / 211,927,668 | 212,122,689 / 212,058,004 | +126,226 | +0.060 |
-| rule-ranked | instructions | 50,416,629 | 50,427,413 / 50,482,091 | 50,950,825 / 50,763,635 | +402,478 | +0.798 |
-| rule-scan | instructions | 71,325,854 | 71,270,348 / 71,358,896 | 71,390,818 / 71,379,051 | +70,312 | +0.099 |
-| subscribe-fold | instructions | 3,723,840 | 3,745,204 / 3,747,684 | 3,733,664 / 3,741,325 | -8,949 | -0.239 |
-| subscribe-repoll-wide | instructions | 16,636,387 | 16,667,527 / 16,676,382 | 16,660,886 / 16,645,788 | -18,617 | -0.112 |
-| window-constant | instructions | 994,328,726 | 994,004,447 / 993,233,767 | 1,000,662,543 / 998,486,377 | +5,955,353 | +0.599 |
-| window-joined | instructions | 3,755,713,803 | 3,781,342,895 / 3,760,247,762 | 3,758,770,949 / 3,754,312,444 | -14,253,632 | -0.378 |
+| number-point | instructions | 24,648,635 | 24,639,534 / 24,531,215 / 24,544,201 | 24,190,562 / 24,363,591 / 24,423,358 | -180,610 | -0.736 |
+| query-join | instructions | 61,096,734 | 61,079,027 / 61,078,393 / 61,018,691 | 61,197,895 / 61,081,814 / 61,151,702 | +73,309 | +0.120 |
+| read-point | instructions | 16,394,612 | 16,302,561 / 16,372,705 / 16,357,482 | 16,407,591 / 16,516,647 / 16,651,718 | +159,165 | +0.973 |
+| rule-ranked | instructions | 50,416,629 | 50,427,413 / 50,482,091 / 50,458,392 | 50,950,825 / 50,763,635 / 50,770,075 | +311,683 | +0.618 |
 
 ## Replication gate
 
@@ -361,21 +330,23 @@ Reading it:
 
 ## Tests at head
 
-In the dev shell, in a clean checkout of `80119b55`, debug profile:
+In the dev shell, in a checkout of `80119b55` (plus, from the second
+command on, this report's own interim commit, which changes no code),
+debug profile, one command at a time:
 
 | command | result |
 |---|---|
-| `cargo test -p dialog-query` | passes: 1,549 passed, 0 failed, 3 ignored, over 8 test binaries and the doc tests |
-| `cargo test -p dialog-repository --lib` | still running when this was written |
-| `cargo test -p dialog-repository --test query_fixed_cost` | not run: no such test target exists at head (`rust/dialog-repository/tests` holds only `fixtures`) |
-| `cargo test -p dialog-corpus` | not yet run when this was written |
-| `cargo clippy -p dialog-query -p dialog-repository -p dialog-corpus --all-targets --all-features -- -D warnings` | not yet run when this was written |
+| `cargo test -p dialog-query` | passes: 1,549 passed, 0 failed, 3 ignored, across its 8 test targets, doc tests included |
+| `cargo test -p dialog-repository --lib` | passes: 1,858 passed, 0 failed, 0 ignored |
+| `cargo test -p dialog-repository --test query_fixed_cost` | not run: cargo answers `no test target named query_fixed_cost`; `rust/dialog-repository/tests` holds only `fixtures`, and the name appears nowhere in the tree |
+| `cargo test -p dialog-corpus` | passes: 377 passed, 0 failed, 1 ignored, across its 5 test targets, doc tests included |
+| `cargo clippy -p dialog-query -p dialog-repository -p dialog-corpus --all-targets --all-features -- -D warnings` | clean, exit 0 |
 
 
 ## What was run
 
-- Perf sweep, all 44 scenarios under callgrind: two rounds at base
-  and two rounds at head. `compare` against the files for each, and
+- Perf sweep, all 44 scenarios under callgrind: three rounds at base
+  and three rounds at head. `compare` against the files for each, and
   `compare --base` for each round of head.
 - Soak sweep (`--networks none`): once at base, once at head; both
   comparisons at head.
