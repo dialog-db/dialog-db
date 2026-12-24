@@ -19,6 +19,12 @@
 //! measure a design, not what the crates do.
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "core_form_spike/constructs.rs"]
+mod constructs;
+#[path = "core_form_spike/label.rs"]
+mod label;
+#[path = "core_form_spike/pairs.rs"]
+mod pairs;
 #[path = "core_form_spike/read.rs"]
 mod read;
 #[path = "core_form_spike/value.rs"]
@@ -114,10 +120,79 @@ fn compiled() -> Result<BTreeSet<Stored>> {
     Ok(rules)
 }
 
+/// The rules built for the constructs the rest of the corpus does not
+/// hold, as the engine encodes them, each with the construct it is for.
+fn built() -> Result<Vec<(String, Stored)>> {
+    let mut rules = Vec::new();
+    let mut refused = Vec::new();
+    for (construct, body) in constructs::built()? {
+        match named("deduce", &body) {
+            Ok((entity, body)) => rules.push((
+                construct,
+                Stored {
+                    kind: "deduce".into(),
+                    entity,
+                    body,
+                },
+            )),
+            Err(error) => refused.push(format!("`{construct}`: {error:#}")),
+        }
+    }
+    if !refused.is_empty() {
+        bail!(
+            "rules built that the engine refuses:\n{}",
+            refused.join("\n")
+        );
+    }
+    Ok(rules)
+}
+
+/// A harvested rule as the engine reads its body back: the entity it
+/// names the body by and the body it encodes it as. They are the
+/// harvested ones for most rules. For some the engine reads its own
+/// body as another rule (see
+/// `bodies_the_engine_reads_back_as_another_rule`); what it reads is
+/// then the rule the corpus holds, since the writer starts from the
+/// engine's canonical rule. A body the engine does not read at all is
+/// kept as harvested and reported by the round trip as unread.
+fn settled(rule: Stored) -> Stored {
+    match named(&rule.kind, &rule.body) {
+        Ok((entity, body)) => Stored {
+            kind: rule.kind,
+            entity,
+            body,
+        },
+        Err(_) => rule,
+    }
+}
+
 fn corpus() -> Result<Vec<Stored>> {
-    let mut rules = harvested()?;
+    let mut rules: BTreeSet<Stored> = harvested()?.into_iter().map(settled).collect();
     rules.extend(compiled()?);
+    rules.extend(built()?.into_iter().map(|(_, rule)| rule));
     Ok(rules.into_iter().collect())
+}
+
+/// What a body asserts by name in its premises: constraints, formulas
+/// and resolvers.
+fn asserted(body: &[u8]) -> BTreeSet<String> {
+    fn walk(ipld: &Ipld, into: &mut BTreeSet<String>) {
+        match ipld {
+            Ipld::Map(held) => {
+                if let Some(Ipld::String(name)) = held.get("assert") {
+                    into.insert(name.clone());
+                }
+                held.values().for_each(|held| walk(held, into));
+            }
+            Ipld::List(held) => held.iter().for_each(|held| walk(held, into)),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    if let Ok(ipld) = serde_ipld_dagcbor::from_slice::<Ipld>(body) {
+        walk(&ipld, &mut names);
+    }
+    names
 }
 
 /// The entity the engine names the rule a body holds by, and the body
@@ -422,5 +497,205 @@ fn bytes_and_times() -> Result<()> {
         hash / count,
     );
     assert!(proposed > 0 && stored > 0);
+    Ok(())
+}
+
+/// Every formula, resolver and constraint a rule can hold is in a rule
+/// of the corpus that round trips, under both layouts.
+#[test]
+fn every_named_construct_is_in_a_rule_that_round_trips() -> Result<()> {
+    let corpus = corpus()?;
+    let mut wanted: BTreeSet<String> = constructs::formulas().into_iter().collect();
+    assert_eq!(wanted.len(), 37, "the formulas a rule can hold");
+    wanted.extend(constructs::CONSTRAINTS.map(String::from));
+    wanted.extend(constructs::RESOLVERS.map(String::from));
+    for layout in [Layout::Proposed, Layout::CallIsList] {
+        let mut found = BTreeSet::new();
+        for rule in &corpus {
+            if let Outcome::Kept(..) = outcome(rule, layout) {
+                found.extend(asserted(&rule.body));
+            }
+        }
+        let missing: Vec<_> = wanted.difference(&found).collect();
+        let more: Vec<_> = found.difference(&wanted).collect();
+        println!(
+            "SPIKE {layout:?}: {} of {} named constructs round trip; missing {missing:?}; \
+             others found {more:?}",
+            wanted.intersection(&found).count(),
+            wanted.len()
+        );
+        assert!(missing.is_empty(), "{layout:?}: {missing:?}");
+        assert!(
+            more.is_empty(),
+            "{layout:?}: a name not in the lists: {more:?}"
+        );
+    }
+    // Each built rule holds the construct it was built for, after the
+    // engine's own canonical encoding.
+    for (construct, rule) in built()? {
+        assert!(asserted(&rule.body).contains(&construct), "{construct}");
+    }
+    Ok(())
+}
+
+/// A body as JSON with its premises in the order of their own text:
+/// the value holds them as a set, and the order a body lists them in is
+/// the engine's to give when it encodes.
+fn unordered(body: &[u8]) -> Result<String> {
+    let mut ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    if let Ipld::Map(held) = &mut ipld
+        && let Some(Ipld::Map(rule)) = held.get_mut("rule")
+    {
+        for key in ["when", "unless"] {
+            if let Some(Ipld::List(premises)) = rule.get_mut(key) {
+                premises.sort_by_cached_key(|premise| {
+                    serde_json::to_string(premise).unwrap_or_default()
+                });
+            }
+        }
+    }
+    Ok(serde_json::to_string(&ipld)?)
+}
+
+/// A folding rule (a concept as its head and a `reduce`) is a body
+/// `encode` gives and `DeductiveRule::decode` refuses, so the engine
+/// cannot say whether the value read back is the same rule. The body
+/// can: written and read, it is the same bytes.
+#[test]
+fn a_folding_rule_round_trips_to_its_body() -> Result<()> {
+    let mut folding = 0;
+    for rule in harvested()? {
+        let Ok(Ipld::Map(body)) = serde_ipld_dagcbor::from_slice::<Ipld>(&rule.body) else {
+            bail!("a body that is no map");
+        };
+        let Some(Ipld::Map(held)) = body.get("rule") else {
+            bail!("a body with no rule");
+        };
+        if !held.contains_key("reduce") {
+            continue;
+        }
+        folding += 1;
+        assert!(
+            named(&rule.kind, &rule.body).is_err() || rule.kind != "deduce",
+            "the engine reads a folding rule back: check it with the others"
+        );
+        for layout in [Layout::Proposed, Layout::CallIsList] {
+            let value = Writer { layout }.rule(&rule.body)?;
+            let read = Reader::new(layout).rule(&value)?;
+            assert_eq!(
+                unordered(&read.body)?,
+                unordered(&rule.body)?,
+                "{layout:?}: {}",
+                shown(&value)
+            );
+        }
+    }
+    println!("SPIKE folding rules round trip to their bodies: {folding}");
+    assert!(folding > 0);
+    Ok(())
+}
+
+/// Whether naming needs the engine's body: the variables of each value
+/// are named again from the value alone (the engine's search, given
+/// atoms made of the value and spellings compared by the value's
+/// bytes). Under any names the value comes out one value, and the
+/// values so named part the corpus exactly as the engine does today.
+#[test]
+fn named_from_the_value_alone_the_corpus_parts_as_it_does_today() -> Result<()> {
+    let corpus = corpus()?;
+    for layout in [Layout::Proposed, Layout::CallIsList] {
+        let mut by_today: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut by_value: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let (mut rules, mut moved, mut refused) = (0, 0, 0);
+        let mut unplaced: BTreeMap<String, usize> = BTreeMap::new();
+        let started = Instant::now();
+        for rule in &corpus {
+            let Outcome::Kept(_, value, _) = outcome(rule, layout) else {
+                continue;
+            };
+            let named = match label::canonical(layout, &value) {
+                Ok(Some(named)) => named,
+                Ok(None) => {
+                    refused += 1;
+                    continue;
+                }
+                Err(error) => {
+                    *unplaced.entry(cut(&format!("{error:#}"))).or_default() += 1;
+                    continue;
+                }
+            };
+            rules += 1;
+            if named != value {
+                moved += 1;
+            }
+            for seed in 1..=3 {
+                let other = label::scrambled(layout, &value, seed)?;
+                assert_eq!(
+                    label::canonical(layout, &other)?.as_ref(),
+                    Some(&named),
+                    "{layout:?}: other names, another value: {}",
+                    shown(&value)
+                );
+            }
+            let entity = entity_of(&named);
+            by_today
+                .entry(rule.entity.clone())
+                .or_default()
+                .insert(entity.clone());
+            by_value
+                .entry(entity)
+                .or_default()
+                .insert(rule.entity.clone());
+        }
+        let split = by_today.values().filter(|values| values.len() > 1).count();
+        let merged = by_value.values().filter(|today| today.len() > 1).count();
+        println!(
+            "SPIKE {layout:?}: {rules} rules named from the value alone in {} ms (four namings each); \
+             {moved} are numbered otherwise than the engine numbers them; {refused} refused for the \
+             bound; {split} of today's are several values, {merged} values are several of today's; \
+             not placed: {unplaced:?}",
+            started.elapsed().as_millis()
+        );
+        assert_eq!((split, merged), (0, 0), "{layout:?}");
+        assert_eq!(refused, 0, "{layout:?}");
+        assert!(unplaced.is_empty(), "{layout:?}: {unplaced:?}");
+    }
+    Ok(())
+}
+
+/// Found on the way, and not the core form's: the engine does not read
+/// every body it encodes back as the rule it encoded. Of the harvested
+/// rules, each an entity and the body `encode` gave with it, some decode
+/// to a rule of another entity, and some do not decode. Read back once,
+/// every one of the first kind is stable: it decodes to the same entity
+/// and encodes to the same body again.
+#[test]
+fn bodies_the_engine_reads_back_as_another_rule() -> Result<()> {
+    let (mut same, mut moved, mut unread, mut constant) = (0, 0, 0, 0);
+    for rule in harvested()? {
+        let Ok((entity, body)) = named(&rule.kind, &rule.body) else {
+            unread += 1;
+            continue;
+        };
+        if entity == rule.entity {
+            assert_eq!(body, rule.body, "one entity, one body read back");
+            same += 1;
+            continue;
+        }
+        moved += 1;
+        if json(&rule.body).contains(r#"{"assert":"==","where":{"is":{"entity:":"#) {
+            constant += 1;
+        }
+        assert_eq!(
+            named(&rule.kind, &body)?,
+            (entity, body),
+            "read back once, it is stable"
+        );
+    }
+    println!(
+        "SPIKE harvested: {same} read back as themselves, {moved} as another rule \
+         ({constant} of them hold an equality with an entity), {unread} not read"
+    );
+    assert_eq!((same, moved, unread), (19326, 1227, 11));
     Ok(())
 }

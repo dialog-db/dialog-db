@@ -76,7 +76,7 @@ pub fn set(members: Vec<Value>) -> Result<Value> {
     composite(Composite::set(members))
 }
 
-fn list(items: Vec<Value>) -> Result<Value> {
+pub fn list(items: Vec<Value>) -> Result<Value> {
     composite(Composite::list(items))
 }
 
