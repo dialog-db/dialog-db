@@ -76,9 +76,12 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::placement::{branch_revision_attr, branch_tree_attr, is_discovery, layer_type_attr};
@@ -117,6 +120,8 @@ use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
 
 mod kept;
 use kept::Kept;
+mod pace;
+use pace::{Costs, Meter, Way};
 
 /// How many touched entities a maintained poll re-derives at once.
 /// Measured on the catch-up soak's hundred-entity poll (#646): a
@@ -187,9 +192,9 @@ pub struct Demand {
     metadata: Arc<Mutex<BTreeSet<Entity>>>,
     /// The rows that the fact scans of this cover's subscription gave to its
     /// evaluations so far, whichever cover recorded them, when the
-    /// subscription counts them ([`Subscription::counting`]). A
-    /// subscription that does not count wraps no scan.
-    rows: Option<Arc<AtomicUsize>>,
+    /// subscription counts them, and the limit it may set them. A cover of
+    /// something other than a subscription counts none.
+    meter: Option<Arc<Meter>>,
 }
 
 /// The overlay-injected attributes whose values change whenever the
@@ -279,27 +284,22 @@ impl Demand {
     #[cfg(test)]
     pub(crate) fn counting_into(rows: Arc<AtomicUsize>) -> Self {
         Self {
-            rows: Some(rows),
+            meter: Some(Arc::new(Meter::new(rows))),
             ..Self::default()
         }
     }
 
-    /// The count of rows this cover's reads add to, when its subscription
-    /// counts them.
-    pub(crate) fn counter(&self) -> Option<&Arc<AtomicUsize>> {
-        self.rows.as_ref()
+    /// What counts the rows this cover's reads give, when they are counted.
+    pub(crate) fn meter(&self) -> Option<&Arc<Meter>> {
+        self.meter.as_ref()
     }
 
-    /// The rows that a fact scan gave so far, when this cover counts them.
-    pub(crate) fn rows_read(&self) -> Option<usize> {
-        self.rows.as_ref().map(|rows| rows.load(Ordering::Relaxed))
-    }
-
-    /// Takes the count of rows from `earlier`, the cover that this one
-    /// replaces, so that the count goes on across evaluations.
-    fn counting_on(mut self, earlier: &Demand) -> Self {
-        self.rows = earlier.rows.clone();
-        self
+    /// An empty cover whose reads `meter` counts.
+    fn metered(meter: &Arc<Meter>) -> Self {
+        Self {
+            meter: Some(meter.clone()),
+            ..Self::default()
+        }
     }
 
     /// Record a fact scan's demanded range. The range covers
@@ -585,6 +585,13 @@ pub struct Subscription<Q: Application> {
     /// evaluation begins a new one, so a rule left out that is gone since
     /// is no longer said.
     report: Report,
+    /// Counts the rows the evaluations read, across covers.
+    meter: Arc<Meter>,
+    /// Whether the count is told ([`counting`](Self::counting)).
+    counting: bool,
+    /// What each way to answer a change that touches every row read when
+    /// it was last taken.
+    costs: Costs,
 }
 
 impl Branch {
@@ -628,6 +635,7 @@ impl<Q: Application> Subscription<Q> {
     /// A standing query over `branch`, read through `stack` when there
     /// is one.
     fn over(branch: impl Into<Arc<Branch>>, stack: Option<Stack>, query: Q) -> Self {
+        let meter = Arc::new(Meter::new(Arc::default()));
         Subscription {
             branch: branch.into(),
             query,
@@ -638,7 +646,7 @@ impl<Q: Application> Subscription<Q> {
             // holds then.
             memory_sequences: Vec::new(),
             generation: 0,
-            demand: Demand::new(),
+            demand: Demand::metered(&meter),
             results: Kept::default(),
             fixpoint: Arc::new(Mutex::new(None)),
             initialized: false,
@@ -648,6 +656,9 @@ impl<Q: Application> Subscription<Q> {
             laid: Changes::new(),
             relaid: false,
             report: Report::default(),
+            meter,
+            counting: false,
+            costs: Costs::default(),
         }
     }
 
@@ -987,10 +998,9 @@ where
     }
 
     /// This subscription, counting the rows that its evaluations read from
-    /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
-    /// that does not count pays nothing for it.
+    /// each fact scan, for [`rows_read`](Self::rows_read).
     pub fn counting(mut self) -> Self {
-        self.demand.rows = Some(Arc::new(AtomicUsize::new(0)));
+        self.counting = true;
         self
     }
 
@@ -999,7 +1009,7 @@ where
     /// A host can compare it across two polls, to measure what one
     /// evaluation costs. `None` for a subscription that does not count.
     pub fn rows_read(&self) -> Option<usize> {
-        self.demand.rows_read()
+        self.counting.then(|| self.meter.read())
     }
 
     /// Full evaluations performed so far (the first poll plus every
@@ -1163,10 +1173,10 @@ where
                         asserted,
                         retracted,
                     } => {
-                        if let Some(delta) =
-                            self.maintain(env, &subjects, &asserted, &retracted).await?
-                        {
-                            self.maintenances += 1;
+                        let answered = self
+                            .answer(env, current.as_ref(), &subjects, &asserted, &retracted)
+                            .await?;
+                        if let Some(delta) = answered {
                             self.revision = current;
                             self.overlay_sequence = sequence;
                             self.memory_sequences = sequences;
@@ -1183,25 +1193,185 @@ where
             }
         }
 
-        // A full evaluation reads the durable layers where `current`
-        // points them: read again when the stack last read them at
-        // another head, which only a head moved outside the stack leaves.
-        self.repoint(env, current.as_ref()).await?;
-        let demand = Demand::new().counting_on(&self.demand);
-        // A full evaluation says afresh what it leaves out.
-        self.report = Report::default();
-        let results = self.evaluate(env, &demand, &self.query).await?;
-        self.recomputes += 1;
-
-        let delta = self.results.replace(results);
-        self.demand = demand;
+        let delta = self.recompute(env, current.as_ref(), None).await?;
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
         self.generation = generation;
         self.initialized = true;
         self.relaid = false;
+        Ok(delta)
+    }
+
+    /// Evaluate the query whole and keep what it answers, reading at most
+    /// `most` rows where a limit is given. `None`, with everything kept as
+    /// it was, when it came to the limit.
+    async fn recompute<'a, Env>(
+        &'a mut self,
+        env: &'a Env,
+        current: Option<&Revision>,
+        most: Option<usize>,
+    ) -> Result<Option<Delta<Q::Conclusion>>, EvaluationError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        // A full evaluation reads the durable layers where `current`
+        // points them: read again when the stack last read them at
+        // another head, which only a head moved outside the stack leaves.
+        self.repoint(env, current).await?;
+        let demand = Demand::metered(&self.meter);
+        // A full evaluation says afresh what it leaves out.
+        let report = take(&mut self.report);
+        let start = self.meter.read();
+        match most {
+            Some(most) => self.meter.stop_after(most),
+            None => self.meter.free(),
+        }
+        let results = self
+            .meter
+            .run(self.evaluate(env, &demand, &self.query))
+            .await;
+        let Some(results) = results else {
+            self.report = report;
+            return Ok(None);
+        };
+        let results = results?;
+        self.recomputes += 1;
+        let rows = self.meter.read() - start;
+        self.costs
+            .answered(Way::Whole, rows, self.results.entities());
+        let delta = self.results.replace(results);
+        self.demand = demand;
         Ok(Some(delta))
+    }
+
+    /// Answer changed facts: by deriving again the rows they touch, or,
+    /// where they touch every row, by that or a whole evaluation, whichever
+    /// is found to read less (see [`pace`]). `None` where only an
+    /// evaluation with no limit will do.
+    async fn answer<'a, Env>(
+        &'a mut self,
+        env: &'a Env,
+        current: Option<&Revision>,
+        subjects: &BTreeSet<Entity>,
+        asserted: &[Fact],
+        retracted: &[Fact],
+    ) -> Result<Option<Delta<Q::Conclusion>>, EvaluationError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let meter = self.meter.clone();
+        let kept = self.results.entities();
+        let start = meter.read();
+        meter.free();
+        // Told by the discovery, once it finds that every row is touched.
+        let costs = Mutex::new(self.costs.clone());
+        let begun = OnceLock::new();
+        let weigh = |facts: usize| {
+            let (way, most) =
+                *begun.get_or_init(|| costs.lock().expect("costs lock").begin(facts, kept));
+            if way == Way::Join {
+                meter.stop_after(most);
+            }
+            way == Way::Whole
+        };
+        let joined = meter
+            .run(self.maintain(env, subjects, asserted, retracted, &weigh))
+            .await
+            .transpose()?;
+        self.costs = costs.into_inner().expect("costs lock");
+        let Some((mut way, mut most)) = begun.get().copied() else {
+            // Some rows are touched and not all.
+            let delta = joined.flatten();
+            self.maintenances += usize::from(delta.is_some());
+            return Ok(delta);
+        };
+        if way == Way::Join {
+            match joined {
+                Some(Some(delta)) => {
+                    self.maintenances += 1;
+                    let rows = self.meter.read() - start;
+                    self.costs.answered(Way::Join, rows, kept);
+                    return Ok(Some(delta));
+                }
+                Some(None) => return Ok(None),
+                None => {
+                    self.costs.stopped(way, most, kept);
+                    way = way.other();
+                    most = most.saturating_mul(2);
+                }
+            }
+        }
+        // Each way in turn, with twice the limit of the one before: what is
+        // read in all stays within a few times the cheaper of the two,
+        // however far off what is known of them is.
+        loop {
+            let start = self.meter.read();
+            match way {
+                Way::Whole => {
+                    if let Some(delta) = self.recompute(env, current, Some(most)).await? {
+                        return Ok(Some(delta));
+                    }
+                }
+                Way::Join => {
+                    let meter = self.meter.clone();
+                    let weigh = |_: usize| {
+                        meter.stop_after(most);
+                        false
+                    };
+                    let joined = meter
+                        .run(self.maintain(env, subjects, asserted, retracted, &weigh))
+                        .await;
+                    match joined.transpose()? {
+                        Some(Some(delta)) => {
+                            self.maintenances += 1;
+                            let rows = self.meter.read() - start;
+                            self.costs.answered(Way::Join, rows, kept);
+                            return Ok(Some(delta));
+                        }
+                        Some(None) => return Ok(None),
+                        None => {}
+                    }
+                }
+            }
+            self.costs.stopped(way, most, kept);
+            way = way.other();
+            most = most.saturating_mul(2);
+        }
     }
 
     /// Where everything this subscription reads stands now: the
@@ -1553,13 +1723,16 @@ where
     /// Returns `Ok(None)` when the affected set cannot be bounded —
     /// the query is not restrictable, the concept is recursive, or
     /// the delta-join discovery hit a shape it does not handle — in
-    /// which case the caller falls back to a full recompute.
-    fn maintain<'a, Env>(
+    /// which case the caller falls back to a full recompute, or `weigh`
+    /// declined the join: it is asked where the changes touch every row,
+    /// with the least facts a row is derived from.
+    fn maintain<'a, Env, Weigh>(
         &'a mut self,
         env: &'a Env,
         subjects: &'a BTreeSet<Entity>,
         asserted: &'a [Fact],
         retracted: &'a [Fact],
+        weigh: &'a Weigh,
     ) -> EvaluationFuture<'a, Option<Delta<Q::Conclusion>>>
     where
         Env: Provider<BlobRead>
@@ -1580,6 +1753,7 @@ where
             + Holds
             + ConditionalSync
             + 'static,
+        Weigh: Fn(usize) -> bool + ConditionalSync,
     {
         Box::pin(async move {
             // For a concept query the affected heads are discovered
@@ -1682,10 +1856,9 @@ where
                             .with_demand(self.demand.clone()),
                     )
                 };
-                match affected_entities(concept, asserted, retracted, &query_env, || {
-                    before.get_or_init(view).as_ref()
-                })
-                .await?
+                let before = || before.get_or_init(view).as_ref();
+                match affected_entities(concept, asserted, retracted, &query_env, before, weigh)
+                    .await?
                 {
                     Some(entities) => entities,
                     None => return Ok(None),
@@ -1721,10 +1894,9 @@ where
                             .with_demand(self.demand.clone()),
                     )
                 };
-                match affected_by_body(body, &asserted, &retracted, &query_env, || {
-                    before.get_or_init(view).as_ref()
-                })
-                .await?
+                let before = || before.get_or_init(view).as_ref();
+                match affected_by_body(body, &asserted, &retracted, &query_env, before, weigh)
+                    .await?
                 {
                     Some(entities) => entities,
                     None => return Ok(None),

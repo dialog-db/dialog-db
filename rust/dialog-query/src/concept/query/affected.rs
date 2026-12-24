@@ -33,15 +33,16 @@
 //! reads it again on its side with what the change bound and binds
 //! the rest of it: a target concept's fields.
 //!
-//! Two bodies need no join. Where the body itself fixes its head to one
-//! entity, `this == page:1`, that entity is the only candidate there
-//! is ([`fixed_head`]). And where every derivation reads one cell, a
-//! single-valued attribute of one named entity, a change to that cell
-//! touches every derivation there is ([`reads_changed_cell`]), and every
-//! row of what applies the concept in turn ([`Reachable::whole`]): the
-//! discovery would join the whole query on each side of the change only
-//! to name every head it has, so it declines and the caller evaluates
-//! the query whole, once.
+//! Two bodies are joined for less. Where the body itself fixes its head
+//! to one entity, `this == page:1`, that entity is the only candidate
+//! there is ([`fixed_head`]), and the join stops at its first row, which
+//! says that the change reaches it. And where every derivation reads one
+//! cell, a single-valued attribute of one named entity, a change to that
+//! cell touches every derivation there is ([`reads_changed_cell`]), and
+//! every row of what applies the concept in turn ([`Reachable::whole`]).
+//! The join then names every head there is, and each is derived again. One
+//! evaluation of the query can cost far less, or far more, so the caller
+//! is asked, and the discovery declines where it says so.
 //!
 //! The discovery over-approximates but never misses: a fact bound
 //! into a premise it merely *could* match yields candidate heads,
@@ -349,22 +350,29 @@ where
 /// to build it pays for it only then, and one that has none to
 /// offer returns `None`, which makes the discovery return `None`.
 ///
+/// `weigh` is asked where the changes touch every row there is, before
+/// anything is joined, with the least number of facts a row is derived
+/// from: the caller may find one evaluation of the query cheaper than
+/// deriving each row again, and declines the join by answering true.
+///
 /// Nested concept premises are followed to arbitrary depth: the
 /// reachable concepts form an acyclic graph (recursion anywhere in
 /// it returns `None`), each is resolved once, and affected sets are
 /// computed bottom-up — a target's affected heads feed the premises
 /// that apply it, so a change can propagate through any number of
 /// derivation layers.
-pub async fn affected_entities<'a, Env, Before>(
+pub async fn affected_entities<'a, Env, Before, Weigh>(
     concept: &ConceptDescriptor,
     asserted: &[Fact],
     retracted: &[Fact],
     after: &'a Env,
     before: Before,
+    weigh: Weigh,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
+    Weigh: Fn(usize) -> bool + ConditionalSync,
 {
     let root = concept.this();
     let states = States { before, after };
@@ -372,7 +380,8 @@ where
     let Some(reachable) = Reachable::from(vec![concept.clone()], after).await? else {
         return Ok(None);
     };
-    if reachable.whole(&changes, after).await?.contains(&root) {
+    let (whole, facts) = reachable.whole(&changes, after).await?;
+    if whole.contains(&root) && weigh(facts[&root]) {
         return Ok(None);
     }
     let Some(mut affected) = reachable.affected(&changes, &states).await? else {
@@ -389,16 +398,18 @@ where
 /// bottom-up, and the body's own heads are found as an entity-local
 /// rule's are, or by the delta join a rule that reads other entities
 /// takes, with the body's head variable in the place of `?this`.
-pub async fn affected_by_body<'a, Env, Before>(
+pub async fn affected_by_body<'a, Env, Before, Weigh>(
     body: Body<'_>,
     asserted: &[Fact],
     retracted: &[Fact],
     after: &'a Env,
     before: Before,
+    weigh: Weigh,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
+    Weigh: Fn(usize) -> bool + ConditionalSync,
 {
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
@@ -413,8 +424,10 @@ where
     let Some(reachable) = Reachable::from(targets, after).await? else {
         return Ok(None);
     };
-    let whole = reachable.whole(&changes, after).await?;
-    if touches_all(body, &derived, &changes, &reachable.written(), &whole) {
+    let (whole, facts) = reachable.whole(&changes, after).await?;
+    if touches_all(body, &derived, &changes, &reachable.written(), &whole)
+        && weigh(least_facts(body.premises(), &facts))
+    {
         return Ok(None);
     }
     let Some(affected) = reachable.affected(&changes, &states).await? else {
@@ -531,23 +544,39 @@ impl Reachable {
     /// none. Where it has some, they may be many, and the change leaves
     /// them be.
     ///
+    /// Beside them, the least number of facts a row of each concept is
+    /// derived from, by the rule that takes fewest of those its rows come
+    /// by.
+    ///
     /// It joins nothing, and where no change is to a cell some rule names
     /// it reads nothing either.
     async fn whole<'a, Env>(
         &self,
         changes: &[Change<'_>],
         env: &'a Env,
-    ) -> Result<BTreeSet<Entity>, EvaluationError>
+    ) -> Result<(BTreeSet<Entity>, HashMap<Entity, usize>), EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
         let written = self.written();
         let mut whole = BTreeSet::new();
+        let mut facts = HashMap::new();
         'concepts: for entity in &self.order {
             let (touched, others): (Vec<_>, Vec<_>) =
                 self.rules[entity].iter().partition(|(rule, derived)| {
                     touches_all(Body::of(rule), derived, changes, &written, &whole)
                 });
+            let fewest = |rules: &[&(DeductiveRule, Vec<DerivedRead>)]| {
+                rules
+                    .iter()
+                    .map(|(rule, _)| least_facts(&rule.analysis().premises, &facts))
+                    .min()
+                    .unwrap_or(0)
+            };
+            let through = fewest(&touched);
+            let all: Vec<_> = touched.iter().chain(&others).copied().collect();
+            let all = fewest(&all);
+            facts.insert(entity.clone(), all);
             if touched.is_empty() {
                 continue;
             }
@@ -556,9 +585,10 @@ impl Reachable {
                     continue 'concepts;
                 }
             }
+            facts.insert(entity.clone(), through);
             whole.insert(entity.clone());
         }
-        Ok(whole)
+        Ok((whole, facts))
     }
 
     /// The concepts that written facts alone fill: each has its one rule,
@@ -652,6 +682,22 @@ fn fixed_head(body: Body<'_>) -> Option<Entity> {
         }
     }
     None
+}
+
+/// The least number of facts a derivation through `premises` reads: one
+/// for each attribute they assert, and for each concept what its rows take
+/// at least.
+fn least_facts(premises: &[Premise], concepts: &HashMap<Entity, usize>) -> usize {
+    premises
+        .iter()
+        .map(|premise| match premise {
+            Premise::Assert(Proposition::Attribute(_)) => 1,
+            Premise::Assert(Proposition::Concept(query)) => {
+                concepts.get(&query.predicate.this()).copied().unwrap_or(0)
+            }
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Whether a body of `premises` derives nothing because an attribute it
@@ -893,8 +939,8 @@ where
 {
     let premises = body.premises();
     let mut heads = Heads::default();
-    // A body whose head is fixed has one candidate, which nothing need be
-    // joined to find: any change a premise can match may move its rows.
+    // A body whose head is fixed has one candidate: once a side has it,
+    // nothing more is joined there.
     let fixed = fixed_head(body);
 
     for premise in premises {
@@ -944,14 +990,17 @@ where
                     continue;
                 }
                 for side in bind.sides(change.exists) {
-                    if let Some(head) = &fixed {
-                        heads.on(side).insert(head.clone());
+                    if fixed
+                        .as_ref()
+                        .is_some_and(|head| heads.on(side).contains(head))
+                    {
                         continue;
                     }
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(body, matched.clone(), &scope, env).await? {
+                    match sideways_heads(body, matched.clone(), &scope, fixed.as_ref(), env).await?
+                    {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -986,14 +1035,16 @@ where
                     ) {
                         continue;
                     }
-                    if let Some(head) = &fixed {
-                        heads.on(side).insert(head.clone());
+                    if fixed
+                        .as_ref()
+                        .is_some_and(|head| heads.on(side).contains(head))
+                    {
                         continue;
                     }
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(body, matched, &scope, env).await? {
+                    match sideways_heads(body, matched, &scope, fixed.as_ref(), env).await? {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -1033,14 +1084,17 @@ where
                     continue;
                 }
                 for side in &sides {
-                    if let Some(head) = &fixed {
-                        heads.on(*side).insert(head.clone());
+                    if fixed
+                        .as_ref()
+                        .is_some_and(|head| heads.on(*side).contains(head))
+                    {
                         continue;
                     }
                     let Some(env) = states.on(*side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(body, matched.clone(), &scope, env).await? {
+                    match sideways_heads(body, matched.clone(), &scope, fixed.as_ref(), env).await?
+                    {
                         Some(found) => heads.on(*side).extend(found),
                         None => return Ok(None),
                     }
@@ -1144,16 +1198,20 @@ fn bind_slot(
     }
 }
 
-/// Join the body's premises against the bound match and project the
-/// head (the body's head variable, `?this` for a rule) of every result. The premise the change was bound
-/// into is joined like the rest: what the change bound seeds it, and
-/// reading it again on this side binds whatever else it binds.
+/// Join the body's premises against the bound match and project the head
+/// (the body's head variable, `?this` for a rule) of every result. The
+/// premise the change was bound into is joined like the rest: what the
+/// change bound seeds it, and reading it again on this side binds whatever
+/// else it binds. Where the head is `fixed`, the first result is all that
+/// is read.
+///
 /// `None` when the join cannot be planned from these bindings or a
 /// result leaves the head unbound — the caller falls back.
 async fn sideways_heads<'a, Env>(
     body: Body<'_>,
     matched: Match,
     scope: &Environment,
+    fixed: Option<&Entity>,
     env: &'a Env,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
@@ -1169,6 +1227,14 @@ where
     else {
         return Ok(None);
     };
+
+    if let Some(head) = fixed {
+        // Whether some derivation goes through the change is all there is
+        // to ask, and the first row answers it.
+        let mut rows = pin!(plan.evaluate(matched.seed(), env));
+        let reached = rows.try_next().await?.map(|_| head.clone());
+        return Ok(Some(reached.into_iter().collect()));
+    }
 
     let mut heads = BTreeSet::new();
     let results: Vec<Match> = plan.evaluate(matched.seed(), env).try_collect().await?;
@@ -1189,6 +1255,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use crate::AttributeQuery;
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::descriptor::ConceptFieldDescriptor;
     use crate::constraint::{Coalesce, Constraint, Equality, LessThan};
@@ -1347,7 +1414,15 @@ mod tests {
             fact("credential/badge", &dave, "D-4")?,
         ];
         assert_eq!(
-            affected_entities(&mentored, &[], &retracted, &after_env, || Some(&before_env)).await?,
+            affected_entities(
+                &mentored,
+                &[],
+                &retracted,
+                &after_env,
+                || Some(&before_env),
+                |_| true
+            )
+            .await?,
             Some(BTreeSet::from([bob])),
             "the row both badges supported is reached through either"
         );
@@ -1413,9 +1488,14 @@ mod tests {
             fact("credential/badge", &dave, "D-4")?,
         ];
         assert_eq!(
-            affected_entities(&unmentored, &asserted, &[], &after_env, || Some(
-                &before_env
-            ))
+            affected_entities(
+                &unmentored,
+                &asserted,
+                &[],
+                &after_env,
+                || Some(&before_env),
+                |_| true
+            )
             .await?,
             Some(BTreeSet::from([bob])),
             "the row both badges undo is reached through either"
@@ -1544,7 +1624,8 @@ mod tests {
                 &[],
                 slice::from_ref(&level),
                 &after_env,
-                || Some(&before_env)
+                || Some(&before_env),
+                |_| true
             )
             .await?,
             Some(BTreeSet::from([bob.clone()])),
@@ -1552,7 +1633,15 @@ mod tests {
         );
         // The mirror: the level arriving, read with the states swapped.
         assert_eq!(
-            affected_entities(&supervised, &[level], &[], &before_env, || Some(&after_env)).await?,
+            affected_entities(
+                &supervised,
+                &[level],
+                &[],
+                &before_env,
+                || Some(&after_env),
+                |_| true
+            )
+            .await?,
             Some(BTreeSet::from([bob])),
             "the level arriving unmakes the junior: the report loses its row"
         );
@@ -1620,14 +1709,23 @@ mod tests {
                 &[],
                 slice::from_ref(&level),
                 &after_env,
-                || Some(&before_env)
+                || Some(&before_env),
+                |_| true
             )
             .await?,
             Some(BTreeSet::from([bob.clone()])),
             "the level going is read as absent on the side after"
         );
         assert_eq!(
-            affected_entities(&supervised, &[level], &[], &before_env, || Some(&after_env)).await?,
+            affected_entities(
+                &supervised,
+                &[level],
+                &[],
+                &before_env,
+                || Some(&after_env),
+                |_| true
+            )
+            .await?,
             Some(BTreeSet::from([bob])),
             "the level arriving is read as absent on the side before"
         );
@@ -1659,10 +1757,11 @@ mod tests {
     }
 
     /// A body that fixes its head to one entity, here through another
-    /// variable, has that entity for its one candidate, and nothing is
-    /// joined to find it: the state before the change is never asked for.
+    /// variable, has that entity for its one candidate, and is joined only
+    /// to learn whether the change reaches it: on the side a derivation
+    /// through the change is on, and to the first row of it.
     #[dialog_common::test]
-    async fn it_joins_nothing_where_the_head_is_fixed() -> anyhow::Result<()> {
+    async fn it_asks_whether_a_change_reaches_a_fixed_head() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1672,18 +1771,35 @@ mod tests {
         assert_eq!(fixed_head(Body::of(&rule)), Some(page.clone()));
         let mut registry = RuleRegistry::new();
         registry.register(rule)?;
+        branch
+            .transaction()
+            .assert(
+                the!("report/name")
+                    .of(alice.clone())
+                    .is("Alice".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
         let env = TestEnv::new(&branch, &operator, registry);
 
-        let renamed = fact("report/name", &alice, "Alice")?;
+        let named = fact("report/name", &alice, "Alice")?;
         let unread = fact("report/title", &alice, "Dr")?;
         let never = || -> Option<&TestEnv<'_>> { panic!("no state before is needed") };
+        let whole = |_: usize| panic!("one entity is not every row");
         assert_eq!(
-            affected_entities(&roster, &[], slice::from_ref(&renamed), &env, never).await?,
-            Some(BTreeSet::from([page])),
-            "whoever's name goes, the page is what it moves"
+            affected_entities(&roster, slice::from_ref(&named), &[], &env, never, whole).await?,
+            Some(BTreeSet::from([page.clone()])),
+            "a name asserted is one the page shows after"
         );
         assert_eq!(
-            affected_entities(&roster, &[], &[unread], &env, never).await?,
+            affected_entities(&roster, &[], &[named], &env, || Some(&env), whole).await?,
+            Some(BTreeSet::from([page])),
+            "a name retracted is one the page showed before"
+        );
+        assert_eq!(
+            affected_entities(&roster, &[unread], &[], &env, never, whole).await?,
             Some(BTreeSet::new()),
             "a title moves nothing"
         );
@@ -1740,19 +1856,27 @@ mod tests {
 
         let title = fact("settings/title", &settings, "Dr")?;
         assert_eq!(
-            affected_entities(&greeted, slice::from_ref(&title), &[], &env, || Some(&env)).await?,
+            affected_entities(
+                &greeted,
+                slice::from_ref(&title),
+                &[],
+                &env,
+                || Some(&env),
+                |_| true
+            )
+            .await?,
             None,
             "the title is read by every row"
         );
         let other = fact("settings/title", &alice, "Ms")?;
         assert_eq!(
-            affected_entities(&greeted, &[other], &[], &env, || Some(&env)).await?,
+            affected_entities(&greeted, &[other], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::new()),
             "another entity's title is read by none"
         );
         let name = fact("report/name", &alice, "Alice")?;
         assert_eq!(
-            affected_entities(&greeted, &[name], &[], &env, || Some(&env)).await?,
+            affected_entities(&greeted, &[name], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::from([alice.clone()])),
             "a name is one row's"
         );
@@ -1770,7 +1894,7 @@ mod tests {
             .await?;
         let env = TestEnv::new(&branch, &operator, registry);
         assert_eq!(
-            affected_entities(&greeted, &[title], &[], &env, || Some(&env)).await?,
+            affected_entities(&greeted, &[title], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::from([alice])),
             "a stored row is none of what the title touches"
         );
@@ -1810,7 +1934,7 @@ mod tests {
             registry.register(rule)?;
         }
         let env = TestEnv::new(&branch, &operator, registry);
-        Ok(affected_entities(&greeted, &[asserted], &[], &env, || Some(&env)).await?)
+        Ok(affected_entities(&greeted, &[asserted], &[], &env, || Some(&env), |_| true).await?)
     }
 
     fn alice() -> anyhow::Result<Entity> {
@@ -1907,6 +2031,56 @@ mod tests {
         Ok(())
     }
 
+    /// What [`reads_changed_cell`] asks of a premise beside the cell itself:
+    /// that it reads one value of it, and that a row needs it. A row can go
+    /// through another of many values, and holds without an optional one.
+    #[dialog_common::test]
+    fn it_takes_a_cell_of_one_required_value_alone() -> anyhow::Result<()> {
+        let settings: Entity = "id:settings".parse()?;
+        let title = fact("settings/title", &settings, "Dr")?;
+        let changes = changes_of(slice::from_ref(&title), &[]);
+        let described = |cardinality| -> anyhow::Result<AttributeDescriptor> {
+            Ok(AttributeDescriptor::new(
+                "settings/title".parse()?,
+                "",
+                cardinality,
+                Some(Type::String),
+            ))
+        };
+        let read = |cardinality| {
+            Premise::from(AttributeQuery::new(
+                Term::from(the!("settings/title")),
+                Term::from(settings.clone()),
+                Term::<Any>::var("title"),
+                Term::blank(),
+                Some(cardinality),
+            ))
+        };
+        assert!(reads_changed_cell(&read(Cardinality::One), &changes));
+        assert!(!reads_changed_cell(&read(Cardinality::Many), &changes));
+
+        let applied = |field: ConceptFieldDescriptor| -> anyhow::Result<Premise> {
+            let name = AttributeDescriptor::new(
+                "settings/name".parse()?,
+                "",
+                Cardinality::One,
+                Some(Type::String),
+            );
+            let concept = ConceptDescriptor::try_from(vec![
+                ("title".to_string(), field),
+                ("name".to_string(), ConceptFieldDescriptor::required(name)),
+            ])?;
+            let query = setting(&concept, Term::var("title"))?;
+            Ok(Premise::Assert(Proposition::Concept(query)))
+        };
+        let one = described(Cardinality::One)?;
+        let required = applied(ConceptFieldDescriptor::required(one.clone()))?;
+        let optional = applied(ConceptFieldDescriptor::optional(one))?;
+        assert!(reads_changed_cell(&required, &changes));
+        assert!(!reads_changed_cell(&optional, &changes));
+        Ok(())
+    }
+
     /// The head that a join gives rather than an equality: the page that
     /// the settings show. It is found by the join, the one page of the
     /// facts as they are, and is not taken as fixed.
@@ -1949,7 +2123,7 @@ mod tests {
         let env = TestEnv::new(&branch, &operator, registry);
         let name = fact("report/name", &alice()?, "Alice")?;
         assert_eq!(
-            affected_entities(&roster, &[name], &[], &env, || Some(&env)).await?,
+            affected_entities(&roster, &[name], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::from([page]))
         );
         Ok(())
@@ -1997,7 +2171,7 @@ mod tests {
             is: Value::String("blue".to_string()),
         };
         assert_eq!(
-            affected_entities(&labelled, &[recoloured], &[], &env, || Some(&env)).await?,
+            affected_entities(&labelled, &[recoloured], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::new()),
             "a colour change reaches no label"
         );
@@ -2008,7 +2182,7 @@ mod tests {
             is: Value::String("y".to_string()),
         };
         assert_eq!(
-            affected_entities(&labelled, &[retagged], &[], &env, || Some(&env)).await?,
+            affected_entities(&labelled, &[retagged], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::from([doc])),
             "a tag change reaches the document linking to it"
         );
@@ -2073,7 +2247,8 @@ mod tests {
             of: todo.clone(),
             is: Value::String("Bread".to_string()),
         };
-        let reached = affected_entities(&titled, &[retitled], &[], &env, || Some(&env)).await?;
+        let reached =
+            affected_entities(&titled, &[retitled], &[], &env, || Some(&env), |_| true).await?;
         assert!(
             reached.as_ref().is_some_and(|heads| !heads.contains(&todo)),
             "a title is no entry of a list, and its todo no list: {reached:?}"
@@ -2085,7 +2260,7 @@ mod tests {
             is: Value::Entity(todo.clone()),
         };
         assert_eq!(
-            affected_entities(&titled, &[entry], &[], &env, || Some(&env)).await?,
+            affected_entities(&titled, &[entry], &[], &env, || Some(&env), |_| true).await?,
             Some(BTreeSet::from([list])),
             "an entry of the domain reaches the list holding it"
         );

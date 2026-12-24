@@ -640,18 +640,18 @@ async fn pin(shape: Shape, reads: &[(&str, u64, usize, usize, usize)]) -> Result
 
 /// A window over a field of each message. The key's scan takes the constant range, the
 /// comparisons keep the window, and the body is read for those rows only.
-/// Bounds held as facts read the whole list, and so does a move, once: it
-/// changes a cell that every row is derived through, so it is answered by
-/// one evaluation of the query, and reads beside it the two facts of the
-/// window that changed. Before, it joined the rest of the rule on each
-/// side of the change, and read about four times the list.
+/// Bounds held as facts read the whole list, and the first move reads it
+/// twice: it changes a cell that every row is derived through, tries the
+/// join that finds those rows for as many rows as the whole evaluation
+/// read, and evaluates whole. The moves after it evaluate whole at once
+/// ([`it_moves_a_window_for_the_rows_of_one_fresh_read`]).
 #[dialog_common::test]
 async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
     pin(
         Shape::Field,
         &[
-            ("test.paging.l1", 512, 150, 565, 567),
-            ("test.paging.l1", 10_000, 150, 10_053, 10_055),
+            ("test.paging.l1", 512, 150, 565, 1_132),
+            ("test.paging.l1", 10_000, 150, 10_053, 20_108),
         ],
     )
     .await
@@ -668,8 +668,8 @@ async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Res
     pin(
         Shape::Field,
         &[
-            ("test.paging.l7", 512, 150, 565, 567),
-            (MODEL, 10_000, 150, 10_053, 10_055),
+            ("test.paging.l7", 512, 150, 565, 1_132),
+            (MODEL, 10_000, 150, 10_053, 20_108),
         ],
     )
     .await
@@ -684,10 +684,10 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
     pin(
         Shape::Derived,
         &[
-            (MODEL, 512, 1_586, 1_589, 1_591),
-            (MODEL, 10_000, 30_050, 30_053, 30_055),
-            ("test.paging.l7", 512, 1_586, 1_589, 1_591),
-            ("test.paging.l7", 10_000, 30_050, 30_053, 30_055),
+            (MODEL, 512, 1_586, 1_589, 3_180),
+            (MODEL, 10_000, 30_050, 30_053, 60_108),
+            ("test.paging.l7", 512, 1_586, 1_589, 3_180),
+            ("test.paging.l7", 10_000, 30_050, 30_053, 60_108),
         ],
     )
     .await
@@ -1329,15 +1329,24 @@ async fn moves(shape: Shape, held: Held, beside: Beside) -> Result<Vec<(usize, u
 /// A window held as facts of a named entity moves by one evaluation of its
 /// query: every row is derived through the window's cells, so a change to
 /// one asks the query again, and reads what a fresh read reads (and the few
-/// facts that the changed cells hold). The answers are a fresh read's after
+/// facts that the changed cells hold), from the second move on. The answers are a fresh read's after
 /// each move, with messages posted and changed in between.
 #[dialog_common::test]
 async fn it_moves_a_window_for_the_rows_of_one_fresh_read() -> Result<()> {
     for shape in [Shape::Field, Shape::Derived, Shape::Keyed, Shape::Entries] {
-        for (moved, fresh) in moves(shape, Held::Fact, Beside::Nothing).await? {
+        let reads = moves(shape, Held::Fact, Beside::Nothing).await?;
+        // Where the evaluation reads the whole list, the first move tries
+        // the join for as many rows. Where it reads the window alone, no
+        // join can read less, and none is tried.
+        let tried = match shape {
+            Shape::Field | Shape::Derived => 2,
+            _ => 1,
+        };
+        for (at, (moved, fresh)) in reads.into_iter().enumerate() {
+            let times = if at == 0 { tried } else { 1 };
             assert!(
-                moved <= fresh + 16,
-                "{shape:?}: a move read {moved} rows, a fresh read {fresh}"
+                moved <= times * fresh + 16,
+                "{shape:?}: move {at} read {moved} rows, a fresh read {fresh}"
             );
         }
     }
