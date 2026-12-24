@@ -35,6 +35,20 @@ where
         self.cache.apply(edition).await
     }
 
+    /// [`perform`](Self::perform), taking only content `check` accepts:
+    /// what it refuses is the error, and the cell keeps what it held.
+    pub(crate) async fn perform_checked<Env>(
+        self,
+        env: &Env,
+        check: fn(&T) -> Result<(), ResolveError>,
+    ) -> Result<(), ResolveError>
+    where
+        Env: Provider<memory::Resolve>,
+    {
+        let edition = self.effect.perform(env).await?;
+        self.cache.apply_checked(edition, check).await
+    }
+
     /// Build a remote-site version of this command.
     ///
     /// The returned [`ForkResolve`] can be executed against an environment

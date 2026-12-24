@@ -1774,17 +1774,27 @@ pub fn is_attribute_storage(the: &str) -> bool {
     ATTRIBUTE_STORAGE.contains(&the)
 }
 
+/// The domain of what is said of a definition, a rule, a concept or an
+/// attribute, by its author: its name, `dialog.meta/name`. The engine
+/// writes each as its own when the definition is installed, so no
+/// transaction or rule names one; a peer's arrives already written, and
+/// a reader trusts none of them for what a rule is.
+pub const META: &str = "dialog.meta/";
+
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
-/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]) or one of
-/// [`ENGINE_WRITTEN`]. An attribute's
+/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), what is said of
+/// a definition ([`META`]) or one of [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
 /// its attribute is reserved: a mark does not carry a durable layer's
 /// pointer, or any other name, past the gate.
 pub fn is_engine_written(the: &str) -> bool {
-    is_rule_storage(the) || is_source_storage(the) || ENGINE_WRITTEN.contains(&the)
+    is_rule_storage(the)
+        || is_source_storage(the)
+        || the.starts_with(META)
+        || ENGINE_WRITTEN.contains(&the)
 }
 
 /// The names under `dialog.` an application still writes, each a
