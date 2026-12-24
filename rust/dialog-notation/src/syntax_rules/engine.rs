@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use base58::ToBase58 as _;
 use dialog_corpus::{Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
-use dialog_query::{AttributeDescriptor, ConceptQuery, DeductiveRule};
+use dialog_query::query::PremiseQuery;
+use dialog_query::{AttributeDescriptor, AttributeQuery, ConceptQuery, DeductiveRule, Term};
 use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
@@ -70,9 +71,12 @@ pub struct Rules {
     /// those are compiled when it is first asked.
     written: Option<Written>,
     /// For each relation a rule concludes about a form: the query of
-    /// it over every form, the rules of that query alone, and the words
-    /// of each rule that concludes it, as `compiled` holds them.
+    /// it over every form.
     asks: Vec<Ask>,
+    /// The rule about syntax each compiled rule that concludes
+    /// something about a form is of, as [`Rules::same`] names it, by
+    /// the entity the engine says a row came through.
+    through: HashMap<Entity, usize>,
     /// What is asked of a round, by the words its forms apply that some
     /// pattern applies: see [`Asked`]. The rules do not change between
     /// two rounds, so what the forms of one word are asked is built
@@ -330,14 +334,50 @@ fn ordinary(count: usize, rules: &[(usize, DeductiveRule)], laid: &Laid) -> Vec<
     ordinary
 }
 
-/// The query of one relation the rules conclude about a form.
+/// The query of one relation the rules conclude about a form: each
+/// form, what is concluded about it, and the rule it came through.
 #[derive(Debug)]
 struct Ask {
     conclusion: Conclusion,
-    select: ConceptQuery,
-    /// The rules of the query alone, laid over it beside the lowered
-    /// rules.
-    own: Vec<DeductiveRule>,
+    select: PremiseQuery,
+}
+
+/// The variable of [`Ask::select`] a row's form is bound to.
+const FORM: &str = "form";
+/// The variable what is concluded about the form is bound to.
+const CONCLUDED: &str = "concluded";
+/// The variable the rule a row came through is bound to.
+const THROUGH: &str = "through";
+
+/// The query of the relation `select` reads that asks, beside what it
+/// reads, which rule each row came through (`by`, in `dialog-query`).
+/// What is concluded is deduced and never written, so asking leaves no
+/// row out. The query names its layer by a variable, as `select` does.
+fn through(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
+    let fields = select.predicate.with();
+    let mut fields = fields.iter();
+    let (Some((_, field)), None) = (fields.next(), fields.next()) else {
+        return Err(Error::Refused(
+            "the query of what the rules conclude reads one relation".into(),
+        ));
+    };
+    let descriptor = field.descriptor();
+    let relation: dialog_corpus::Relation = descriptor
+        .the()
+        .to_string()
+        .parse()
+        .map_err(|error| refused("the relation the rules conclude", error))?;
+    let read = AttributeQuery::new(
+        Term::from(dialog_query::Relation::from(relation)),
+        Term::<Entity>::var(FORM),
+        Term::var(CONCLUDED),
+        Term::blank(),
+        Some(descriptor.cardinality()),
+    )
+    .with_layer(Term::var("layer"))
+    .with_by(Term::var(THROUGH));
+    PremiseQuery::new(vec![read.into()], [FORM, CONCLUDED, THROUGH])
+        .map_err(|error| refused("the query of what the rules conclude", error))
 }
 
 /// What the forms of a round are asked, for one set of words: the
@@ -354,19 +394,20 @@ struct Ask {
 /// the text does.
 #[derive(Debug)]
 struct Asked {
-    /// Each relation some rule laid here concludes, with its query and
-    /// the rules laid over it, as the layer a query reads them through:
-    /// built once, it keeps the store its first query builds of them.
+    /// Each relation some rule laid here concludes, with its query.
     asks: Vec<Asking>,
+    /// The rules laid here, as the layer every query reads them
+    /// through: built once, it keeps the store its first query builds
+    /// of them.
+    laid: QueryLayer<'static>,
     /// The rule sets the queries assemble, kept from one round to the
     /// next and from one text of forms to the next.
     kept: KeptRules,
 }
 
 /// One query of [`Asked`]: a relation the rules conclude about a form,
-/// its query, the rules laid over it, and the rule about syntax whose
-/// conclusions it gives, as [`Rules::same`] names it.
-type Asking = (Conclusion, ConceptQuery, QueryLayer<'static>, usize);
+/// and its query.
+type Asking = (Conclusion, PremiseQuery);
 
 /// The most sets of words [`Rules`] keeps what is asked of: past it the
 /// sets kept are let go, and a round builds its own again.
@@ -710,12 +751,18 @@ impl Rules {
                 if let Step::Query(query) = step {
                     asks.push(Ask {
                         conclusion,
-                        select: query.select.clone(),
-                        own: query.laid.iter().chain(&query.rule).cloned().collect(),
+                        select: through(&query.select)?,
                     });
                 }
             }
         }
+        // The engine says the rule a row came through by the entity of
+        // the rule as it was laid, which is how `compiled` holds it.
+        let through = compiled
+            .iter()
+            .filter(|rule| rule.concludes.is_some())
+            .filter_map(|rule| Some((rule.rule.this(), rule.of?)))
+            .collect();
 
         let words = lowered
             .iter()
@@ -750,6 +797,7 @@ impl Rules {
                 }),
             },
             asks,
+            through,
             asked: Mutex::default(),
             patterns,
             by_word,
@@ -1113,39 +1161,28 @@ impl Rules {
         }
         let applied = |needs: &[String]| needs.iter().all(|word| words.contains(word));
         let laid = |rule: &Compiled| rule.needs.as_deref().is_none_or(applied);
-        let mut asks = Vec::new();
-        for ask in &self.asks {
-            // Each rule that concludes the relation is asked by itself,
-            // so that what it concludes is told from what another does:
-            // the other rules that conclude the relation are left out of
-            // its query, and every rule that concludes anything else is
-            // in it.
-            let mut concluding: Vec<usize> = Vec::new();
-            for rule in &self.compiled {
-                if rule.concludes == Some(ask.conclusion)
-                    && laid(rule)
-                    && let Some(of) = rule.of
-                    && !concluding.contains(&of)
-                {
-                    concluding.push(of);
-                }
-            }
-            for by in concluding {
-                let mut layer = QueryLayer::new();
-                for rule in &self.compiled {
-                    if laid(rule) && (rule.concludes != Some(ask.conclusion) || rule.of == Some(by))
-                    {
-                        layer = layer.with(rule.rule.clone());
-                    }
-                }
-                for rule in &ask.own {
-                    layer = layer.with(rule.clone());
-                }
-                asks.push((ask.conclusion, ask.select.clone(), layer, by));
+        // One query a relation some rule laid here concludes. The rules
+        // that conclude one relation are asked together: the engine says
+        // which of them each row came through.
+        let asks = self
+            .asks
+            .iter()
+            .filter(|ask| {
+                self.compiled.iter().any(|rule| {
+                    rule.concludes == Some(ask.conclusion) && rule.of.is_some() && laid(rule)
+                })
+            })
+            .map(|ask| (ask.conclusion, ask.select.clone()))
+            .collect();
+        let mut layer = QueryLayer::new();
+        for rule in &self.compiled {
+            if laid(rule) {
+                layer = layer.with(rule.rule.clone());
             }
         }
         let asked = Arc::new(Asked {
             asks,
+            laid: layer,
             kept: KeptRules::new(),
         });
         let mut kept = self.kept_asked();
@@ -1168,9 +1205,9 @@ impl Rules {
     ) -> Result<Answers, Error> {
         let mut rows = Vec::new();
         let asking = self.asking(&forms.words);
-        for (conclusion, select, laid, by) in &asking.asks {
+        for (conclusion, select) in &asking.asks {
             let (answered, report) = QueryLayer::from(memory)
-                .join(laid.clone())
+                .join(asking.laid.clone())
                 .keeping(&asking.kept)
                 .select(select.clone())
                 .perform(env)
@@ -1185,28 +1222,21 @@ impl Rules {
                 )));
             }
             for row in answered {
-                let mut form = None;
-                let mut concluded = None;
-                for (field, term) in row.terms().iter() {
-                    if field.ends_with("/in") {
-                        continue;
-                    }
-                    let Ok(value) = row
-                        .source()
-                        .lookup(term)
-                        .and_then(|binding| binding.content())
-                    else {
-                        continue;
-                    };
-                    match (field.as_str(), value) {
-                        ("this", Value::Entity(entity)) => form = Some(entity),
-                        ("this", _) => {}
-                        (_, value) => concluded = Some(value),
-                    }
-                }
-                if let (Some(form), Some(concluded)) = (form, concluded) {
-                    rows.push((*conclusion, form, concluded, *by));
-                }
+                let (Some(Value::Entity(form)), Some(concluded), Some(Value::Entity(through))) =
+                    (row.get(FORM), row.get(CONCLUDED), row.get(THROUGH))
+                else {
+                    continue;
+                };
+                // The engine answers through the rules laid over the
+                // query, and each of those that concludes is here.
+                let Some(by) = self.through.get(through) else {
+                    return Err(Error::Refused(format!(
+                        "the engine concluded {} through {through}, which is no rule about \
+                         syntax laid here",
+                        conclusion.written()
+                    )));
+                };
+                rows.push((*conclusion, form.clone(), concluded.clone(), *by));
             }
         }
         Ok(Answers { rows })
