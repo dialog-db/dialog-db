@@ -434,6 +434,31 @@ async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
     .await
 }
 
+/// A relation that derives itself holds a value twice over, of the entity's
+/// own fact and from the entity it points at, and one of the two goes: the
+/// row stays, whichever type its claim gives a number the facts hold as
+/// another (#1299).
+#[dialog_common::test]
+async fn it_keeps_a_live_recursion_whose_row_loses_one_of_two_supports() -> Result<()> {
+    let facts = "(assert (e:4 :g/a 4)) (assert (e:3 :g/a 4)) (assert (e:4 :g/p e:3))";
+    // The value it takes from the other goes, and then its own.
+    let writes: &[&str] = &[
+        "(assert (e:3 :g/a 0))",
+        "(assert (e:3 :g/a 4))",
+        "(assert (e:4 :g/a 1))",
+        "(retract (e:3 :g/a 4))",
+    ];
+    for claim in ["natural", "integer", "any"] {
+        let rules = format!(
+            "(claim (:d/t* {claim}) :demo.d/t)
+             (deduce (?x :d/t* ?v) (?x :g/a ?v))
+             (deduce (?x :d/t* ?v) (?x :g/p ?y) (?y :d/t* ?v))"
+        );
+        keeps(&[(&rules, "(select (?x :d/t* ?v))", facts, writes)]).await?;
+    }
+    Ok(())
+}
+
 /// A rule on a cycle is withdrawn, and a fact written, with one poll for
 /// both. The search follows the rules as they stand after, and its join on
 /// the state before meets the rule that was, where a read in a layer of what

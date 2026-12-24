@@ -712,7 +712,7 @@ What this changes for you:
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it.
-- **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer` (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
+- **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer`, and dropped one that rested on two facts when either went (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
 - **A concept of fields of cardinality many asked for one number** merges the scans of its fields where about a twentieth of its entities or more hold the number, and looks the other fields up entity by entity below that. The share was a third, as it still is for any other value, but a number's estimate was often far too high, so some that few entities hold were merged as well. Of 10,000 entities on a replica that holds none of the tree and fetches nothing ahead:
   - A number that 157 of them hold is looked up now, in the same 9 round trips. That fetches more blocks, 138 for 87, and with the tree at hand it takes about 1 ms for 24.
@@ -10098,8 +10098,8 @@ What this changes for you:
 - The reads an effect makes as a transaction commits are fetched ahead as a
   query's are. They were not before, whatever the budget.
 - A read whose blocks are all at hand looks nothing up ahead: it starts to
-  once a remote was asked for a block. A premise holds 16 rows ahead, and 256
-  once its reader has taken those. A reader that stops after a few rows may
+  once a remote was asked for a block. A premise holds 16 rows ahead of the
+  first, and 256 from the second on. A reader that stops after a few rows may
   have fetched some blocks it did not use, and waits for no more round trips.
 - `dialog_corpus::Likelihood` has a new variant, `Needed`. A new command,
   `Lookahead`, takes how many rows a premise is to hold (`Holding`) and
@@ -10109,6 +10109,9 @@ What this changes for you:
   `PreloadQueue::fetch`.
 - An error a premise finds while it looks ahead comes after the rows before
   it.
+- The sizes of a concept's fields, by which a plan chooses how to join them,
+  are estimated together and not one after the other, so a cold read of
+  several fields waits for fewer round trips whatever its budget.
 
 Why: a zero budget is there to refuse guesses. It also refused what the read
 was sure to ask for.

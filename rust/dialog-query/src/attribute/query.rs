@@ -36,10 +36,11 @@ pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 /// this one to look ahead. A reader that stops early never says so, so what
 /// it has taken is all there is to go by. A few rows are held from the first
 /// on, which costs a reader of one row a few blocks at most and saves every
-/// longer read a round trip, and [`PROBE_LOOKAHEAD`] once those were taken.
+/// longer read a round trip, and [`PROBE_LOOKAHEAD`] once it took a row that no
+/// other premise holds.
 fn held_ahead(taken: usize, others: usize) -> usize {
     const FIRST: usize = 16;
-    match taken.saturating_sub(others) < FIRST {
+    match taken <= others {
         true => FIRST,
         false => PROBE_LOOKAHEAD,
     }
@@ -246,16 +247,16 @@ mod tests {
         let env = Listening::to(Some(Likelihood::Needed));
         let mut read = Box::pin(pipelined(rows(1000), &env, probe));
         let mut held = Vec::new();
-        for taken in 1..=17 {
+        for taken in 1..=3 {
             read.next().await.expect("a row")?;
-            if matches!(taken, 1 | 2 | 16 | 17) {
+            if matches!(taken, 1 | 2 | 3) {
                 held.push(env.hinted.lock().expect("no panic").len());
             }
         }
         assert_eq!(
             held,
-            [16, 17, 31, 272],
-            "16 past the row probed until it took 16, then 256"
+            [16, 257, 258],
+            "16 past the first row, then 256 past each"
         );
         assert!(
             env.hinted
@@ -276,16 +277,16 @@ mod tests {
         Provider::<Lookahead>::execute(&env, holds).await;
         let mut read = Box::pin(pipelined(rows(1000), &env, probe));
         let mut hinted = Vec::new();
-        for taken in 1..=33 {
+        for taken in 1..=18 {
             read.next().await.expect("a row")?;
-            if matches!(taken, 17 | 32 | 33) {
+            if matches!(taken, 16 | 17 | 18) {
                 hinted.push(env.hinted.lock().expect("no panic").len());
             }
         }
         assert_eq!(
             hinted,
-            [32, 47, 288],
-            "16 ahead until it took 16 past those"
+            [31, 32, 273],
+            "16 ahead until it took one past those"
         );
         while read.next().await.transpose()?.is_some() {}
         assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");

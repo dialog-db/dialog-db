@@ -16,6 +16,7 @@ use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
+use futures_util::future::join_all;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -542,15 +543,23 @@ impl Conjunction {
         let mut min_size = u64::MAX;
         let mut max_size = 0u64;
         let mut balance = MERGE_COST_BALANCE as u64;
-        for (query, selector) in selectors {
+        // Each estimate descends the tree on its own, so the descents are made
+        // together: one after another each would wait for the one before it.
+        let checks: Vec<bool> = selectors
+            .iter()
+            .map(|(query, selector)| {
+                selector
+                    .as_ref()
+                    .is_ok_and(|selector| checks_cells(query, selector))
+            })
+            .collect();
+        let (queries, selectors): (Vec<_>, Vec<_>) = selectors.into_iter().unzip();
+        let sizes = join_all(selectors.into_iter().map(&estimate)).await;
+        for ((query, checks), size) in queries.into_iter().zip(checks).zip(sizes) {
             // A selector build failure or an unavailable estimate means
             // "range size unknown"; treat as maximally broad so an all-broad
             // join stays eligible and a genuinely selective one is never
             // wrongly merged on a missing estimate.
-            let checks = selector
-                .as_ref()
-                .is_ok_and(|selector| checks_cells(query, selector));
-            let size = estimate(selector).await;
             // The narrowest scan is the one the loop would drive from.
             if size < min_size {
                 balance = if !checks && asks_a_number(query, base) {

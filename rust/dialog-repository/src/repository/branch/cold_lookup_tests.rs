@@ -42,7 +42,7 @@ const HELD: usize = 40;
 /// The round trips a read of the entities that hold the text takes, in every
 /// order its blocks can be answered in. Looked up one after another, their
 /// leaves alone take 9.
-const TRIPS: usize = 6;
+const TRIPS: usize = 5;
 
 /// The same for the commit whose effect reads them.
 const COMMIT_TRIPS: usize = 7;
@@ -290,8 +290,8 @@ async fn it_leaves_no_lookup_to_another_read_when_a_reader_stops() -> Result<()>
             let read = read.take(taken).try_collect::<Vec<_>>();
             let (rows, rounds) = env.rounds(order, read).await;
             assert_eq!(rows?.len(), taken);
-            let (path, together) = rounds.split_at(4);
-            assert_eq!(path, [1; 4], "down to the leaf: {order:?}: {rounds:?}");
+            let (path, together) = rounds.split_at(3);
+            assert_eq!(path, [1, 1, 2], "both fields' paths: {order:?}: {rounds:?}");
             assert_eq!(together.len(), 1, "{taken} rows, {order:?}: {rounds:?}");
             assert!(
                 together[0] <= 16 + taken,

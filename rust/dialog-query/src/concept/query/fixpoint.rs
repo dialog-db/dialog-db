@@ -2341,6 +2341,10 @@ async fn derivable<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    // The table holds a row under its key, which holds a number and not the
+    // type it came in: the integer 4 taken from another entity and the
+    // natural 4 of its own fact are one row, whichever it was held as.
+    let key = row_key(row);
     let mut derived = Vec::new();
     for split in &member.rules {
         let mut seed = Match::eager();
@@ -2389,7 +2393,7 @@ where
             complete
                 .iter()
                 .filter_map(|complete| answer_complete(member, split, complete))
-                .filter(|candidate| candidate.row == *row),
+                .filter(|candidate| row_key(&candidate.row) == key),
         );
     }
     Ok(derived)
