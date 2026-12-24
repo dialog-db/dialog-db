@@ -3166,6 +3166,53 @@ What this changes for you:
 
 Why: what the check accepts must run (`.claude/rules/design-principles.md`). Found while testing #1077.
 
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value under cardinality many is one
+entry that holds both writes. A merge took an entry the other side had
+changed as one it had removed, and passed on only the writes the receiver
+had not seen. A write both sides held was dropped that way, and a later merge
+could drop the fact, on every replica and for good. Two replicas and one
+remote were enough. Saving a record writes its many-valued fields again,
+changed or not, and installing a rule again writes all of its facts, so either
+could be lost whole. A cardinality one value was lost the same way when two
+replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of
+a fact, each covering some of its writes, the second was worked out from the
+entry as it stood before the first, and the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- One way to lose a fact is left,
+  [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
+  commit writes two values of one attribute of an entity and one of them is
+  retracted, a merge can take the other away too. Written in two commits,
+  both are safe.
+- Nothing is repaired. A fact already lost is not brought back by the
+  upgrade: assert it again. A retracted fact that stayed is there until it is
+  retracted again.
+- A fact that lost only one of its writes still answers, but which revision
+  wrote it last can read wrong.
+- A group is safe only once every replica in it is upgraded. An older one can
+  still lose a fact, or bring a retracted one back, and the others take that
+  over.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  An older release reads what this one writes, and there is nothing to run.
+- Facts already lost do not return with the upgrade, and a group is safe only
+  once every replica is upgraded, since an older one passes its losses on.
+
 ### A value read through a fact-level `(option …)` keeps its type
 
 [#1077](https://github.com/dialog-db/dialog-db/issues/1077).
