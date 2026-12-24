@@ -54,8 +54,10 @@ relation is another claim, which is R54; many for one, `:xyz.badge/tag*` for
 `(?0 (:xyz.thing/size int) _)`. That head is the form a claim holds (asserted,
 with the notation's word `integer`): a stored rule holds the claim it was
 checked against, which is R54's "compiled version inlines unambiguously". The
-engine's body holds the same today for a scalar type (shown there); for a
-record's type it was not read.
+type is in the rule's entity and the engine cannot derive it (verified by the
+review of that document), so one text under two replicas' claims is two rules,
+and nobody is told (#1484). A stored, synced claim is what lets the check say
+so. For a record's type the engine's body was not read.
 
 ## What identifies it
 
@@ -78,9 +80,9 @@ Proposal, as the stored form's design has it: a fact beside the claim,
   the form and lists them. None: `Undeclared`, as today.
 - A writer who can assert a name fact can as well assert a claim: with the
   short name inside the content he adds a second claim of that name and gets
-  the same refusal. Keeping it inside would buy an index fact checked against
-  the content and cost a rename, which R66 asks for: "if I say renamed concept
-  / claim projected source should be reflecting new name".
+  the same refusal. Keeping it inside would cost a rename, which R66 asks for:
+  "if I say renamed concept / claim projected source should be reflecting new
+  name".
 - What stays true: a retracted name fact leaves new text `Undeclared`, and a
   peer's name fact makes new text ambiguous until an author chooses. Both show
   at the check. Wrong if a space has writers who may assert names, not claims.
@@ -95,11 +97,10 @@ Proposal, as the stored form's design has it: a fact beside the claim,
    list, none is `Undeclared`. A document's own claim comes first (proposal).
 3. **Set aside what cannot be used**: a value that is not a claim's form, or a
    name fact on an entity that holds none, is reported; the rest resolves.
-4. **Count the round trips** of a cold check; one text's names are asked together.
+4. **Count the round trips** of a cold check.
 
 What 0.6 fixes for good is the canonical value, a claim's bytes and so its
-entity: which of `( )` and `[ ]` is the plain list (the main document's choice
-1) and that a field's name is text. A claim's entity is new, so nothing moves.
+entity: the main document's choices 1 and 2. A claim's entity is new.
 
 ## To confirm
 
@@ -115,6 +116,5 @@ entity: which of `( )` and `[ ]` is the plain list (the main document's choice
 - Nothing is stored, synced or resolved: the test values claim forms and
   compares entities in one process. No peer's claim was written.
 - How a record's type stands in a rule's body; whether every type a claim can
-  write has a value; the lookup by name fact and its round trips.
-- The reader takes `(claim (:xyz.chat/say T))` as a form; the check was not
-  asked whether it accepts a claim of one part.
+  write has a value; the lookup by name fact and its round trips; whether the
+  check accepts `(claim (:xyz.chat/say T))`, a claim of one part.
