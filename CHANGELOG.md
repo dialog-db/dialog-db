@@ -621,6 +621,36 @@ them, and what a commit is accepted with has to be read afterwards.
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
 
+### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
+
+[#1431](https://github.com/dialog-db/dialog-db/issues/1431).
+
+A write waits in a buffer inside the tree until enough of them have gathered
+to be carried down to where entries are stored. A young branch therefore
+stores one entry, the first fact it ever wrote, and holds the rest in the
+buffer. A pull that took over a retraction of that first fact deleted the
+entry, and the buffer above it was dropped with it: facts nobody had
+retracted, the replica's own among them, and their history. It took a pull
+between two sides that had each made eight commits or more since they last
+met, by the side that had made more.
+
+What this changes for you:
+
+- A deletion inside the tree moves the writes buffered over what it empties
+  to where they still belong, so a pull loses none of them.
+- Nothing else reads or writes differently.
+
+Why: a buffered write is an entry of the tree like any other.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form.
+- A fact already lost does not come back by itself, nor by pulling a replica
+  that still has it: the damaged replica counts it as seen. Assert it again.
+- A replica on an older release can still lose facts in such a pull, and the
+  loss reaches the replicas that pull it. A group is safe once every replica
+  in it is upgraded.
+
 ### A stack keeps the layers of the head its primary stands at
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
@@ -1546,6 +1576,34 @@ Why: the notation is to resolve an attribute, and refuse an ambiguous
 one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
+
+### Writing the number a cell already answers with changes nothing, whatever other number stands beside it
+
+[#1426](https://github.com/dialog-db/dialog-db/issues/1426).
+
+A cardinality one cell can hold several claims at once, such as a `4` and a
+`4.3` two replicas wrote. A read answers with one of them, the elected claim,
+and writing the value it answers with is meant to do nothing. The write
+looked for any claim that reads as the written number instead. With `4`
+elected it could pick the `4.3`, which a reader of whole numbers sees as 4
+too. It then retired the `4`, wrote it again, and gave it the version of the
+`4.3`.
+
+What this changes for you:
+
+- Such a write commits nothing in the primary and in durable layers, as it
+  already did in session layers.
+- A write that does change the cell no longer copies the version of another
+  number that reads as the written one. Two values that share a version can
+  be taken for each other when replicas merge.
+
+Why: what a write replaces has to be the claim a read answers with.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form. A
+  number that was given another's version before keeps it until it is replaced
+  or retracted.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
@@ -2860,6 +2918,38 @@ What this changes for you:
 Why: the maintainer's ruling of 2026-12-19 makes an unbound layer a read
 of every layer; refusing it, or electing across layers in a rule but not
 in a select, answered the same read two ways.
+
+### Breaking: a live query answers what a fresh read does where another layer holds a value of a cell it reads
+
+[#1415](https://github.com/dialog-db/dialog-db/pull/1415), fixes [#1395](https://github.com/dialog-db/dialog-db/issues/1395) and
+[#1424](https://github.com/dialog-db/dialog-db/issues/1424).
+
+A subscription finds the rows a change reaches, and reads those again. It
+searched with each rule's body as it is stored, which takes one value of a cell
+across every layer, while the read evaluates the body within the layer it
+names. With `(w:1 :w/lo 6)` in `session:`, a write of `(w:1 :w/lo 1)` in the
+primary reached no row, and the live query kept the ones it had for good. The
+search now joins the bodies the read evaluates, each member in the same layer.
+
+What this changes for you:
+
+- A subscription, a live select and a live view over a stack or a branch with
+  an overlay give the rows a fresh read gives, where they left rows out or kept
+  some that no longer hold.
+- The same holds for a rule that reads a relation another rule derives: a value
+  that stopped being read there now reaches the rows above it, also where no
+  layer is involved and a rule's new value takes the place of another's.
+- A body that reads, in a layer it finds (`:in ?layer`), a relation whose rule
+  names its own layers or reads every layer is read again whole after a change
+  it may see, where it kept a wrong answer. A fresh read of it still answers by
+  how it is written
+  ([#1423](https://github.com/dialog-db/dialog-db/issues/1423)), and the live
+  one follows it.
+- In the Rust API, `concept::query::affected::affected_entities` takes the
+  `ConceptQuery` in place of its `ConceptDescriptor`, and `Application` has a
+  method `terms`, which has a default.
+
+Why: a live query is of use only where it says what asking again would say.
 
 ### Nothing an application or a rule writes names a `dialog.` relation, but three declarations
 
@@ -5622,6 +5712,29 @@ ranks in the head, so it cannot express this.
   the greatest rank. Read a notebook that uses `max` with this release or
   later. An older release refuses the `(max ?rank)` source itself, because
   it never expands it. An embedder has nothing to run.
+
+### A rule may have any number of premises
+
+[#1412](https://github.com/dialog-db/dialog-db/pull/1412), for
+[#1277](https://github.com/dialog-db/dialog-db/issues/1277).
+
+Each premise of a rule was read inside the next, and the stack a read took
+grew with the premises. Reading a rule with a few hundred overflowed it, which
+ends the process. The premises of a long rule are now run from a list, and the
+stack a read takes no longer grows with them.
+
+What this changes for you:
+
+- A rule of any number of premises answers a select, a subscription and a
+  commit. A chain of 200 relations, each derived by a rule of 30 premises, is
+  read with about 700 KiB of stack in an optimised native build.
+- Rules of up to 8 premises run as they did. A longer one gives the same rows
+  and reads the same facts when it did.
+- Planning still takes time that grows faster than the premises: 1,500
+  formulas that each read the one before take about a minute.
+
+Why: a rule arrives from a peer without the check its author met, and none a
+peer can write may end the process.
 
 ### Decimal rules require an explicit choice when precision could be lost
 
@@ -11850,6 +11963,80 @@ full evaluation to deductive rules that can derive for another entity
 than the one they read is not sound: a value derived at the entity
 read, or derived from another attribute written beside it, is missed
 as well.
+
+### Breaking: a report says which retracted facts were not stored
+
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1137](https://github.com/dialog-db/dialog-db/issues/1137).
+
+A retract of a fact only a rule derives was reported as retracted, and the
+fact went on being read.
+
+What this changes for you:
+
+- `Did::NotStored` is new: the facts a retract names that were not stored in
+  the layer it names. `Did::Retracted` holds only those that were. A retract
+  from a session layer also takes, by hiding it, a fact that reads in the
+  primary or a durable layer. A match on `Did` needs an arm for it.
+- A retract of a derived fact is still accepted: where the fact is stored
+  beside its derivation, it is taken.
+- If you stage a document yourself, have the transaction `tell` and give the
+  report what it told, with `DocumentReport::told`, once you have committed.
+  Until then every retract reads as `Did::Retracted`.
+
+Why: a check cannot know what is stored, and the commit does, whoever wrote
+the rule and whatever another writer took meanwhile.
+
+Compatibility: nothing stored changes.
+
+### Breaking: a retract of a name alone is refused
+
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1343](https://github.com/dialog-db/dialog-db/issues/1343).
+
+`(retract :todo/open)` of a concept was accepted and did nothing: a name is no
+rule's entity, and the concept went on answering.
+
+What this changes for you:
+
+- It is `Error::ByName` at the check, for any name, whether or not the session
+  has read a definition of it. The error gives the entity of each rule of that
+  name the session knows; retract those, `(retract rule:…)`.
+- A retract of any other entity no rule is stored under is taken as before,
+  and reported as `Did::NoRule`.
+
+Why: a name may be defined by several rules, some of them other writers', so
+which to take is the author's to say.
+
+Compatibility: nothing stored changes.
+
+### A commit can tell which retracted facts it found stored
+
+[#1433](https://github.com/dialog-db/dialog-db/pull/1433), for [#1137](https://github.com/dialog-db/dialog-db/issues/1137).
+
+A retraction of a fact that is not stored takes nothing: a rule derives it,
+another writer took it, or another layer holds it. The commit saw that and
+said nothing.
+
+What this changes for you:
+
+- `Transaction::tell(&retractions)`, and the same on a transaction through a
+  stack, has the commit put a `Retraction` in `retractions` for each fact the
+  transaction retracts without asserting it first: the layer, the fact, and
+  whether it was `held`.
+- For the primary and a durable layer, `held` is whether that layer stored the
+  fact. For a session layer it is whether that layer stored it, or it read as
+  stored in the primary or a durable layer, where the retraction hides it.
+- A retraction from a durable layer of a fact it stores, which a session layer
+  hides and a rule derives, takes the fact. It was dropped, and the fact stayed
+  stored.
+- What a rule retracts as the commit runs is not listed.
+- `BufferedBatch::apply_telling` is the same for a batch on a tree.
+
+Why: the commit reads a fact to take it out, so it knows at no further read,
+where a lookup before the commit costs one and can be overtaken by another
+writer.
+
+Compatibility: nothing stored changes, and a transaction that does not ask
+commits as before.
 
 ### A concept read copies no inner evaluation, and a concept's descriptor clones without copying its fields
 
