@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A fact written with no subject says its layer
 
-For [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
+[#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
 
 `(assert (:x/y {…} :in :channel))` is `(assert (:x/y! {…}))`, written in
 full. A fact with no subject took no `:in`, so one could be sent into
