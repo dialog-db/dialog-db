@@ -600,6 +600,140 @@ compiled rules.
   says is dropped. A write that says `:by` is refused
   (`Error::Refused`); `:deduced` was left as it is.
 
+### What was run in this piece, and what was not
+
+On `a11a0769`, each command alone, `CARGO_INCREMENTAL=0` (the one commit
+of code after it is the trim described under the table, and what was run
+again on it is said there):
+
+| command | result |
+|---|---|
+| `cargo test -p dialog-query --no-fail-fast` | lib 1491 passed, 3 ignored; the other targets 45, 13, 1, 1, 5, 22, 8 |
+| `cargo test -p dialog-repository --no-fail-fast` | lib 1864 passed; 7; doctests 24 |
+| `cargo test -p dialog-notation`, lib, doctests and its 128 test targets in batches of 16 (they do not fit on this machine's disk at once) | 1550 passed, 1 failed: `syntax_identity::it_names_and_encodes_every_fixture_form_as_recorded`, the recorded entity of a fixture's form, which fails on the base (see below) |
+| `SYNTAX_EVAL=engine`, `--test syntax_rule_told --test syntax_differential --test core_form --test syntax_keyed --test syntax_rules_engine` (on `ec41ce41`) | 6, 1, 5, 2 passed; `syntax_rules_engine` 49 passed, 3 failed, the three of the base (see below) |
+| `cargo clippy -p dialog-query -p dialog-notation -p dialog-repository --all-targets --all-features -- -D warnings` | clean |
+| `cargo fmt --all` | clean |
+
+The Perf gate, run here as CI runs it and writing under `target/` only
+(`perf sweep --out-dir target/perf-current`, then `perf compare
+perf/baseline target/perf-current`): **no regressions**, 44 scenarios,
+every counter unchanged. Two allocator counts of `subscribe-levels` read
+as improvements past the allowance (`free.calls` 3238 to 3205,
+`realloc.calls` 285 to 266); the base reads the same against the
+checked-in baseline, so that is the baseline's age and not this change.
+No baseline was touched.
+
+Against a sweep of the base (`5ce43ba6`) on the same machine (`perf
+compare --base`): 868 rows, none past tolerance. Instructions outside the
+allocator moved between -0.30% (`query-join`) and +0.14%
+(`concept-optional`). How much two sweeps of one commit differ here was
+not measured, so the rises were taken as real, and three places
+where a read that does not ask did work for the slot were removed (an
+absent binding made for every optional row, a table of rules built for
+every relation read, a read's extent rebuilt when told again that it does
+not ask). After that, against the base:
+
+| scenario | base | `a11a0769` | trimmed |
+|---|--:|--:|--:|
+| `concept-optional` | 132,369,435 | +0.141% | +0.048% |
+| `query-member` | 86,411,373 | +0.123% | +0.056% |
+| `rule-ranked` | 36,603,729 | +0.122% | +0.046% |
+| `commit-derived` | 58,654,282 | +0.101% | +0.064% |
+| `subscribe-fold` | 2,753,931 | +0.081% | +0.016% |
+| `rule-recursive` | 437,415,075 | +0.079% | +0.097% |
+| `subscribe-recursive` | 407,374,056 | +0.073% | +0.055% |
+| `rule-session` | 36,465,908 | +0.028% | +0.019% |
+| `number-point` | 18,588,584 | +0.032% | +0.033% |
+
+What is left, a twentieth of a percent, is a candidate carrying four bytes
+where it carried one flag, and the branches that ask whether the read
+asks; it was not taken further apart. After the trim the engine's suite,
+the tests of the slot in the three crates and the driver's tests were run
+again and pass; the whole sweep was not repeated, only these nine
+scenarios.
+
+Not verified:
+
+- The wasm targets were not built or run. The new tests carry the wasm
+  configure line and the filesystem scenarios are native only, as their
+  models are, but none ran in a browser.
+- `cargo clippy --all` over the whole workspace was not run; the three
+  crates touched were, and `cargo check --workspace --all-targets` passed
+  on `bf3fc955`.
+- The replication gate was not run. Nothing under `perf/baseline`,
+  `soak/baseline`, `rust/dialog-perf`, `rust/dialog-soak` or the workflow
+  was touched.
+- No older release was run against a rule that asks `by`; that it sets
+  such a rule aside follows from its strict reading of a stored body
+  (`rule::strict_tests`), not from a run.
+- A `by` read under `unless`, and one over a keyed collection's entries,
+  have no test.
+- The times above are three repetitions on a machine whose unchanged
+  expander moved by half between runs; the instruction counts are what to
+  read.
+
+### Calls taken in this piece, to confirm
+
+Each with the alternative in brackets.
+
+1. Built on (ii), the engine says the rule [(i), which needs no engine
+   change and costs a query a rule a round].
+2. The engine feature is a slot of the attribute read, `by`, beside `in`
+   and `deduced` [a term of a concept read; or a second relation the
+   engine derives beside each deduced one].
+3. A read that asks reads deduced facts alone [answer a written fact with
+   the rule absent, which makes `by` optional in every row and every rule
+   that reads it say what absent means].
+4. A fact two rules deduce is answered once for each, and a relation of one
+   value elects within each rule [one row, the rule that wins the
+   election, which hides the conflict the driver has to refuse].
+5. A rule is told by the rule as installed: a split head and a fold by the
+   rule written, a rule rewritten within a layer by its source [by the
+   head that produced the row, which is an entity no one installed].
+6. A `by` variable nothing else reads is kept in the canonical spelling
+   [spelled as a blank, as a variable in `deduced` is, which would make a
+   rule that asks one entity with a rule that does not though they read
+   different facts].
+7. `where.by` and the new public fields are marked breaking
+   (`feat(query)!`, `feat(notation)!`): an older release refuses the key
+   and sets such a rule aside [not breaking, since nothing stored changes].
+8. The notation spells it `:by` in the primitive fact form, as `:deduced`
+   is spelled [no spelling in the notation yet, and the driver alone uses
+   the engine's API].
+9. A write that says `:by` is refused; one that says `:deduced` is left
+   accepted and ignored, as it was [refuse both; or ignore both].
+10. What tells a rule about syntax: the entities of the ordinary rules the
+    engine-alone lowering compiles it to, the helpers the notation makes
+    for a fold left out; its own entity where it is one rule, a `rule:` of
+    the reference of the sorted list where it is several [one entity for
+    each compiled rule, which makes a rule with two variants conflict with
+    itself].
+11. The inversion's rules are told by the engine-alone identity, compiled
+    the first time a rule has to be named (an unnamed rule gone through, or
+    a conflict); a rule the engine-alone lowering refuses is told by what
+    the inversion compiles it to, which depends on how it is spelled [an
+    identity for each way; or compile both eagerly, about three times the
+    cost of reading rules].
+12. In the inversion a rule still concludes what fills its template with
+    the template's key, without the name [the value alone, which the
+    inversion cannot give while the driver fills templates].
+13. `through`, and the paths of a cycle or an endless expansion, keep the
+    bare name of a named rule (the least name where one rule has several)
+    and say `relation#segment` for an unnamed one; only a conflict says
+    `name#segment` [the segment everywhere].
+14. The segment is the first six characters of the entity's base58; an
+    unnamed rule is said by the least relation it concludes [eight
+    characters; every relation it concludes].
+15. A rule refused while it compiles, with no name, is called "the rule
+    that concludes :relation" [by its place in the text].
+16. A round is settled first by the rules as compiled, and regrouped by
+    entity only where that refuses [always by entity, which compiles the
+    engine-alone rules on every read of the inversion].
+17. No `CHANGELOG.md` entry for the driver's part: `syntax_rules` has none
+    on this branch (call 18 below). The engine slot and its spelling have
+    one.
+
 ## What was run, and what was not
 
 On the head of the second piece, each alone, `CARGO_INCREMENTAL=0`:
