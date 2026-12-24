@@ -1036,6 +1036,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         Proposition::Constraint(Constraint::StartsWith(_)) => "starts-with",
         Proposition::Constraint(Constraint::TypeOf(_)) => "type",
         Proposition::Constraint(Constraint::Coalesce(_)) => "coalesce",
+        Proposition::Constraint(Constraint::Partition(_)) => "collection/partition",
         Proposition::Resolver(_) => "resolver",
         Proposition::Shaped(_) => "shaped",
     };
@@ -1135,6 +1136,36 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "(_ claim/one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})",
             "({:payload {:item ?item}} entity/from ?this)",
         ]
+    );
+    // A partition holds the pattern its members are told by in its
+    // cell: the one premise, given back as written.
+    let compiled = phase::compile(
+        &phase::Definition::read(&one(
+            r#"(deduce {:when #{(_ claim/one {:the :demo.grocery/tags :of ?item :is ?tags})
+                              ({:of ?tags :by ["new" _]} collection/partition {:match ?new :rest _})}
+                      :assert #{(_ claim/one {:the :demo.grocery/new :of ?item :is ?new})}})"#,
+        ))
+        .map_err(|(_, e)| e)?,
+    )?;
+    let [Step::Deduce(rule)] = compiled.steps.as_slice() else {
+        panic!("{:?}", compiled.steps);
+    };
+    let partitions: Vec<&Proposition> = rule
+        .descriptor()
+        .when
+        .iter()
+        .filter(|proposition| kind(proposition) == "collection/partition")
+        .collect();
+    let [partition] = partitions.as_slice() else {
+        panic!("{:?}", rule.descriptor().when);
+    };
+    let back = engine::premises(partition)?;
+    let [premise] = back.as_slice() else {
+        panic!("{back:?}");
+    };
+    assert_eq!(
+        premise.form().to_string(),
+        r#"({:of ?tags :by ["new" _]} collection/partition {:match ?new :rest _})"#
     );
     Ok(())
 }

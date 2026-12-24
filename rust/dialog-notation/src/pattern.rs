@@ -16,6 +16,7 @@ use crate::syntax::{Parameters, Syntax};
 // without the repository.
 #[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub mod every;
+pub(crate) mod parts;
 
 /// What a pattern's variable took.
 ///
@@ -467,37 +468,77 @@ pub(crate) fn set(members: Vec<Syntax>) -> Option<Syntax> {
     ))
 }
 
-/// What a set of patterns binds against a set of trees. Each pattern
-/// before or after `...` takes a member of its own, and `... p` takes
-/// every member left, each matching `p`. A set has no order, so the
-/// members are tried in their order ([`rank`]) and the first way every
-/// pattern takes a member of its own is the one taken: `#{?p ?q}` binds
-/// two members, never one twice.
+/// What a set of patterns binds against a set of trees: the set is
+/// parted. A pattern written alone holds exactly one member, `... p`
+/// every member that fits `p`, and a member is in one part only, the
+/// most specific it fits ([`parts::parts`]). A member that fits no part
+/// means no match, so `#{?m}` is a set of one and `#{}` the empty set;
+/// `... ?others` and `... _` let every other member through.
+///
+/// Whether a member fits a part is asked of the two alone: a variable
+/// of the part takes any tree there, one written twice the same tree
+/// both times. What is bound already is compared once the set is
+/// parted, and never moves a member to another part. Neither the order
+/// the parts are written in nor the order of the members changes which
+/// part a member is in; `order` is the order a run's variable holds
+/// its members in.
+///
+/// A set pattern two of whose parts can hold one member, with neither
+/// the more specific, matches nothing: it is refused where a rule is
+/// defined ([`parts::check`]).
 fn among<'t>(
     mut given: Vec<&'t Syntax>,
     wanted: &[&Syntax],
-    bindings: Bindings<'t>,
+    mut bindings: Bindings<'t>,
     order: Order,
 ) -> Option<Bindings<'t>> {
-    let Run {
-        before,
-        rest,
-        after,
-    } = split(wanted)?;
-    // The patterns and the members are gathered, and ranked where the
-    // order is theirs.
+    // The patterns are read for their parts, each beside every other.
     if !burn(wanted.len() + given.len()) {
         return None;
     }
-    let own: Vec<&Syntax> = before.iter().chain(after).copied().collect();
+    if wanted.len() > 1
+        && !wanted
+            .iter()
+            .all(|part| burn_with(|left| bulk_upto(part, left).saturating_mul(wanted.len())))
+    {
+        return None;
+    }
+    let parts = parts::parts(wanted).ok()?;
     if order == Order::Ranked {
         if !burn_ranking(given.iter().copied()) {
             return None;
         }
         given.sort_by_cached_key(|member| rank(member));
     }
-    let mut taken = vec![false; given.len()];
-    take(&given, &mut taken, &own, rest, bindings, order)
+    let mut held: Vec<Vec<&'t Syntax>> = parts.iter().map(|_| Vec::new()).collect();
+    'members: for member in given {
+        for (part, held) in parts.iter().zip(held.iter_mut()) {
+            if !burn(1) {
+                return None;
+            }
+            if matches_in(member, part.pattern, Bindings::new(), order).is_some() {
+                held.push(member);
+                continue 'members;
+            }
+            if exhausted() {
+                return None;
+            }
+        }
+        // A member no part holds.
+        return None;
+    }
+    for (part, held) in parts.iter().zip(held) {
+        bindings = match part.run {
+            true => repeat(held.into_iter(), part.pattern, bindings, order)?,
+            false => {
+                let [member] = held.as_slice() else {
+                    return None;
+                };
+                matches_in(member, part.pattern, bindings, order)?
+            }
+        };
+    }
+    Some(bindings)
 }
 
 thread_local! {
@@ -587,31 +628,6 @@ fn held(tree: &Cow<'_, Syntax>, most: usize) -> usize {
 #[allow(clippy::ptr_arg)]
 pub(crate) fn burn_held(tree: &Cow<'_, Syntax>) -> bool {
     burn_with(|left| held(tree, left))
-}
-
-/// Burn what copying `bindings` takes: each name and what it holds
-/// ([`held`]).
-pub(crate) fn burn_bindings(bindings: &Bindings) -> bool {
-    burn_with(|most| {
-        let mut size = 0;
-        for (name, binding) in bindings {
-            size += COPY + name.len();
-            size += match binding {
-                Binding::One(tree) => held(tree, most),
-                Binding::Many(trees) => {
-                    COPY + trees.iter().map(|tree| held(tree, most)).sum::<usize>()
-                }
-                Binding::Row(row) => row
-                    .iter()
-                    .map(|(label, tree)| COPY + label.len() + held(tree, most))
-                    .sum(),
-            };
-            if size > most {
-                break;
-            }
-        }
-        size
-    })
 }
 
 /// What copying or comparing `tree` walks, its bulk: one for each of its
@@ -1262,59 +1278,11 @@ pub(crate) fn bounded_with<T>(
     (made, ran_out)
 }
 
-fn take<'t>(
-    given: &[&'t Syntax],
-    taken: &mut Vec<bool>,
-    own: &[&Syntax],
-    rest: Option<&Syntax>,
-    bindings: Bindings<'t>,
-    order: Order,
-) -> Option<Bindings<'t>> {
-    let Some((pattern, others)) = own.split_first() else {
-        // The members are looked over for those left.
-        if !burn(given.len()) {
-            return None;
-        }
-        let Some(repeated) = rest else {
-            // No rest: every member is taken, or the match fails.
-            return taken.iter().all(|taken| *taken).then_some(bindings);
-        };
-        // The members left are each matched by the rest.
-        let mut left = Vec::new();
-        for (member, taken) in given.iter().zip(taken.iter()) {
-            if !*taken {
-                left.push(*member);
-            }
-        }
-        return repeat(left.into_iter(), repeated, bindings, order);
-    };
-    for at in 0..given.len() {
-        if !burn(1) {
-            return None;
-        }
-        if taken[at] {
-            continue;
-        }
-        // A try copies what is bound so far.
-        if !burn_bindings(&bindings) {
-            return None;
-        }
-        let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
-            continue;
-        };
-        taken[at] = true;
-        if let Some(done) = take(given, taken, others, rest, bound, order) {
-            return Some(done);
-        }
-        taken[at] = false;
-    }
-    None
-}
-
 /// What a part of a pattern binds where the tree leaves it out: a
-/// part of variables binds nothing, as before; a set or a list that is a
-/// rest and nothing else, `#{... ?w}` or `[... ?w]`, takes no member,
-/// as it would of the empty one. Anything else has to be there.
+/// part of variables binds nothing, as before; a list that is a rest
+/// and nothing else, `[... ?w]`, or a set that is one run and nothing
+/// else, `#{... ?w}`, takes no member, as it would of the empty one.
+/// Anything else has to be there.
 fn absent<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<Bindings<'t>> {
     // The pattern is walked to see whether it says anything.
     if !burn_bulk(pattern) {
@@ -1323,22 +1291,23 @@ fn absent<'t>(pattern: &Syntax, bindings: Bindings<'t>, order: Order) -> Option<
     if unsaid(pattern) {
         return Some(bindings);
     }
-    /// What a run repeats, where it is a rest and nothing else.
-    fn alone<'a, P>(run: Run<'a, P>) -> Option<&'a Syntax> {
-        match (run.before, run.rest, run.after) {
-            ([], Some(repeated), []) => Some(repeated),
-            _ => None,
-        }
+    if !parts::may_be_absent(pattern) {
+        return None;
     }
-    let set;
-    let repeated = match pattern {
-        Syntax::Tuple(items) => alone(split(items)?),
-        _ => {
-            set = members_of(pattern)?;
-            alone(split(&set)?)
-        }
-    }?;
-    repeat(std::iter::empty(), repeated, bindings, order)
+    match pattern {
+        Syntax::Tuple(items) => items
+            .iter()
+            .filter_map(rest_of)
+            .try_fold(bindings, |bindings, repeated| {
+                repeat(std::iter::empty(), repeated, bindings, order)
+            }),
+        _ => members_of(pattern)?
+            .into_iter()
+            .filter_map(rest_of)
+            .try_fold(bindings, |bindings, repeated| {
+                repeat(std::iter::empty(), repeated, bindings, order)
+            }),
+    }
 }
 
 /// Whether `key` is the key that takes a map's other entries, `...`.
@@ -2456,32 +2425,139 @@ mod tests {
         assert_eq!(rewrite("(f {:a b})", "(f #{... ?r})", "x"), None);
     }
 
-    /// Two patterns of a set take two members: `#{?p ?q}` binds two
-    /// different members, never the first twice, and a set of one
-    /// member does not match it.
+    /// A set pattern parts a set: a part written alone holds exactly
+    /// one member, `... PATTERN` every member that fits it, and a member
+    /// is in one part only, the most specific it fits, wherever the
+    /// parts are written.
     #[test]
-    fn it_takes_a_member_of_its_own_for_each_pattern_of_a_set() {
-        assert_eq!(
-            rewrite("(f #{b a})", "(f #{?p ?q})", "(g ?p ?q)").as_deref(),
-            Some("(g a b)")
-        );
-        assert_eq!(rewrite("(f #{a})", "(f #{?p ?q})", "x"), None);
-        assert_eq!(rewrite("(f #{a b c})", "(f #{?p ?q})", "x"), None);
-        // A pattern that says what a member is takes that one, wherever
-        // it is written.
+    fn it_parts_a_set_by_the_most_specific_part_a_member_fits() {
+        // A pattern that says what a member is takes that one, and the
+        // variable beside it the one other.
+        for pattern in ["(f #{(assert ?a) ?other})", "(f #{?other (assert ?a)})"] {
+            assert_eq!(
+                rewrite("(f #{(retract y) (assert x)})", pattern, "(g ?a ?other)").as_deref(),
+                Some("(g x (retract y))")
+            );
+            // Exactly one member each: two that fit `(assert ?a)` do
+            // not, and neither does a third member.
+            assert_eq!(rewrite("(f #{(assert x) (assert y)})", pattern, "x"), None);
+            assert_eq!(
+                rewrite("(f #{(assert x) (retract y) (retract z)})", pattern, "x"),
+                None
+            );
+        }
+        // `assert` is taken by the part that names it, so the part that
+        // takes any operator holds every other member.
+        for pattern in [
+            "(f #{... (assert ?a) ... (?op ?x)})",
+            "(f #{... (?op ?x) ... (assert ?a)})",
+        ] {
+            assert_eq!(
+                rewrite(
+                    "(f #{(assert 1) (retract 2) (assert 3)})",
+                    pattern,
+                    "(g [... ?a] [... ?op] [... ?x])"
+                )
+                .as_deref(),
+                Some("(g [1 3] [retract] [2])")
+            );
+            // A member that fits no part: the pattern is closed.
+            assert_eq!(rewrite("(f #{(assert 1) :other})", pattern, "x"), None);
+            // A run holds none as well as several.
+            assert_eq!(
+                rewrite("(f #{})", pattern, "(g [... ?a] [... ?op])").as_deref(),
+                Some("(g [] [])")
+            );
+        }
+        // `...` alone, and `... ?others`, let every other member through.
         assert_eq!(
             rewrite(
-                "(f #{(retract y) (assert x)})",
-                "(f #{(assert ?a) ?other})",
-                "(g ?a ?other)"
+                "(f #{(assert 1) :other})",
+                "(f #{... (assert ?a) ...})",
+                "(g ... ?a)"
             )
             .as_deref(),
-            Some("(g x (retract y))")
+            Some("(g 1)")
+        );
+        assert_eq!(
+            rewrite(
+                "(f #{(assert 1) :other})",
+                "(f #{... ?others ... (assert ?a)})",
+                "(g [... ?a] [... ?others])"
+            )
+            .as_deref(),
+            Some("(g [1] [:other])")
         );
         assert_eq!(
             rewrite("(f #{2 1})", "(f #{1 2})", "ok").as_deref(),
             Some("ok")
         );
+    }
+
+    /// `#{?m}` is a set of one member and `#{}` the empty set: neither
+    /// takes the other, nor a set of more.
+    #[test]
+    fn it_takes_a_set_of_one_and_the_empty_set_for_what_they_are() {
+        assert_eq!(
+            rewrite("(f #{a})", "(f #{?m})", "(g ?m)").as_deref(),
+            Some("(g a)")
+        );
+        assert_eq!(rewrite("(f #{})", "(f #{?m})", "x"), None);
+        assert_eq!(rewrite("(f #{a b})", "(f #{?m})", "x"), None);
+        assert_eq!(rewrite("(f #{})", "(f #{})", "ok").as_deref(), Some("ok"));
+        assert_eq!(rewrite("(f #{a})", "(f #{})", "x"), None);
+    }
+
+    /// A set pattern whose parts do not say which of them holds a
+    /// member matches nothing: it is refused where a rule is defined
+    /// ([`parts::check`]), each with the reason the engine gives.
+    #[test]
+    fn it_matches_nothing_by_a_set_pattern_that_is_refused() {
+        use dialog_query::SetPatternError;
+        let check = |pattern: &str| parts::check(&one(pattern));
+        // Two parts that take any member.
+        assert_eq!(rewrite("(f #{b a})", "(f #{?p ?q})", "x"), None);
+        assert!(matches!(
+            check("(f #{?p ?q})"),
+            Err(SetPatternError::EqualSpecificity { .. })
+        ));
+        // A first member and the rest: a set has no first member.
+        for pattern in ["(f #{?first ... ?rest})", "(f #{... ?rest ?first})"] {
+            assert_eq!(rewrite("(f #{b a})", pattern, "x"), None);
+            let refused = check(pattern);
+            assert!(
+                matches!(&refused, Err(SetPatternError::PartAndRun { .. })),
+                "{pattern}: {refused:?}"
+            );
+            let said = refused.unwrap_err().to_string();
+            assert!(said.contains("a set has no first member"), "{said}");
+        }
+        // Two open maps that one member can fit, neither holding the
+        // other.
+        for pattern in [
+            "(f #{... {:a 1 ... _} ... {:b 2 ... _}})",
+            "(f #{... {:b 2 ... _} ... {:a 1 ... _}})",
+        ] {
+            assert_eq!(rewrite("(f #{{:a 1}})", pattern, "x"), None);
+            assert!(
+                matches!(
+                    check(pattern),
+                    Err(SetPatternError::EqualSpecificity { .. })
+                ),
+                "{pattern}"
+            );
+        }
+        // Two patterns no member fits both of are accepted.
+        assert_eq!(check("(f #{(assert ?a) (retract ?a)})"), Ok(()));
+        assert_eq!(
+            check("(f #{... (assert ?a) ... (?op ?x) ... ?others})"),
+            Ok(())
+        );
+        // A set nested in a pattern is checked too.
+        assert!(matches!(
+            check("(f [(g {:k #{?p ?q}})])"),
+            Err(SetPatternError::EqualSpecificity { .. })
+        ));
     }
 
     /// A key a map leaves out, or a named part a call leaves out,
@@ -2748,7 +2824,7 @@ mod tests {
             "`(app/do {:effect #{(assert ?fact) ... ?others} ... ?keys})",
             "`(app/do {:effect #{... ?others (assert ?fact)} ... ?keys})",
             "`(app/do {:effect #{... (assert ?fact)} :when #{... ?premise}})",
-            "`(app/do {:effect #{?one ...} ... ?keys})",
+            "`(app/do {:effect #{(retract ?one) ...} ... ?keys})",
             "`(app/do {:effect #{... ?all}})",
         ] {
             let written = held(pattern);

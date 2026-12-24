@@ -457,6 +457,14 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
             "{form} is no rule about syntax: a rule about syntax is a `deduce`"
         )));
     }
+    // A set pattern whose parts do not say which of them holds a
+    // member is refused here, where the rule is written.
+    for member in core.when.iter().chain(&core.unless) {
+        if let Some(pattern) = form_premise(&member.form).and_then(|(_, value)| held(value)) {
+            crate::pattern::parts::check(pattern)
+                .map_err(|error| Error::SetPattern(pattern.to_string(), error))?;
+        }
+    }
     let mut concludes = Vec::new();
     for member in &core.assert {
         let Some((_, relation, _)) = phase::fact_parts(&member.form) else {
@@ -981,12 +989,9 @@ impl Lowering {
                     carried.push(name.clone());
                 }
             }
-            // Each way a form fits is told from another where the ways
-            // may differ in more than the one variable kept: several
-            // variables that go together, or a part a template is filled
-            // with.
-            let each =
-                crate::pattern::every::choosy(pattern) && (kept.len() > 1 || !carried.is_empty());
+            // A form fits a pattern in one way or in none, so no way is
+            // told from another.
+            let each = false;
             let takes = kept
                 .iter()
                 .map(|name| match self.holds.get(name) {

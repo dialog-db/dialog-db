@@ -359,6 +359,11 @@ pub const FORM: &str = "syntax/form";
 /// that matches a form concludes one.
 pub const EXPANSION: &str = "syntax/expansion*";
 
+/// The engine's premise that a collection holds a member, `(?run
+/// collection/member _)`, which a rule about syntax says of what a run
+/// of its pattern took.
+const MEMBER: &str = "collection/member";
+
 /// The tests a rule about syntax asks of a part beside its pattern:
 /// `(keyword ?k)` and the rest ([`is_shaped`]). `keyword` and `text`
 /// test the value a part is; `variable`, `application`, `map`, `set`,
@@ -500,6 +505,11 @@ pub struct Rule {
     pattern: Syntax,
     when: Vec<(String, Syntax)>,
     unless: Vec<(String, Syntax)>,
+    /// The variables that hold a member, each `(?run collection/member
+    /// _)` among its premises: what a run of a set or a list took is not
+    /// empty. It is how a rule says so of a set, which has no first
+    /// member for a pattern to name.
+    holding: Vec<String>,
     /// The shapes its form does not have, each ``(unless (?f :syntax/form
     /// `pattern))``: the rule takes no form that one of them matches. It
     /// is how a rule is kept apart from another of its word.
@@ -702,6 +712,7 @@ impl Rule {
         };
         let mut pattern = None;
         let mut when = Vec::new();
+        let mut holding = Vec::new();
         let mut formulas = Vec::new();
         // The form each conclusion and the pattern are about: one
         // variable, the rule's form.
@@ -756,6 +767,26 @@ impl Rule {
                     }
                 }
                 about.push((subject, premise));
+                continue;
+            }
+            // What a run took holds a member, `(?run collection/member
+            // _)`: the engine's premise, asked here of what the pattern
+            // bound. It binds no member, since a rule takes a form one
+            // way.
+            if let Some((taken, MEMBER, member)) = super::formula_parts(&premise.form) {
+                match (taken, member) {
+                    (Syntax::Variable(name), Syntax::Blank) => holding.push(name.clone()),
+                    _ => {
+                        return refuse(
+                            premise,
+                            format!(
+                                "{} is read here as whether what a variable took holds a \
+                                 member, `(?run collection/member _)`, and names no member",
+                                premise.form
+                            ),
+                        );
+                    }
+                }
                 continue;
             }
             when.push(test(premise).map_err(|why| refusal(premise, why))?);
@@ -841,6 +872,25 @@ impl Rule {
                 );
             }
             unlike.push(shape.clone());
+        }
+        // A set pattern whose parts do not say which of them holds a
+        // member is refused here, where the rule is written: in the
+        // pattern of the form, in a shape it does not have, and in what
+        // a formula gives.
+        let read = pattern
+            .iter()
+            .chain(&unlike)
+            .chain(formulas.iter().chain(&without).map(|(_, _, output)| output));
+        for written in read {
+            if let Err(error) = crate::pattern::parts::check(written) {
+                return Err((
+                    core.when
+                        .first()
+                        .map(|member| member.at.clone())
+                        .unwrap_or_default(),
+                    Error::SetPattern(written.to_string(), error),
+                ));
+            }
         }
         let Some(pattern) = pattern else {
             return Err((
@@ -944,6 +994,7 @@ impl Rule {
             pattern,
             when,
             unless,
+            holding,
             unlike,
             without,
             otherwise,
@@ -1061,6 +1112,25 @@ impl Rule {
                 Some(false) => {}
                 Some(true) => return Ok(None),
                 None => return Err(self.spent(form)),
+            }
+        }
+        // What a run took holds a member; so does a set or a list a
+        // variable took whole.
+        for name in &self.holding {
+            let some = match bindings.get(name) {
+                Some(Binding::Many(taken)) => !taken.is_empty(),
+                Some(Binding::Row(row)) => !row.is_empty(),
+                Some(Binding::One(taken)) => match &**taken {
+                    Syntax::Tuple(items) => !items.is_empty(),
+                    set @ Syntax::Map(entries) => {
+                        !crate::select::is_empty_set(set) && !entries.is_empty()
+                    }
+                    _ => false,
+                },
+                None => false,
+            };
+            if !some {
+                return Ok(None);
             }
         }
         // A shape the form does not have: the rule leaves a form that

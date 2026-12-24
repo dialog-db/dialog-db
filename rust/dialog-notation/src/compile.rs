@@ -35,7 +35,7 @@ use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
     MapPattern, Negation, Parameters as Cells, Pattern, Premise as DialogPremise, Proposition,
-    Term as Variable,
+    SetPart, Term as Variable,
 };
 use serde_json::{Map, Value as Json, json};
 
@@ -2110,9 +2110,11 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The word a pattern each item of a run matches is written under,
-/// `[... (each PATTERN)]`.
-pub(crate) const EACH: &str = "each";
+/// The word a pattern each item of a run matches was written under,
+/// `[... (each PATTERN)]`, before it was written after `...` itself,
+/// `[... PATTERN]`: kept so that the old spelling is refused saying
+/// what to write.
+const EACH: &str = "each";
 
 /// The pattern a struct or a list is, a list written `[a b]`, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
@@ -2159,11 +2161,8 @@ fn shape(
     /// The list `items` are: `... ?run` after the first of them takes
     /// the ones after them, as a list, and the items written after that
     /// are the last of the list, `[?first ... ?between ?last]`.
-    /// `(each PATTERN)` after `...` is a pattern each of those items
-    /// matches, and each of its variables takes a list,
-    /// `[... (each {:sku ?skus})]`. It is spelled out because `...`
-    /// before a map in a tuple is a spread of rows where a view is laid
-    /// out (`crate::view::shape::spread`).
+    /// `... PATTERN` is a pattern each of those items matches, and each
+    /// of its variables takes a list, `[?head ... [?id ?quantity]]`.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
@@ -2176,39 +2175,14 @@ fn shape(
             Some(at) => {
                 let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
                     taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
+                    pattern if pattern.applies() == Some(EACH) => {
+                        return Err(Error::Unsupported(format!(
+                            "{node}: `... {pattern}` is written without `each`: the pattern \
+                             each item matches stands after `...` itself, `[... PATTERN]`"
+                        )));
+                    }
                     pattern => {
-                        // A call of one struct of field names is read
-                        // as its named parts, so `(each {:sku ?skus})`
-                        // is the record of them.
-                        let item = match pattern.operand() {
-                            Some(operand)
-                                if pattern.applies() == Some(EACH)
-                                    && operand.terms.is_empty()
-                                    && operand.items.len() == 1 =>
-                            {
-                                operand.items[0].clone()
-                            }
-                            Some(operand)
-                                if pattern.applies() == Some(EACH) && operand.items.is_empty() =>
-                            {
-                                Syntax::Map(
-                                    operand
-                                        .terms
-                                        .iter()
-                                        .map(|(key, value)| {
-                                            (Syntax::Reference(key.clone()), value.clone())
-                                        })
-                                        .collect(),
-                                )
-                            }
-                            _ => {
-                                return Err(Error::Unsupported(format!(
-                                    "`... {pattern}` where a value stands: a variable takes the \
-                                     parts not named, or `(each PATTERN)` matches each of them"
-                                )));
-                            }
-                        };
-                        each = Some(walk(&item, name, open)?);
+                        each = Some(walk(pattern, name, open)?);
                         None
                     }
                 };
@@ -2257,9 +2231,12 @@ fn shape(
             Syntax::Constant(value) => value.clone().into(),
             // A set, a map with no names, is a value Dialog-DB keeps as a
             // set: its members each once, in an order of its own. A set
-            // has no order to match its members in one by one, so a set
-            // of anything but constants is refused, and a set of
-            // constants is the value it is.
+            // of constants is the value it is. A set that holds a
+            // pattern parts a set: a member written alone holds exactly
+            // one member, `... PATTERN` every member that fits it, and a
+            // member is in one part only, the most specific it fits.
+            // Two parts that can hold one member with neither the more
+            // specific are refused here, where the rule is written.
             Syntax::Map(entries) if crate::select::is_set(node) => {
                 // The empty set, `#{}`, has no member.
                 let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
@@ -2267,21 +2244,28 @@ fn shape(
                 } else {
                     entries.iter().map(|(_, member)| member).collect()
                 };
-                let mut values = Vec::with_capacity(members.len());
-                for member in members {
-                    let Syntax::Constant(value) = member else {
-                        return Err(Error::Unsupported(format!(
-                            "{node}: a set whose member {member} is not a constant: a set has \
-                             no order to match its members in one by one"
-                        )));
-                    };
-                    values.push(value.clone());
+                if members
+                    .iter()
+                    .all(|member| matches!(member, Syntax::Constant(_)))
+                {
+                    let values = members.iter().filter_map(|member| match member {
+                        Syntax::Constant(value) => Some(value.clone()),
+                        _ => None,
+                    });
+                    return Ok(Value::Composite(
+                        dialog_corpus::Composite::set(values)
+                            .map_err(|error| refused("the set", error))?,
+                    )
+                    .into());
                 }
-                Value::Composite(
-                    dialog_corpus::Composite::set(values)
-                        .map_err(|error| refused("the set", error))?,
-                )
-                .into()
+                let mut parts = Vec::with_capacity(members.len());
+                for member in members {
+                    parts.push(match rest_of(member) {
+                        Some(repeated) => SetPart::run(walk(repeated, name, open)?),
+                        None => SetPart::one(walk(member, name, open)?),
+                    });
+                }
+                Pattern::set(parts).map_err(|error| Error::SetPattern(node.to_string(), error))?
             }
             // The entry under `...` is the entries not named, as a
             // struct.
@@ -2549,7 +2533,7 @@ const ARITHMETIC: [&str; 7] = [
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
-pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 22] = [
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 21] = [
     ("math/sum", &["of", "with"]),
     ("math/difference", &["of", "subtract"]),
     ("math/product", &["of", "times"]),
@@ -2571,8 +2555,12 @@ pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 22] = [
     ("layer/memory", &["name"]),
     ("dialog/position", &["member", "after", "before"]),
     ("collection/member", &["of"]),
-    ("collection/apart", &["of"]),
 ];
+
+/// The engine's partition of a list or a set by a pattern, as a rule
+/// names it: `({:of ?effects :by [:assert _]} collection/partition
+/// {:match ?asserts :rest ?others})`.
+pub(crate) const PARTITION: &str = "collection/partition";
 
 /// Whether a struct holds a variable, which a rule binds: a struct with
 /// none is a value.
@@ -3592,6 +3580,48 @@ impl Scope {
                     cells.insert(cell.into(), self.term(term, None)?);
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
+            }
+            // `(:collection/partition of: ?effects by: [:assert _] match:
+            // ?asserts rest: ?others)`: the engine's partition of a list
+            // or a set. `by:` is a pattern, written here and never a
+            // value read as one, and its variables are its own: none of
+            // them is a variable of the rule.
+            PARTITION if result.is_none() => {
+                let by = match formula.at("by").ok_or_else(|| missing("`by:` part"))? {
+                    Term::Struct(form) => {
+                        // A record of the pattern is read as a record is
+                        // where the rule stands: open, but in a rule of
+                        // the primitive forms, which says `...` where it
+                        // is.
+                        spelled(&shape(form, !self.facts, &mut |name| match name {
+                            Some(name) => Variable::var(name.to_string()),
+                            None => Variable::blank(),
+                        })?)?
+                    }
+                    Term::Formula(_) | Term::Fold { .. } => {
+                        return Err(Error::Refused(format!(
+                            "({name} …): `by:` is a pattern, the one every member that fits \
+                             it is told by, and not a value computed"
+                        )));
+                    }
+                    Term::Variable(_) | Term::Blank => json!({ "?": {} }),
+                    other => self.term(other, None)?,
+                };
+                let of = match (formula.at("of"), &formula.subject) {
+                    (Some(of), _) | (None, Some(of)) => self.term(of, None)?,
+                    (None, None) => return Err(missing("`of:` part")),
+                };
+                let mut cells = Map::new();
+                cells.insert("of".into(), of);
+                cells.insert("by".into(), by);
+                for cell in ["match", "rest"] {
+                    let term = match formula.at(cell) {
+                        Some(term) => self.term(term, None)?,
+                        None => json!({ "?": {} }),
+                    };
+                    cells.insert(cell.into(), term);
+                }
+                Ok(json!({ "assert": PARTITION, "where": cells }))
             }
             "value" | "==" if result.is_none() => {
                 let this = self.term(subject()?, None)?;

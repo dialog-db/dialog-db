@@ -20,7 +20,7 @@
 //!    the tree it is, and what the rules read of it is held as facts in
 //!    memory, nothing committed. A pattern is matched by the notation's
 //!    matcher, the one today's expander matches by
-//!    ([`every`](crate::pattern::every::every), each way
+//!    ([`every`](crate::pattern::every::every), the one way
 //!    [`matches_in`](crate::pattern::matches_in) fits), so a pattern
 //!    means here what it means there.
 //! 2. The engine is asked one query a relation of the notation's own,
@@ -35,10 +35,8 @@
 //! bounds: how many expansions one written form may take
 //! ([`STEPS`](crate::phase::expand::STEPS)), and how large it may grow,
 //! the bounds today's expander holds a form to, refused with its errors.
-//! A form a pattern fits in more ways than are kept
-//! ([`MOST`](crate::pattern::every::MOST)), or that costs more work to
-//! match or to fill than one form is granted, is refused alone, and the
-//! other forms of the text stand.
+//! A form that costs more work to match or to fill than one form is
+//! granted is refused alone, and the other forms of the text stand.
 //!
 //! # Forms inside a form
 //!

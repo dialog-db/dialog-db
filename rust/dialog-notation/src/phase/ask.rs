@@ -358,29 +358,10 @@ fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
                     named.push(crate::pattern::rest(match run {
                         Syntax::Variable(run) => Syntax::Variable(run.clone()),
                         Syntax::Blank => fresh(),
-                        // `(each PATTERN)`, which each of those items
-                        // matches, named as any pattern is: what names
-                        // a part of it takes a list.
-                        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::compile::EACH) =>
-                        {
-                            let each = match operand.items.as_slice() {
-                                [each] if operand.terms.is_empty() => each.clone(),
-                                _ => Syntax::Map(
-                                    operand
-                                        .terms
-                                        .iter()
-                                        .map(|(key, value)| {
-                                            (Syntax::Reference(key.clone()), value.clone())
-                                        })
-                                        .collect(),
-                                ),
-                            };
-                            crate::phase::apply(
-                                crate::compile::EACH,
-                                vec![named_pattern(&each, fresh)],
-                            )
-                        }
-                        other => other.clone(),
+                        // A pattern each of those items matches, named
+                        // as any pattern is: what names a part of it
+                        // takes a list.
+                        other => named_pattern(other, fresh),
                     }));
                     // The items written after the run are the last of
                     // the list, each named as the first are.

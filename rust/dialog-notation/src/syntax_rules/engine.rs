@@ -20,7 +20,7 @@ use super::lower::whole::{
 use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Survey, Takes};
 use super::{Eval, fit, record};
 use crate::live::Reader;
-use crate::pattern::every::{GaveUp, MOST, every};
+use crate::pattern::every::{GaveUp, every};
 use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
 use crate::phase::{self, Kind};
@@ -993,10 +993,9 @@ impl Rules {
     /// parts kept.
     ///
     /// The patterns of a form's word match it within the budget one
-    /// form may spend ([`FORM_WORK`]), and a pattern gives no more than
-    /// [`MOST`] ways. A form a pattern gives up on is refused, that
-    /// form alone ([`Outcome::Refused`]): nothing is kept of it, and the
-    /// other forms stand.
+    /// form may spend ([`FORM_WORK`]). A form a pattern gives up on is
+    /// refused, that form alone ([`Outcome::Refused`]): nothing is kept
+    /// of it, and the other forms stand.
     pub fn held<'f>(&self, forms: &[&'f Syntax]) -> Result<Held<'f>, Error> {
         let mut held = Held {
             facts: Vec::with_capacity(forms.len()),
@@ -1279,14 +1278,6 @@ impl Rules {
     fn gave_up_on(&self, form: &Syntax, read: &Read, gave_up: GaveUp) -> Error {
         let rules: Vec<String> = read.rules.iter().map(|rule| self.called(*rule)).collect();
         match gave_up {
-            GaveUp::Ways => Error::Refused(format!(
-                "{form}: the pattern {} of {} matches it in more than {MOST} ways. Each way is \
-                 a fact the rule reads, so the form is refused rather than given some of them: \
-                 name fewer members of a set in one pattern, or one member in each of several \
-                 rules",
-                read.said.tree,
-                named(rules.iter()),
-            )),
             GaveUp::Budget => spent(form, &rules),
         }
     }

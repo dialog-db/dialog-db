@@ -154,9 +154,76 @@ fn pairs_at(operand: &Parameters) -> Option<(usize, &str, &str)> {
 /// the rules the pattern lowers to.
 const OPTIONAL: usize = 3;
 
-/// How many members of one set a pattern may name: each is tried as
-/// every member the ones before it left.
-const MEMBERS: usize = 2;
+/// The engine's partition of the list `of` by the pattern `by`: the
+/// members that fit it under `matched`, the others under `rest`.
+fn partition(of: Syntax, by: Syntax, matched: Syntax, rest: Syntax) -> Syntax {
+    phase::apply_parts(
+        record(vec![("of", of), ("by", by)], None),
+        crate::compile::PARTITION,
+        record(vec![("match", matched), ("rest", rest)], None),
+    )
+}
+
+/// `pattern` with a blank where a variable stands: what tells the
+/// members of a part of a set says what fits, and binds nothing. A
+/// variable written twice says two parts are alike, so it is kept, and
+/// is the pattern's own there.
+fn unnamed(pattern: &Syntax) -> Syntax {
+    fn count(node: &Syntax, seen: &mut BTreeMap<String, usize>) {
+        match node {
+            Syntax::Variable(name) => *seen.entry(name.clone()).or_default() += 1,
+            Syntax::Application(..) if node.applies() == Some(QUOTE) => {}
+            Syntax::Application(operator, operand) => {
+                count(operator, seen);
+                for part in operand.items.iter().chain(operand.terms.values()) {
+                    count(part, seen);
+                }
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries {
+                    count(key, seen);
+                    count(value, seen);
+                }
+            }
+            Syntax::Tuple(items) => items.iter().for_each(|item| count(item, seen)),
+            _ => {}
+        }
+    }
+    fn blanked(node: &Syntax, seen: &BTreeMap<String, usize>) -> Syntax {
+        match node {
+            Syntax::Variable(name) if seen.get(name).copied().unwrap_or(0) < 2 => Syntax::Blank,
+            Syntax::Application(..) if node.applies() == Some(QUOTE) => node.clone(),
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(blanked(operator, seen)),
+                Parameters {
+                    items: operand
+                        .items
+                        .iter()
+                        .map(|item| blanked(item, seen))
+                        .collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(key, term)| (key.clone(), blanked(term, seen)))
+                        .collect(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (blanked(key, seen), blanked(value, seen)))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(|item| blanked(item, seen)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    let mut seen = BTreeMap::new();
+    count(pattern, &mut seen);
+    blanked(pattern, &seen)
+}
 
 /// Whether `node` is a set or a list that says only `... rest`: what a
 /// key left out of a form matches, binding nothing.
@@ -300,11 +367,20 @@ fn listed(node: &Syntax, out: &mut BTreeSet<String>) {
 }
 
 /// The variables the templates of `rule` write as members one at a time
-/// ([`listed`]).
+/// ([`listed`]), and those a premise reads the members of.
 fn membered(rule: &Core) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for member in &rule.assert {
         listed(&member.form, &mut out);
+    }
+    // A premise that reads the members of what a variable took,
+    // `(?members collection/member ?member)`, reads the forms too.
+    for member in rule.when.iter().chain(&rule.unless) {
+        if let Some((Syntax::Variable(name), "collection/member", _)) =
+            phase::formula_parts(&member.form)
+        {
+            out.insert(name.clone());
+        }
     }
     out
 }
@@ -1232,10 +1308,7 @@ impl Lowering {
         let others = self.fresh("terms");
         let mut nothing = Syntax::Map(Vec::new());
         for _ in 0..self.depth {
-            nothing = list(
-                Vec::new(),
-                Some(phase::apply(crate::compile::EACH, vec![nothing])),
-            );
+            nothing = list(Vec::new(), Some(nothing));
         }
         self.added
             .push(phase::apply_parts(others.clone(), "=", nothing));
@@ -1276,7 +1349,7 @@ impl Lowering {
                 self.depth += 1;
                 let each = self.pattern(other);
                 self.depth -= 1;
-                Some(phase::apply(crate::compile::EACH, vec![each?]))
+                Some(each?)
             }
         };
         let mut items = Vec::new();
@@ -1312,137 +1385,190 @@ impl Lowering {
                     vec![("operator", operator), ("operand", operand)],
                 ))
             }
+            // The empty set, kept as one blank member: no other set is.
+            Syntax::Map(_) if crate::select::is_empty_set(node) => Ok(kept(
+                "map",
+                vec![(
+                    "entries",
+                    list(
+                        vec![list(vec![Syntax::Blank, quote(&Syntax::Blank)], None)],
+                        None,
+                    ),
+                )],
+            )),
+            // A set pattern parts the members of a set: a part written
+            // alone holds exactly one member, `... PATTERN` every member
+            // that fits it, and a member is in one part only, the most
+            // specific it fits. The parts are read in that order
+            // ([`crate::pattern::parts`]), whatever order they are
+            // written in.
             Syntax::Map(entries) if crate::select::is_set(node) => {
-                let Run { before, rest, .. } =
-                    run(entries.iter().map(|(_, member)| member).collect()).closed(node)?;
-                let entries = match (before.as_slice(), rest) {
+                let wanted: Vec<&Syntax> = entries.iter().map(|(_, member)| member).collect();
+                let parts = crate::pattern::parts::parts(&wanted)
+                    .map_err(|error| Error::SetPattern(node.to_string(), error))?;
+                let entries = match parts.as_slice() {
                     // The set of one member, which is no blank: the
                     // empty set is kept as one of a blank member.
-                    ([member], None) => {
-                        let member = self.member(member)?;
+                    [only] if !only.run => {
+                        let member = self.member(only.pattern)?;
                         list(vec![list(vec![Syntax::Blank, member], None)], None)
                     }
                     // Every member, as the value keeps them.
-                    ([], Some(rest)) => match rest {
-                        // A template writes the members one at a time:
-                        // each member, where the set is not the empty
-                        // one, which is kept as one blank member and is
-                        // a rule of its own ([`emptied_sets`]).
-                        // The empty set, kept as one blank member, in
-                        // the variant of the rule that reads it so:
-                        // what takes its members holds none.
-                        Some(rest @ Syntax::Variable(name)) if self.empties.contains(name) => {
-                            self.hold(name, Holds::Items, rest)?;
-                            list(
-                                vec![list(vec![Syntax::Blank, quote(&Syntax::Blank)], None)],
-                                None,
-                            )
-                        }
-                        Some(rest @ Syntax::Variable(name))
-                            if self.depth == 0 && self.membered.contains(name) =>
-                        {
-                            self.hold(name, Holds::Items, rest)?;
-                            self.added.push(phase::apply(
-                                "unless",
-                                vec![phase::apply_parts(
-                                    rest.clone(),
-                                    "=",
-                                    list(vec![quote(&Syntax::Blank)], None),
-                                )],
-                            ));
-                            list(
-                                Vec::new(),
-                                Some(phase::apply(
-                                    crate::compile::EACH,
-                                    vec![list(vec![Syntax::Blank, rest.clone()], None)],
-                                )),
-                            )
-                        }
-                        Some(rest @ Syntax::Variable(name)) => {
-                            self.hold(name, Holds::Entries, rest)?;
-                            rest.clone()
-                        }
-                        Some(Syntax::Blank) | None => Syntax::Blank,
-                        Some(other) => {
-                            return Err(unsupported(format!(
-                                "{node}: `... {other}`, a pattern each member is to match,"
-                            )));
-                        }
-                    },
-                    // Some member, the others let be.
-                    ([member], Some(None | Some(Syntax::Blank))) => {
-                        let entries = self.fresh("members");
-                        // The member is read before what its pattern
-                        // says of it.
-                        let at = self.added.len();
-                        let member = self.member(member)?;
-                        self.added.insert(
-                            at,
-                            phase::apply_parts(
-                                entries.clone(),
-                                "collection/member",
-                                list(vec![Syntax::Blank, member], None),
-                            ),
-                        );
-                        entries
-                    }
-                    // Several members, or one and what is left: each is
-                    // taken out of what the one before it left, so they
-                    // are different members, and what the last leaves
-                    // is every other one.
-                    (members, rest) => {
-                        if self.depth > 0 {
-                            return Err(unsupported(format!(
-                                "{node}: members of a set named inside a pattern each part matches"
-                            )));
-                        }
-                        // Each member named is tried as every member
-                        // left, so a set of `n` is read `n` times over
-                        // for each: nothing on the engine limits what a
-                        // match may cost, so the lowering does.
-                        if members.len() > MEMBERS {
-                            return Err(unsupported(format!(
-                                "{node}: more than {MEMBERS} members of one set named in a pattern \
-                                 ({} here: each is tried as every member the ones before it \
-                                 left, and nothing limits what a match may cost)",
-                                members.len()
-                            )));
-                        }
-                        let entries = self.fresh("members");
-                        let last = match rest {
-                            Some(Some(rest @ Syntax::Variable(name))) => {
+                    [only] if matches!(only.pattern, Syntax::Variable(_) | Syntax::Blank) => {
+                        match only.pattern {
+                            // The empty set, kept as one blank member, in
+                            // the variant of the rule that reads it so:
+                            // what takes its members holds none.
+                            rest @ Syntax::Variable(name) if self.empties.contains(name) => {
+                                self.hold(name, Holds::Items, rest)?;
+                                list(
+                                    vec![list(vec![Syntax::Blank, quote(&Syntax::Blank)], None)],
+                                    None,
+                                )
+                            }
+                            // A template writes the members one at a
+                            // time: each member, where the set is not
+                            // the empty one, which is kept as one blank
+                            // member and is a rule of its own
+                            // ([`emptied_sets`]).
+                            rest @ Syntax::Variable(name)
+                                if self.depth == 0 && self.membered.contains(name) =>
+                            {
+                                self.hold(name, Holds::Items, rest)?;
+                                self.added.push(phase::apply(
+                                    "unless",
+                                    vec![phase::apply_parts(
+                                        rest.clone(),
+                                        "=",
+                                        list(vec![quote(&Syntax::Blank)], None),
+                                    )],
+                                ));
+                                list(
+                                    Vec::new(),
+                                    Some(list(vec![Syntax::Blank, rest.clone()], None)),
+                                )
+                            }
+                            rest @ Syntax::Variable(name) => {
                                 self.hold(name, Holds::Entries, rest)?;
                                 rest.clone()
                             }
-                            Some(Some(Syntax::Blank) | None) | None => self.fresh("members"),
-                            Some(Some(other)) => {
-                                return Err(unsupported(format!(
-                                    "{node}: `... {other}`, a pattern each member is to match,"
-                                )));
-                            }
-                        };
+                            _ => Syntax::Blank,
+                        }
+                    }
+                    // Several parts, or members that each fit a pattern:
+                    // each part takes, of what the more specific parts
+                    // left, the members that fit it, by the engine's
+                    // partition.
+                    parts => {
+                        if self.depth > 0 {
+                            return Err(unsupported(format!(
+                                "{node}: the parts of a set inside a pattern each part matches"
+                            )));
+                        }
+                        let entries = self.fresh("members");
                         let at = self.added.len();
                         let mut reads = Vec::new();
-                        let mut left = entries.clone();
-                        for (place, member) in members.iter().enumerate() {
-                            let next = match place + 1 == members.len() {
-                                true => last.clone(),
-                                false => self.fresh("members"),
+                        // What takes every member the parts before it
+                        // left, as the value keeps them, is what the
+                        // last of them leaves.
+                        let others = parts.iter().find_map(|part| match part.pattern {
+                            rest @ Syntax::Variable(name)
+                                if part.run && !self.membered.contains(name) =>
+                            {
+                                Some((name.clone(), rest.clone()))
+                            }
+                            _ => None,
+                        });
+                        let told: Vec<_> = parts
+                            .iter()
+                            .filter(|part| {
+                                !(part.run
+                                    && matches!(part.pattern, Syntax::Variable(_) | Syntax::Blank))
+                            })
+                            .collect();
+                        // The empty set is kept as one blank member,
+                        // which is no member of it.
+                        let mut left = match (told.is_empty(), &others) {
+                            (true, Some((_, others))) => others.clone(),
+                            _ => self.fresh("members"),
+                        };
+                        reads.push(partition(
+                            entries.clone(),
+                            list(vec![Syntax::Blank, quote(&Syntax::Blank)], None),
+                            Syntax::Blank,
+                            left.clone(),
+                        ));
+                        for (place, part) in told.iter().enumerate() {
+                            let before = self.added.len();
+                            if part.run {
+                                self.depth += 1;
+                            }
+                            let member = self.pattern(part.pattern);
+                            if part.run {
+                                self.depth -= 1;
+                            }
+                            let member = member?;
+                            // What tells the members of a part is one
+                            // pattern: a member whose own pattern needs
+                            // premises beside it cannot be told by it.
+                            if self.added.len() != before {
+                                return Err(unsupported(format!(
+                                    "{node}: `{}`, a part of a set told by more than one pattern \
+                                     over a member (a set or a map inside it),",
+                                    part.pattern
+                                )));
+                            }
+                            let taken = self.fresh("members");
+                            let next = match (place + 1 == told.len(), &others) {
+                                (true, Some((_, others))) => others.clone(),
+                                _ => self.fresh("members"),
                             };
-                            let member = self.member(member)?;
-                            reads.push(phase::apply_parts(
+                            reads.push(partition(
                                 left,
-                                "collection/apart",
-                                list(
-                                    vec![list(vec![Syntax::Blank, member], None), next.clone()],
-                                    None,
-                                ),
+                                list(vec![Syntax::Blank, unnamed(&member)], None),
+                                taken.clone(),
+                                next.clone(),
+                            ));
+                            let entry = list(vec![Syntax::Blank, member], None);
+                            reads.push(phase::apply_parts(
+                                taken,
+                                "=",
+                                match part.run {
+                                    // Each variable of the pattern takes a
+                                    // list, of what it took of each member.
+                                    true => list(Vec::new(), Some(entry)),
+                                    // Exactly one member.
+                                    false => list(vec![entry], None),
+                                },
                             ));
                             left = next;
                         }
-                        // With no `...` the set holds no other member.
-                        if rest.is_none() {
-                            reads.push(phase::apply_parts(left, "=", list(Vec::new(), None)));
+                        match parts.iter().find(|part| {
+                            part.run && matches!(part.pattern, Syntax::Variable(_) | Syntax::Blank)
+                        }) {
+                            // With no `...` the set holds no other member.
+                            None => {
+                                reads.push(phase::apply_parts(left, "=", list(Vec::new(), None)))
+                            }
+                            Some(part) => match part.pattern {
+                                rest @ Syntax::Variable(name) if others.is_some() => {
+                                    self.hold(name, Holds::Entries, rest)?;
+                                }
+                                // A template writes the members one at
+                                // a time: the form each is.
+                                rest @ Syntax::Variable(name) => {
+                                    self.hold(name, Holds::Items, rest)?;
+                                    reads.push(phase::apply_parts(
+                                        left,
+                                        "=",
+                                        list(
+                                            Vec::new(),
+                                            Some(list(vec![Syntax::Blank, rest.clone()], None)),
+                                        ),
+                                    ));
+                                }
+                                _ => {}
+                            },
                         }
                         // The members are read before what their
                         // patterns say of them.
@@ -1757,7 +1883,7 @@ impl Lowering {
                 self.depth += 1;
                 let each = self.template(each);
                 self.depth -= 1;
-                Some(phase::apply(crate::compile::EACH, vec![each?]))
+                Some(each?)
             }
             Some(None) => {
                 return Err(unsupported(format!(

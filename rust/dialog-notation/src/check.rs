@@ -1342,6 +1342,7 @@ mod tests {
             Error::Placed(..) => "placed",
             Error::Subjectless(_) => "subjectless",
             Error::Refused(_) => "refused",
+            Error::SetPattern(..) => "set-pattern",
             Error::Coded(..) => "coded",
             Error::Unplaced(_) => "unplaced",
             Error::Sent(_) => "sent",

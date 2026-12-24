@@ -69,27 +69,96 @@ the rule of each candidate it merges, and saying it costs nothing a
 measurement shows (`design/macros/engine-gaps.md`). It is in the engine and
 not in the driver so that any rule can ask it.
 
-### A formula takes a member out of a collection and gives what is left
+### A set pattern parts a set
 
-`collection/apart` (`dialog-query`, `formula::collection::Apart`) gives one
-row for each place of a list, or each member of a set: the list of two, the
-member there and the collection without it. `collection/member` gives a
-member and says nothing of the others, so a rule could not name two different
-members of one collection, nor one member and every other.
+A pattern may be a set of patterns (`dialog-query`, `Pattern::Set`,
+`SetPattern`, `SetPart`). It parts the members of a set: a part written
+alone holds exactly one member, a run, `... PATTERN`, holds every member
+that fits its pattern, and a member is in one part only. `#{... (assert ?a)
+... (?op ?x)}` over `#{(assert 1) (retract 2) (assert 3)}` binds `?a` to
+`[1 3]`, `?op` to `[retract]` and `?x` to `[2]`: `assert` is taken by the
+part that names it, so the part that takes any operator holds the others.
+No order of the set and no order of writing is part of what it means.
 
 What this changes for you:
 
-- New formula `collection/apart`, with one input `of` and its value `is`, in
-  the engine's registry and among the formulas a rule of the notation may
-  name: `(?tags collection/apart [?first ?others])`. Asked again of
-  `?others` it gives a second member, different from the first.
-- A list keeps its order without the member; a value a list holds twice is
-  taken from each place, as two rows only where what is left differs. A
-  value that is neither a list nor a set gives no row.
+- A member that fits two parts is in the more specific one, decided from
+  the left: a part written out says more than a variable, a variable
+  written twice more than one written once, a closed list or map more than
+  an open one. `(assert ?a)` is more specific than `(?op :b)`.
+- A pattern is closed: a member that fits no part means no match. `...`
+  alone, or `... ?others`, lets the others through; a variable is the least
+  specific run. `#{?m}` is a set of one member and `#{}` the empty set.
+- A set pattern is refused where it is made (`Pattern::set`,
+  `SetPatternError`), which is where the rule that holds it is written or
+  decoded: `EqualSpecificity` where two parts can hold one member and
+  neither is the more specific (`#{?p ?q}`, two open maps of different
+  keys), `PartAndRun` where a part written alone and a run are alike
+  (`#{?first ... ?rest}`: a set has no first member, so say that a run is
+  not empty by a premise over what it takes, `(?rest collection/member _)`,
+  and use a list where a first item is meant), and `CannotTell` where the
+  check cannot decide. Two parts no member can fit both of are accepted,
+  `#{(assert ?a) (retract ?b)}`.
+- A run of a variable binds the set of its members. A run of a pattern
+  binds each of its variables to a list, of what it took of each member in
+  the set's own order. Whether a member fits a part is asked of the two
+  alone; what is bound already is compared after the set is parted and
+  moves no member to another part.
+- The parts are kept in one order whatever order they are written in, and
+  whatever their variables are called, so a rule whose set pattern is
+  written in another order is the same rule under the same entity.
+  `SetPattern::order` gives that order for parts held elsewhere.
+- In the notation a set that holds a pattern is a set pattern, in a read, a
+  constraint and a rule about syntax; a set of constants is the value it
+  was. A set of anything but constants was refused before ("a set has no
+  order to match its members in one by one"). A refused set pattern is
+  `Error::SetPattern`, with the engine's reason.
+- A rule about syntax read a set pattern as every way of choosing members
+  for its parts, so `#{(assert ?fact) ... ?others}` matched once for each
+  `assert`. It now means exactly one `assert` and the others. Every member
+  of a kind is a run and a premise over it: `#{... (assert ?facts) ...}`
+  with `(?facts collection/member ?fact)`. A pattern matches a form in one
+  way, so the refusal of a form matched in more than 1024 ways is gone.
+- A rule about syntax of today's expander may say that what a variable took
+  holds a member, `(?assert collection/member _)`, among its premises.
+- `collection/apart`, which this section's earlier work added and no
+  release had, is removed: a pattern, or `collection/partition`, says what
+  it was for.
 
-Why: a pattern takes a list apart from its ends and a map by its keys;
-"some member, and the rest" had no form. A syntax rule that names several
-members of one set needs it, and so does any rule over pairs of members.
+Why: a set has no order, so a pattern that named "the first member and the
+rest" meant whichever member the matcher tried first, and a rule about
+syntax meant every choice at once, which cost a form of forty effects two
+million tries. Parting says what each kind of member is once, costs one
+pass, and is the same on every replica.
+
+### A premise parts a list or a set by a pattern
+
+`collection/partition` (`dialog-query`, `constraint::Partition`) takes a
+list or a set under `of` and a pattern under `by`, and gives the members
+that fit the pattern under `match` and the others under `rest`, each a
+collection of the kind it was given, a list in the order it had:
+``({:of #{:a '(assert :b) :c} :by ['assert _]} collection/partition {:match
+?asserts :rest ?others})``.
+
+What this changes for you:
+
+- New: `Constraint::Partition`, `Partition::new`, and the wire form
+  `{"assert": "collection/partition", "where": {"of", "by": {"match": …},
+  "match", "rest"}}`. `of` has to be bound; `match` and `rest` are bound by
+  it, or compared where they are bound already.
+- `by` is a pattern the rule holds, never a value read as a pattern when
+  the rule runs. Its variables are its own: one written twice says two
+  parts of a member are alike, and none binds or reads a variable of the
+  rule, so two rules that differ in what they call them are one rule.
+- The notation writes it as a premise of two records, in a rule of the
+  primitive forms and as a named formula, `(:collection/partition of:
+  ?effects by: [:assert _] match: ?asserts rest: ?others)`.
+- It is named beside `collection/member`, not `set/partition`, since it
+  parts a list as well.
+
+Why: it is what a set pattern is made of, said as a premise for a rule that
+wants one part and what is left, and for a collection a rule has bound some
+other way than by a pattern.
 
 ### A list pattern says what each item of a list is
 
@@ -114,10 +183,10 @@ What this changes for you:
   `is_constant`, `is_bound`).
 - A variable inside such a pattern is typed as the list it holds; what it
   takes of one item is matched untyped.
-- The notation writes it `[... (each PATTERN)]`, in a read, a constraint and
-  a head: `(deduce (?o :order/skus ?skus) (?o :order/lines [... (each {:sku
-  ?skus})]))`. It is spelled out because `...` before a map in a tuple
-  already means a spread of rows where a view is laid out.
+- The notation writes it `[... PATTERN]`, in a read, a constraint and a
+  head: `(deduce (?o :order/skus ?skus) (?o :order/lines [... {:sku
+  ?skus}]))`, and `[?head ... [?id ?quantity]]`. `[... (each PATTERN)]`,
+  which it was first written as and no release had, is refused saying so.
 - A rule that holds one stores it under `each` in place of `...` in the
   pattern's wire form, and the rule's identity covers it.
 
@@ -166,6 +235,18 @@ read it short of a formula for each length.
   named as it was. A rule that names last items, or a pattern for each item
   of a run, is new on the wire: a release before this one does not decode
   its pattern, and sets the rule aside as it does any rule it cannot read.
+- A set pattern is stored under `set` (the parts written alone) and `runs`
+  in a pattern's wire form, and `collection/partition` is a premise no
+  release before this one knows. Such a release does not decode a rule that
+  holds either, and sets it aside and reports it as it does any rule it
+  cannot read, while everything else answers as before (not run against an
+  older release; it follows from the strict reading of a stored body). A
+  stored set pattern that this release refuses, one a peer wrote with two
+  parts that are not told apart, does not decode either and is set aside
+  the same way. The format of a rule's body is not raised: no rule stored
+  before holds either, every one reads as it did and keeps its bytes and
+  its entity, nothing stored is rewritten, and an embedder has nothing to
+  run.
 
 ### A query layer keeps the store its queries read its changes from
 

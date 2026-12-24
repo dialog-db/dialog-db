@@ -94,7 +94,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "set/one-member-and-rest",
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m)
-           (?f :syntax/form `(app/set #{?m ... ?others})))
+           (?f :syntax/form `(app/set #{... ?members}))
+           (?members collection/member ?m))
          (deduce (?f :syntax/expansion `(app/members #{... ?all}))
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
@@ -104,7 +105,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "set/gathered-as-parts",
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m)
-           (?f :syntax/form `(app/set #{?m ... ?others})))
+           (?f :syntax/form `(app/set #{... ?members}))
+           (?members collection/member ?m))
          (deduce (?f :syntax/expansion `(app/list ... ?all))
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
@@ -134,6 +136,161 @@ const OWN: &[(&str, &str, &[&str])] = &[
             "(app/exactly #{(right 2) (left 1)})",
             "(app/exactly #{(left 1) (right 2) 3})",
         ],
+    ),
+    // What a set pattern means: it parts a set. A part written alone
+    // holds exactly one member, `... PATTERN` every member that fits
+    // it, a member is in the most specific part it fits, and one that
+    // fits none means no match. Each case is written in both orders of
+    // its parts.
+    (
+        "parted/empty",
+        "(deduce (?f :syntax/expansion `(app/none))
+           (?f :syntax/form `(app/part #{})))",
+        &["(app/part #{})", "(app/part #{1})", "(app/part #{1 2})"],
+    ),
+    (
+        "parted/one",
+        "(deduce (?f :syntax/expansion `(app/one ?m))
+           (?f :syntax/form `(app/part #{?m})))",
+        &["(app/part #{})", "(app/part #{1})", "(app/part #{1 2})"],
+    ),
+    (
+        "parted/one-pattern",
+        "(deduce (?f :syntax/expansion `(app/one ?a))
+           (?f :syntax/form `(app/part #{(item ?a)})))",
+        &[
+            "(app/part #{(item 1)})",
+            "(app/part #{(item 1) (item 2)})",
+            "(app/part #{(other 1)})",
+            "(app/part #{})",
+        ],
+    ),
+    (
+        "parted/two-patterns",
+        "(deduce (?f :syntax/expansion `(app/pair ?a ?b))
+           (?f :syntax/form `(app/part #{(item ?a) (other ?b)})))",
+        &[
+            "(app/part #{(item 1) (other 2)})",
+            "(app/part #{(other 2) (item 1)})",
+            "(app/part #{(item 1)})",
+            "(app/part #{(item 1) (other 2) 3})",
+            "(app/part #{(item 1) (item 2) (other 3)})",
+        ],
+    ),
+    (
+        "parted/two-patterns-other-order",
+        "(deduce (?f :syntax/expansion `(app/pair ?a ?b))
+           (?f :syntax/form `(app/part #{(other ?b) (item ?a)})))",
+        &[
+            "(app/part #{(item 1) (other 2)})",
+            "(app/part #{(other 2) (item 1)})",
+            "(app/part #{(item 1)})",
+            "(app/part #{(item 1) (other 2) 3})",
+            "(app/part #{(item 1) (item 2) (other 3)})",
+        ],
+    ),
+    (
+        "parted/runs",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] [... ?x]))
+           (?f :syntax/form `(app/part #{... (assert ?a) ... (?op ?x)})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(retract 2)})",
+            "(app/part #{(assert 1)})",
+            "(app/part #{})",
+            "(app/part #{(assert 1) 5})",
+        ],
+    ),
+    (
+        "parted/runs-other-order",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] [... ?x]))
+           (?f :syntax/form `(app/part #{... (?op ?x) ... (assert ?a)})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(retract 2)})",
+            "(app/part #{(assert 1)})",
+            "(app/part #{})",
+            "(app/part #{(assert 1) 5})",
+        ],
+    ),
+    (
+        "parted/runs-open",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] [... ?x]))
+           (?f :syntax/form `(app/part #{... (assert ?a) ... (?op ?x) ...})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(assert 1) 5 (retract 2) :six})",
+            "(app/part #{5})",
+            "(app/part #{})",
+        ],
+    ),
+    (
+        "parted/runs-open-other-order",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] [... ?x]))
+           (?f :syntax/form `(app/part #{... ... (?op ?x) ... (assert ?a)})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(assert 1) 5 (retract 2) :six})",
+            "(app/part #{5})",
+            "(app/part #{})",
+        ],
+    ),
+    (
+        "parted/runs-others",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] #{... ?other}))
+           (?f :syntax/form `(app/part #{... (assert ?a) ... (?op ?x) ... ?other})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(assert 1) 5 (retract 2) :six})",
+            "(app/part #{5})",
+            "(app/part #{})",
+        ],
+    ),
+    (
+        "parted/runs-others-other-order",
+        "(deduce (?f :syntax/expansion `(app/parted [... ?a] [... ?op] #{... ?other}))
+           (?f :syntax/form `(app/part #{... ?other ... (?op ?x) ... (assert ?a)})))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(assert 1) 5 (retract 2) :six})",
+            "(app/part #{5})",
+            "(app/part #{})",
+        ],
+    ),
+    (
+        "parted/run-members-read",
+        "(claim (:t/asserted* any) :app.t/asserted)
+         (deduce (?f :t/asserted* ?fact)
+           (?f :syntax/form `(app/part #{... (assert ?facts) ...}))
+           (?facts collection/member ?fact))
+         (deduce (?f :syntax/expansion `(app/asserted #{... ?all}))
+           (?f :syntax/form `(app/part ?any))
+           (?f :t/asserted* (distinct ?all)))",
+        &[
+            "(app/part #{(assert 1) (retract 2) (assert 3)})",
+            "(app/part #{(retract 2)})",
+        ],
+    ),
+    // Refused where the rule is read, both ways alike: two open maps one
+    // member can fit, neither holding the other, and a first member
+    // beside the rest, which a set has none of.
+    (
+        "parted/open-maps-refused",
+        "(deduce (?f :syntax/expansion `(app/none))
+           (?f :syntax/form `(app/part #{... {:a 1 ... _} ... {:b 2 ... _}})))",
+        &["(app/part #{{:a 1}})"],
+    ),
+    (
+        "parted/first-and-rest-refused",
+        "(deduce (?f :syntax/expansion `(app/one ?first))
+           (?f :syntax/form `(app/part #{?first ... ?rest})))",
+        &["(app/part #{1 2})"],
+    ),
+    (
+        "parted/equal-parts-refused",
+        "(deduce (?f :syntax/expansion `(app/pair ?p ?q))
+           (?f :syntax/form `(app/part #{?p ?q})))",
+        &["(app/part #{1 2})"],
     ),
     (
         "keys/after-positional",
@@ -172,19 +329,22 @@ const OWN: &[(&str, &str, &[&str])] = &[
         &["(app/opt {:when #{(a) (b)} :x 1})", "(app/opt {:x 1})"],
     ),
     (
-        "ways/several",
+        "members/each-pair",
         "(claim (:t/pair* any) :app.t/pair)
          (deduce (?f :t/pair* [?a ?b])
-           (?f :syntax/form `(app/pairs #{?a ?b ... ?others})))
+           (?f :syntax/form `(app/pairs #{... ?members}))
+           (?members collection/member ?a)
+           (?members collection/member ?b))
          (deduce (?f :syntax/expansion `(app/list ... ?all))
            (?f :syntax/form `(app/pairs ?any))
            (?f :t/pair* (distinct ?all)))",
         &["(app/pairs #{1 2})"],
     ),
     (
-        "ways/expansion-of-each",
+        "members/expansion-of-each",
         "(deduce (?f :syntax/expansion `(app/one ?m))
-           (?f :syntax/form `(app/any #{?m ... ?others})))",
+           (?f :syntax/form `(app/any #{... ?members}))
+           (?members collection/member ?m))",
         &["(app/any #{1})", "(app/any #{1 2})"],
     ),
     (
@@ -236,7 +396,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/item* any) :app.t/item)
          (claim (:t/count integer) :app.t/count)
          (deduce (?f :t/item* ?x)
-           (?f :syntax/form `(app/bag #{?x ... ?others})))
+           (?f :syntax/form `(app/bag #{... ?members}))
+           (?members collection/member ?x))
          (deduce (?f :t/count ?n)
            (?f :syntax/form `(app/bag ?any))
            (?f :t/item* (count ?n)))
@@ -250,7 +411,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/item* any) :app.t/item)
          (claim (:t/count integer) :app.t/count)
          (deduce (?f :t/item* ?x)
-           (?f :syntax/form `(app/bag #{?x ... ?others})))
+           (?f :syntax/form `(app/bag #{... ?members}))
+           (?members collection/member ?x))
          (deduce (?f :t/count ?n)
            (?f :syntax/form `(app/bag ?any))
            (?f :t/item* (count ?n)))
@@ -326,7 +488,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "told/premises-in-another-order",
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m) :name :app/member
-           (?f :syntax/form `(app/set #{?m ... ?others})))
+           (?f :syntax/form `(app/set #{... ?members}))
+           (?members collection/member ?m))
          (deduce (?f :syntax/expansion `(app/members #{... ?all})) :name :app/gather
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))
@@ -334,7 +497,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?form :t/member* (distinct ?every))
            (?form :syntax/form `(app/set ?whole)))
          (deduce (?form :t/member* ?one)
-           (?form :syntax/form `(app/set #{?one ... ?more})))",
+           (?form :syntax/form `(app/set #{... ?every}))
+           (?every collection/member ?one))",
         &["(app/set #{1 2 3})", "(app/set #{})"],
     ),
     (
@@ -346,13 +510,6 @@ const OWN: &[(&str, &str, &[&str])] = &[
         &["(app/wrap t:1)"],
     ),
 ];
-
-/// A pattern names more than two members of one set. Each is taken out
-/// of what the one before it left (`collection/apart`), so a set of `n`
-/// members is read `n` times over for each, and nothing on the engine
-/// limits what a match may cost: the inversion refuses the form that
-/// costs too much, and the engine-alone lowering the rule.
-const SET_MANY_MEMBERS: &str = "2. more than two members of one set, and no limit on cost";
 
 /// The members a set pattern takes, or the entries of a map, written
 /// as the parts of a call or a list: the value keeps them as pairs of
@@ -411,21 +568,13 @@ const WORDING: &str = "12. both refuse, in different words";
 /// to. A case named whole is one whose rules the engine-alone lowering
 /// refuses and the inversion accepts. See the [module](self).
 const GAPS: &[(&str, &str)] = &[
-    (
-        "a_form_matched_in_too_many_ways_is_refused_alone#1",
-        SET_MANY_MEMBERS,
-    ),
-    (
-        "a_form_that_costs_too_much_to_match_is_refused_alone#1",
-        SET_MANY_MEMBERS,
-    ),
     ("own/formula/supplied-in-rule/rules", WORDING),
     ("own/keys/keyword-named-in-order/0", PAIRS_BY_PATTERN),
     ("own/keys/keyword-twice/0", PAIRS_BY_PATTERN),
     ("own/keys/pair-left-to-later-parts/0", PAIRS_BY_PATTERN),
     ("own/same/sets/0", SAME_BY_VALUE),
     ("own/set/gathered-as-parts", GATHERED_AS_PARTS),
-    ("own/ways/several", GATHERED_AS_PARTS),
+    ("own/members/each-pair", GATHERED_AS_PARTS),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
         WORDING,
@@ -564,6 +713,171 @@ async fn given(case: &Case, eval: Eval) -> Result<Given> {
         }
     }
     Ok(given)
+}
+
+/// What each form of a `parted/` case of [`OWN`] comes to, whichever
+/// way it is evaluated: the one form it expands to, or `None` where no
+/// rule takes it. The two ways are not only alike, they give what was
+/// decided a set pattern means.
+const PARTED: &[(&str, &[Option<&str>])] = &[
+    ("parted/empty", &[Some("(app/none)"), None, None]),
+    ("parted/one", &[None, Some("(app/one 1)"), None]),
+    (
+        "parted/one-pattern",
+        &[Some("(app/one 1)"), None, None, None],
+    ),
+    (
+        "parted/two-patterns",
+        &[
+            Some("(app/pair 1 2)"),
+            Some("(app/pair 1 2)"),
+            None,
+            None,
+            None,
+        ],
+    ),
+    (
+        "parted/two-patterns-other-order",
+        &[
+            Some("(app/pair 1 2)"),
+            Some("(app/pair 1 2)"),
+            None,
+            None,
+            None,
+        ],
+    ),
+    (
+        "parted/runs",
+        &[
+            Some("(app/parted [1 3] [retract] [2])"),
+            Some("(app/parted [] [retract] [2])"),
+            Some("(app/parted [1] [] [])"),
+            Some("(app/parted [] [] [])"),
+            None,
+        ],
+    ),
+    (
+        "parted/runs-other-order",
+        &[
+            Some("(app/parted [1 3] [retract] [2])"),
+            Some("(app/parted [] [retract] [2])"),
+            Some("(app/parted [1] [] [])"),
+            Some("(app/parted [] [] [])"),
+            None,
+        ],
+    ),
+    (
+        "parted/runs-open",
+        &[
+            Some("(app/parted [1 3] [retract] [2])"),
+            Some("(app/parted [1] [retract] [2])"),
+            Some("(app/parted [] [] [])"),
+            Some("(app/parted [] [] [])"),
+        ],
+    ),
+    (
+        "parted/runs-open-other-order",
+        &[
+            Some("(app/parted [1 3] [retract] [2])"),
+            Some("(app/parted [1] [retract] [2])"),
+            Some("(app/parted [] [] [])"),
+            Some("(app/parted [] [] [])"),
+        ],
+    ),
+    (
+        "parted/runs-others",
+        &[
+            Some("(app/parted [1 3] [retract] #{})"),
+            Some("(app/parted [1] [retract] #{5 :six})"),
+            Some("(app/parted [] [] #{5})"),
+            Some("(app/parted [] [] #{})"),
+        ],
+    ),
+    (
+        "parted/runs-others-other-order",
+        &[
+            Some("(app/parted [1 3] [retract] #{})"),
+            Some("(app/parted [1] [retract] #{5 :six})"),
+            Some("(app/parted [] [] #{5})"),
+            Some("(app/parted [] [] #{})"),
+        ],
+    ),
+];
+
+/// A set pattern parts a set, the same whichever way the rule is
+/// evaluated and in whichever order its parts are written: a part
+/// written alone holds exactly one member, `... PATTERN` every member
+/// that fits it, `assert` is taken by the part that names it and not by
+/// the part that takes any operator, a member that fits no part means
+/// no match, and `...` and `... ?other` let the others through.
+#[dialog_common::test]
+async fn a_set_pattern_parts_a_set_the_same_both_ways() -> Result<()> {
+    for (name, expected) in PARTED {
+        let (_, rules, forms) = OWN
+            .iter()
+            .find(|(own, _, _)| own == name)
+            .with_context(|| format!("the case {name}"))?;
+        assert_eq!(forms.len(), expected.len(), "{name}");
+        let written = trees(rules)?;
+        let mut asked = Vec::new();
+        for form in *forms {
+            asked.extend(trees(form)?);
+        }
+        for eval in [Eval::Inverted, Eval::Engine] {
+            let read = Rules::of_by(&written, eval)
+                .map_err(|error| anyhow::anyhow!("{name} by {eval:?}: {error}"))?;
+            let (operator, _profile) = test_session_with_peer().await;
+            let expanded = read.expand(&asked, &operator).await?;
+            for ((form, expanded), expected) in forms.iter().zip(expanded).zip(*expected) {
+                let came: Option<Vec<String>> = match expanded {
+                    Ok(expanded) => Some(expanded.forms.iter().map(said).collect()),
+                    Err(dialog_notation::Error::Unknown(_)) => None,
+                    Err(error) => anyhow::bail!("{name} by {eval:?}: {form}: {error}"),
+                };
+                let expected = match expected {
+                    Some(text) => Some(trees(text)?.iter().map(said).collect::<Vec<_>>()),
+                    None => None,
+                };
+                assert_eq!(
+                    came, expected,
+                    "{name} by {eval:?}: {form} comes to {expected:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A set pattern whose parts do not say which of them holds a member
+/// is refused where the rule is read, the same both ways, each with the
+/// engine's own reason.
+#[dialog_common::test]
+async fn a_set_pattern_that_cannot_part_a_set_is_refused_both_ways() -> Result<()> {
+    use dialog_notation::Error;
+    use dialog_query::SetPatternError;
+    for eval in [Eval::Inverted, Eval::Engine] {
+        for (name, equal) in [
+            ("parted/open-maps-refused", true),
+            ("parted/equal-parts-refused", true),
+            ("parted/first-and-rest-refused", false),
+        ] {
+            let (_, rules, _) = OWN
+                .iter()
+                .find(|(own, _, _)| *own == name)
+                .with_context(|| format!("the case {name}"))?;
+            let refused = Rules::of_by(&trees(rules)?, eval).map(|_| ());
+            assert!(
+                match (&refused, equal) {
+                    (Err(Error::SetPattern(_, SetPatternError::EqualSpecificity { .. })), true) =>
+                        true,
+                    (Err(Error::SetPattern(_, SetPatternError::PartAndRun { .. })), false) => true,
+                    _ => false,
+                },
+                "{name} by {eval:?}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Every case: the ones written here, then the ones the driver wrote

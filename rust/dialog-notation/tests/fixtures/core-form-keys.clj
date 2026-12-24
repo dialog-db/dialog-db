@@ -12,28 +12,35 @@
 ; have places for other keys, `:name` and `:description`, but `do` lets
 ; its other keys be.
 
-; Writing and deducing: the two forms.
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{?first ... ?assert} :retract #{... ?retract}
-                                :deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
-         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
-                                    :assert  #{?first ... ?assert}
-                                    :retract #{... ?retract}}))
-                   (?f :syntax/expansion* `(deduce {:when   #{... ?premise}
-                                    :assert #{?fact ... ?deduce}}))}
-         :name   :do/both})
-(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{?first ... ?retract}
-                                :deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
+; Writing and deducing: the two forms. A set has no first member for a
+; pattern to name, so that a key holds a fact is a premise over what its
+; run took.
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
+                                :deduce #{... ?deduce} :when #{... ?premise} ... _}))
+                   (?assert collection/member _)
+                   (?deduce collection/member _)}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
-                                    :retract #{?first ... ?retract}}))
+                                    :retract #{... ?retract}}))
                    (?f :syntax/expansion* `(deduce {:when   #{... ?premise}
-                                    :assert #{?fact ... ?deduce}}))}
+                                    :assert #{... ?deduce}}))}
+         :name   :do/both})
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert #{... ?assert} :retract #{... ?retract}
+                                :deduce #{... ?deduce} :when #{... ?premise} ... _}))
+                   (?retract collection/member _)
+                   (?deduce collection/member _)}
+         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
+                                    :assert  #{... ?assert}
+                                    :retract #{... ?retract}}))
+                   (?f :syntax/expansion* `(deduce {:when   #{... ?premise}
+                                    :assert #{... ?deduce}}))}
          :name   :do/both-retracting})
 
 ; Deducing alone.
-(deduce {:when   #{(?f :syntax/form `(app/do {:deduce #{?fact ... ?deduce} :when #{... ?premise} ... _}))}
+(deduce {:when   #{(?f :syntax/form `(app/do {:deduce #{... ?deduce} :when #{... ?premise} ... _}))
+                   (?deduce collection/member _)}
          :assert #{(?f :syntax/expansion* `(deduce {:when   #{... ?premise}
-                                    :assert #{?fact ... ?deduce}}))}
+                                    :assert #{... ?deduce}}))}
          :name   :do/deduce})
 
 ; Writing alone.

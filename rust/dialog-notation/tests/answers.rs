@@ -169,8 +169,8 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
     Ok(())
 }
 
-/// `(each PATTERN)` after `...` in a list is a pattern each item the
-/// run takes matches: a list one item of which does not match is not
+/// A pattern after `...` in a list is a pattern each item the run
+/// takes matches: a list one item of which does not match is not
 /// read, and a rule that names a variable in it concludes the list of
 /// what the variable took of each item.
 #[dialog_common::test]
@@ -182,27 +182,27 @@ async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
                (claim (:t/skus any) :xyz.t/skus)
                (assert (x:1 :t/lines [{:sku "nut" :n 4} {:sku "bolt" :n 2}]))
                (assert (x:2 :t/lines [{:sku "nut" :n 4} "a note"]))
-               (deduce (?x :t/skus ?skus) (?x :t/lines [... (each {:sku ?skus})]))"#,
+               (deduce (?x :t/skus ?skus) (?x :t/lines [... {:sku ?skus}]))"#,
         )
         .await?;
     for (select, expected) in [
         (
-            "(select (?x :t/lines [... (each {:sku ?skus :n ?ns})]))",
+            "(select (?x :t/lines [... {:sku ?skus :n ?ns}]))",
             vec![r#"(x:1 :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
         ),
         // Read beside another relation the value is said as it was
         // read, so a pattern that names no variable can stand for each.
         (
-            r#"(select (?x :t/skus _ :t/lines [{:sku "nut"} ... (each {:n 2})]))"#,
+            r#"(select (?x :t/skus _ :t/lines [{:sku "nut"} ... {:n 2}]))"#,
             vec![r#"(x:1 :t/skus ["nut" "bolt"] :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
         ),
         // A pattern that names no variable stands for each item, and
         // one item it does not match leaves the list unread.
         (
-            r#"(select (?x :t/lines [?first ... (each "a note")]))"#,
+            r#"(select (?x :t/lines [?first ... "a note"]))"#,
             vec![r#"(x:2 :t/lines [{:n 4 :sku "nut"} "a note"])"#],
         ),
-        ("(select (?x :t/lines [... (each {:sku ?s :n 4})]))", vec![]),
+        ("(select (?x :t/lines [... {:sku ?s :n 4}]))", vec![]),
         (
             "(select (?x :t/skus ?skus))",
             vec![r#"(x:1 :t/skus ["nut" "bolt"])"#],
