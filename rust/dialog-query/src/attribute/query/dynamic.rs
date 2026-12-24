@@ -629,7 +629,13 @@ impl DynamicAttributeQuery {
     /// The read of the attribute concept over `relation` this read makes,
     /// at `key` where `relation` is a keyed collection.
     fn read_of(&self, relation: The, key: Option<Term<Any>>) -> (ConceptQuery, Option<Ranking>) {
-        let mut descriptor = AttributeDescriptor::over(relation, "", self.cardinality(), None);
+        // A ranking chooses among every value, so the stored ones are read as
+        // many: under cardinality one the scan hands over the newest alone.
+        let cardinality = match self.ranking() {
+            Some(_) => Cardinality::Many,
+            None => self.cardinality(),
+        };
+        let mut descriptor = AttributeDescriptor::over(relation, "", cardinality, None);
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), self.of().clone().into());
         terms.insert(ConceptDescriptor::VALUE.to_string(), self.is().clone());
