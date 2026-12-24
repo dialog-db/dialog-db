@@ -231,6 +231,32 @@ all **new**:
 | `dialog.claim/name` | the short name a use writes, as text, such as `todo/text` or `badge/tag*`; one fact for each name |
 | `dialog.source/map` | as for a rule |
 
+**Who writes these facts.** Every name here is under `dialog.`, and such
+a name is reserved in this release and in every earlier one: an
+application's write of one is refused at the commit with
+`ReservedRelation` (`is_reserved`,
+`rust/dialog-corpus/src/tree.rs:1761-1763`). The engine writes a rule's
+facts as its own (`RULE_STORAGE`, `tree.rs:1658-1667`). The release that
+builds this adds `dialog.rule/takes`, `dialog.source/map` and a claim's
+two names to what the engine writes. So a local writer cannot forge an
+index fact or a name through the checked API, and a peer can, since its
+data arrives written (part 6).
+
+**What an earlier release does with them.** It holds them as facts it
+does not read. As read here, it loads a rule by `dialog.rule/derives`
+and then `dialog.rule/source`
+(`rust/dialog-repository/src/repository/branch/session.rs:3179-3201`)
+and does not list a rule entity's other facts; this was not run against
+a v0.5.0 build. When it retracts a rule it withdraws the rule's storage
+and leaves what it does not know: "A fact under `dialog.rule/` that is
+no rule's storage, a peer's `dialog.rule/x`, is no index of a rule: a
+commit does not withdraw it"
+(`rust/dialog-repository/src/repository/branch/transaction/withdraw.rs:304-308`).
+So it leaves the index fact and the map. Those are then facts on an
+entity with no body: not used, and reported as `misfiled` (part 5). A
+branch that two releases write collects such facts, and nothing reads
+them wrongly.
+
 ### 2.3 The body
 
 The envelope is today's (`rust/dialog-query/src/rule/body.rs:1-6`):
@@ -1305,7 +1331,12 @@ old fact as a map of names alone. That is cheap and not owed.
    migration in `upgrade_rules`: decode the old body, build the rule in
    the current format, retract the old body, assert the new, and where
    the identity moved, move the name facts and rewrite the maps (part
-   3). The pattern is stored as the form the author wrote, so this
+   3). Today's `upgrade_rules` withdraws, from an entity whose rule it
+   reinstalled under another identity, every fact under `dialog.rule/`
+   and nothing else
+   (`rust/dialog-repository/src/repository/branch/upgrade.rs:745-778`),
+   so a map would be left behind on the old entity: step 8 changes that.
+   The pattern is stored as the form the author wrote, so a migration
    needs nothing but the body. Under stored lowered rules it would need
    the authored form, which is not stored.
 
@@ -1640,9 +1671,10 @@ The stored form:
 15. Rule (c) is one stored rule.
 16. A construct the engine cannot evaluate is refused at the check with
     an error that names it, and nothing is written.
-17. A local write of `dialog.rule/takes` or `dialog.rule/name` by a
-    statement that is not the engine's is refused at the commit with
-    `ReservedRelation`, and nothing is written.
+17. A local write of `dialog.rule/takes`, `dialog.rule/name`,
+    `dialog.claim/source` or `dialog.claim/name` by a statement that is
+    not the engine's is refused at the commit with `ReservedRelation`,
+    and nothing is written.
 
 Sync and a partial replica:
 
