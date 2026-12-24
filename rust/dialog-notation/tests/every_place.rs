@@ -1224,6 +1224,110 @@ async fn it_answers_alike_what_only_asks_about_a_shared_layer() -> Result<()> {
     Ok(())
 }
 
+/// What such a body left out is said, a fold over it takes a row once, and
+/// the filesystem answers as memory does (#1423).
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_counts_and_reports_a_shared_layer_on_the_filesystem() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (parts, count, left_out) in [
+        (
+            &["(?x :d/link* ?y :in ?l)", "(?x :d/s* ?v :in ?l)"][..],
+            1,
+            0,
+        ),
+        (&["(?x :d/link* ?y :in ?l)", "(?x :g/f* ?v :in ?l)"], 1, 0),
+        (&["(?x :d/link* ?y :in ?l)", "(?x :d/f* ?v :in ?l)"], 0, 2),
+        (
+            &[
+                "(?x :d/link* ?y :in ?l)",
+                "(?x :d/f* ?v :in ?l)",
+                "(?x :g/m* ?w :in ?l)",
+            ],
+            1,
+            0,
+        ),
+        (
+            &["(?x :d/twice* ?v :in ?l)", "(?x :d/link* ?y :in ?l)"],
+            1,
+            0,
+        ),
+        (&["(?x :d/twice* ?v :in ?l)", "(?x :g/s* ?w :in ?l)"], 1, 0),
+    ] {
+        for order in orders(parts) {
+            let body = order.join(" ");
+            let root = tempfile::tempdir()?;
+            let (operator, branch) = support::filesystem::branch(root.path()).await?;
+            let mut replica = Replica::over(
+                operator,
+                branch,
+                &format!(
+                    "{PINNED}
+(claim (:d/twice* natural) :demo.d/twice)
+(claim (:o/count natural) :demo.o/count)
+(deduce (?x :d/twice* ?v) (?x :g/s* ?v :in _))
+(deduce (?x :d/twice* ?v) (?x :d/s* ?v :in _))
+(deduce (?x :o/count (count ?v)) {body})"
+                ),
+            )
+            .await?;
+            replica.write(PINNED_FACTS).await?;
+            let rows = replica.rows(&format!("(select {body})")).await?;
+            let said = replica.left_out(&format!("(select {body})")).await?;
+            let counted = replica.rows("(select (e:4 :o/count ?n))").await?;
+            let folded = match count {
+                0 => Vec::new(),
+                _ => vec![format!("(e:4 :o/count {count})")],
+            };
+            if (rows.len(), said, &counted) != (count, left_out, &folded) {
+                wrong.push(format!("{} rows, {said} left out: {body}", rows.len()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// An optional field asked in a shared layer holds what the layer settled
+/// holds, or nothing, in every order (#1423).
+#[dialog_common::test]
+async fn it_reads_an_optional_field_in_a_shared_layer() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (read, relation, held) in [
+        ("(?x :g/f* ?w :in ?l)", ":g/no", true),
+        ("(?x :g/f* ?w :in ?l)", ":g/yes", false),
+        ("(?x :d/s* ?w :in ?l)", ":g/no", false),
+        ("(?x :d/s* ?w :in ?l)", ":g/yes", true),
+    ] {
+        let field = format!("(?x {relation} (option ?v) :in ?l)");
+        for order in orders(&["(?x :d/link* ?y :in ?l)", read, &field]) {
+            let body = order.join(" ");
+            let mut replica = Replica::open(&format!(
+                "{PINNED}
+(claim (:g/no natural) :app.g/no)
+(claim (:g/yes natural) :app.g/yes)
+(concept (?x :o/held* {{:w ?w :v (option ?v)}}) {body})"
+            ))
+            .await?;
+            replica
+                .write(&format!(
+                    "{PINNED_FACTS}
+(assert (e:4 :g/no 1 :in memory:a))
+(assert (e:4 :g/yes 1 :in :session))"
+                ))
+                .await?;
+            let rows = replica
+                .rows("(select (?x :o/held* {:w ?w :v (option ?v)}))")
+                .await?;
+            if rows.len() != 1 || rows[0].contains(":v 1") != held {
+                wrong.push(format!("{rows:?}, not {held}: {body}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 mod support {
     pub mod filesystem;
     #[cfg(feature = "integration-tests")]
