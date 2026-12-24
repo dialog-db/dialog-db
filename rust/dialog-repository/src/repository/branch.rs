@@ -132,6 +132,8 @@ mod isolation_tests;
     any(feature = "integration-tests", feature = "web-integration-tests")
 ))]
 mod read_amplification;
+#[cfg(test)]
+mod rewritten_fact_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;

@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A pull keeps a fact written again unchanged, and a retracted fact stays retracted
+
+[#1400](https://github.com/dialog-db/dialog-db/pull/1400), for
+[#1384](https://github.com/dialog-db/dialog-db/issues/1384).
+
+A fact asserted again with the same value, where an attribute keeps all its
+values, is one entry that holds both writes. A merge took an entry the other
+side had changed as one it had removed, and passed on only the writes the
+receiver had not seen. A write both sides held was dropped that way, and a
+later merge could drop the fact, on every replica and for good. Two replicas
+and one remote were enough. Saving a record writes its many-valued fields
+again, changed or not, and installing a rule again writes all of its facts,
+so either could be lost whole. The value of an attribute that keeps the last
+one was lost the same way when two replicas had each written it.
+
+A second fault undid a retraction. When one pull brought two retractions of a
+fact, each covering some of its writes, the fact could stay or come back.
+
+What this changes for you:
+
+- Neither fault happens from now on, in whichever order replicas pull. No API
+  changes.
+- Upgrade every replica of a space. An older one can still lose a fact, or
+  bring a retracted one back, and the others take that over.
+- Facts already lost do not come back: assert them again. A retracted fact
+  that stayed is there until it is retracted again.
+
+Why: a merge has to keep what both sides hold, and take out all that the
+retractions it brings cover.
+
+#### Compatibility and migration
+
+- What a replica stores and syncs keeps its form, and nothing is rewritten.
+  0.5.0 reads what this release writes, and there is nothing to run.
+
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
 A branch head (`Revision`) carries format fields, `Revision::format`:
