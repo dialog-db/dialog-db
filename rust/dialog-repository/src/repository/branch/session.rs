@@ -291,7 +291,11 @@ impl<'a> QueryLayer<'a> {
     ///
     /// A deductive rule is a `Statement` too, so `.with(rule)` folds it
     /// into the overlay — the query resolves it as a transient rule
-    /// without persisting it.
+    /// without persisting it. One that a commit would refuse for what it
+    /// concludes (into a channel, into another layer, or an attribute
+    /// Dialog-DB keeps) fails every select of this layer with
+    /// [`EvaluationError::RefusedRule`], whether or not the select reads
+    /// what the rule concludes.
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
         // Laid over the read and never committed: nothing in it is kept
         // apart as the engine's (R39), so a copy of it committed is the
@@ -511,6 +515,70 @@ impl<'a> QueryLayer<'a> {
     }
 }
 
+/// Refuse a read whose caller laid a rule over it that the store would
+/// refuse at a commit for what it concludes: into a channel, into another
+/// layer, or an attribute Dialog-DB keeps. `laid` holds what the caller
+/// laid, and `lines` are the lines read.
+///
+/// Asked once, before the read reads anything, and of the rule's own body
+/// alone. Were it asked where the read reaches the rule, a rule a peer
+/// synced could lead a read there that answered until then, and the read
+/// would fail for what its caller cannot change.
+///
+/// The error says a variable as the caller wrote it, by the map laid with
+/// the rule. Only where none is laid are the maps the lines hold read.
+pub(crate) async fn refuse_laid(
+    laid: Ephemeral,
+    lines: Vec<Source>,
+    env: &Erased,
+) -> Result<(), EvaluationError> {
+    let cache = lines.first().map(|line| line.as_view().rule_cache());
+    let refused = laid
+        .scan(&Selector::new().the(source_attr()))
+        .into_iter()
+        .filter_map(|fact| {
+            let Value::Bytes(body) = fact.is else {
+                return None;
+            };
+            let judged = match &cache {
+                Some(cache) => cache.judged(&fact.of, &body),
+                None => judge(&fact.of, &body),
+            };
+            match judged {
+                Err(
+                    reason @ (RuleError::ChannelConclusion { .. }
+                    | RuleError::Placed { .. }
+                    | RuleError::Reserved { .. }),
+                ) => Some((fact.of, body, reason)),
+                _ => None,
+            }
+        })
+        .min_by(|(a, x, _), (b, y, _)| a.cmp(b).then_with(|| x.cmp(y)));
+    let Some((rule, body, reason)) = refused else {
+        return Ok(());
+    };
+    let map = reason.stored_variable().and_then(|name| {
+        let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
+        source::pick(maps, &body_variables(&body)?, name)
+    });
+    let reason = match map {
+        Some(map) => reason.written(&map),
+        None => {
+            let composite = Composite {
+                sources: lines,
+                ..Composite::default()
+            };
+            QueryEnv::over(composite, laid, env)
+                .said_boxed(&rule, reason)
+                .await?
+        }
+    };
+    Err(EvaluationError::RefusedRule {
+        rule: rule.to_string(),
+        reason: reason.to_string(),
+    })
+}
+
 /// [`QueryLayer::metadata`] held as a line, shared with every other
 /// query over the same branch, profile, operator and revision.
 pub(crate) fn shared_metadata(views: &[View<'_>], operator: &Capability<Operator>) -> Ephemeral {
@@ -712,6 +780,10 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
+                if !layer.changes.is_empty() {
+                    let lines = views.iter().map(View::to_source).collect();
+                    Box::pin(refuse_laid(overlay.clone(), lines, env)).await?;
+                }
                 // Only a read through a stack resolves its layers, boxed
                 // so a read through none carries no state for it.
                 let composite = if layer.layout().is_some() {
@@ -4891,31 +4963,13 @@ impl<'a> QueryEnv<'a> {
             held.retain(|rule| !self.withdraws(rule, &|layer| layer.layer() == Some(name)));
             rules.extend(held);
         }
-        // A rule the caller laid over this query is the caller's: one the
-        // store would refuse at a commit is refused here, where the
-        // caller can act, never set aside as a peer's is. Only for what it
-        // concludes: a peer's rule can lead a read that stands to a rule
-        // laid, so one refused for the program it is in, or for what it
-        // needs, is left out and reported, and the rest answers.
-        for laid in self.overlay_rules(&self.overlay, index, key, manifest)? {
-            if let Err((rule, reason)) = &laid
-                && matches!(
-                    reason,
-                    RuleError::ChannelConclusion { .. }
-                        | RuleError::Placed { .. }
-                        | RuleError::Reserved { .. }
-                )
-            {
-                // Said as the caller wrote it: the rule's map is laid
-                // into the overlay with it.
-                let reason = self.said_boxed(rule, reason.clone()).await?;
-                return Err(EvaluationError::RefusedRule {
-                    rule: rule.to_string(),
-                    reason: reason.to_string(),
-                });
-            }
-            rules.push(laid);
-        }
+        // The rules the caller laid over this query. One the store would
+        // refuse for what it concludes never comes here: the query was
+        // refused before it read ([`refuse_laid`]). One refused for the
+        // program it is in, or for what it needs, is left out and
+        // reported, and the rest answers: a peer's rule can bring that
+        // about.
+        rules.extend(self.overlay_rules(&self.overlay, index, key, manifest)?);
         for layer in self.rule_layers() {
             let mut staged = self.staged_rules(layer, index, key, manifest);
             staged.retain(|rule| self.admits(rule));
