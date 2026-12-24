@@ -120,6 +120,7 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
+use futures_util::future::join_all;
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -1244,17 +1245,24 @@ impl Durables {
     /// and cannot fetch now) is held as a tree that does not read through
     /// ([`fault`](Self::fault)), and the layer is placed again in
     /// `pinned` with the claims naming it unread: blocked at its newest
-    /// claim when that is one of them ([`Pinned::place`]). A read this replica's own storage failed to
-    /// answer, or answered with bytes that are not the block, fails
-    /// ([`judge`]).
+    /// claim when that is one of them ([`Pinned::place`]). A read this
+    /// replica's own storage failed to answer, or answered with bytes that
+    /// are not the block, fails ([`judge`]).
+    ///
+    /// The trees are read together, a pass at a time, and what each read
+    /// found is applied in the layers' order. A layer placed again is read
+    /// again in the next pass: each pass either reads the tree a layer
+    /// stands at or takes its claims out of the layer, so a layer takes at
+    /// most one pass a claim.
     async fn read_held(&self, pinned: &mut Pinned, store: &dyn TreeEnv) -> Result<(), CommitError> {
         let archive = self.archive();
         let declares = layer_type_attr();
         let local = Local(store);
-        for (index, layer) in self.layers.iter().enumerate() {
-            // Once a claim of the layer: each pass either reads the tree
-            // the layer stands at or takes its claims out of the layer.
-            loop {
+        let mut pending: Vec<usize> = (0..self.layers.len()).collect();
+        while !pending.is_empty() {
+            let mut moved = Vec::new();
+            for index in pending {
+                let layer = &self.layers[index];
                 let tree = pinned
                     .revisions
                     .get(index)
@@ -1262,32 +1270,41 @@ impl Durables {
                     .map(|revision| revision.tree.clone());
                 let Some(tree) = tree else {
                     self.held.write().remove(layer);
-                    break;
+                    continue;
                 };
                 let read = self.held.read().get(layer).map(|(read, _)| read.clone());
-                if read.as_ref() == Some(&tree) {
-                    break;
+                if read.as_ref() != Some(&tree) {
+                    moved.push((index, tree));
                 }
-                let held = match claims(&archive, &tree, &declares, None, store).await {
-                    Ok(held) => Ok(held),
+            }
+            let (archive, declares, local) = (&archive, &declares, &local);
+            let read = join_all(moved.iter().map(|(_, tree)| async move {
+                match claims(archive, tree, declares, None, store).await {
+                    Ok(held) => Ok(Ok(held)),
                     Err(error) => {
                         let locally =
-                            async { Ok(claims(&archive, &tree, &declares, None, &local).await?) };
-                        judge(error.into(), locally).await?
+                            async { Ok(claims(archive, tree, declares, None, local).await?) };
+                        judge(error.into(), locally).await
                     }
-                };
-                let held = match held {
+                }
+            }))
+            .await;
+            pending = Vec::new();
+            for ((index, tree), held) in moved.into_iter().zip(read) {
+                let layer = &self.layers[index];
+                let held = match held? {
                     Ok(held) => held,
                     Err(why) => {
                         self.fault(&tree, why);
                         self.held.write().remove(layer);
                         let claims = match &pinned.at {
                             Some(primary) => {
-                                self.sift(read_claims(&archive, primary, layer, store).await?)
+                                self.sift(read_claims(archive, primary, layer, store).await?)
                             }
                             None => Claims::default(),
                         };
                         pinned.place(index, layer, claims);
+                        pending.push(index);
                         continue;
                     }
                 };
@@ -1303,7 +1320,6 @@ impl Durables {
                     })
                     .collect();
                 self.held.write().insert(layer.clone(), (tree, aside));
-                break;
             }
         }
         Ok(())
@@ -1457,6 +1473,9 @@ impl Durables {
     /// read with it ([`read_held`](Self::read_held)), for a tree that
     /// moved. A read this replica's own storage failed to answer fails
     /// the resolve ([`read_claim`]).
+    ///
+    /// No layer's claims depend on another's, so they are asked for
+    /// together, and placed in the layers' order.
     async fn resolve_in(
         &self,
         primary: Option<&TreeReference>,
@@ -1464,12 +1483,12 @@ impl Durables {
     ) -> Result<Pinned, CommitError> {
         let archive = self.archive();
         let mut pinned = Pinned::of(primary.cloned(), self.layers.len());
-        for (index, layer) in self.layers.iter().enumerate() {
-            let claims = match primary {
-                Some(primary) => self.sift(read_claims(&archive, primary, layer, store).await?),
-                None => Claims::default(),
-            };
-            pinned.place(index, layer, claims);
+        if let Some(primary) = primary {
+            let (archive, layers) = (&archive, self.layers.iter());
+            let read = join_all(layers.map(|layer| read_claims(archive, primary, layer, store)));
+            for (index, (layer, claims)) in self.layers.iter().zip(read.await).enumerate() {
+                pinned.place(index, layer, self.sift(claims?));
+            }
         }
         self.read_held(&mut pinned, store).await?;
         Ok(pinned)
