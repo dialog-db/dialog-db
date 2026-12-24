@@ -1144,7 +1144,7 @@ The name of a variable in the canonical form, his objection (2026-12-24). What f
 - Why it is confusing, the session's: beside a backtick a tilde reads as the unquote of a Lisp, which he himself raised on 2026-12-22 ("use ~?foo forms").
 - Measured, a scratch test on `spike/syntax-rules-combined`, not kept: the reader reads `?0`, `?$0` and `?~0` each as a variable today, so none of the three is kept from an author and none marks a name as the engine's by being unwritable.
 - What a change costs: the name is in every stored body, so every rule's entity moves, and every test that pins an entity with it. Format 6 is not released and 0.5's rules are stored again for 0.6 in any case, so no store pays twice if it is done before the release. It is the engine's module and the rest of the 0.6 work pins entities, so it is to be done once, with whatever else the design of the value a form is changes in what is stored, and with the session that drives 0.6 told.
-- Not decided: which of `?0` and `?$0`.
+- Decided: "Plain number". A canonical variable is `?0`, `?1`. Not built. Owed with it: what keeps a renamed local from meeting a head field its author named `0` while a rule is evaluated, which the tilde's lengthening does today; given to the design of the value a form is.
 
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
