@@ -22,9 +22,9 @@ use dialog_corpus::{
     KeyViewConstruct, State,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
-use dialog_search_tree::Change as TreeChange;
+use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
-use futures_util::future::{try_join, try_join_all};
+use futures_util::future::{join, join_all, try_join, try_join_all};
 
 use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, induction_ignores};
 use crate::placement::{
@@ -34,7 +34,7 @@ use crate::repository::archive::erased;
 use crate::repository::branch::induction::{Debt, Owing};
 use crate::repository::source::{Source, View};
 use crate::stack::durable::{
-    Local, Nodes, Noting, Pointed, Unread, cell, judge, of_layer, read_claim, read_failure,
+    Local, Nodes, Noting, Pointed, Unread, cell, judge, on_entity, read_claim, read_failure,
     tree_named, unreadable_claim,
 };
 use crate::{CommitError, Index, TreeEnv, TreeReference};
@@ -195,8 +195,8 @@ async fn left_owed(
         .filter(|layer| is_layer(layer) && !known.contains(layer));
     let (kind, tree) = (layer_type_attr(), branch_tree_attr());
     let new = try_join_all(new.map(async |layer| {
-        let kinds = of_layer(archive, head, &kind, &layer, store);
-        let trees = of_layer(archive, watermark, &tree, &layer, store);
+        let kinds = on_entity(archive, head, &kind, &layer, store);
+        let trees = on_entity(archive, watermark, &tree, &layer, store);
         let (kinds, trees) = try_join(kinds, trees).await?;
         let stands = |kind| matches!(declared(&layer, kind), Declared::Layer(_));
         let is_declared = kinds.iter().any(stands);
@@ -272,7 +272,7 @@ async fn layers<'a, Env: RuleEnv>(
         return Ok(arrivals);
     }
     let (reading, unread): (Vec<_>, Vec<_>) = moved.into_iter().partition(|moved| moved.reads);
-    let received = try_join_all(reading.iter().map(async |moved| {
+    let received = reading.iter().map(async |moved| {
         let gone = AtomicBool::new(false);
         let before = Noting { store, gone: &gone };
         let read = match received(moved, archive, store, &before).await {
@@ -294,9 +294,16 @@ async fn layers<'a, Env: RuleEnv>(
                 None
             }
         })
-    }))
-    .await?;
-    for (moved, received) in reading.into_iter().zip(received) {
+    });
+    let landing = async {
+        if let Some(head) = view.revision()
+            && !reading.is_empty()
+        {
+            landing(changes, &head.tree, archive, store).await;
+        }
+    };
+    let (received, ()) = Box::pin(join(try_join_all(received), landing)).await;
+    for (moved, received) in reading.into_iter().zip(received?) {
         let caught_up = received.is_some();
         if let Some((rows, beside)) = received {
             let layer = &moved.durable.layer;
@@ -310,6 +317,26 @@ async fn layers<'a, Env: RuleEnv>(
     arrivals.owing.extend(owing);
     arrivals.rules = arrivals.beside.is_empty().then_some(rules);
     Ok(arrivals)
+}
+
+/// How many cells [`landing`] reads ahead.
+const LANDING: usize = 64;
+
+/// Read where the facts `changes` writes into the primary at `head` land,
+/// beside what the layers received: writing a fact reads its cell in the
+/// entity index, and the commit then finds it held once its rules have run.
+///
+/// It only reads ahead. The commit makes the same reads, and answers for one
+/// that fails.
+async fn landing(
+    changes: &Changes,
+    head: &TreeReference,
+    archive: &ArchiveScope,
+    store: &dyn TreeEnv,
+) {
+    let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).collect();
+    let cells = cells.into_iter().take(LANDING);
+    join_all(cells.map(|(of, the)| on_entity(archive, head, the, of, store))).await;
 }
 
 fn pass_over(durable: &DurableLayer, why: &Unread) {
@@ -535,7 +562,9 @@ async fn difference(
         <EntityKey<Key> as KeyViewConstruct>::min().into_key()
             ..=<EntityKey<Key> as KeyViewConstruct>::max().into_key(),
     ];
-    let diff = previous.differentiate_within(&next, &scope, &earlier, &now_nodes);
+    // The whole difference is read, so its blocks are asked for together.
+    let mode = Prefetch::Eager;
+    let diff = previous.differentiate_within_with(&next, &scope, &earlier, &now_nodes, mode);
     let mut diff = Box::pin(diff);
 
     let pointer = branch_tree_attr();

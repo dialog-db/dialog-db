@@ -207,17 +207,17 @@ pub(crate) async fn claims(
     within(archive, root, AttributeKey::claims(the, of), store).await
 }
 
-/// What `root` holds of `the` of `layer`, read in its entity index: where a
+/// What `root` holds of `the` on `of`, read in its entity index: where a
 /// walk of what changed in that index has read what this asks for.
-pub(crate) async fn of_layer(
+pub(crate) async fn on_entity(
     archive: &ArchiveScope,
     root: &TreeReference,
     the: &Relation,
-    layer: &Entity,
+    of: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Value>, DialogCorpusError> {
     let bound = |key: EntityKey<Key>| {
-        key.set_entity(EntityKeyPart::from(layer))
+        key.set_entity(EntityKeyPart::from(of))
             .set_attribute(AttributeKeyPart::from(the))
             .into_key()
     };

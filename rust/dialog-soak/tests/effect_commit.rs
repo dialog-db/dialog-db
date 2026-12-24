@@ -608,6 +608,11 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // with a head of any layer, by one, three and ten layers, and 6, 12 and
     // 33 with a derived one. Where a commit on the branch alone comes
     // first, it takes one, and the next takes what the first would have.
+    //
+    // What the layers received is read beside where the commit's own facts
+    // land. So a pull whose facts fire nothing costs no trip over one with
+    // no effect stored, and one that fires costs the trip its body reads
+    // in: which rows it reads for is known once the difference is.
     let pulled = Commit::KindsAfterLayerPull;
     let mut moved = Vec::new();
     for (at, layers) in [1, 3, 10].into_iter().enumerate() {
@@ -628,25 +633,25 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 "nothing reads it",
                 any(stored),
                 pulled("doc/body"),
-                most([[3, 4], [5, 6], [12, 13]]),
+                most([[2, 3], [4, 5], [11, 12]]),
             ),
             (
                 "a head of the primary",
                 within("memory:"),
                 pulled("doc/title"),
-                most([[3, 4], [5, 6], [12, 13]]),
+                most([[2, 3], [4, 5], [11, 12]]),
             ),
             (
                 "a head of the layer",
                 within("memory:layer-0"),
                 pulled("doc/title"),
-                most([[3, 4], [5, 6], [12, 13]]),
+                most([[2, 3], [4, 5], [11, 12]]),
             ),
             (
                 "a head of any layer",
                 any(stored),
                 pulled("doc/title"),
-                most([[4, 5], [6, 7], [13, 14]]),
+                most([[3, 4], [5, 6], [12, 13]]),
             ),
             (
                 "a derived head",
@@ -658,13 +663,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
                 "a head of any layer, the branch alone first",
                 any(stored),
                 Commit::AloneAfterLayerPull("doc/title"),
-                most([[1, 5], [1, 7], [1, 14]]),
+                most([[1, 4], [1, 6], [1, 13]]),
             ),
             (
                 "nothing reads it, the branch alone first",
                 any(stored),
                 Commit::AloneAfterLayerPull("doc/body"),
-                most([[1, 4], [1, 6], [1, 13]]),
+                most([[1, 3], [1, 5], [1, 12]]),
             ),
         ]);
     }

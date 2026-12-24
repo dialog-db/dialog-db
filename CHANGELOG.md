@@ -649,6 +649,9 @@ What this changes for you:
   then on.
 - A commit that owes nothing writes nothing more. One that does makes one
   more local write.
+- The first commit through a stack after such a pull takes fewer round
+  trips: where the commit's own facts land is read beside what the layers
+  received, and a large difference is read together.
 
 Why: what a replica received should not go unanswered for the order in which
 its commits happened to come.
