@@ -276,6 +276,75 @@ const OWN: &[(&str, &str, &[&str])] = &[
            ({:text ?s} syntax/read {:at 0 :tree ?t}))",
         &["(app/parse \"(a 1)\")"],
     ),
+    // A rule is told from another by its entity: one rule written more
+    // than once is one rule, and a refusal names each rule by its name,
+    // or the relation it concludes, and the first characters of its
+    // entity, the same both ways.
+    (
+        "told/one-rule-two-names",
+        "(deduce (?f :syntax/expansion `(app/list ?x)) :name :app/one
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?form :syntax/expansion `(app/list ?part)) :name :app/other
+           (?form :syntax/form `(app/wrap ?part)))",
+        &["(app/wrap 1)"],
+    ),
+    (
+        "told/one-rule-no-name-twice",
+        "(deduce (?f :syntax/expansion `(app/list ?x))
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?form :syntax/expansion `(app/list ?part))
+           (?form :syntax/form `(app/wrap ?part)))",
+        &["(app/wrap 1)"],
+    ),
+    (
+        "told/two-rules-one-name",
+        "(deduce (?f :syntax/expansion `(app/list ?x)) :name :app/one
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?f :syntax/expansion `(app/pair ?x ?x)) :name :app/one
+           (?f :syntax/form `(app/wrap ?x)))",
+        &["(app/wrap 1)"],
+    ),
+    (
+        "told/two-rules-no-name",
+        "(deduce (?f :syntax/expansion `(app/list ?x))
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?f :syntax/expansion `(app/pair ?x ?x))
+           (?f :syntax/form `(app/wrap ?x)))",
+        &["(app/wrap 1)"],
+    ),
+    (
+        "told/a-rule-twice-and-another",
+        "(deduce (?f :syntax/expansion `(app/list ?x))
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?f :syntax/expansion `(app/pair ?x ?x)) :name :app/pair
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?form :syntax/expansion `(app/list ?part)) :name :app/list
+           (?form :syntax/form `(app/wrap ?part)))",
+        &["(app/wrap 1)"],
+    ),
+    (
+        "told/premises-in-another-order",
+        "(claim (:t/member* any) :app.t/member)
+         (deduce (?f :t/member* ?m) :name :app/member
+           (?f :syntax/form `(app/set #{?m ... ?others})))
+         (deduce (?f :syntax/expansion `(app/members #{... ?all})) :name :app/gather
+           (?f :syntax/form `(app/set ?any))
+           (?f :t/member* (distinct ?all)))
+         (deduce (?form :syntax/expansion `(app/members #{... ?every}))
+           (?form :t/member* (distinct ?every))
+           (?form :syntax/form `(app/set ?whole)))
+         (deduce (?form :t/member* ?one)
+           (?form :syntax/form `(app/set #{?one ... ?more})))",
+        &["(app/set #{1 2 3})", "(app/set #{})"],
+    ),
+    (
+        "told/an-expansion-and-a-result",
+        "(deduce (?f :syntax/expansion `(app/list ?x))
+           (?f :syntax/form `(app/wrap ?x)))
+         (deduce (?f :syntax/induction* `(induce {:assert #{(?x :t/seen true)}})) :name :app/seen
+           (?f :syntax/form `(app/wrap ?x)))",
+        &["(app/wrap t:1)"],
+    ),
 ];
 
 /// A pattern names more than two members of one set. Each is taken out

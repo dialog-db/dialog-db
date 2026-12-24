@@ -169,6 +169,21 @@ async fn one(text: &str, form: &str) -> Result<Syntax> {
     }
 }
 
+/// How a refusal names the rule `text` writes under `name`: the name and
+/// the first characters of the entity the rule is told by, between
+/// backticks.
+fn said(text: &str, name: &str) -> Result<String> {
+    let rules = Rules::read(text)?;
+    let at = rules
+        .lowered()
+        .iter()
+        .position(|rule| rule.name.as_deref() == Some(name))
+        .with_context(|| format!("a rule called {name}"))?;
+    let entity = rules.told()[at].to_string();
+    let hash = entity.strip_prefix("rule:").context("a rule's entity")?;
+    Ok(format!("`{name}#{}`", &hash[..6]))
+}
+
 /// Why the rules `text` writes refuse `form`.
 async fn refusal(text: &str, form: &str) -> Result<Error> {
     match expanded(text, &[form]).await?.remove(0) {
@@ -193,7 +208,7 @@ fn a_rule_lowers_to_ordinary_rules() -> Result<()> {
         let lowered = lower(&tree(rule)?)?;
         println!(
             "SLICE lowered `{}` to {} rule(s):\n{}",
-            lowered.name,
+            lowered.name.as_deref().unwrap_or("a rule with no name"),
             lowered.rules.len(),
             lowered.text()
         );
@@ -458,12 +473,16 @@ async fn two_rules_with_different_expansions_are_refused() -> Result<()> {
   (?f :syntax/form `(app/greet ?who)))"#;
     let mut messages = Vec::new();
     for rules in [format!("{hi}\n{hello}"), format!("{hello}\n{hi}")] {
-        let error = refusal(&format!("{}\n{rules}", do_rules(false)), "(app/greet ?p)").await?;
+        let text = format!("{}\n{rules}", do_rules(false));
+        let error = refusal(&text, "(app/greet ?p)").await?;
         let Error::Several(form, rules, why) = &error else {
             bail!("{error:?}");
         };
         assert_eq!(form, "(app/greet ?p)");
-        assert_eq!(rules, &["`greet/hello`", "`greet/hi`"]);
+        assert_eq!(
+            rules,
+            &[said(&text, "greet/hello")?, said(&text, "greet/hi")?]
+        );
         for advice in ["retract one", "rename the operator", "`unless`"] {
             assert!(why.contains(advice), "{why}");
         }
@@ -492,20 +511,20 @@ async fn two_rules_with_different_results_are_refused() -> Result<()> {
   (?f :syntax/form `(app/greet ?who)))"#
         )
     };
-    let error = refusal(
-        &format!(
-            "{}\n{}",
-            rule(":greet/hi", "hi"),
-            rule(":greet/hello", "hello")
-        ),
-        "(app/greet ?p)",
-    )
-    .await?;
+    let text = format!(
+        "{}\n{}",
+        rule(":greet/hi", "hi"),
+        rule(":greet/hello", "hello")
+    );
+    let error = refusal(&text, "(app/greet ?p)").await?;
     let Error::Several(form, rules, why) = &error else {
         bail!("{error:?}");
     };
     assert_eq!(form, "(app/greet ?p)");
-    assert_eq!(rules, &["`greet/hello`", "`greet/hi`"]);
+    assert_eq!(
+        rules,
+        &[said(&text, "greet/hello")?, said(&text, "greet/hi")?]
+    );
     assert!(why.contains(":syntax/induction*"), "{why}");
 
     let made = one(
@@ -538,8 +557,8 @@ async fn a_form_with_an_expansion_and_a_result_is_refused() -> Result<()> {
     };
     for part in [
         "(app/greet ?p)",
-        "`greet/expand`",
-        "`greet/induce`",
+        said(rules, "greet/expand")?.as_str(),
+        said(rules, "greet/induce")?.as_str(),
         "not both",
     ] {
         assert!(why.contains(part), "{why}");
@@ -1891,7 +1910,7 @@ fn the_port_of_the_core_form_lowers_a_rule_to_a_rule() -> Result<()> {
     assert_eq!(PORT_DO.len() + PORT_OVER.len(), 15);
     for (name, rule) in PORT_DO.iter().chain(PORT_OVER.iter()) {
         let lowered = lower(&tree(rule)?).map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
-        assert_eq!(lowered.name, *name);
+        assert_eq!(lowered.name.as_deref(), Some(*name));
         assert_eq!(lowered.rules.len(), 1, "{name}: {}", lowered.text());
     }
     assert_eq!(Rules::read(&port(false))?.lowered().len(), 15);
@@ -2279,7 +2298,13 @@ async fn a_rule_leaves_a_shape_to_another_with_unless() -> Result<()> {
         bail!("{error:?}");
     };
     assert_eq!(form, "(app/greet :world)");
-    assert_eq!(rules, &["`greet/anyone`", "`greet/world`"]);
+    assert_eq!(
+        rules,
+        &[
+            said(&conflict, "greet/anyone")?,
+            said(&conflict, "greet/world")?
+        ]
+    );
     assert!(why.contains("`unless`"), "{why}");
 
     // With it, each form has one rule.

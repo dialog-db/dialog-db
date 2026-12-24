@@ -36,13 +36,14 @@
 //! A template of what a rule concludes about a form by one of the
 //! notation's own relations ([`Conclusion`]) is not built by the engine
 //! either. Nothing reads those relations but the driver, so the rule
-//! concludes what fills the template, `{:rule "name" :by "template" :is
-//! [values] :of [ways]}`, and the driver fills it by the notation's
-//! fill ([`fill_in`](crate::pattern::fill_in)) ([`Head`]). A variable
-//! that is a part a pattern took and that only such templates name
-//! beside it is not kept at all: the driver takes it from the way the
-//! form was matched. The name of the rule tells what two rules conclude
-//! from what one rule concludes twice.
+//! concludes what fills the template, `{:by "template" :is [values] :of
+//! [ways]}`, and the driver fills it by the notation's fill
+//! ([`fill_in`](crate::pattern::fill_in)) ([`Head`]). A variable that
+//! is a part a pattern took and that only such templates name beside it
+//! is not kept at all: the driver takes it from the way the form was
+//! matched. Nothing a rule concludes says which rule it is: its name is
+//! no part of it, and the driver is told which rule a conclusion came
+//! through by the engine.
 //!
 //! A template of a relation of the author's own is the value its form
 //! is kept as, built by the engine from what the premises bind: a
@@ -86,8 +87,7 @@ pub const FITS: &str = "syntax-rule/fits*";
 
 /// The claims of the relations the lowered rules read and conclude: a
 /// form's facts, the patterns it is said to fit, and what a rule
-/// concludes about a form, each with the name of the rule that concluded
-/// it.
+/// concludes about a form.
 pub const CLAIMS: &str = r#"
 (claim (:syntax-rule/fits* text) :syntax.rule/fits)
 (claim (:syntax-rule/expansion* any) :syntax.rule/expansion)
@@ -141,7 +141,7 @@ impl Conclusion {
         }
     }
 
-    /// The relation a lowered rule concludes it by, with the rule's name.
+    /// The relation a lowered rule concludes it by.
     pub fn concluded(self) -> &'static str {
         match self {
             Conclusion::Expansion => "syntax-rule/expansion*",
@@ -395,8 +395,10 @@ type Holds = Reads;
 pub(super) struct Read {
     /// The core form the rule is.
     core: Core,
-    /// What the rule is called.
-    pub(super) name: String,
+    /// What its author calls the rule, where they call it anything. A
+    /// name is said about a rule and is no part of it: it is in nothing
+    /// the rule is lowered to.
+    pub(super) name: Option<String>,
     /// The relations it concludes, as written.
     pub(super) concludes: Vec<String>,
     /// Whether a premise of it gathers values.
@@ -474,24 +476,11 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Rules) -> Result<Read, Error>
         .iter()
         .chain(&core.assert)
         .any(|member| folded(&member.form).is_some());
-    let name = match core.key("name") {
-        Some(name) => match (name.as_label(), name) {
-            (Some(label), _) => label.to_string(),
-            (None, Syntax::Constant(Value::String(text))) => text.clone(),
-            (None, other) => other.to_string(),
-        },
-        // A rule with no name is called by what it concludes and the
-        // reference of its form, so that two of them are told apart.
-        None => {
-            let entity = form.entity()?.to_string();
-            let short: String = entity.chars().rev().take(6).collect();
-            format!(
-                "{}#{}",
-                concludes.first().map(String::as_str).unwrap_or("rule"),
-                short.chars().rev().collect::<String>()
-            )
-        }
-    };
+    let name = core.key("name").map(|name| match (name.as_label(), name) {
+        (Some(label), _) => label.to_string(),
+        (None, Syntax::Constant(Value::String(text))) => text.clone(),
+        (None, other) => other.to_string(),
+    });
     Ok(Read {
         core,
         name,
@@ -571,8 +560,12 @@ fn folded(premise: &Syntax) -> Option<(&'static str, Option<&str>)> {
 /// A rule about syntax, lowered.
 #[derive(Clone, Debug)]
 pub struct Lowered {
-    /// What the rule is called: what a conclusion of it carries.
-    pub name: String,
+    /// What its author calls the rule, where they call it anything. No
+    /// rule it is lowered to says it.
+    pub name: Option<String>,
+    /// The relations it concludes, as its author writes them, in the
+    /// order written.
+    pub relations: Vec<String>,
     /// The words its patterns apply: a form of another word is none of
     /// the rule's.
     pub words: Vec<String>,
@@ -751,7 +744,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     let mut heads = Vec::new();
     {
         let mut lowering = Lowering::of(&rule.core);
-        let made = lowering.rule(&rule.core, &rule.name, survey)?;
+        let made = lowering.rule(&rule.core, survey)?;
         patterns.append(&mut lowering.patterns);
         heads.append(&mut lowering.heads);
         for word in lowering.words {
@@ -771,6 +764,7 @@ pub(super) fn lowered(rule: &Read, survey: &Survey) -> Result<Lowered, Error> {
     }
     Ok(Lowered {
         name: rule.name.clone(),
+        relations: rule.concludes.clone(),
         words,
         concludes,
         rules,
@@ -909,15 +903,10 @@ impl Lowering {
         Ok(())
     }
 
-    /// The ordinary rules the rule `rule` called `name` is, one a
-    /// conclusion, each with the words of the patterns it reads a form
-    /// by outside `unless` ([`Lowered::needs`]).
-    fn rule(
-        &mut self,
-        rule: &Core,
-        name: &str,
-        survey: &Survey,
-    ) -> Result<Vec<(Syntax, Vec<String>)>, Error> {
+    /// The ordinary rules the rule `rule` is, one a conclusion, each
+    /// with the words of the patterns it reads a form by outside
+    /// `unless` ([`Lowered::needs`]).
+    fn rule(&mut self, rule: &Core, survey: &Survey) -> Result<Vec<(Syntax, Vec<String>)>, Error> {
         let mut premises = Vec::new();
         let mut needed: Vec<String> = Vec::new();
         // Beside a read that names no layer, or that takes a value
@@ -1136,7 +1125,7 @@ impl Lowering {
                         ..Core::new(Kind::Deduce)
                     };
                     let mut shape = Lowering::of(&helper);
-                    fitting.extend(shape.rule(&helper, name, survey)?);
+                    fitting.extend(shape.rule(&helper, survey)?);
                     self.patterns.append(&mut shape.patterns);
                     match folds {
                         true => placed(&fits, session.clone()),
@@ -1149,7 +1138,7 @@ impl Lowering {
         }
         let mut rules = Vec::new();
         for member in &rule.assert {
-            let head = self.conclusion(&member.form, name)?;
+            let head = self.conclusion(&member.form)?;
             let mut items = vec![head];
             items.extend(premises.iter().cloned());
             rules.push((phase::apply(Kind::Deduce.word(), items), needed.clone()));
@@ -1236,10 +1225,12 @@ impl Lowering {
         )
     }
 
-    /// A conclusion as it is lowered: a template is the value it builds,
-    /// and what is concluded by one of the notation's own relations
-    /// carries the rule's name.
-    fn conclusion(&mut self, conclusion: &Syntax, name: &str) -> Result<Syntax, Error> {
+    /// A conclusion as it is lowered: a template of a relation of the
+    /// author's own is the value it builds, and what is concluded by one
+    /// of the notation's own relations is what fills its template, or
+    /// the value written where it has none. Nothing of it says which
+    /// rule concludes it.
+    fn conclusion(&mut self, conclusion: &Syntax) -> Result<Syntax, Error> {
         let Some((Some(subject), relation, _)) = phase::fact_parts(conclusion) else {
             return Err(unsupported(format!(
                 "{conclusion}: a conclusion that is no fact of a form"
@@ -1276,12 +1267,11 @@ impl Lowering {
         if !self.concludes.contains(&conclusion) {
             self.concludes.push(conclusion);
         }
-        let rule = Syntax::Constant(Value::String(name.to_string()));
         let Some(template) = template else {
             return Ok(fact(
                 subject,
                 conclusion.concluded(),
-                record(vec![("rule", rule), ("is", written.clone())], None),
+                record(vec![("is", written.clone())], None),
             ));
         };
         // A template is filled outside the engine, by the notation's
@@ -1319,12 +1309,11 @@ impl Lowering {
         head.key = named_by(
             'h',
             format!(
-                "{name}\n{template}\n{:?}\n{:?}\n{:?}",
+                "{template}\n{:?}\n{:?}\n{:?}",
                 head.concluded, head.carried, head.ways
             ),
         );
         let mut fields = vec![
-            ("rule", rule),
             ("by", Syntax::Constant(Value::String(head.key.clone()))),
             (
                 "is",

@@ -21,9 +21,12 @@
 //!   says it is the expansion's own ([`FRESH`]).
 //!
 //! What a rule concludes about a form by one of the notation's own
-//! relations ([`Conclusion`]) is concluded with the name of the rule,
-//! `{:rule "name" :is value}`, so that what two rules conclude can be
-//! told from what one rule concludes twice.
+//! relations ([`Conclusion`]) is the value alone, as it is for a
+//! relation of its author's own. Nothing of the rule is in it, its name
+//! least of all, so the rules it is lowered to are the same rules under
+//! any name, under none, and however its variables are called and its
+//! premises ordered. Which rule a conclusion came through is the
+//! engine's to say.
 //!
 //! This is what a rule about syntax means: the engine's evaluation of
 //! the rule its author wrote. What the engine cannot say yet is refused
@@ -205,7 +208,7 @@ pub(in crate::syntax_rules) fn lowered(rule: &Read, survey: &Survey) -> Result<L
     let mut needs = Vec::new();
     for variant in variants(&rule.core)? {
         let mut lowering = Lowering::of(&variant.core);
-        let made = lowering.rule(&variant, &rule.name, survey)?;
+        let made = lowering.rule(&variant, survey)?;
         for word in lowering.words {
             if !words.contains(&word) {
                 words.push(word);
@@ -223,6 +226,7 @@ pub(in crate::syntax_rules) fn lowered(rule: &Read, survey: &Survey) -> Result<L
     }
     Ok(Lowered {
         name: rule.name.clone(),
+        relations: rule.concludes.clone(),
         words,
         concludes,
         rules,
@@ -803,12 +807,10 @@ impl Lowering {
         ])
     }
 
-    /// The ordinary rules `variant` of the rule called `name` is, one a
-    /// conclusion.
+    /// The ordinary rules `variant` of a rule is, one a conclusion.
     fn rule(
         &mut self,
         variant: &Variant,
-        name: &str,
         survey: &Survey,
     ) -> Result<Vec<(Syntax, Vec<String>)>, Error> {
         let rule = &variant.core;
@@ -995,7 +997,7 @@ impl Lowering {
                         ..Core::new(Kind::Deduce)
                     };
                     for variant in variants(&helper)? {
-                        fitting.extend(Lowering::of(&variant.core).rule(&variant, name, survey)?);
+                        fitting.extend(Lowering::of(&variant.core).rule(&variant, survey)?);
                     }
                     match folds {
                         true => placed(&fits, session.clone()),
@@ -1020,7 +1022,7 @@ impl Lowering {
         }
         let mut rules = Vec::new();
         for member in &rule.assert {
-            let head = self.conclusion(&member.form, name)?;
+            let head = self.conclusion(&member.form)?;
             let mut items = vec![head];
             items.extend(premises.iter().cloned());
             rules.push((phase::apply(Kind::Deduce.word(), items), needed.clone()));
@@ -1108,9 +1110,8 @@ impl Lowering {
     }
 
     /// A conclusion as it is lowered: a template is the value it builds,
-    /// and what is concluded by one of the notation's own relations
-    /// carries the rule's name.
-    fn conclusion(&mut self, conclusion: &Syntax, name: &str) -> Result<Syntax, Error> {
+    /// whatever relation concludes it.
+    fn conclusion(&mut self, conclusion: &Syntax) -> Result<Syntax, Error> {
         let Some((Some(subject), relation, _)) = phase::fact_parts(conclusion) else {
             return Err(unsupported(format!(
                 "{conclusion}: a conclusion that is no fact of a form"
@@ -1143,17 +1144,7 @@ impl Lowering {
                 if !self.concludes.contains(&conclusion) {
                     self.concludes.push(conclusion);
                 }
-                Ok(fact(
-                    subject,
-                    conclusion.concluded(),
-                    record(
-                        vec![
-                            ("rule", Syntax::Constant(Value::String(name.to_string()))),
-                            ("is", value),
-                        ],
-                        None,
-                    ),
-                ))
+                Ok(fact(subject, conclusion.concluded(), value))
             }
             None => Ok(fact(subject, label, value)),
         }
