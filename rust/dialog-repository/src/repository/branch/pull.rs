@@ -1096,15 +1096,18 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                                 futures_util::StreamExt::next(&mut candidates).await
                             {
                                 let candidate = candidate?;
-                                if let dialog_corpus::State::Added(datum) = &candidate.value
-                                    && datum
-                                        .versions()
-                                        .any(|version| record.supersedes.contains(version))
-                                {
-                                    retire.push((
-                                        candidate.key,
-                                        datum.retire_covered(&record.supersedes),
-                                    ));
+                                let dialog_corpus::State::Added(datum) = &candidate.value else {
+                                    continue;
+                                };
+                                let taken = merge::taken(
+                                    (&entry.key, record),
+                                    (&candidate.key, datum),
+                                    to,
+                                    &tree_store,
+                                )
+                                .await?;
+                                if !taken.is_empty() {
+                                    retire.push((candidate.key, datum.retire_covered(&taken)));
                                 }
                             }
                         }

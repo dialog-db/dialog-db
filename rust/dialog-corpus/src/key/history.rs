@@ -138,7 +138,7 @@ pub fn coverage_key(version: &Version, of: &Entity, the: &Relation, value: &crat
 /// contiguous span ordered by edition, so a graft merge adopts a peer's log
 /// as a range rather than gathering scattered entries. Ordering by edition
 /// first would interleave every writer.
-fn version_prefix(version: &Version) -> [u8; VERSION_LENGTH] {
+pub(crate) fn version_prefix(version: &Version) -> [u8; VERSION_LENGTH] {
     let mut bytes = [0u8; VERSION_LENGTH];
     bytes[..ORIGIN_LENGTH].copy_from_slice(version.origin.key_bytes());
     bytes[ORIGIN_LENGTH..].copy_from_slice(&version.edition.key_bytes());

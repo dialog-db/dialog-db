@@ -15,12 +15,14 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, ensure};
 use dialog_corpus::history::Version;
-use dialog_corpus::{Cardinality, Changes, Entity, Selector, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, Instruction, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::ConceptDescriptor;
 use dialog_query::rule::DeductiveRuleDescriptor;
-use futures_util::TryStreamExt as _;
+use futures_util::{TryStreamExt as _, stream};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -29,6 +31,12 @@ use crate::{Branch, Download};
 
 /// How many facts a program writes and retracts, over and over.
 const FACTS: usize = 6;
+
+/// The entity a fact is about. Three facts share one, so that a commit of
+/// several often writes several values of one cell.
+fn cell(fact: usize) -> String {
+    format!("id:{}", fact / 3)
+}
 
 /// One step of a program over several replicas, each a branch.
 #[derive(Clone, Debug)]
@@ -186,7 +194,7 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
     fn put(&mut self, at: usize, fact: usize, changes: &mut Changes) -> Result<()> {
         changes.associate(
             "test/fact".parse()?,
-            format!("id:{fact}").parse()?,
+            cell(fact).parse()?,
             Value::String(fact.to_string()),
             Cardinality::Many,
         );
@@ -229,7 +237,7 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
                     let mut changes = Changes::new();
                     changes.dissociate(
                         "test/fact".parse()?,
-                        format!("id:{fact}").parse()?,
+                        cell(*fact).parse()?,
                         Value::String(fact.to_string()),
                     );
                     self.commit(*at, changes).await?;
@@ -336,8 +344,10 @@ impl<'a, S: PeerSpace> Replicas<'a, S> {
         let mut held = BTreeSet::new();
         for row in rows {
             let versions: Vec<Version> = row.versions().copied().collect();
-            let fact = row.to_owned()?.of.to_string();
-            let fact = fact.trim_start_matches("id:").parse()?;
+            let Value::String(fact) = row.to_owned()?.is else {
+                anyhow::bail!("a fact is a text");
+            };
+            let fact = fact.parse()?;
             held.extend(versions.into_iter().map(|version| (fact, version)));
         }
         Ok(held)
@@ -486,6 +496,61 @@ async fn it_keeps_every_write_of_a_fact() -> Result<()> {
     ];
     run(&peer, 3, &older).await?;
     run(&peer, 3, &lost).await
+}
+
+/// One commit writes two values of a cell, and one is retracted: the other
+/// stands on every replica, whichever way the pulls merge (#1419).
+#[dialog_common::test]
+async fn it_keeps_the_other_value_of_a_commit_when_one_is_retracted() -> Result<()> {
+    let peer = test_session_with_peer().await;
+    for (ours, theirs) in [(1, 0), (3, 0), (0, 3), (12, 12), (14, 10), (10, 14)] {
+        let mut steps = vec![Put(0, vec![0, 1]), Pull(1, 0), Retract(0, 1)];
+        // Facts of the other cell, a commit each: how many there are on
+        // either side decides how the pull merges.
+        steps.extend(vec![Put(0, vec![4]); theirs]);
+        steps.extend(vec![Put(1, vec![5]); ours]);
+        steps.extend([Pull(1, 0), Pull(0, 1)]);
+        run(&peer, 2, &steps).await?;
+    }
+    Ok(())
+}
+
+/// One commit replaces a value and retracts the one it put there, which is
+/// one retraction in the history. It takes out the value that was replaced,
+/// though that is not the one it retracts.
+#[dialog_common::test]
+async fn it_takes_out_a_value_replaced_and_retracted_in_one_commit() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for beside in [0, 12] {
+        let mut replicas = Replicas::open(&session, &peer, 2).await?;
+        let fact = |is: &str| -> Result<Fact> {
+            Ok(Fact {
+                the: "test/cell".parse()?,
+                of: "id:0".parse()?,
+                is: Value::String(is.to_string()),
+            })
+        };
+        replicas.step(&Set(0, 0, 1)).await?;
+        replicas.step(&Pull(1, 0)).await?;
+        let batch = [
+            Instruction::Assert(fact("2")?, Cardinality::One),
+            Instruction::Retract(fact("2")?),
+        ];
+        replicas.branches[0]
+            .commit(stream::iter(batch))
+            .perform(&session)
+            .await?;
+        assert!(replicas.cells(0).await?.is_empty(), "the cell is empty");
+        replicas.seen[0].covered.insert(0);
+        for _ in 0..beside {
+            replicas.step(&Put(0, vec![4])).await?;
+            replicas.step(&Put(1, vec![5])).await?;
+        }
+        replicas.step(&Put(1, vec![5])).await?;
+        replicas.close().await?;
+        assert!(replicas.cells(1).await?.is_empty(), "with {beside} beside");
+    }
+    Ok(())
 }
 
 /// Two replicas write one value to a cell of cardinality one, each by itself,

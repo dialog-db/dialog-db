@@ -214,3 +214,203 @@ async fn a_write_stands_unless_a_side_that_had_seen_it_withdrew_it() -> anyhow::
     assert_eq!(tried, 14 * 14 * 14 * 4);
     Ok(())
 }
+
+/// The two values of the cell every commit of the second model writes.
+const VALUES: [&str; 2] = ["red", "blue"];
+
+/// What a side knows of one commit that wrote both values: nothing, or for
+/// each value whether the write stands.
+type Commit = Option<[bool; 2]>;
+
+/// What a side knows of the two commits.
+type Tags = [Commit; 2];
+
+/// The claim that the item is tagged `value`, by a record with this cause.
+fn tag(value: usize, cause: Vec<Version>) -> anyhow::Result<Claim> {
+    Ok(Claim {
+        the: "item/tag".parse()?,
+        of: "item:1".parse()?,
+        is: Value::String(VALUES[value].into()),
+        cause: Cause::new(cause),
+    })
+}
+
+/// The version of the retraction of `value` by `author`.
+fn retracted_by(author: Author, value: usize) -> Version {
+    let origin = Origin::from([author as u8 + value as u8; 32]);
+    Version::new(origin, Edition::new(9))
+}
+
+/// The commits that wrote `value` and stand in `tags`.
+fn standing(tags: &Tags, value: usize) -> Vec<Version> {
+    (0..2)
+        .filter(|commit| tags[*commit].is_some_and(|writes| writes[value]))
+        .map(write)
+        .collect()
+}
+
+/// The records of the retractions between `from` and `to`, by `author`: one
+/// a value, which names every write of it that went. Each has its
+/// coverage record beside it.
+fn untagged(from: &Tags, to: &Tags, author: Author) -> anyhow::Result<Vec<(Key, State<Datum>)>> {
+    let mut entries = Vec::new();
+    for value in 0..2 {
+        let gone: Vec<Version> = (0..2)
+            .filter(|commit| {
+                to[*commit].is_some_and(|writes| !writes[value])
+                    && from[*commit].is_none_or(|writes| writes[value])
+            })
+            .map(write)
+            .collect();
+        if !gone.is_empty() {
+            let record = Record::Retract(tag(value, gone)?);
+            let version = retracted_by(author, value);
+            entries.extend(record.coverage_entry(&version));
+            entries.push(record.into_entry(&version, &Manifest::default()));
+        }
+    }
+    Ok(entries)
+}
+
+/// The key a tag stands at, entity first.
+fn tag_key(value: usize) -> anyhow::Result<Key> {
+    let claim = tag(value, Vec::new())?;
+    let fact = Fact {
+        the: claim.the,
+        of: claim.of,
+        is: claim.is,
+    };
+    Ok(EntityKey::from_fact(&fact, &Manifest::default()).into_key())
+}
+
+/// A tree that holds what a side knows: the tags that stand, the records of
+/// the commits it has seen, and `retractions`.
+async fn tagged(
+    tags: &Tags,
+    retractions: Vec<(Key, State<Datum>)>,
+    store: &Blocks,
+) -> anyhow::Result<Corpus> {
+    let mut entries = retractions;
+    for value in 0..2 {
+        for commit in (0..2).filter(|commit| tags[*commit].is_some()) {
+            let record = Record::Assert(tag(value, Vec::new())?);
+            entries.push(record.into_entry(&write(commit), &Manifest::default()));
+        }
+        let versions = standing(tags, value);
+        if !versions.is_empty() {
+            let mut datum = Datum::default();
+            datum.absorb_versions(&versions);
+            let keys = covered_keys(&tag_key(value)?);
+            let keys = keys.ok_or_else(|| anyhow::anyhow!("the key parses"))?;
+            entries.extend(keys.map(|key| (key, State::Added(datum.clone()))));
+        }
+    }
+    let mut tree = Corpus::empty_in(test_subject());
+    let mut delta = ArchiveDelta::zero();
+    tree.record(store, &mut delta, entries.into()).await?;
+    delta.flush_into(store);
+    Ok(tree)
+}
+
+/// Every state one commit of both values can be in on the base and on both
+/// sides: a side has seen all of a commit or nothing of it, and never goes
+/// back on what it knew.
+fn commits() -> Vec<[Commit; 3]> {
+    let known = [
+        None,
+        Some([true, true]),
+        Some([true, false]),
+        Some([false, true]),
+        Some([false, false]),
+    ];
+    let follows = |base: Commit, side: Commit| match (base, side) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(base), Some(side)) => (0..2).all(|value| base[value] || !side[value]),
+    };
+    let mut states = Vec::new();
+    for base in known {
+        for ours in known {
+            for theirs in known {
+                if follows(base, ours) && follows(base, theirs) {
+                    states.push([base, ours, theirs]);
+                }
+            }
+        }
+    }
+    states
+}
+
+/// Two commits that each write both values of a cell, in every state: a
+/// retraction takes out the value it retracts, and never the other one of
+/// the same commit (#1419).
+#[dialog_common::test]
+async fn a_retraction_leaves_the_other_value_its_commit_wrote() -> anyhow::Result<()> {
+    let states = commits();
+    let mut tried = 0;
+    for first in &states {
+        for second in &states {
+            let of = |side: usize| [first[side], second[side]];
+            let (base, ours, theirs) = (of(0), of(1), of(2));
+            let expected: Tags = [0, 1].map(|commit| match (ours[commit], theirs[commit]) {
+                (Some(ours), Some(theirs)) => {
+                    Some([0, 1].map(|value| ours[value] && theirs[value]))
+                }
+                (ours, theirs) => ours.or(theirs),
+            });
+            let store = Blocks::new();
+            let shared = untagged(&[None; 2], &base, Author::Base)?;
+            let own = |side, author| -> anyhow::Result<_> {
+                let mut records = shared.clone();
+                records.extend(untagged(&base, side, author)?);
+                Ok(records)
+            };
+            let base_tree = tagged(&base, shared.clone(), &store).await?;
+            let our_tree = tagged(&ours, own(&ours, Author::Ours)?, &store).await?;
+            let their_tree = tagged(&theirs, own(&theirs, Author::Theirs)?, &store).await?;
+
+            let one = merged(
+                &base_tree,
+                &our_tree,
+                &tags_seen(&ours),
+                &their_tree,
+                &store,
+            )
+            .await?;
+            let other = merged(
+                &base_tree,
+                &their_tree,
+                &tags_seen(&theirs),
+                &our_tree,
+                &store,
+            )
+            .await?;
+            let again =
+                merged(&base_tree, &one, &tags_seen(&expected), &their_tree, &store).await?;
+            let case = format!("base {base:?}, ours {ours:?}, theirs {theirs:?}");
+            for value in 0..2 {
+                let held = match one.get(&tag_key(value)?, &store).await? {
+                    Some(State::Added(datum)) => datum.versions().copied().collect(),
+                    _ => Vec::new(),
+                };
+                assert_eq!(
+                    held,
+                    standing(&expected, value),
+                    "{}, {case}",
+                    VALUES[value]
+                );
+            }
+            assert_eq!(one.root(), other.root(), "the other way, {case}");
+            assert_eq!(one.root(), again.root(), "merged twice, {case}");
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 50 * 50);
+    Ok(())
+}
+
+/// The commits a side has seen, as [`merged`] takes them.
+fn tags_seen(tags: &Tags) -> Side {
+    let seen = |commit: Commit| commit.map_or(Unseen, |_| Standing);
+    [seen(tags[0]), seen(tags[1]), Unseen]
+}

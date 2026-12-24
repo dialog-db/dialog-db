@@ -25,7 +25,8 @@
 //!   local live set: for each covered version still live locally, a
 //!   guarded remove is emitted. This is how a deletion reaches a replica
 //!   whose sync base never covered the fact (e.g. an empty-base pull),
-//!   with no tombstone anywhere.
+//!   with no tombstone anywhere. A retraction takes out the value it
+//!   retracts and no other that the same commit wrote ([`taken`]).
 //!
 //! # Two passes, in this order
 //!
@@ -56,15 +57,16 @@ use dialog_common::ConditionalSync;
 use dialog_search_tree::{Change, DialogSearchTreeError, Differential, Entry};
 
 use crate::Value;
-use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, Version};
+use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
 use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
 use crate::tree::Corpus;
 use crate::tree::fetch_spilled;
+use crate::version_prefix;
 use crate::{
     ATTRIBUTE_KEY_TAG, AttributeKeyPart, BLOB_KEY_TAG, CONTEXT_KEY_TAG, COVERAGE_KEY_TAG, Datum,
     ENTITY_KEY_TAG, EntityKey, EntityKeyPart, HISTORY_KEY_TAG, Key, KeyViewConstruct,
-    KeyViewMut as _, State, VALUE_KEY_TAG,
+    KeyViewMut as _, State, VALUE_KEY_TAG, encode_bytes,
 };
 
 /// The full key span of one region tag.
@@ -236,6 +238,137 @@ pub fn covered_keys(key: &Key) -> Option<[Key; 3]> {
     Some([key.clone(), attribute, value])
 }
 
+/// The versions of the entry `(key, held)` that `record` takes out: those it
+/// names, less those it names for another value.
+///
+/// A record names what it covers by version, and a version is a commit, which
+/// may have written several values of the cell. A retraction takes out the
+/// value its key holds. The entry of another value that stands at a version
+/// it names is taken out only when that version did not write the retracted
+/// value: then the record is one of a commit that replaced the entry and
+/// retracted what it had put there, folded into one, and names the version
+/// for the entry. When the version did write the retracted value, the record
+/// names it for that value, and the entry stays.
+///
+/// A replacement does not say which value it succeeded, so it takes out
+/// every entry standing at a version it names (#1419).
+///
+/// `tree` holds the history of every version `record` names and the entry
+/// stands at: the receiver's, which has seen what it holds, or that of the
+/// side the record comes from, whose author saw what they withdrew. It is
+/// read only for an entry of another value than the retracted one.
+pub async fn taken<Backend>(
+    (record_key, record): (&Key, &Datum),
+    (key, held): (&Key, &Datum),
+    tree: &Corpus,
+    storage: &Backend,
+) -> Result<Vec<Version>, DialogSearchTreeError>
+where
+    Backend: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Clone,
+{
+    let mut named: Vec<Version> = held
+        .versions()
+        .filter(|version| record.supersedes.contains(version))
+        .copied()
+        .collect();
+    if named.is_empty() || !record.retraction {
+        return Ok(named);
+    }
+    let (Some(claim), Some(retracted)) = (
+        key.as_ref().get(1..),
+        record_key.as_ref().get(RECORDED_CLAIM..),
+    ) else {
+        return Ok(named);
+    };
+    let retracted = if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
+        vec![retracted.to_vec()]
+    } else {
+        // A coverage record holds the hash of the value alone. The record
+        // it mirrors, which holds the value, is read when the hash does not
+        // settle it.
+        if value_reference(record_key).is_some_and(|value| value_reference(key) == Some(value)) {
+            return Ok(named);
+        }
+        retractions_beside(record_key, tree, storage).await?
+    };
+    if retracted.iter().any(|retracted| retracted == claim) {
+        return Ok(named);
+    }
+    let mut taken = Vec::new();
+    for version in named.drain(..) {
+        let mut wrote = false;
+        for retracted in &retracted {
+            let mut written = vec![HISTORY_KEY_TAG];
+            written.extend_from_slice(&version_prefix(&version));
+            written.extend_from_slice(retracted);
+            wrote |= matches!(
+                tree.get(&Key::from(written), storage).await?,
+                Some(State::Added(record)) if !record.retraction
+            );
+        }
+        if !wrote {
+            taken.push(version);
+        }
+    }
+    Ok(taken)
+}
+
+/// Where the claim a history record's key speaks about starts in it, after
+/// the tag and the version. From there on it is, byte for byte, what the
+/// entity-ordered key of the claim holds after its tag.
+const RECORDED_CLAIM: usize = 1 + VERSION_LENGTH;
+
+/// The hash of the value a key holds, read off the key: `None` when the key
+/// or an inline value of it does not parse.
+fn value_reference(key: &Key) -> Option<[u8; 32]> {
+    let parts = parse_key_ref(key.as_ref())?;
+    match parts.value {
+        ValueRef::Spilled { hash, .. } => hash.try_into().ok(),
+        ValueRef::Inline(bytes) => {
+            let (value, rest) = decode_value(parts.value_type, bytes)?;
+            rest.is_empty().then(|| value.to_reference())
+        }
+    }
+}
+
+/// The claims retracted in the cell of the coverage record at `key` by the
+/// revision that made it, each as the bytes its keys share
+/// ([`RECORDED_CLAIM`]).
+async fn retractions_beside<Backend>(
+    key: &Key,
+    tree: &Corpus,
+    storage: &Backend,
+) -> Result<Vec<Vec<u8>>, DialogSearchTreeError>
+where
+    Backend: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Clone,
+{
+    let Some((entity, attribute)) = record_cell(key.as_ref()) else {
+        return Ok(Vec::new());
+    };
+    let mut start = vec![HISTORY_KEY_TAG];
+    start.extend_from_slice(&key.as_ref()[1..RECORDED_CLAIM]);
+    encode_bytes(&entity, &mut start);
+    encode_bytes(&attribute, &mut start);
+    let mut end = start.clone();
+    end.extend(repeat_n(u8::MAX, KEY_SPAN_FILLER));
+    let records = tree.stream_range(Key::from(start)..=Key::from(end), storage);
+    futures_util::pin_mut!(records);
+    let mut retracted = Vec::new();
+    while let Some(entry) = futures_util::StreamExt::next(&mut records).await {
+        let entry = entry?;
+        if matches!(&entry.value, State::Added(record) if record.retraction) {
+            retracted.push(entry.key.as_ref()[RECORDED_CLAIM..].to_vec());
+        }
+    }
+    Ok(retracted)
+}
+
 /// How many records [`screen_history`] screens ahead of the one it is
 /// emitting. Each covering record's slot scan is a read of the receiver's
 /// tree, which over a partial replica is a round trip; screened one at a
@@ -318,7 +451,7 @@ where
             if entry.key.as_ref().first() == Some(&HISTORY_KEY_TAG)
                 && !datum.supersedes.is_empty() =>
         {
-            Some((entry.key.clone(), datum.supersedes.clone()))
+            Some((entry.key.clone(), datum.clone()))
         }
         _ => None,
     };
@@ -332,7 +465,7 @@ where
     // emitted removes are guarded (byte-exact), so a claim the record
     // never observed (e.g. a later re-assert standing at the same key)
     // is untouched.
-    if let Some((record_key, superseded)) = covering {
+    if let Some((record_key, record)) = covering {
         // A record that names no cell this release can read is carried,
         // and retires nothing.
         let Some(range) = coverage_range(&record_key) else {
@@ -350,17 +483,22 @@ where
             let State::Added(datum) = &candidate.value else {
                 continue;
             };
-            if !datum.versions().any(|version| superseded.contains(version)) {
-                continue;
+            let taken = taken(
+                (&record_key, &record),
+                (&candidate.key, datum),
+                local,
+                storage,
+            )
+            .await?;
+            if !taken.is_empty() {
+                covered.push(Covered {
+                    key: candidate.key,
+                    held: datum.clone(),
+                    taken,
+                });
             }
-            covered.push((candidate.key, datum.clone()));
         }
-        if !covered.is_empty() {
-            screened.covering = Some(Box::new(Covering {
-                superseded,
-                covered,
-            }));
-        }
+        screened.covering = covered.into();
     }
     Ok(screened)
 }
@@ -371,15 +509,17 @@ struct Screened {
     /// The change itself, and in the end those it makes.
     changes: Vec<Change<Key, State<Datum>>>,
     /// What it covers of the receiver's snapshot, when it covers any.
-    covering: Option<Box<Covering>>,
+    covering: Box<[Covered]>,
 }
 
-/// What a record covers of the receiver's snapshot.
-struct Covering {
-    /// The versions the record supersedes.
-    superseded: Vec<Version>,
-    /// The entries holding one of them.
-    covered: Vec<(Key, Datum)>,
+/// An entry of the receiver's snapshot a record covers.
+struct Covered {
+    /// Its entity-ordered key.
+    key: Key,
+    /// What it holds.
+    held: Datum,
+    /// The versions of it the record takes out.
+    taken: Vec<Version>,
 }
 
 impl Screened {
@@ -387,7 +527,7 @@ impl Screened {
     fn plain(change: Change<Key, State<Datum>>) -> Self {
         Self {
             changes: vec![change],
-            covering: None,
+            covering: Box::default(),
         }
     }
 }
@@ -415,14 +555,7 @@ impl Retired {
             mut changes,
             covering,
         } = screened;
-        let Some(covering) = covering else {
-            return changes;
-        };
-        let Covering {
-            superseded,
-            covered,
-        } = *covering;
-        for (key, held) in covered {
+        for Covered { key, held, taken } in covering {
             let Some(keys) = covered_keys(&key) else {
                 continue;
             };
@@ -430,13 +563,10 @@ impl Retired {
             let Some(standing) = self.0.get(&key).cloned().unwrap_or(Some(held)) else {
                 continue;
             };
-            if !standing
-                .versions()
-                .any(|version| superseded.contains(version))
-            {
+            if !standing.versions().any(|version| taken.contains(version)) {
                 continue;
             }
-            let surviving = standing.retire_covered(&superseded);
+            let surviving = standing.retire_covered(&taken);
             for key in keys {
                 changes.push(Change::Remove(Entry::new(
                     key.clone(),
