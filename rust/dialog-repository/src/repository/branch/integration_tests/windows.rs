@@ -156,7 +156,7 @@ async fn window_follower(
     pull: Download,
 ) -> Result<Follower> {
     let (operator, profile) = test_session_with_peer().await;
-    let env = Counting::new(operator).delayed(Duration::from_millis(3));
+    let env = Counting::new(operator);
     let site = s3_site_address(s3);
     profile
         .secrets()
@@ -224,7 +224,7 @@ async fn moves_on_a_cold_replica(s3: &S3Address, layered: bool) -> Result<()> {
     println!(
         "WINDOW first, layered {layered}: {} fetches, round trips {}",
         kept_env.count("Hydrate"),
-        kept_env.round_trips()
+        kept_env.longest_serial_fetch_run()
     );
     let mut first = asks.subscription(query.clone());
     first.poll(&asked_env).await?.context("the first window")?;
@@ -242,10 +242,10 @@ async fn moves_on_a_cold_replica(s3: &S3Address, layered: bool) -> Result<()> {
         let mut asked = asks.subscription(query.clone());
         let delta = asked.poll(&asked_env).await?.context("asked afresh")?;
         assert_eq!(delta.asserted.len(), WIDTH as usize, "rows at {lower}");
-        let fetched = |env: &Counting<_>| (env.count("Hydrate"), env.round_trips());
+        let fetched = |env: &Counting<_>| (env.count("Hydrate"), env.longest_serial_fetch_run());
         let (moved, fresh) = (fetched(&kept_env), fetched(&asked_env));
         println!(
-            "WINDOW at {lower}, layered {layered}: kept {moved:?}, asked {fresh:?} (fetches, round trips)"
+            "WINDOW at {lower}, layered {layered}: kept {moved:?}, asked {fresh:?} (fetches, serial run)"
         );
         assert!(fresh.0 > 0, "the replica is cold at {lower}");
         assert!(
@@ -256,19 +256,19 @@ async fn moves_on_a_cold_replica(s3: &S3Address, layered: bool) -> Result<()> {
     Ok(())
 }
 
-/// The round trips of 20 rounds: a peer edits every third message and
-/// moves the window back or forth by `by`, and a replica pulls that and
-/// polls its query.
-async fn swing(s3: &S3Address, by: u64, pull: Download) -> Result<usize> {
-    let (repo, branch, author) = publish(s3, 800, None).await?;
+/// The round trips of the polls of a replica that pulls each time a
+/// peer edited every third message and moved the window to the next of
+/// `moves`.
+async fn follow(s3: &S3Address, moves: &[u64], pull: Download) -> Result<usize> {
+    let (repo, branch, author) = publish(s3, 3_000, None).await?;
     let follower = window_follower(s3, repo.did(), "window-b", None, pull.clone()).await?;
-    let env = &follower.env;
+    let env = &follower.env.clone().delayed(Duration::from_millis(12));
     let mut kept = follower.stack.subscription(shown()?.1);
     kept.poll(env).await?.context("the first window")?;
     let mut trips = 0;
-    for round in 0..20u64 {
-        let mut changes = bounds(300 + (round % 2) * by, None)?;
-        for at in (0..800).step_by(3) {
+    for (round, lower) in moves.iter().enumerate() {
+        let mut changes = bounds(*lower, None)?;
+        for at in (0..3_000).step_by(3) {
             let pin = one(
                 "message/pin",
                 &format!("message:{at}"),
@@ -291,6 +291,7 @@ async fn swing(s3: &S3Address, by: u64, pull: Download) -> Result<usize> {
             .perform(env)
             .await?
             .context("the edits")?;
+        env.reset();
         kept.poll(env).await?.context("the window moved")?;
         trips += env.round_trips();
         assert_eq!(kept.results().len(), WIDTH as usize, "round {round}");
@@ -300,19 +301,21 @@ async fn swing(s3: &S3Address, by: u64, pull: Download) -> Result<usize> {
 
 /// A window that goes back and forth over a list a peer edits in the
 /// meantime waits for no more round trips than it did where each move was
-/// joined, which is what the numbers are: what the edits changed where the
-/// window comes back to is fetched with the change, not found missing by
-/// the evaluation after it.
+/// joined, which is what the numbers are.
 #[dialog_common::test]
 async fn it_swings_a_window_over_edits_in_the_round_trips_of_a_join(s3: S3Address) -> Result<()> {
     for (pull, by, joined) in [
-        (Download::MinimalRanges, 1, 0),
-        (Download::MinimalRanges, 100, 0),
-        (Download::QueriedRanges, 1, 0),
-        (Download::QueriedRanges, 100, 0),
+        (Download::MinimalRanges, 1, 76),
+        (Download::MinimalRanges, 100, 79),
+        (Download::QueriedRanges, 1, 2),
+        (Download::QueriedRanges, 100, 2),
     ] {
-        let trips = swing(&s3, by, pull.clone()).await?;
-        println!("SWING by {by}, {pull:?}: {trips}, joined {joined}");
+        let moves: Vec<u64> = (0..20).map(|round| 300 + (round % 2) * by).collect();
+        let trips = follow(&s3, &moves, pull.clone()).await?;
+        assert!(
+            trips <= joined,
+            "{pull:?} by {by}: {trips} round trips, {joined} where each move was joined"
+        );
     }
     Ok(())
 }
