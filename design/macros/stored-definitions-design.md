@@ -807,8 +807,8 @@ As written, 78 bytes:
   (?t :todo/text ?x :todo/state :open))
 ```
 
-As stored: **unchanged**. One rule, five facts and 808 bytes, a body of
-362 bytes in format 6 whose write is
+Its rule as stored: **unchanged**. One rule, five facts and 808 bytes, a
+body of 362 bytes in format 6 whose write is
 `{"attribute": {"the": "concept.todo/pending"}, "is": {"match": {"map": [[{"text:": "text"}, {"?": {"name": "~0"}}]]}}, "of": …}`
 (`STORED ordinary-rule`, the first of the two). It gains a map fact.
 Printed back from the body alone:
@@ -818,10 +818,42 @@ Printed back from the body alone:
   (?~1 :xyz.todo/text ?~0 :xyz.todo/state :open))
 ```
 
-and as `(concept …)` with the map, which records that it was written as
-a concept. A concept is a rule whose conclusion is a relation named
-after it. That name, `concept.todo/pending`, is inside the body and so
-in the identity. Part 12 says why that is left as it is.
+A concept is a rule whose conclusion is a relation named after it. That
+name, `concept.todo/pending`, is inside the body and so in the identity.
+Part 12 says why that is left as it is.
+
+**The claim a concept infers for itself is stored as a claim**
+(**proposed**). A concept does two things: it defines a rule, and it
+makes `:todo/pending` a short name a use can write, of a record with a
+member `text`. The notation holds the second as a claim it infers
+(`Claim::inferred`, `rust/dialog-notation/src/phase/claim.rs:993-1034`:
+kept under `concept.todo/pending`, of the type the check works out, and
+built as the form of a `claim`). A replica that has only the rule cannot
+check a use: the body holds the member's engine type and not what the
+claims it read said of it. So the inferred claim is written as any claim
+is, a content under `claim:<hash>` and a name fact, in the commit that
+writes the rule. A use of `:todo/pending` is then resolved as every
+short name is, through `dialog.claim/name`, and the rule is found as
+every rule is, by the relation it derives. Printed back as
+`(concept …)` where a claim's `the` is a relation under `concept.` that
+a stored rule concludes.
+
+The first draft had the map record that the rule was written as a
+concept. That made what a replica accepts depend on a map, which part 3
+forbids.
+
+The alternative is to store only the rule and work the claim out again
+on each replica, from the rule printed back and the claims in force
+there. It stores one fact less, and it gives two replicas two answers
+when the claims a concept read have since been given other names. What
+would make the proposal wrong: if a concept's own claim must follow
+later changes to the claims it read. Under R67 nothing stored changes,
+so it need not.
+
+**Not checked**: the content of an inferred claim was not built here,
+since the check does not hand it out; and a reader's check of it against
+the rule that concludes its relation (that the members it names are the
+ones the rule concludes) is proposed and not specified.
 
 ## 3. The source map
 
@@ -1432,7 +1464,7 @@ avoids" (`notation-requirements.md:1847-1859`). Against a rule as stored today:
 |---|---|---|---|
 | ordinary rule, no name, built in Rust | 4 | 4 | 0 |
 | ordinary rule from a document | 4 | 4, and a map where it adds something | 0 or 1 |
-| concept | 5 | 5, a name and a map | 2 |
+| concept | 5 | 5 and a map; its inferred claim, 1 and a name | 3 |
 | rule about syntax | not stored; lowered it would be 5 to 24 | 5, a name where named, a map | |
 | claim | 0 | 1, a name and a map | |
 
@@ -1504,7 +1536,7 @@ stored before a release is owed a migration (R3).
 | 4 | **What a replica cannot read.** `newer` and `older` refuse forms of the word; the rest is set aside only | peer tests on the volatile and the filesystem provider, each asserting the variant with `matches!`, that nothing was written, and that another word compiles | choice 5 | no |
 | 5 | **The source map grown.** `order`, `refers`, `spans`, `expands`; printing back from the body and the map | milestone criteria 1 to 5 and 7 as tests; a test that deletes every map and compiles the same | #1185's code, which is on `feat/notation-integration`; #1198; choice 8 | `order` and `refers`, yes |
 | 6 | **The engine evaluates a form pattern itself.** The lowering moves below the notation, into the engine's planning | the differential test (193 cases, 447 parts) run through stored rules; a query outside a compile reads what a rule about syntax derives | #1407's gaps, #1465, #1466, #1421 | no |
-| 7 | **Claims and concepts.** The notation's `claim` writes its content and a name fact; a concept gets a name fact; the analyzer's definitions are rebuilt from the branch on open, pull and merge | a claim and a concept read back by a new analyzer and by a second replica | #1167; choice 7 | no |
+| 7 | **Claims and concepts.** The notation's `claim` writes its content and a name fact; a concept writes the claim it infers the same way; the analyzer's definitions are rebuilt from the branch on open, pull and merge | a claim and a concept read back by a new analyzer and by a second replica | #1167; choice 7 | no |
 | 8 | **Migration and the changelog.** `upgrade_rules` covers step 3's effects; the compatibility entry | an upgrade test from a v0.5.0 store | steps 3 and 7 | no |
 | 9 | **Reading into a definition.** `dialog.rule/form`, answered from the body | a query that takes a stored rule apart with a form pattern | step 6 | no |
 | 10 | **Bodies under the word**, if chosen | the fetch test of part 5 on the real store | choice 9 | no |
@@ -1693,6 +1725,10 @@ Versions and migration:
 46. A peer's claim in a format the release does not read is set aside
     and reported, a form that uses its short name is refused at the
     check and names the claim, and every other form compiles as before.
+47. A concept defined on one replica is used on a second that holds no
+    map: a form that reads it by its short name is checked there against
+    the same record, and is refused there for a member the concept does
+    not have.
 
 ## 12. For the maintainer
 
@@ -1739,7 +1775,8 @@ Versions and migration:
 7. **A claim and a concept.** Chosen: a claim has a content of its own
    in one fact under `claim:<hash>`, with a name fact and a map, and
    does not write the engine's declaration of the attribute; a concept
-   is its rule, with a name fact and a map (part 2.7). The first draft
+   is its rule and a map, and the claim it infers for itself, stored as
+   a claim with the name (part 2.7). The first draft
    chose the engine's declaration for a claim. A measurement refuted it:
    two claims that differ in what a record holds are one declaration.
    The alternatives: grow the engine's declaration until it holds all a
@@ -1827,7 +1864,8 @@ Versions and migration:
    as the relation it concludes, `concept.todo/pending`, and so a concept
    renamed is another rule. This design reads that relation as the
    identifier of data, as an attribute's `xyz.todo/text` is, and not as
-   a name in R67's sense. If a concept must be renamed without a new
+   a name in R67's sense. The short name a use writes, `todo/pending`,
+   is a fact, on the claim the concept infers (part 2.7). If a concept must be renamed without a new
    entity, its relation has to be named by the concept's hash, which
    changes what every stored fact of a concept is written under. That is
    larger than this design and is not proposed.
@@ -1945,9 +1983,9 @@ may be right, and readings 1 and 2 of part 12 say so.
   stored on a branch.** Measured: seven claims (records, an optional
   member, listed values, a keyed collection, `keyword` and `entity`,
   starred names). Not covered: `(list …)`, which the check refuses
-  today; a layer; the claim a concept declares for itself, and whether
-  it is rebuilt from the concept's stored rule alone; what the engine
-  does for a declared attribute that a claim would then lack.
+  today; a layer; the content of the claim a concept infers for itself
+  (part 2.7); what the engine does for a declared attribute that a claim
+  would then lack.
 - **The premises beside a pattern are spelled approximately** in the
   measured body of `app.do/induce` (703 bytes): format 6's own spelling
   of `distinct` and of typed variables was not reproduced. The bodies of
