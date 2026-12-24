@@ -493,6 +493,32 @@ own; until then it is refused.
   attribute it names. A document of the refused kind that an earlier
   release accepted is refused when it is checked again.
 
+### A live view and a live select lose a row when the last fact behind it goes
+
+[#1494](https://github.com/dialog-db/dialog-db/pull/1494), fixes [#1458](https://github.com/dialog-db/dialog-db/issues/1458).
+
+Two facts can give one query two equal rows: an entity standing under two
+keys of a collection whose key the query does not show, or a `1.25` and a
+`1.5` read by `(integer ?v)`. A subscription reported what changed as a set,
+so where one of two equal rows went it reported nothing. A live fold and a
+live select add up what is reported, and kept the row it had not heard of:
+once the second fact went too, the row stood with nothing behind it.
+
+What this changes for you:
+
+- A live view, and a select kept with `Live::standing`, answer what the same
+  query asked anew does when one of several equal rows goes or comes. A
+  `(count ?m)` in a live view counts as a fresh one does.
+- `Subscription::reporting_each` makes a subscription report each of several
+  equal rows, for a reader that adds the reports up. Without it a report is
+  the set it was, and says nothing while an equal row still stands.
+- Whether an answer should hold equal rows at all is not decided here
+  ([#1388](https://github.com/dialog-db/dialog-db/issues/1388)): a live
+  answer holds as many as a fresh one.
+
+Why: a row that nothing stored gives any more is a wrong answer, and it
+stayed until the query was opened again.
+
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
