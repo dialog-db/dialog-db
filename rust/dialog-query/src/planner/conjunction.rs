@@ -12,12 +12,12 @@ use crate::selection::{Match, Run, Selection, one_a_place};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, EvaluationError, SortOrder, Term};
-use core::pin::Pin;
+use core::pin::{Pin, pin};
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Estimate, Likelihood, Preload, PreloadRequest, Selector};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, future, stream};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -627,10 +627,11 @@ impl Conjunction {
 
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
-            // Which inputs, and which optional sides, the merge has to sort.
+            // Which inputs the merge has to sort, the optional sides after the
+            // others.
             // Asked once, of the first row that merges: the rules are the
             // same for every row, and so is which variables a row binds.
-            let mut unsorted: Option<(Vec<bool>, Vec<bool>)> = None;
+            let mut unsorted: Option<Vec<bool>> = None;
             while let Some(first) = selection.next().await {
                 let first = first?;
                 let shape = fingerprint(&first);
@@ -705,9 +706,9 @@ impl Conjunction {
                 }
 
                 if unsorted.is_none() && let Some(first) = run.first() {
-                    let mut inputs = Vec::with_capacity(scans.len());
+                    let mut asked = Vec::with_capacity(scans.len() + optional.len());
                     for scan in &scans {
-                        inputs.push(match scan {
+                        asked.push(match scan {
                             MergeInput::Scan(scan) => {
                                 scan.answers_unsorted(env, &variable, first).await?
                             }
@@ -716,13 +717,12 @@ impl Conjunction {
                             }
                         });
                     }
-                    let mut sides = Vec::with_capacity(optional.len());
                     for optional in &optional {
-                        sides.push(optional.query().answers_unsorted(env, &variable, first).await?);
+                        asked.push(optional.query().answers_unsorted(env, &variable, first).await?);
                     }
-                    unsorted = Some((inputs, sides));
+                    unsorted = Some(asked);
                 }
-                let Some((unsorted, unsorted_sides)) = &unsorted else {
+                let Some(unsorted) = &unsorted else {
                     continue;
                 };
 
@@ -763,39 +763,36 @@ impl Conjunction {
                     // constants; the shared join variable stays free and
                     // drives the merge.
                     let mut inputs: Vec<Pin<Box<dyn Selection + 'a>>> =
-                        Vec::with_capacity(scans.len());
-                    for (scan, unsorted) in scans.iter().zip(unsorted) {
+                        Vec::with_capacity(scans.len() + optional.len());
+                    for scan in &scans {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                let rows =
-                                    (**scan).clone().evaluate_within(env, seeded, descent.clone());
-                                if *unsorted {
-                                    sorted_on(rows, variable.clone())
-                                } else {
-                                    rows
-                                }
+                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
                             }
                             MergeInput::Relation(query, narrowing) => {
-                                let rows: Pin<Box<dyn Selection + 'a>> = Box::pin(
-                                    query.clone().evaluate_proved(
-                                        seeded,
-                                        env,
-                                        None,
-                                        narrowing.clone(),
-                                        descent.clone(),
-                                    ),
-                                );
-                                if *unsorted {
-                                    sorted_on(rows, variable.clone())
-                                } else {
-                                    rows
-                                }
+                                Box::pin(query.clone().evaluate_proved(
+                                    seeded,
+                                    env,
+                                    None,
+                                    narrowing.clone(),
+                                    descent.clone(),
+                                ))
                             }
                         });
                     }
+                    for optional in &optional {
+                        inputs.push(optional.query().clone().evaluate_within(
+                            env,
+                            base.clone().seed(),
+                            descent.clone(),
+                        ));
+                    }
+                    if unsorted.contains(&true) {
+                        inputs = sorted_on(inputs, unsorted, &variable).await?;
+                    }
+                    let sides = inputs.split_off(scans.len());
 
-                    let on = variable.clone();
                     let variable = variable.clone();
                     // The key reads a scanned entity in place: ordering rows
                     // by an encoding of a materialized entity built one, and
@@ -811,8 +808,8 @@ impl Conjunction {
                     } else {
                         let sides = optional
                             .iter()
-                            .zip(unsorted_sides)
-                            .map(|(optional, unsorted)| {
+                            .zip(sides)
+                            .map(|(optional, side)| {
                                 let query = optional.query();
                                 // The terms the probe's fallback binds
                                 // Absent, the value first (see
@@ -822,14 +819,6 @@ impl Conjunction {
                                     Term::<Any>::from(query.cause()),
                                     Term::<Any>::from(query.layer()),
                                 ];
-                                let side: Pin<Box<dyn Selection + 'a>> = query
-                                    .clone()
-                                    .evaluate_within(env, base.clone().seed(), descent.clone());
-                                let side = if *unsorted {
-                                    sorted_on(side, on.clone())
-                                } else {
-                                    side
-                                };
                                 (side, absent)
                             })
                             .collect();
@@ -856,20 +845,61 @@ impl Conjunction {
     }
 }
 
-/// `rows` once they are all read, in the order of what each binds `variable`
-/// to: that a merge join steps through its inputs in. Rows that bind it
-/// alike keep their order.
-fn sorted_on<'a>(
-    rows: Pin<Box<dyn Selection + 'a>>,
-    variable: String,
-) -> Pin<Box<dyn Selection + 'a>> {
-    Box::pin(crate::try_stream! {
-        let mut rows: Vec<Match> = rows.try_collect().await?;
-        rows.sort_by_cached_key(|row| row.join_key(&variable));
-        for row in rows {
-            yield row;
+/// The `inputs` of a merge join on `variable`, those that `unsorted` marks
+/// read whole and put in the order of what each row binds it to, which the
+/// join steps through its inputs in. Rows that bind it alike keep their
+/// order.
+///
+/// The other inputs read on meanwhile and what they answer is held for the
+/// join. Left waiting for it, all but their first read would come after the
+/// last of the sorted ones, and over a cold replica each is a round trip.
+/// Where nothing waits for a remote, the sorted inputs are read before any
+/// other is asked for a row.
+async fn sorted_on<'a>(
+    inputs: Vec<Pin<Box<dyn Selection + 'a>>>,
+    unsorted: &[bool],
+    variable: &str,
+) -> Result<Vec<Pin<Box<dyn Selection + 'a>>>, EvaluationError> {
+    let mut held: Vec<_> = inputs
+        .into_iter()
+        .map(|input| (input.fuse(), Vec::new()))
+        .collect();
+    let mut sorting = Vec::new();
+    let mut waiting = Vec::new();
+    for ((input, rows), unsorted) in held.iter_mut().zip(unsorted) {
+        // An error is the last thing an input answers.
+        let read = async move {
+            while let Some(row) = input.next().await {
+                let failed = row.is_err();
+                rows.push(row);
+                if failed {
+                    break;
+                }
+            }
+        };
+        if *unsorted {
+            sorting.push(read);
+        } else {
+            waiting.push(read);
         }
-    })
+    }
+    // It is over when the sorted ones are, and not when the others are.
+    let waiting = async move {
+        future::join_all(waiting).await;
+        future::pending::<()>().await
+    };
+    future::select(future::join_all(sorting), pin!(waiting)).await;
+    let mut inputs: Vec<Pin<Box<dyn Selection + 'a>>> = Vec::with_capacity(held.len());
+    for ((input, rows), unsorted) in held.into_iter().zip(unsorted) {
+        if *unsorted {
+            let mut rows = rows.into_iter().collect::<Result<Vec<Match>, _>>()?;
+            rows.sort_by_cached_key(|row| row.join_key(variable));
+            inputs.push(Box::pin(stream::iter(rows.into_iter().map(Ok))));
+        } else {
+            inputs.push(Box::pin(stream::iter(rows).chain(input)));
+        }
+    }
+    Ok(inputs)
 }
 
 /// `rows` once they are all read, one for each binding and place

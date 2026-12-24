@@ -7,7 +7,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use super::MergeInput;
+use super::{MergeInput, sorted_on};
 use crate::attribute::{Keyed, Relation, The};
 use crate::corpus::Type;
 use crate::optional::OptionalAttributeQuery;
@@ -23,11 +23,16 @@ use crate::{
     ConceptQuery, DeductiveRule, Parameters, Premise, Proposition, Term, Value, the,
 };
 use anyhow::Result;
+use core::future::poll_fn;
+use core::pin::Pin;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::task::Poll;
 use dialog_corpus::{Entity, Symbol};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
+use std::sync::Arc;
 
 /// How many entities each case stores.
 const THINGS: usize = 40;
@@ -584,5 +589,65 @@ async fn it_merges_a_read_joined_on_a_long_value() -> Result<()> {
     )
     .await?;
     assert_eq!(rows.len(), THINGS);
+    Ok(())
+}
+
+/// Pending once, and asked again at once.
+async fn yield_now() {
+    let mut yielded = false;
+    poll_fn(|context| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
+}
+
+/// Rows binding `this` to each of `things`, each of them waited for
+/// `waits` times, as a read of a remote is, and counted when it is read.
+fn waited(
+    things: Vec<usize>,
+    waits: usize,
+    read: Arc<AtomicUsize>,
+) -> Pin<Box<dyn Selection + 'static>> {
+    Box::pin(crate::try_stream! {
+        for at in things {
+            for _ in 0..waits {
+                yield_now().await;
+            }
+            let mut row = Match::new();
+            row.bind(&Term::var("this"), Value::Entity(thing(at)))?;
+            read.fetch_add(1, Ordering::Relaxed);
+            yield row;
+        }
+    })
+}
+
+/// The input that is sorted is read whole, whichever of the two ends first.
+/// The other loses nothing of what it answered meanwhile, reads on while the
+/// sorted one waits, and reads nothing where that one never does.
+#[dialog_common::test]
+async fn it_reads_an_input_whole_while_the_others_read_on() -> Result<()> {
+    for (waits, other_waits, meanwhile) in [(1, 3, 2..10), (3, 1, 10..11), (0, 1, 0..1)] {
+        let read = Arc::new(AtomicUsize::new(0));
+        let inputs = vec![
+            waited((0..10).rev().collect(), waits, Arc::default()),
+            waited((0..10).collect(), other_waits, read.clone()),
+        ];
+        let mut inputs = sorted_on(inputs, &[true, false], "this").await?;
+        let case = format!("{waits} and {other_waits}");
+        assert!(meanwhile.contains(&read.load(Ordering::Relaxed)), "{case}");
+        let other = Selection::try_vec(inputs.pop().expect("the other")).await?;
+        let sorted = Selection::try_vec(inputs.pop().expect("the sorted")).await?;
+        assert_answers(&other, 0..10, 1);
+        assert_answers(&sorted, 0..10, 1);
+        assert!(
+            sorted.is_sorted_by_key(|row| row.join_key("this")),
+            "{case}"
+        );
+    }
     Ok(())
 }
