@@ -179,6 +179,83 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
     Ok(())
 }
 
+/// A rule about syntax is written as a `deduce`, and is held to the same: it
+/// takes a name and a description, and its word is not defined where it is
+/// refused.
+#[dialog_common::test]
+fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
+    let form = |attributes: &str| {
+        format!(
+            "(deduce {{:when #{{(expand (demo/copied ?t))}}
+               :assert #{{(syntax (assert (?t :out/text* \"copied\")))}} {attributes}}})"
+        )
+    };
+    type Is = fn(&Error) -> bool;
+    let cases: [(&str, Is); 8] = [
+        (
+            ":name 5",
+            |e| matches!(e, Error::Unnamed(key, said) if key == "name" && said == "5"),
+        ),
+        (
+            ":on :a/title",
+            |e| matches!(e, Error::Untriggerable(on) if on == ":a/title"),
+        ),
+        (
+            ":foo 1",
+            |e| matches!(e, Error::Unread(all) if all == &["`:foo`"]),
+        ),
+        (
+            ":in :session",
+            |e| matches!(e, Error::Unread(all) if all == &["`:in`"]),
+        ),
+        (
+            ":description 5",
+            |e| matches!(e, Error::Unread(all) if all == &["`:description`"]),
+        ),
+        (
+            ":in :session :foo 1",
+            |e| matches!(e, Error::Unread(all) if all == &["`:foo`", "`:in`"]),
+        ),
+        (
+            ":name :a :name :b",
+            |e| matches!(e, Error::Refused(said) if said.contains("twice")),
+        ),
+        (
+            r#":description "a" :description "b""#,
+            |e| matches!(e, Error::Refused(said) if said.contains("twice")),
+        ),
+    ];
+    for (attributes, is) in cases {
+        let form = form(attributes);
+        let error = refused(&form)?;
+        assert!(error.as_ref().is_some_and(is), "{form}: {error:?}");
+        let mut analyzer = Analyzer::new()?;
+        check(&mut analyzer, CLAIMS);
+        let used = format!("{form} (demo/copied z:1)");
+        // A key written twice does not parse, and a document that does not
+        // is read no further.
+        let twice = matches!(error, Some(Error::Refused(_)));
+        let whole = check(&mut analyzer.clone(), &used);
+        assert_eq!(
+            whole.refusals().count(),
+            if twice { 1 } else { 2 },
+            "{form}"
+        );
+        let forms = check_forms(&mut analyzer, &used);
+        assert_eq!(forms.refusals().count(), 2, "{form}");
+    }
+    for attributes in [
+        "",
+        ":name :copied",
+        r#":name :a/copied :description "said""#,
+    ] {
+        let form = format!("{} (demo/copied z:1)", form(attributes));
+        let error = refused(&form)?;
+        assert!(error.is_none(), "{form}: {error:?}");
+    }
+    Ok(())
+}
+
 /// The name of a `deduce` is stored nowhere, so its author is told so where
 /// it is another than the relation it derives into, by which a concept names
 /// its own. Of a concept nothing is said.
