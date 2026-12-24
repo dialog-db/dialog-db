@@ -1165,8 +1165,9 @@ async fn it_follows_the_rules_of_a_relation_read_in_a_shared_layer() -> Result<(
     Ok(())
 }
 
-/// A member written `_` in a shared layer meets each value and still
-/// answers a row once.
+/// A member written `_` in a shared layer answers as it does in that layer
+/// written out: a fact each where the select answers that member's facts,
+/// and a row once, however many values it meets, where it does not.
 #[dialog_common::test]
 async fn it_answers_once_what_a_blank_meets_twice_in_a_shared_layer() -> Result<()> {
     let mut replica = Replica::open(PINNED).await?;
@@ -1181,8 +1182,12 @@ async fn it_answers_once_what_a_blank_meets_twice_in_a_shared_layer() -> Result<
     ] {
         for body in orders(&parts) {
             let select = format!("(select {})", body.join(" "));
-            let rows = replica.rows(&select).await?;
-            assert_eq!(rows.len(), 1, "{select}: {rows:?}");
+            let named = replica
+                .rows(&select.replace(":in ?l", ":in memory:a"))
+                .await?;
+            assert_eq!(replica.rows(&select).await?, named, "{select}");
+            let facts = if body[0].contains('_') { 2 } else { 1 };
+            assert_eq!(named.len(), facts, "{select}: {named:?}");
         }
     }
     Ok(())
