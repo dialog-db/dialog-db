@@ -1919,7 +1919,9 @@ dependencies = [
  "chrono",
  "dialog-capability",
  "dialog-common",
+ "dialog-corpus",
  "dialog-effects",
+ "dialog-search-tree",
  "dialog-varsig",
  "futures-util",
  "getrandom 0.2.16",
@@ -1944,6 +1946,8 @@ dependencies = [
  "tower",
  "tower-http",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
 ]
 
