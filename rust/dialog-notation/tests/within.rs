@@ -138,7 +138,8 @@ const FOLDED: &str = r#"
 async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     let text = format!("{NOTEBOOKS}{FOLDED}");
     let mut analyzer = dialog_notation::Analyzer::new()?;
-    let checked = dialog_notation::check(&mut analyzer, &text);
+    let checked = dialog_notation::check(&analyzer, &text);
+    analyzer.applied(&checked);
     let rules = checked
         .steps()
         .iter()
@@ -151,7 +152,7 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
         checked.diagnostics()
     );
     let select = dialog_notation::check(
-        &mut analyzer,
+        &analyzer,
         "(select (?n :nb/title ?t) (?n :nb/blocks* {_ (distinct ?b)}))",
     );
     let laid = select.steps().iter().find_map(|step| match step {

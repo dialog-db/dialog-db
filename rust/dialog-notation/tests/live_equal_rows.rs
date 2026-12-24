@@ -57,9 +57,9 @@ const SELECTS: [&str; 5] = [
 ];
 
 fn subscription_of(view: &str) -> Result<Subscription> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!(
             "{CLAIMED} (view/html (?p :z/view ?v) {view}) (select (page:1 :z/view {{:html ?h}}))"
         ),

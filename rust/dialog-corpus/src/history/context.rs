@@ -89,6 +89,14 @@ impl ContextCache {
         }
     }
 
+    /// [`with_capacity`](Self::with_capacity), taking the memory for the
+    /// contexts at the first one ([`Cache::deferred`]).
+    pub fn deferred(capacity: usize) -> Self {
+        Self {
+            contexts: Cache::deferred(capacity),
+        }
+    }
+
     /// How many contexts the cache remembers now.
     pub fn len(&self) -> usize {
         self.contexts.len()

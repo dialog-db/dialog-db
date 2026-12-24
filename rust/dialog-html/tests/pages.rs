@@ -56,7 +56,7 @@ const NOTEBOOK: &str = r#"
 type Operator =
     dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
 
-fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {} {:?}", refused.message, refused.path);
@@ -89,9 +89,9 @@ impl Drawn {
         let repository = dialog_peer::helpers::test_repo(&operator, &peer).await;
         let branch = repository.branch("main").open().perform(&operator).await?;
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let notebook = checked(&mut analyzer, notebook)?;
-        dialog_notation::apply(&branch, &notebook, &operator).await?;
-        let select = checked(&mut analyzer, "(select (?page :app/page {:html ?html}))")?;
+        let notebook = checked(&analyzer, notebook)?;
+        dialog_notation::apply(&mut analyzer, &branch, &notebook, &operator).await?;
+        let select = checked(&analyzer, "(select (?page :app/page {:html ?html}))")?;
         let subscription: Subscription = select
             .steps()
             .iter()
@@ -123,9 +123,15 @@ impl Drawn {
 
     /// `text` written to the branch.
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = checked(&mut self.analyzer.clone(), text)?;
+        let checked = checked(&self.analyzer, text)?;
         let stack = self.branch.stack().perform(&self.operator).await?;
-        let (transaction, _) = stage(stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()
@@ -311,7 +317,7 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
         data: vec![Datum::Number(3.0)],
     })?;
     let send = command.send()?;
-    let checked = dialog_notation::check_trees(&mut drawn.analyzer, vec![send]);
+    let checked = dialog_notation::check_trees(&drawn.analyzer, vec![send]);
     let refused: Vec<_> = checked
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
@@ -422,8 +428,8 @@ fn an_event_that_posts_and_does_nothing_is_refused() -> Result<()> {
     ] {
         let text = DROPPABLE.replace("{:prevent-default true}\n", &format!("{options}\n"));
         assert_ne!(text, DROPPABLE, "{options} put in");
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, &text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, &text);
         let refusal = checked
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
