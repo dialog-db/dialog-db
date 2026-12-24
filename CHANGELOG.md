@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a claim is stored, and a name a document does not claim is looked up
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
+[#1558](https://github.com/dialog-db/dialog-db/pull/1558), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
 
 A claim was known to the analyzer that read it and to nothing else, so every
 document had to write the claim of every name it used. Applying a document
