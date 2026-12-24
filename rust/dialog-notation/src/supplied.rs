@@ -343,6 +343,7 @@ fn word(error: &Error) -> &str {
         Error::Misnamed(..) => "misnamed",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
+        Error::RetractedPart(..) => "retracted-part",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",

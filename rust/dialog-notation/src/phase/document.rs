@@ -14,7 +14,7 @@ use crate::diagnostic::Diagnostic;
 use crate::syntax::{Named, Syntax};
 use crate::written::{Path, Segment};
 
-use super::claim::{Cardinality, Claim, Concept, Defined, Relations, Type};
+use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
 use super::expand::{Expanded, Rule, Rules, Walk, owned, placed, several};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
@@ -608,7 +608,7 @@ fn infer(
             let declared = owned(claims, core);
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
-                keep_derived(core, found.as_ref(), relations);
+                keep_derived(at, core, found.as_ref(), relations);
             }
             let kept = inferred.len();
             match concept {
@@ -631,12 +631,12 @@ fn infer(
     refused
 }
 
-/// Keep in `relations` that the concept `core` defines derives into
+/// Keep in `relations` that the concept `core`, of the tree `at`, derives into
 /// its claim's attribute, `found` the claim it infers or `None` for one
 /// a document declares, with the relations its body reads, each once in
 /// the order read: a write of the attribute is refused, naming them
 /// ([`Relations::derived_write`]).
-fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
+fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
     if core.kind != super::core::Kind::Deduce {
         return;
     }
@@ -678,7 +678,13 @@ fn keep_derived(core: &super::Core, found: Option<&Claim>, relations: &mut Relat
             reads.push(read);
         }
     }
-    relations.derive(attribute, name.to_string(), reads);
+    let name = name.to_string();
+    let derivation = Derivation {
+        attribute,
+        name,
+        reads,
+    };
+    relations.derive_fresh(at, derivation);
 }
 
 /// The claim the rule `core`, of the form `tree`, derives into, as

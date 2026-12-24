@@ -387,6 +387,7 @@ impl Error {
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -597,7 +598,8 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
             "{claim} would take the place of the claim a concept of {earlier} gave it: what \
              reads {earlier} would stop reading what that concept derived or what was written \
              under its claim; give the claim another name, or retract the concept's rules and \
-             write the claim and then the concept, in one text or in two"
+             write the claim and then the concept, in one text or in two, and any rule that \
+             reads {earlier} after them"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \
@@ -1057,6 +1059,16 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A retraction, by its entity, of one of several rules a form before
+    /// it in the same text stands for, as a macro's that concludes two
+    /// concepts: the rule and the relation it derives. A form of a text is
+    /// read whole or not at all, so what uses the rules left could not be
+    /// told from what uses the one retracted.
+    #[error(
+        "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
+         the text retracts it without the rest: retract it in a text of its own, after this one"
+    )]
+    RetractedPart(String, String),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

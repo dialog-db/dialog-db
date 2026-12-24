@@ -11278,11 +11278,25 @@ What this changes for you:
   one, in one text or in two.
 - Once its last definition is retracted a concept's name is no relation: a
   read or a write through it is `Error::Undeclared` until it is defined or
-  claimed again.
-- A claim of the name of a concept that is defined is refused,
-  `Error::Supplants`, under the concept's own attribute too: it was taken, and
-  every read of the concept was then ambiguous. Retract the concept's rules
-  and write the claim and the concept, in one text or in two.
+  claimed again. A text that retracts it is held to that throughout, also
+  where a use of the concept is written before the retraction.
+- **Of a rule one text both defines and retracts, the last statement stands
+  however often it is written**, as of a fact. Retracted, defined and
+  retracted, it is gone, where it stayed; defined, retracted and defined, it
+  stands, where it was gone.
+- **A text may not retract one of several rules a form of it stands for**, as
+  a macro's that concludes two concepts: `Error::RetractedPart`. Retract it in
+  a text after that one, which lets its concept go: a use of the concept was
+  still taken while another rule of the form was left.
+- A retraction that leaves a rule kept before reading nothing, as no
+  definition left gives what it reads, is warned of.
+- A claim of a defined concept's name that a value of the concept can be of
+  too, `any` or a record the members of one of its definitions fit, is
+  refused, `Error::Supplants`, under the concept's own attribute too: it was
+  taken, and reads of the concept were then ambiguous. Retract the concept's
+  rules and write the claim and the concept, in one text or in two. A claim of
+  another value, `text`, is kept beside the concept, as before.
+- `Error::Derived` names what the definitions left read, in one order.
 
 Why: the same text was refused or taken depending on what the session had read.
 
