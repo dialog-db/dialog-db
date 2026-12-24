@@ -40,9 +40,8 @@ const ENTITIES: usize = 1000;
 const HELD: usize = 40;
 
 /// The most round trips a read of the entities that hold the text may take.
-/// Looked up one after another, their leaves alone take 20 and more; together
-/// they take up to 13, as chance has the lookups overlap.
-const TRIPS: u64 = 16;
+/// Looked up one after another, their leaves alone take 20 and more.
+const TRIPS: u64 = 12;
 
 type Env = Counting<Peer<VolatileSpace, Session>>;
 
