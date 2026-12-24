@@ -14,6 +14,21 @@ says how to cut a release.
 
 ## Unreleased
 
+### A write reads the nodes its buffered writes go to together
+
+[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
+
+When the writes buffered in an index node outgrow it, it hands the largest
+groups to its children. It read those children one after another, and over a
+remote each took a round trip. It now reads them together, level by level.
+
+What this changes for you:
+
+- A commit or a merge that has to fetch such nodes waits for fewer round trips.
+  The nodes it reads and the tree it writes are the same.
+
+Why: which children take writes is known before any of them is read.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
