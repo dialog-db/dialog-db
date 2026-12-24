@@ -23,6 +23,11 @@
 //! - `a_constant_in_a_body_is_lifted_today`: a constant in the head and
 //!   the same constant tied to the head by equalities of the body are
 //!   one rule today.
+//! - `the_engine_alone_given_a_constant_in_a_body`: the same spellings
+//!   given to the engine as stored bodies, without the notation.
+//! - `the_rule_as_written_beside_the_rule_compiled`: the rule as its
+//!   author's form, as a canonical value, beside the compiled body, and
+//!   what a replica does to run either.
 //!
 //! Every test prints lines that start `FORM`; the document cites them.
 //!
@@ -1588,5 +1593,98 @@ fn the_engine_alone_given_a_constant_in_a_body() -> Result<()> {
         "FORM engine alone: 3 spellings are {} answers",
         entities.len()
     );
+    Ok(())
+}
+
+/// The two quoted forms of a rule about syntax read back from its value:
+/// what it concludes and what it takes.
+fn quoted(rule: &Node) -> Result<(Node, Node)> {
+    let part = |premise: &Node| -> Result<Node> {
+        let Node::Apply(parts) = premise else {
+            bail!("a part of a rule about syntax is a form");
+        };
+        let Some(Node::Apply(quote)) = parts.get(2) else {
+            bail!("a part of a rule about syntax holds a quoted form");
+        };
+        quote
+            .get(1)
+            .cloned()
+            .ok_or_else(|| anyhow!("a quote holds a form"))
+    };
+    let Node::Apply(parts) = rule else {
+        bail!("a rule is a form");
+    };
+    match parts.as_slice() {
+        [_, concluded, taken] => Ok((part(concluded)?, part(taken)?)),
+        _ => bail!("a rule about syntax of one premise"),
+    }
+}
+
+/// The other answer to what is stored: the rule as its author's form,
+/// as a canonical value, compiled by each replica. Its bytes beside the
+/// compiled rule's, and what a replica does to run either: decode the
+/// stored body, or read the value back, make the two patterns and
+/// decode the body they give.
+#[test]
+fn the_rule_as_written_beside_the_rule_compiled() -> Result<()> {
+    let whole = Pattern::Term(variable("v"));
+    println!(
+        "FORM frame: a rule that concludes the value it takes, its two patterns one variable, is \
+         {} bytes as a stored body",
+        stored(&body(&whole, &whole, None)?)?.0.len()
+    );
+    for (label, taken, template) in [
+        ("(a)", OVERDUE, OVERDUE_EXPANSION),
+        ("(b)", EACH_PATTERN_B, EACH_TEMPLATE_B),
+    ] {
+        let text =
+            format!("(deduce (?f :syntax/expansion `{template}) (?f :syntax/form `{taken}))");
+        let (node, _) = form(&text)?;
+        let value = plain(&node, Layout::Proposed)?;
+        let listed = plain(&node, Layout::CallIsList)?;
+        let named = canonical(&node)?
+            .value
+            .ok_or_else(|| anyhow!("the labelling refused {text}"))?;
+        println!(
+            "FORM written {label}: {} bytes of text; {} as its value; {} as its canonical value; \
+             {} with the call as the plain list",
+            text.len(),
+            bytes_of(&value),
+            bytes_of(&named),
+            bytes_of(&listed)
+        );
+        println!("FORM written {label} canonical: {}", shown(&named));
+
+        let compile = |value: &Value| -> Result<Vec<u8>> {
+            let (template, taken) = quoted(&back(value))?;
+            let mut made = Made::default();
+            let taken = pattern(&taken, Layout::Proposed, &mut made)?;
+            let template = pattern(&template, Layout::Proposed, &mut made)?;
+            body(&template, &taken, None)
+        };
+        let compiled = stored(&compile(&named)?)?.0;
+        let from_names = stored(&compile(&value)?)?.0;
+        assert_eq!(
+            compiled, from_names,
+            "the canonical value and the value as written compile to one body"
+        );
+
+        const TIMES: u32 = 200;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            DeductiveRule::decode(&compiled).map_err(|error| anyhow!("{error}"))?;
+        }
+        let decode = start.elapsed() / TIMES;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            DeductiveRule::decode(&compile(&named)?).map_err(|error| anyhow!("{error}"))?;
+        }
+        let both = start.elapsed() / TIMES;
+        println!(
+            "FORM written {label}: the compiled body is {} bytes; to have the rule a replica \
+             takes {decode:?} from the stored body, {both:?} from the canonical value",
+            compiled.len()
+        );
+    }
     Ok(())
 }
