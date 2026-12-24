@@ -6891,6 +6891,32 @@ one member unusable: two in one commit crossed their members.
 - Nothing a release stored is rewritten: v0.5.0 had no notation, and a
   command's facts, on `:control`, are not kept.
 
+### A subscription to a recursion follows the derived rows its rules read
+
+[#1422](https://github.com/dialog-db/dialog-db/pull/1422), for [#1317](https://github.com/dialog-db/dialog-db/issues/1317).
+
+A standing read of a recursive relation is kept from poll to poll and moved by
+what changed. Where a rule of the recursion read a relation that other rules
+derive, the changed fact was compared with that relation's name, and not with
+those of the facts it is derived from, so the change was ignored. The kept rows
+now follow a derived relation as they follow a stored one.
+
+What this changes for you:
+
+- A subscription to a recursion no longer misses a row that a derived member
+  brings, nor keeps one it took away. This holds for a member read positively,
+  under `unless`, as optional, or as one value of several, and for facts that
+  arrive by a pull. It holds too where such a fact changes which claim of a
+  relation of one value is read, by a pull or in a layer.
+- A change that only adds rows under a concept that a rule of the recursion
+  reads moves the rows it reaches, where a concept read under `unless`, or one
+  that reads other entities, rebuilt them all before.
+- The rows are still built anew when one may be lost under such a concept, when
+  a fact is withdrawn under a derived relation whose own rule reads other
+  entities, and when a fact changes under a member that is itself a recursion.
+
+Why: a page that showed such a subscription lacked rows, with nothing reported.
+
 ### The notation reads a fact as `(subject :relation value)` and declares a relation with `claim`
 
 Step 9 of `design/stored-definitions/plan.md`. A `claim` declares a
