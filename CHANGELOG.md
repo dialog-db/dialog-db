@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
+[#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
 
 An effect's name was a part of its body, and so of its identity. It is a
 `dialog.meta/name` fact beside the rule now, as the name of any definition
