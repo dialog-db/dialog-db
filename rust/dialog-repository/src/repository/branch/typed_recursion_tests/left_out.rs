@@ -427,7 +427,38 @@ async fn by_itself_scenario<S: PeerSpace>(
         &[last],
         "reached",
     )
-    .await
+    .await?;
+    // The one that needs what it does not read is reported for that,
+    // beside the answer and to a query asking for errors.
+    let layer = laid
+        .iter()
+        .fold(branch.query(), |layer, rule| layer.with(*rule));
+    let answer = layer.select(query("z/o", None, None)?).perform(operator);
+    let report = answer.report();
+    answer.try_vec().await?;
+    let needing: Vec<Entity> = report
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::RuleSkipped {
+                rule,
+                reason: RuleError::NeedsUnread { .. },
+                ..
+            } => Some(rule),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(needing, [unread.this()], "beside the answer");
+    let errors = layer
+        .select(query("dialog.rule/error", Some("text:"), None)?)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let row = format!("{} text:needs-unread", unread.this());
+    let said = spelled(&errors)?;
+    let said: Vec<_> = said.iter().filter(|said| said.starts_with(&row)).collect();
+    assert_eq!(said.len(), 1, "to a query: {errors:?}");
+    Ok(())
 }
 
 /// A held rule that answers is not named as one to retract, though the

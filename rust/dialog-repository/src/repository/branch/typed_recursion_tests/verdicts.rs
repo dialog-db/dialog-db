@@ -657,24 +657,41 @@ async fn generated_scenario<S: PeerSpace>(
             None => Some(state(&branch, operator).await?),
             Some(_) => None,
         };
-        // Laid over a read of the relation named, or of any where none
-        // is, the same rules fail nothing: one left out is reported.
-        for the in ["x/v", "k.d/c"] {
-            let laid = fresh().await?;
-            let mut laying = laid.query();
-            for rule in rules(&written) {
-                laying = laying.with(rule);
-            }
+        // Laid over a read, the same rules fail nothing: they answer, and
+        // are set aside, as where a peer wrote them.
+        let laid = fresh().await?;
+        let peers = fresh().await?;
+        plant(&peers, operator, &rules(&written)).await?;
+        let laying = rules(&written)
+            .into_iter()
+            .fold(laid.query(), |layer, rule| layer.with(rule));
+        for (the, as_) in [
+            ("x/v", None),
+            ("k.d/c", None),
+            ("dialog.rule/quarantined", Some("entity:")),
+        ] {
             let selected = laying
-                .select(query(the, None, None)?)
+                .select(query(the, as_, None)?)
                 .perform(operator)
                 .try_vec()
                 .await;
-            match &selected {
+            let held = peers
+                .query()
+                .select(query(the, as_, None)?)
+                .perform(operator)
+                .try_vec()
+                .await;
+            match (&selected, &held) {
+                (Ok(selected), Ok(held)) => assert_eq!(
+                    spelled(selected)?,
+                    spelled(held)?,
+                    "{what}: laid over {the}"
+                ),
                 // No read reaches `twice` beside a rule concluding `x/v`
                 // as text, whatever else holds.
-                Err(EvaluationError::Store(_)) if written.contains(&"twice") => {}
-                _ => assert!(selected.is_ok(), "{what}: laid over {the}: {selected:?}"),
+                (Err(EvaluationError::Store(_)), Err(EvaluationError::Store(_)))
+                    if written.contains(&"twice") => {}
+                _ => panic!("{what}: laid over {the}: {selected:?}, a peer's {held:?}"),
             }
         }
         for split in splits(&written) {
