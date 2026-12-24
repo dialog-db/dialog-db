@@ -3,6 +3,8 @@
 //! relations directly does (#1262): the field is optional in the new
 //! concept as well, whether its head says `(option ?y)` or `?y`.
 
+#![allow(deprecated)]
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -338,9 +340,8 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
 /// answers the rows that hold the field, beside every other rule.
 #[dialog_common::test]
 async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() -> Result<()> {
-    let holds = " (?t :todo/flag ?y)";
     for (rule, name) in [CONCLUDING[0], CONCLUDING[2]] {
-        let (mut main, mut other) = Notebook::open_two().await?;
+        let (mut main, other) = Notebook::open_two().await?;
         for document in [DEFINED, TODOS, CONCLUDED] {
             main.submit(document).await?;
         }
