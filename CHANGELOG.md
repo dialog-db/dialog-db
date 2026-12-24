@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A commit looks up the rules it reaches, and no others, and asks at once for what it is known to need
 
-[#1315](https://github.com/dialog-db/dialog-db/pull/1315), for [#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+[#1315](https://github.com/dialog-db/dialog-db/pull/1315), for [#1305](https://github.com/dialog-db/dialog-db/issues/1305) and
+[#1489](https://github.com/dialog-db/dialog-db/issues/1489).
 
 A commit asks which rules watch or read the relations it touches. The first
 commit after a branch was opened, or after a pull brought another rule, read
@@ -28,25 +29,30 @@ after another. None depends on another, so it now asks for them together.
 
 What this changes for you:
 
-- A first commit on a partial replica fetches as much on a branch of many
-  rules as on one of few, in fewer round trips. Beside 3,000 rules that a
-  fact does not concern, the first commit of it takes 2 round trips for 5
-  blocks (0.2 MB) where it took 8 for 43 (1.4 MB), and 1 for 3 after a read
-  where it took 6 for 40.
-- Through a stack it takes the round trips of its slowest layer: over three
-  layers of 300 rules, 1 where it took 8.
-- What it takes grows with the rules that lead on from what it writes, a
-  round trip or two for each that is found only through the one before.
-- A commit that turns out to change nothing can have fetched the record of
+- A first commit on a partial replica takes the same round trips on a branch
+  of many rules as on one of few. One that writes a fact or saves a rule
+  takes 2 beside 1,000 or 3,000 rules it does not concern, for 5 blocks,
+  where it took 6 or 7 for 9 to 15.
+- On a replica that holds everything, a commit after opening reads its own
+  store less: beside 1,000 rules, 21 reads where it made 45 on disk.
+- What a commit takes grows with the rules that lead on from what it writes,
+  a round trip or two for each that is found only through the one before.
+- A commit that writes what is there already can have fetched the record of
   the revision it builds on, which it did not before.
-- A durable layer whose tree does not read is left out of a commit, and
-  reported, if the commit looks up a rule in a block that does not read. A
-  layer whose unreadable block the commit never needs is no longer reported
-  by it. The next sync still reads all of it, and reports it.
+- A durable layer is left out of a commit, and reported, where the commit
+  looks up a rule in a block that no store holds or a remote does not
+  answer for. A layer whose unreadable block the commit never needs is no
+  longer reported by it. The next sync still reads all of it, and reports it.
+- Where this replica's own storage fails, the commit fails with that error
+  and writes nothing. It lands once the storage answers.
 
 Why: rules are filed under the relations they watch, so what a commit needs
 of them is a few short lookups. Reading them all made the first commit cost
 what the number of rules costs, and reading in turn made it wait for each.
+
+#### Compatibility and migration
+
+- Nothing stored changes, nothing is rewritten and there is nothing to run.
 
 ### Breaking: a read that looks up rules fetches the rules it reaches and not all of them, in fewer round trips
 
@@ -58,29 +64,27 @@ A replica that holds only part of a branch fetches the rest as it reads.
 Its first lookup of rules asked for three whole ranges of rule facts to be
 fetched ahead, so a cold read brought something of every rule the branch
 holds. It now fetches the rules the read reaches, and asks beside them for
-what the read is known to need next: the facts it is bound to, and the
-blocks that the facts of each relation it reaches start and end in. A stack
-asks all its durable layers at once, for rules and for facts, where it
-asked one after another.
+what the read is known to need next: the facts it is bound to, the blocks
+that the facts of each relation it reaches start and end in, and the bodies
+of the rules it leads to, which it follows by the relations each rule is
+filed as reading. A stack asks all its durable layers at once, for rules
+and for facts, where it asked one after another.
 
 What this changes for you:
 
-- A cold read fetches less, the more so the more rules the branch holds.
-  With 3,000 unrelated rules, the first read of a relation one rule away
-  fetches 6 blocks (0.4 MB) where it fetched 92 (5.2 MB), in 4 round trips
-  where it took 5.
+- A cold read fetches less, the more so the more rules the branch holds, and
+  waits less, the more so the longer a chain of rules is. Beside 1,000 rules
+  it does not use, the first read of a relation one rule away takes 6 round
+  trips for 11 blocks where it took 7 for 39, and one twenty rules away 6
+  for 28 where it took 18 for 51.
 - A first read of a stack takes the round trips of its slowest layer. Over
-  three layers of 300 rules, a stored relation takes 1 where it took 3, and
-  one three rules away 5 where it took 9.
+  three layers of 200 rules, a stored relation takes 1 where it took 5, and
+  one three rules away 2 where it took 11.
 - A read that fetches ahead can fetch a few blocks that it does not use, by
-  how many relations it reads and never by how many facts or rules there
-  are. Where the bodies of all the rules lie in one block, that block is
-  fetched with the first lookup, whether a rule is found or not.
-- Where rule bodies are over 4,096 bytes, a cold read of a derived relation
-  can still take one round trip more than before: beside 30 or 50 unused
-  rules, 3 or 4 where it took 2 or 3; and at the end of a chain of 30 rules,
-  7 where it took 6 among 100 or 200 rules, and 25 where it took 24 among
-  3,000.
+  how many relations and rules it reaches and never by how many facts or
+  rules there are. One guess is made before it knows its rules: where the
+  bodies of all rules, and the nodes above them, take 4 blocks or fewer,
+  they are fetched with the first lookup.
 - `PreloadRequest` has a field `extent`, which says how much of the range is
   wanted: `Extent::Whole` is what a request without it asked for.
   `PreloadQueue::next` returns the request and not a selector and a
@@ -89,6 +93,15 @@ What this changes for you:
 Why: what a cold read fetched grew with every rule the branch holds, used or
 not. A round trip is what a reader far from the remote waits for, so fetching
 less must not cost one.
+
+#### Compatibility and migration
+
+- Nothing stored changes, nothing is rewritten and there is nothing to run.
+  A read follows its rules by the `dialog.rule/reads` and
+  `dialog.rule/derives` facts that are stored with each rule. Where a peer or
+  another release left them out or wrote others, a read can take a round trip
+  more or fetch a block it does not use. It answers the same.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
