@@ -50,6 +50,14 @@ pub(crate) fn is_folded(relation: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
 }
 
+/// Whether `relation` is one a select's head folds, of the family laid over
+/// its query alone ([`HEAD_FOLDED`]).
+pub(super) fn is_head_folded(relation: &str) -> bool {
+    relation
+        .strip_prefix(HEAD_FOLDED)
+        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
+}
+
 /// The aggregators a read's term takes, with the type of what each
 /// makes and its value over an empty group.
 const AGGREGATORS: [(&str, &str); 2] = [("count", "natural"), ("distinct", "any")];

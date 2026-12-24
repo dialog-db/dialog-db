@@ -603,9 +603,15 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             if let Some(error) = unsaid(&write, name, &declared, &types, &premises, relations) {
                 return Some((member.written(&[]), error));
             }
-            let Some(unfit) = types
-                .get(name)
-                .and_then(|bound| super::view::unfit(&declared, bound))
+            let Some(unfit) =
+                types
+                    .get(name)
+                    .and_then(|bound| match super::fold::is_head_folded(&claim.the) {
+                        // What a select's head folds, which is matched as the
+                        // select matches it.
+                        true => super::view::unfit(&declared, bound),
+                        false => super::view::unfit_concluded(&declared, bound),
+                    })
             else {
                 continue;
             };

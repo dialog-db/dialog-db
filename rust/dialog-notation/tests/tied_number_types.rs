@@ -88,6 +88,14 @@ fn is_written(a: &str, b: &str, into: &str) -> bool {
     holds.contains(&a) || holds.contains(&b)
 }
 
+/// Whether a rule concludes a number read as both `a` and `b` into `into`: as
+/// [`is_written`], but one read as a `float32` only into a `float` that a
+/// `float` is read as too, as the engine rounds what it joins with a
+/// `float32` (#1142).
+fn is_concluded(a: &str, b: &str, into: &str) -> bool {
+    is_written(a, b, into) && ((a != "float32" && b != "float32") || into == "float")
+}
+
 /// Submits `definition`, if any, and then `select`: the rows, or `None`
 /// where either is refused as a value of the wrong type, which a rule says
 /// of a whole number into a float as not supported yet.
@@ -159,8 +167,12 @@ async fn written_scenario(form: usize) -> Result<()> {
                         format!("(c:1 :rule/k{at}* {three})"),
                     ),
                 ];
-                for (definition, select, row) in cases {
-                    let expected = is_written(a, b, into).then(|| vec![row]);
+                for (kind, (definition, select, row)) in cases.into_iter().enumerate() {
+                    let written = match kind {
+                        2 => is_concluded(a, b, into),
+                        _ => is_written(a, b, into),
+                    };
+                    let expected = written.then(|| vec![row]);
                     let found = answered(&mut notebook, &definition, &select).await?;
                     if found != expected {
                         failed.push(format!(
@@ -190,33 +202,106 @@ async fn it_writes_a_number_tied_along_a_chain_to_one_of_another_type() -> Resul
     written_scenario(2).await
 }
 
-/// A `float` and a `float32` are one number where the float is one a
-/// `float32` holds, and only that number goes into a `float32`: a float
-/// between two of them, as `0.1` is, matches no `float32`, and `16777217.0`
-/// does not match the one nearest it.
+/// A `float32` and a number of another type are one where a `float32` holds
+/// it, and only that number is written, never the nearest one: `0.1` and
+/// 16777217 match no `float32`. A rule, which would conclude the nearest
+/// (#1142), is refused where a select and a page are taken.
 #[dialog_common::test]
-async fn it_writes_into_a_float32_only_a_float_that_is_one() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(
-            "(claim (:c/f float) :mt.c/f) (claim (:c/g float32) :mt.c/g)
-             (claim (:o/g float32) :mt.o/g) (claim (:r/g* float32) :mt.r/g)
-             (assert (c:1 :c/f 0.5)) (assert (c:1 :c/g 0.5))
-             (assert (c:2 :c/f 0.1)) (assert (c:2 :c/g 0.1))
-             (assert (c:3 :c/f 16777217.0)) (assert (c:3 :c/g 16777216.0))",
-        )
-        .await?;
-    for premises in [
-        "(?c :c/f ?n) (?c :c/g ?n)",
-        "(?c :c/g ?n) (?c :c/f ?n)",
-        "(?c :c/f ?n) (?c :c/g ?b) (?n = ?b)",
-        "(?c :c/g ?n) (?c :c/f ?b) (?n = ?b)",
-        "(?c :c/f ?n) (?n = ?m) (?m = ?b) (?c :c/g ?b)",
+async fn it_never_writes_the_nearest_float32() -> Result<()> {
+    for (kind, into, facts, one) in [
+        (
+            "float",
+            "float32",
+            "(assert (c:1 :c/a 0.5)) (assert (c:1 :c/g 0.5))
+             (assert (c:2 :c/a 0.1)) (assert (c:2 :c/g 0.1))
+             (assert (c:3 :c/a 16777217.0)) (assert (c:3 :c/g 16777216.0))",
+            "0.5",
+        ),
+        (
+            "natural",
+            "natural",
+            "(assert (c:1 :c/a 3)) (assert (c:1 :c/g 3.0))
+             (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+            "3",
+        ),
+        (
+            "integer32",
+            "integer",
+            "(assert (c:1 :c/a -3)) (assert (c:1 :c/g -3.0))
+             (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+            "-3",
+        ),
     ] {
-        let (rows, _) = notebook
-            .submit(&format!("(select (?c :o/g (max ?n)) {premises})"))
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(&format!(
+                "(claim (:c/a {kind}) :mt.c/a) (claim (:c/g float32) :mt.c/g)
+                 (claim (:o/x {into}) :mt.o/x) (claim (:r/x* {into}) :mt.r/x)
+                 (claim (:send/x {{:x {into}}}) :mt.send/x) {facts}"
+            ))
             .await?;
-        assert_eq!(rows, ["(c:1 :o/g 0.5)"], "{premises}");
+        for (at, premises) in [
+            "(?c :c/a ?n) (?c :c/g ?n)",
+            "(?c :c/g ?n) (?c :c/a ?n)",
+            "(?c :c/a ?n) (?c :c/g ?b) (?n = ?b)",
+            "(?c :c/g ?n) (?c :c/a ?b) (?n = ?b)",
+            "(?c :c/a ?n) (?n = ?m) (?m = ?b) (?c :c/g ?b)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let select = format!("(select (?c :o/x (max ?n)) {premises})");
+            let rows = answered(&mut notebook, "", &select).await?;
+            assert_eq!(rows, Some(vec![format!("(c:1 :o/x {one})")]), "{select}");
+            let page = format!(
+                "(claim (:page/k{at} {{:html any}}) :mt.page/k{at})
+                 (view/html (?c :page/k{at} [:button {{:onclick (:send/x! {{:x ?n}})}} \"b\"])
+                   {premises})"
+            );
+            let select = format!("(select (?c :page/k{at} ?h))");
+            let rows = answered(&mut notebook, &page, &select).await?;
+            let row = format!(
+                "(c:1 :page/k{at} {{:html [:button {{:onclick (:send/x! {{:x {one}}})}} \"b\"]}})"
+            );
+            assert_eq!(rows, Some(vec![row]), "{page}");
+            let rule = format!("(deduce (?c :r/x* ?n) {premises})");
+            let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
+            assert_eq!(rows, None, "{rule}");
+        }
+    }
+    Ok(())
+}
+
+/// A float compared with a whole number, and not tied to it, is written as
+/// the float it is, by a select, a page and a rule.
+#[dialog_common::test]
+async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&document()).await?;
+    let premises = "(?c :c/float ?n) (?c :c/integer ?b) (?n <= ?b) (?n >= ?b)";
+    for (definition, select, row) in [
+        (
+            String::new(),
+            format!("(select (?c :o/float (max ?n)) {premises})"),
+            "(c:1 :o/float 3.0)",
+        ),
+        (
+            format!(
+                "(claim (:page/k {{:html any}}) :mt.page/k)
+                 (view/html (?c :page/k [:button {{:onclick (:send/float! {{:x ?n}})}} \"b\"])
+                   {premises})"
+            ),
+            "(select (?c :page/k ?h))".to_string(),
+            "(c:1 :page/k {:html [:button {:onclick (:send/float! {:x 3})} \"b\"]})",
+        ),
+        (
+            format!("(claim (:rule/k* float) :mt.rule/k) (deduce (?c :rule/k* ?n) {premises})"),
+            "(select (?c :rule/k* ?v))".to_string(),
+            "(c:1 :rule/k* 3.0)",
+        ),
+    ] {
+        let rows = answered(&mut notebook, &definition, &select).await?;
+        assert_eq!(rows, Some(vec![row.to_string()]), "{definition} {select}");
     }
     Ok(())
 }

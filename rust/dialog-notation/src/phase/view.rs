@@ -2951,6 +2951,27 @@ pub(crate) fn unfit(field: &Type, bound: &Bound) -> Option<String> {
         .find_map(|bound| unfit(field, bound))
 }
 
+/// [`unfit`] of what a rule concludes. A number read as a `float32` and as
+/// another number type has to fit as each of them there: the engine
+/// concludes a whole number, or a `float`, joined with a `float32` as the
+/// `float32` nearest it, so 16777217 as 16777216, where a select and a page
+/// match exactly (#1080, #1142).
+pub(crate) fn unfit_concluded(field: &Type, bound: &Bound) -> Option<String> {
+    let each: Vec<Bound> = match bound {
+        Bound::All(kinds) => kinds.iter().cloned().map(Bound::Typed).collect(),
+        Bound::Tied(each) => each.clone(),
+        bound => return unfit(field, bound),
+    };
+    let rounds = |bound: &Bound| {
+        matches!(bound, Bound::Typed(kind)
+            if number(kind).is_some_and(|word| word != "float" && number_kind(word) == "float"))
+    };
+    match each.iter().any(rounds) {
+        true => each.iter().find_map(|bound| unfit(field, bound)),
+        false => unfit(field, bound),
+    }
+}
+
 /// The number type words `bound` is read as: its type's, or each of its
 /// types', where every one is a number type; `None` otherwise.
 fn number_words(bound: &Bound) -> Option<Vec<&str>> {

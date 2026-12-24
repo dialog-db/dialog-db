@@ -2357,16 +2357,21 @@ What this changes for you:
 - One of the types being a whole number type, no float field takes it. So a
   `float` or a `float32` tied to a natural or an integer of any size, which
   went into a `float` or a `float32`, is refused there, `Error::Mistyped`:
-  the number is whole, as in the first case above.
+  the number is whole, as in the first case above. To write the float,
+  compare the two and do not tie them: `(?f <= ?i) (?f >= ?i)`.
+- A rule is stricter where one of the types is `float32`: it concludes the
+  number only into a field that holds all of them, as before. Joined there, a
+  whole number is still rounded to the nearest `float32`
+  ([#1142](https://github.com/dialog-db/dialog-db/issues/1142)).
 - A count tied to a float, `(?c :c/s* (count ?a)) (?n = ?a) (?c :c/f ?b)
   (?n = ?b)`, holds a natural. A page that sends `?n` into a `float` is
   refused, and one that sends it into a `natural` is taken. A count tied to
   a number of another type is otherwise accepted or refused as before.
-- A page that sends such a count into a `float` or a `text` rendered before,
-  and is now refused at the check, `Error::Mistyped`. Send it through what
-  converts it: `(?n text/from ?t)` gives a `text`, and
-  `({:of ?n :by 1} math/quotient ?f)` a `float`. A count tied to a `float`
-  has no way into a `float32` yet
+- A page that sends such a count into a `float` rendered before, and is now
+  refused at the check, `Error::Mistyped`. Send it through what converts it:
+  `({:of ?n :by 1} math/quotient ?f)` gives a `float`, and
+  `(?n text/from ?t)` a `text`. A count tied to a `float` has no way into a
+  `float32` yet
   ([#1064](https://github.com/dialog-db/dialog-db/issues/1064)): claim the
   field `float`.
 - `=` between values of types no value is both of is refused,
