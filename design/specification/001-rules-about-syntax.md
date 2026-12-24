@@ -641,9 +641,12 @@ neither holds the other, the pattern is rejected where the rule is defined
 (his words: "we reject spelling where two patterns have equal specificity";
 read as: where the two can fit one member). A part written without `...`
 holds exactly one member, the one it is the most specific part for, decided
-the same day. Open, his question: whether `#{?first ... ?rest}`, a part and a
-run of equal specificity, is the first member the set keeps and the others, or
-is rejected.
+the same day. A part and a run of equal specificity are the head and the rest
+of one group, the head being the member the set keeps first, so
+`#{?first ... ?rest}` fits a set that is not empty and
+`#{(assert ?f) ... (assert ?more)}` one with at least one `assert`; which
+member is the head follows content. Two runs of equal specificity, or two
+parts without dots of equal specificity, are rejected.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
