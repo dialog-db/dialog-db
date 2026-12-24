@@ -2,12 +2,15 @@
 //! the rule is refused where the claim the record was read by does not say
 //! that it fits.
 
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
 use anyhow::Result;
 
 #[path = "support/session.rs"]
 mod session;
 
-use dialog_notation::Error;
+use dialog_notation::{Analyzer, Error, Step, check};
 use session::Notebook;
 
 const CLAIMS: &str = "(claim (:out/r* {:a text}) :xyz.out/r)
@@ -109,6 +112,45 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
             .submit(&format!("(select (?t :{into} ?v))"))
             .await?;
         assert_eq!(rows.len(), 1, "{source} into {into}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// A rule that writes a record whole and is taken compiles to the rule it
+/// was, so one a replica holds is the one its document writes again: the
+/// identities are those of integration before the check.
+#[dialog_common::test]
+fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
+    for (rule, expected) in [
+        (
+            "(deduce (?t :out/r* ?v) (?t :in/same* ?v))",
+            "rule:4qyHC12iJpvcXWfBPVKZK9A8MidkyQqwovdwN5bJCMAk",
+        ),
+        (
+            "(deduce (?t :out/may* ?v) (?t :in/more* ?v))",
+            "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
+        ),
+        (
+            "(deduce (?t :out/r* ?v) (?t :in/any* ?v))",
+            "rule:FZTtwQw78S51opwFJFoeejMDR4Ax9jLXhnXkhdLWt71t",
+        ),
+        (
+            "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
+            "rule:6nLSfUXqz2iEkRE6zV3u9i7oLeuA6TShWuYP7LrFY46r",
+        ),
+    ] {
+        let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS} {rule}"));
+        assert_eq!(checked.refusals().count(), 0, "{rule}");
+        let found: Vec<String> = checked
+            .steps()
+            .iter()
+            .filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                Step::Induce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, [expected], "{rule}");
     }
     Ok(())
 }
