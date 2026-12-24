@@ -343,60 +343,12 @@ impl ConceptRules {
     /// Fails where a rule cannot be rewritten, rather than answer the
     /// read with the rule as it is, which elects across every layer.
     pub(crate) fn within_layer(&self, within: &Within) -> Result<Self, EvaluationError> {
-        let unlayered = |rule: &DeductiveRule, error: TypeError| EvaluationError::UnlayeredRule {
-            rule: rule
-                .compiled_identity()
-                .map(|identity| identity.to_string())
-                .unwrap_or_else(|| rule.conclusion().this().to_string()),
-            reason: error.to_string(),
-        };
-        // The rule rewritten, and whether one kept as it is holds within
-        // every layer.
-        let rewrite =
-            |rule: &DeductiveRule| -> Result<(Option<DeductiveRule>, bool), EvaluationError> {
-                let cyclic: Vec<usize> = match &self.program {
-                    Some(program) => rule
-                        .analysis()
-                        .premises
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, premise)| match premise {
-                            Premise::Assert(proposition)
-                            | Premise::Unless(Negation(proposition)) => {
-                                program.reads_cycle(proposition)
-                            }
-                        })
-                        .map(|(index, _)| index)
-                        .collect(),
-                    None => Vec::new(),
-                };
-                let rewritten = self
-                    .plan_cache
-                    .within_layer(rule, within, &cyclic)
-                    .map_err(|error| unlayered(rule, error))?;
-                let unbound = rewritten.is_none()
-                    && *within == Within::Each
-                    && rule
-                        .holds_in_every_layer(&cyclic)
-                        .map_err(|error| unlayered(rule, error))?;
-                // A body no layer is bound in says where each deduction lies
-                // by what its members read, so they answer once for each
-                // place, and the deduction in every layer it lies in.
-                let rewritten = match unbound {
-                    true => self
-                        .plan_cache
-                        .within_layer(rule, &Within::Places, &cyclic)
-                        .map_err(|error| unlayered(rule, error))?,
-                    false => rewritten,
-                };
-                Ok((rewritten, unbound))
-            };
         let mut installed = Vec::with_capacity(self.installed.len());
         let mut unbound = Vec::new();
         for rule in &self.installed {
             let (rewritten, holds) = match rule.origin() {
                 Some(origin) => {
-                    let (source, holds) = rewrite(&origin.rule)?;
+                    let (source, holds) = self.rewritten(&origin.rule, within)?;
                     let head = source.map(|source| {
                         rule.clone().with_origin(Origin {
                             rule: source,
@@ -405,7 +357,7 @@ impl ConceptRules {
                     });
                     (head, holds)
                 }
-                None => rewrite(rule)?,
+                None => self.rewritten(rule, within)?,
             };
             if rule.reduce().is_empty() {
                 unbound.push(holds);
@@ -425,6 +377,73 @@ impl ConceptRules {
             continuation: self.continuation.clone(),
             exact: None,
         })
+    }
+
+    /// `rule` as a read evaluates it within the layer `within` says, `None`
+    /// where it reads the same there, and whether a rule kept as it is
+    /// holds within every layer.
+    fn rewritten(
+        &self,
+        rule: &DeductiveRule,
+        within: &Within,
+    ) -> Result<(Option<DeductiveRule>, bool), EvaluationError> {
+        let cyclic: Vec<usize> = match &self.program {
+            Some(program) => rule
+                .analysis()
+                .premises
+                .iter()
+                .enumerate()
+                .filter(|(_, premise)| match premise {
+                    Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => {
+                        program.reads_cycle(proposition)
+                    }
+                })
+                .map(|(index, _)| index)
+                .collect(),
+            None => Vec::new(),
+        };
+        let rewritten = self
+            .plan_cache
+            .within_layer(rule, within, &cyclic)
+            .map_err(|error| unlayered(rule, error))?;
+        let unbound = rewritten.is_none()
+            && *within == Within::Each
+            && rule
+                .holds_in_every_layer(&cyclic)
+                .map_err(|error| unlayered(rule, error))?;
+        // A body no layer is bound in says where each deduction lies
+        // by what its members read, so they answer once for each
+        // place, and the deduction in every layer it lies in.
+        let rewritten = match unbound {
+            true => self
+                .plan_cache
+                .within_layer(rule, &Within::Places, &cyclic)
+                .map_err(|error| unlayered(rule, error))?,
+            false => rewritten,
+        };
+        Ok((rewritten, unbound))
+    }
+
+    /// The bodies a read of this concept evaluates within the layer
+    /// `within` says, each head's under its own names: what a change is
+    /// joined against to find the heads it reaches. The stored scan is the
+    /// implicit rule's, as it is.
+    ///
+    /// With them, whether some body binds no layer for a read binding each,
+    /// and so answers in more layers for a reader that has bound the layer
+    /// than for one that has not.
+    pub(crate) fn bodies_within(
+        &self,
+        within: &Within,
+    ) -> Result<(Vec<DeductiveRule>, bool), EvaluationError> {
+        let mut bodies = vec![self.implicit.clone()];
+        let mut any_unbound = false;
+        for rule in &self.installed {
+            let (rewritten, unbound) = self.rewritten(rule, within)?;
+            any_unbound |= unbound;
+            bodies.push(rewritten.unwrap_or_else(|| rule.clone()));
+        }
+        Ok((bodies, any_unbound))
     }
 
     /// Install every rule from `other` into this `ConceptRules`.
@@ -598,6 +617,17 @@ impl ConceptRules {
             checks: None,
             placed: false,
         }
+    }
+}
+
+/// Why a read in a layer fails: `rule` cannot be evaluated within it.
+fn unlayered(rule: &DeductiveRule, error: TypeError) -> EvaluationError {
+    EvaluationError::UnlayeredRule {
+        rule: rule
+            .compiled_identity()
+            .map(|identity| identity.to_string())
+            .unwrap_or_else(|| rule.conclusion().this().to_string()),
+        reason: error.to_string(),
     }
 }
 
