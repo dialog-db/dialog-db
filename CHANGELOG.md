@@ -14,24 +14,29 @@ says how to cut a release.
 
 ## Unreleased
 
-### The order of reads that may be missing does not decide whether a body is accepted
+### Breaking: a concept or a view is not named by a `!` name
 
-[#1535](https://github.com/dialog-db/dialog-db/issues/1535).
+[#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
 
-One value read by facts that may each be missing, two of them of number
-types and one of another kind, was accepted or refused by the order they
-were written in: `(?p :a/text (option ?x)) (?p :a/natural (option ?x))
-(?p :a/integer (option ?x))` was accepted, and refused with the text last.
+`(:x/y! …)` is the claim `:x/y` in the channel, and a deduction is in no
+channel. A definition of such a name is refused at the check, as a `deduce`
+into it already was.
 
 What this changes for you:
 
-- Such a body is accepted in every order. It matches where every one of the
-  facts is missing, as the accepted order did: no value is of all the types.
-- Two number types that may both be missing, with no read of another kind
-  beside them, stay refused, `Error::Unsupported`, in the same words in
-  either order.
+- `(concept (?t :x/y! {…}) …)` and `(view/html (?t :x/y! …) …)` are refused,
+  `Error::Concluded`, also where no claim of `:x/y` is declared. They were
+  taken, and beside `(claim (:x/y …))` the command could then not be sent,
+  while an effect on `:x/y!` fired for what the concept answered. Give the
+  concept a name of its own.
 
-Why: premises have no order, so none may decide what is accepted.
+Why: a definition that was taken stopped a command that worked.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
+A concept of such a name that a replica already holds goes on deriving; a
+document that defines it is refused when it is read again. An effect stored
+while the concept was there goes on firing for what the concept answers, and
+storing it again under its name does not replace it.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -51,6 +56,29 @@ What this changes for you:
 
 Why: a pick is of the values the relation holds, and which one was written last
 says nothing of which is the greatest.
+
+### A fact written with no subject says its layer
+
+[#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).
+
+`(assert (:x/y {…} :in :channel))` is `(assert (:x/y! {…}))`, written in
+full. A fact with no subject took no `:in`, so one could be sent into
+`:channel` alone, through `!`.
+
+What this changes for you:
+
+- `(:x/y {…} :in channel:outbox)` is taken at the top level in an `assert`,
+  in an effect's body, as an effect's trigger, and as a premise. It was
+  refused, `Error::Unknown` or `Error::Refused`.
+- The entity it gets is the one that its relation and value derive, in every
+  layer the same.
+- Refused as before: `:in` beside a `!` name, `:in _` on a write, a retract
+  with no subject, and a handler that names a layer.
+
+Why: a send into a named channel had to be given an entity by hand, which
+the `!` form derives.
+
+Compatibility: nothing stored is rewritten and no rule has another identity.
 
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
@@ -131,7 +159,7 @@ and its answers depend on what had arrived.
 
 #### Compatibility and migration
 
-- A body accepted in more orders (#1535) is stored as any rule is. Nothing
+- A body accepted in more orders (#1571) is stored as any rule is. Nothing
   is rewritten, and there is nothing to run.
 - Nothing stored is rewritten and there is nothing to run. No release
   stores a rule this changes. A branch written by an unreleased build may
@@ -2518,6 +2546,32 @@ Why: premises are a set and variables' names are the author's, so
 neither may change a verdict or a refusal. A tie and a direct read say
 the same thing of a variable, so they are checked alike.
 
+### A read looks up the rules of the relations it reads, and fetches nothing of the others
+
+[#1318](https://github.com/dialog-db/dialog-db/pull/1318). Part of
+[#1305](https://github.com/dialog-db/dialog-db/issues/1305).
+
+To learn whether a rule derives a relation, a branch looks up the
+relation's own key in the `dialog.rule/derives` index and the key of the
+keyed collection it is an entry of. It read the whole index before, so the
+first read on a replica that fetches on demand fetched an entry of every
+rule the head holds, and read it again after each change of any rule.
+
+The two keys are asked for at once, after the part of the index's tree
+their routes share is read once, so where they lie in two blocks a first
+read waits for one round trip and not two.
+
+What this changes for you:
+
+- No answer changes, and nothing in the API.
+- A replica that holds part of a tree fetches less on its first read, by
+  how many rules have nothing to do with the read.
+- A read of a relation some rule derives still asks for every rule to be
+  fetched ahead of it, where the replica fetches ahead at all.
+
+Why: replicas hold part of a tree and fetch the rest on demand, so what a
+read fetches may not grow with rules it has nothing to do with.
+
 ### A select's head fold is named by what it folds, not by how it is written
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
@@ -3672,6 +3726,25 @@ What this changes for you:
 
 Why: what the check accepts must run, and data a peer writes must not
 change what unrelated data answers.
+
+### The order of reads that may be missing does not decide whether a body is accepted
+
+[#1571](https://github.com/dialog-db/dialog-db/pull/1571), for [#1535](https://github.com/dialog-db/dialog-db/issues/1535).
+
+One value read by facts that may each be missing, two of them of number
+types and one of another kind, was accepted or refused by the order they
+were written in: `(?p :a/text (option ?x)) (?p :a/natural (option ?x))
+(?p :a/integer (option ?x))` was accepted, and refused with the text last.
+
+What this changes for you:
+
+- Such a body is accepted in every order. It matches where every one of the
+  facts is missing, as the accepted order did: no value is of all the types.
+- Two number types that may both be missing, with no read of another kind
+  beside them, stay refused, `Error::Unsupported`, in the same words in
+  either order.
+
+Why: premises have no order, so none may decide what is accepted.
 
 ### A cycle of rules through a fact read is set aside whatever order its rules arrive in; reads nest to any depth
 
@@ -9778,6 +9851,29 @@ What this changes for you:
   the refinement, so a rule that lists nothing does not pay for the new field.
 
 Why: what a claim may declare, a read has to be able to name.
+
+### A select may open with a type written on `_`, and a listing types any relation of a fact
+
+[#1451](https://github.com/dialog-db/dialog-db/issues/1451).
+
+A type on `_`, `(text _)` or `([:done :todo] _)`, says which values a fact is
+read for without naming one. It was taken in every premise but the one a select
+reports, the first. A listing was taken only in the first relation of a fact
+that says several.
+
+What this changes for you:
+
+- `(select (?x :m/a* (text _)))` answers, alone or with premises after it, what
+  it answers with a variable in the place of `_`. So do an entry,
+  `{:k (text _)}`, and a fact of several relations. It was refused with "is
+  concluded with no value", about a name of the notation's own.
+- `(?x :m/b ?v :m/s ([:done :todo] ?s))` reads as `(?x :m/s ([:done :todo] ?s)
+  :m/b ?v)` does. It was refused as "a ranked sentinel".
+- `(option _)` on its own is still refused, as `(option ?v)` is, now with the
+  reason it is.
+
+Why: a type means the same wherever a value is read, and an error is about what
+its author wrote.
 
 ### The greatest keys of a collection are read from its end
 

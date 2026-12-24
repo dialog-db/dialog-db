@@ -24,6 +24,8 @@ mod answer_places;
 mod answer_shapes;
 #[path = "answers.rs"]
 mod answers;
+#[path = "answers_kept.rs"]
+mod answers_kept;
 #[path = "apply.rs"]
 mod apply;
 #[path = "bound_field.rs"]
@@ -186,6 +188,8 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_reads.rs"]
+mod optional_reads;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
@@ -272,6 +276,8 @@ mod ties_any_order;
 mod transaction;
 #[path = "type_hole.rs"]
 mod type_hole;
+#[path = "typed_blanks.rs"]
+mod typed_blanks;
 #[path = "typed_constants.rs"]
 mod typed_constants;
 #[path = "typed_listings.rs"]
