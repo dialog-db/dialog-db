@@ -37,11 +37,10 @@ use dialog_query::source::{
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
-use futures_util::future::{Either, poll_immediate, select, try_join_all};
+use futures_util::future::try_join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::marker::PhantomData;
-use std::pin::pin;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -3219,13 +3218,6 @@ fn derives_entries(derivations: &HashSet<String>, reach: &Reach) -> bool {
         .is_some_and(|on| derived_relation(&on).is_some_and(|half| derivations.contains(half)))
 }
 
-/// Rules, and the relations some rule derives where they were asked for
-/// beside the rules.
-type RulesAhead = (
-    Vec<(DeductiveRule, Installed)>,
-    Option<Result<Derivations, EvaluationError>>,
-);
-
 impl QueryEnv<'_> {
     /// The relations some rule on these layers derives: kept per
     /// [`RuleKey`] in the first line's rule cache, beside the rule sets
@@ -4231,43 +4223,6 @@ impl<'a> QueryEnv<'a> {
         Ok(None)
     }
 
-    /// The rules deriving `on`, and [`derivations`](Self::derivations) where
-    /// the rules waited for a block and one of them reads a relation.
-    ///
-    /// The set is then asked for beside the rules and not after them: nearly
-    /// every rule reads a relation, and the two wait for none of the same
-    /// blocks but the index's. Rules at hand wait for nothing, and the set is
-    /// left to the caller to ask for. Awaited in a function of its own, with
-    /// the set boxed, so it does not size the read that resolves rules.
-    async fn rules_deriving_ahead(
-        &self,
-        on: &Entity,
-        skipped: &mut Vec<Entry>,
-    ) -> Result<RulesAhead, EvaluationError> {
-        let mut resolving = pin!(self.resolve_rules(Index::Deriving, on, skipped));
-        if let Some(rules) = poll_immediate(resolving.as_mut()).await {
-            return Ok((rules?, None));
-        }
-        let reads = |rules: &[(DeductiveRule, Installed)]| {
-            rules
-                .iter()
-                .any(|(rule, _)| ProgramAnalysis::reads_relations(rule))
-        };
-        Ok(
-            match select(resolving, Box::pin(self.derivations())).await {
-                Either::Left((rules, asked)) => {
-                    let rules = rules?;
-                    let asked = match reads(&rules) {
-                        false => None,
-                        true => Some(asked.await),
-                    };
-                    (rules, asked)
-                }
-                Either::Right((asked, resolving)) => (resolving.await?, Some(asked)),
-            },
-        )
-    }
-
     /// Every rule under `index` at `key` this release reads, as
     /// [`resolve_rules`](Self::resolve_rules) finds them, before what
     /// each needs derived is asked.
@@ -4469,14 +4424,13 @@ impl<'a> QueryEnv<'a> {
                 // where no rule concludes entries
                 // of any collection, no head reads one, and none is
                 // looked at.
-                let (rules, asked) = self.rules_deriving_ahead(&on, skipped).await?;
+                let rules = self.resolve_rules(Index::Deriving, &on, skipped).await?;
                 let reads = rules
                     .iter()
                     .any(|(rule, _)| ProgramAnalysis::reads_relations(rule));
-                let derivations = match (reads, asked) {
-                    (false, _) => None,
-                    (true, None) => Some(self.derivations().await?),
-                    (true, Some(asked)) => Some(asked?),
+                let derivations = match reads {
+                    false => None,
+                    true => Some(self.derivations().await?),
                 };
                 let collected = derivations
                     .as_ref()
