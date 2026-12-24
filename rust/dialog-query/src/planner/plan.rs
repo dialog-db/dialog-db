@@ -583,9 +583,19 @@ where
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
-    let Ok(plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
+    let Ok(mut plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
         return Ok(None);
     };
+    // Planned alone, a concept read no longer sees the constant that the
+    // rule ties a variable of it to, so the values it chooses among come
+    // from the plan it stands for.
+    if let Plan::Concept(Header { narrowing, .. }, _) = inner {
+        for step in &mut plan.steps {
+            if let Plan::Concept(header, _) = step {
+                header.narrowing = narrowing.clone();
+            }
+        }
+    }
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {

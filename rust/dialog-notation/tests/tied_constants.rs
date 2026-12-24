@@ -143,30 +143,46 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
     Ok(())
 }
 
-/// Whether a body holds of `t:1` as a rule, a concept, a select, an effect and
-/// an `induce` say, in that order. `facts` are submitted one by one.
-async fn forms(facts: &[String], body: &str) -> Result<[bool; 5]> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    for line in [
+/// A rule, a concept, an effect and an `induce` of `body`, each of the
+/// entities `:c/go` names.
+fn rules(body: &str) -> [String; 4] {
+    [
         format!("(deduce (?t :out/rule* true) (?t :c/go ?g) {body})"),
         format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
         format!("(effect (?t :c/go ?g) :name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
-    ] {
+    ]
+}
+
+/// What asks where `body` holds as a rule, a concept, a select, an effect and
+/// an `induce` say, in that order.
+fn selects(body: &str) -> [String; 5] {
+    [
+        "(select (?t :out/rule* ?v))".to_string(),
+        "(select (?t :k/v {:g ?g}))".to_string(),
+        format!("(select (?t :c/go ?g) {body})"),
+        "(select (?t :out/effect* ?v))".to_string(),
+        "(select (?t :out/induce* ?v))".to_string(),
+    ]
+}
+
+/// Whether a body holds of `t:1` in each form [`selects`] asks. `facts` are
+/// submitted one by one.
+async fn forms(facts: &[String], body: &str) -> Result<[bool; 5]> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for line in rules(body) {
         notebook.submit(&line).await?;
     }
     for fact in facts {
         notebook.submit(fact).await?;
     }
     notebook.submit("(assert (t:1 :c/go 1))").await?;
-    Ok([
-        holds(&mut notebook, "(select (?t :out/rule* ?v))").await?,
-        holds(&mut notebook, "(select (?t :k/v {:g ?g}))").await?,
-        holds(&mut notebook, &format!("(select (?t :c/go ?g) {body})")).await?,
-        holds(&mut notebook, "(select (?t :out/effect* ?v))").await?,
-        holds(&mut notebook, "(select (?t :out/induce* ?v))").await?,
-    ])
+    let mut held = [false; 5];
+    for (form, select) in held.iter_mut().zip(selects(body)) {
+        *form = holds(&mut notebook, &select).await?;
+    }
+    Ok(held)
 }
 
 /// A constant tied to a variable is its value within `unless` too, whatever
@@ -213,6 +229,66 @@ async fn it_reads_a_tied_constant_within_unless_in_every_form() -> Result<()> {
                 if held != [false; 5] {
                     wrong.push(format!("{body}, then {second} in both: {held:?}"));
                 }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Enough rows that a negation reads its relation once and joins them, where
+/// it looks a few up one by one.
+const MANY: usize = 20;
+
+/// The answer does not turn on how many rows ask: each of many entities is
+/// left out as one alone is, in every form and spelling.
+#[dialog_common::test]
+async fn it_reads_a_tied_constant_within_unless_of_many_rows() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (constant, kind, second) in [
+        (":a", "entity", "\"x\""),
+        ("\"a\"", "text", ":b"),
+        ("true", "boolean", "2"),
+        ("1", "number", "\"x\""),
+    ] {
+        let mut bodies = vec![
+            format!("(?t :c/w {constant}) (unless (?t :c/v {constant}))"),
+            format!("(?t :c/w ?v) (?v = {constant}) (unless (?t :c/v ?v))"),
+        ];
+        if kind != "number" {
+            bodies.push(format!(
+                "(?t :c/w ({kind} ?v)) (?v = {constant}) (unless (?t :c/v ?v))"
+            ));
+        }
+        for body in bodies {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            for line in rules(&body) {
+                notebook.submit(&line).await?;
+            }
+            // The first half holds the constant under `unless` too.
+            for (relation, value, held) in [
+                (":c/w", constant, MANY * 2),
+                (":c/v", constant, MANY),
+                (":c/v", second, MANY),
+                (":c/go", "1", MANY * 2),
+            ] {
+                let facts: Vec<String> = (0..held)
+                    .map(|at| format!("(assert (t:{at} {relation} {value}))"))
+                    .collect();
+                notebook.submit(&facts.join(" ")).await?;
+            }
+            let mut held = Vec::new();
+            for select in selects(&body) {
+                held.push(notebook.submit(&select).await?.0.len());
+            }
+            if held != [MANY; 5] {
+                wrong.push(format!("{body}, then {second}: {held:?}"));
             }
         }
     }
