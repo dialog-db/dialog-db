@@ -1074,6 +1074,12 @@ A set pattern, a member that fits two runs, reopened by him (2026-12-24). His wo
 - The session's recommendation, changed from its first: runs part the set. His own reason of the entry before: from parts a union is easy, and from runs that overlap taking one out of the other is not, least of all where a run binds two variables that go together. The session had recommended "in both" having weighed only a refusal when a rule runs, not one where it is defined.
 - Waits on it: a part that takes one member.
 
+A set pattern, a member that fits two runs, settled (2026-12-24). Asked whether runs part the set or a member is in every run that fits. His words: "or we reject spelling where two patterns have equal specificity"
+- So the runs of a set pattern part the set. A member is in one run, the more specific, decided from the left where there is a left (the entries above stand). Where two runs are equally specific the pattern is rejected, where the rule is defined.
+- The session's reading, to confirm: rejected only where the two can fit one member. `(assert ?a)` and `(retract ?a)` are equally specific and fit no member both, and are accepted. And where the check cannot tell whether two runs can fit one member, it rejects.
+- The way out for an author, the session's, to confirm: the overlap written as a run of its own, `... {:a ?a :b ?b ... _}` beside `... {:a ?a ... _}` and `... {:b ?b ... _}`, which is more specific than either.
+- Not built. Open still: a part that takes one member.
+
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
 
 Built (2026-12-23, branch `feat/macro-every-match`, #1235), and what it showed about the narrowing. Dialog's own rules of one word now take forms apart from one another. Asked in the opposite order, every test target of the crate gives the same (1,468 tests), but the one test that reads the rules' names in the order written. The shape a form does not have, the agent's proposal for the narrowing, was needed once in sixteen rules, for an effect with no name. What the rules needed instead:
