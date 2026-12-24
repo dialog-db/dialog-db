@@ -82,8 +82,32 @@ pub const SEARCH_BOUND: usize = 1024;
 /// which.
 const HOLE: &str = "?";
 
-/// What canonical names start with.
-const PREFIX: &str = "~";
+/// What the names of a rule's locals start with in its working spelling,
+/// where the head keeps the names it was given: a tilde, or as many as no
+/// name of the head starts with before digits alone. In the canonical
+/// spelling every variable is renamed, so a name there is its number and
+/// no more (see [`numbered`]).
+const LOCAL: &str = "~";
+
+/// The canonical name of the variable numbered `index`: `?0`, `?1`, ...
+/// Every variable but `this` takes one, so a variable its author named
+/// `0` is renamed as any other and no two meet.
+fn numbered(index: usize) -> String {
+    index.to_string()
+}
+
+/// The prefix a working spelling numbers its locals under: one that none
+/// of the names in `head`, which it keeps, could be mistaken for.
+fn local_prefix<'a>(head: impl Iterator<Item = &'a str> + Clone) -> String {
+    let mut prefix = String::from(LOCAL);
+    while head.clone().any(|name| {
+        name.strip_prefix(prefix.as_str())
+            .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+    }) {
+        prefix.push_str(LOCAL);
+    }
+    prefix
+}
 
 /// A rule respelled.
 #[derive(Debug, Clone)]
@@ -404,16 +428,11 @@ pub(crate) fn canonicalize(
         .flat_map(|(name, key)| iter::once(name).chain(key.iter()))
         .chain(layers.iter())
         .collect();
-    let mut prefix = String::from(PREFIX);
-    while heads.iter().any(|name| {
-        name.starts_with(&prefix) && name[prefix.len()..].bytes().all(|b| b.is_ascii_digit())
-    }) {
-        prefix.push_str(PREFIX);
-    }
+    let prefix = local_prefix(heads.iter().map(|name| name.as_str()));
     let working: Rename = names
         .iter()
         .filter(|(from, _)| !heads.contains(from))
-        .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
+        .map(|(from, to)| (from.clone(), format!("{prefix}{to}")))
         .collect();
     let premises = rename_premises(respelled.as_deref().unwrap_or(read), &working)?;
     let reduce = rule
@@ -674,7 +693,7 @@ fn respell(
                         if subject.as_deref() == Some(local.as_str()) {
                             return (local.clone(), "this".to_string());
                         }
-                        let name = format!("{PREFIX}{index}");
+                        let name = numbered(index);
                         index += 1;
                         (local.clone(), name)
                     })
@@ -695,16 +714,11 @@ fn respell(
 
     // The working spelling renames the locals the head does not name,
     // under a prefix none of the head's names could be mistaken for.
-    let mut prefix = String::from(PREFIX);
-    while in_head.iter().any(|name| {
-        name.starts_with(&prefix) && name[prefix.len()..].bytes().all(|b| b.is_ascii_digit())
-    }) {
-        prefix.push_str(PREFIX);
-    }
+    let prefix = local_prefix(in_head.iter().map(|name| name.as_ref()));
     let working: Rename = names
         .iter()
         .filter(|(from, _)| !in_head.contains(from.as_str()))
-        .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
+        .map(|(from, to)| (from.clone(), format!("{prefix}{to}")))
         .collect();
     let premises = rename_premises(given, &working)?;
     Ok((
@@ -1988,7 +2002,7 @@ fn classes(colours: &[Colour]) -> Vec<Vec<usize>> {
     by_colour.into_values().collect()
 }
 
-/// Canonical names in class order: `~0`, `~1`, ... Every variable but
+/// Canonical names in class order: `0`, `1`, ... Every variable but
 /// `this` is renamed, so nothing is left for them to collide with. A
 /// key operand takes its field's name with the key suffix, since the
 /// head's encoding derives it from the field.
@@ -1997,7 +2011,7 @@ fn names(classes: &[Vec<String>], rule: &Rule<'_>) -> Result<Rename, TypeError> 
         .iter()
         .flatten()
         .enumerate()
-        .map(|(index, local)| (local.clone(), format!("{PREFIX}{index}")))
+        .map(|(index, local)| (local.clone(), numbered(index)))
         .collect();
     for (field, key) in &rule.fields {
         if let Some(key) = key {
@@ -3000,8 +3014,10 @@ mod tests {
     use crate::error::TypeError;
 
     use crate::concept::query::ConceptRules;
+    use crate::premise::Premise;
     use crate::rule::deductive::DeductiveRule;
     use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
+    use crate::rule::deductive::rename::variables;
 
     /// A concept of one entity-valued field.
     fn head(field: &str, attribute: &str) -> Value {
@@ -3438,17 +3454,41 @@ mod tests {
         descriptor.compile().expect("rule compiles")
     }
 
-    /// The labels a writer generates for head fields (`~0`, `~1`) are
-    /// names like any other: numbering them the other way, or naming
-    /// them, is one rule.
+    /// Numbers are names like any other, the canonical spelling's own
+    /// (`0`, `1`) and the working spelling's (`~0`, `~1`) among them:
+    /// numbering head fields the other way, or naming them, is one rule.
     #[dialog_common::test]
     fn it_identifies_a_rule_regardless_of_how_its_head_fields_are_numbered() {
         let relations = ["first", "second"];
-        let forward = two_fields("~0", "~1", relations);
-        let backward = two_fields("~1", "~0", relations);
         let named = two_fields("alpha", "beta", relations);
-        assert_eq!(forward.this(), backward.this());
-        assert_eq!(forward.this(), named.this());
+        for (x, y) in [
+            ("0", "1"),
+            ("1", "0"),
+            ("~0", "~1"),
+            ("~1", "~0"),
+            ("0", "~0"),
+        ] {
+            let numbered = two_fields(x, y, relations);
+            assert_eq!(numbered.this(), named.this(), "?{x} and ?{y}");
+            assert_eq!(numbered.encode(), named.encode(), "?{x} and ?{y}");
+        }
+    }
+
+    /// The working spelling keeps the head's names and numbers the locals
+    /// under a prefix of its own, so a head field its author named `0`,
+    /// `~0` or `~~1` is never the name of a local, however many there are.
+    #[dialog_common::test]
+    fn it_never_names_a_local_as_a_head_field_is_named() {
+        for head in ["0", "1", "~0", "~1", "~~1", "~"] {
+            let rule = rule_headed(
+                head,
+                vec![knows("this", "a"), knows("a", "b"), knows("b", head)],
+            );
+            let premises: Vec<Premise> = rule.analysis().premises().cloned().collect();
+            let names = variables(&premises);
+            assert_eq!(names.len(), 4, "?{head} meets a local: {names:?}");
+            assert!(names.contains(head), "{names:?}");
+        }
     }
 
     /// Two head fields writing one relation are told apart by what they
@@ -3510,7 +3550,7 @@ mod tests {
                     && write
                         .variables()
                         .into_iter()
-                        .all(|name| name == "this" || name.starts_with('~'))
+                        .all(|name| name == "this" || name.bytes().all(|b| b.is_ascii_digit()))
             }),
             "the canonical head is renamed: {:?}",
             canonical.deduce.assert

@@ -125,9 +125,9 @@ impl SourceMap {
     /// made by, each variable as given to its name in the identity, of
     /// the names in `printed` alone ([`printed`]): every such name the
     /// labelling changed, but one the engine made up for itself
-    /// (beginning with a NUL) or one already in the canonical spelling
-    /// (beginning with `~`), which tells a reader nothing the stored body
-    /// does not. `None` when no name is left.
+    /// (beginning with a NUL) or one a working spelling or an earlier
+    /// release's body numbered (beginning with `~`), which no author
+    /// wrote. `None` when no name is left.
     pub(crate) fn of_labels(labels: &Rename, printed: &BTreeSet<String>) -> Option<SourceMap> {
         let mut names: Vec<Name> = labels
             .iter()
@@ -366,10 +366,10 @@ mod tests {
 
     fn map() -> SourceMap {
         let labels: Rename = [
-            ("layer".to_string(), "~1".to_string()),
-            ("text".to_string(), "~0".to_string()),
+            ("layer".to_string(), "1".to_string()),
+            ("text".to_string(), "0".to_string()),
             ("this".to_string(), "this".to_string()),
-            ("\u{0}0".to_string(), "~2".to_string()),
+            ("\u{0}0".to_string(), "2".to_string()),
         ]
         .into_iter()
         .collect();
@@ -383,10 +383,10 @@ mod tests {
     #[dialog_common::test]
     fn it_reads_back_what_it_writes() {
         let map = map();
-        assert_eq!(map.written("~1"), Some("layer"));
-        assert_eq!(map.written("~0"), Some("text"));
+        assert_eq!(map.written("1"), Some("layer"));
+        assert_eq!(map.written("0"), Some("text"));
         assert_eq!(map.written("this"), None);
-        assert_eq!(map.written("~2"), None);
+        assert_eq!(map.written("2"), None);
         assert_eq!(SourceMap::decode(&map.encode()), Ok(map));
     }
 
@@ -407,7 +407,7 @@ mod tests {
         }
         let bytes = serde_ipld_dagcbor::to_vec(&Later {
             names: vec![LaterName {
-                stored: "~1",
+                stored: "1",
                 written: "layer",
                 span: (4, 10),
             }],
@@ -415,7 +415,7 @@ mod tests {
         })
         .expect("it encodes");
         let map = SourceMap::decode(&Value::Bytes(bytes)).expect("the map reads");
-        assert_eq!(map.written("~1"), Some("layer"));
+        assert_eq!(map.written("1"), Some("layer"));
     }
 
     /// What is not a list of names, or a list of none, is refused, with
@@ -425,7 +425,7 @@ mod tests {
         for value in [
             Value::String("layer".into()),
             Value::Bytes(vec![0xff, 0x00]),
-            Value::Bytes(serde_ipld_dagcbor::to_vec(&vec!["~1"]).expect("it encodes")),
+            Value::Bytes(serde_ipld_dagcbor::to_vec(&vec!["1"]).expect("it encodes")),
             Value::Bytes(b"\xa1\x65names\x80".to_vec()),
         ] {
             assert!(matches!(
@@ -439,12 +439,12 @@ mod tests {
     #[dialog_common::test]
     fn it_checks_its_names_against_the_body() {
         let map = map();
-        let held: BTreeSet<String> = ["~0", "~1", "this"].map(String::from).into();
+        let held: BTreeSet<String> = ["0", "1", "this"].map(String::from).into();
         assert_eq!(map.check(&held), Ok(()));
-        let lacking: BTreeSet<String> = ["~0", "this"].map(String::from).into();
+        let lacking: BTreeSet<String> = ["0", "this"].map(String::from).into();
         assert!(matches!(
             map.check(&lacking),
-            Err(SourceMapError::Unknown { name }) if name == "~1"
+            Err(SourceMapError::Unknown { name }) if name == "1"
         ));
     }
 
@@ -505,7 +505,12 @@ mod tests {
         assert_eq!(written, vec!["layer"]);
         let variables = body_variables(&rule.encode()).expect("the body reads");
         assert_eq!(map.check(&variables), Ok(()));
-        assert!(map.names()[0].stored.starts_with('~'));
+        assert!(
+            map.names()[0]
+                .stored
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+        );
     }
 
     /// A rule naming no variable a report prints has no map: a deduction
