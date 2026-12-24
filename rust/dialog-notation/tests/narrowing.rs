@@ -489,9 +489,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
                 .iter()
                 .map(|value| format!("(x:1 {out} {value})"))
                 .collect();
-            if rows != expected {
-                println!("CASE {rule}\n   {rows:?}\n   {expected:?}");
-            }
+            assert_eq!(rows, expected, "{rule}");
         }
     }
     Ok(())
