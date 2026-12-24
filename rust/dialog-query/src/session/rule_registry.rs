@@ -184,12 +184,30 @@ impl RuleRegistry {
         if let Some(bundle) = self.bundles.read().map_err(poisoned)?.get(&entity) {
             return Ok(bundle.clone());
         }
+        let bundle = self.assemble(predicate, false)?;
+        self.bundles
+            .write()
+            .map_err(poisoned)?
+            .insert(entity, bundle.clone());
+        Ok(bundle)
+    }
+
+    /// The rule bundle for `predicate`, assembled from the index: under
+    /// `every_type`, an attribute concept takes the rules deriving its
+    /// relation under every type, as a read of the relation on a cycle
+    /// does, whose cycle's rules are evaluated together.
+    fn assemble(
+        &self,
+        predicate: &ConceptDescriptor,
+        every_type: bool,
+    ) -> Result<ConceptRules, EvaluationError> {
         let bundle = if let Some((_, field)) = predicate.attribute_field() {
             // An attribute concept, under whatever field name the
             // caller spelled it: the bundle is built over the canonical
             // spelling every rule deriving it concludes, and the rules
-            // are those deriving the field's relation, whatever type
-            // or cardinality the field reads it under.
+            // are those deriving the field's relation under a type the
+            // field reads ([`DeductiveRule::concludes_for`]), whatever
+            // cardinality it reads it under.
             let canonical = ConceptDescriptor::of_attribute(field);
             let mut bundle = ConceptRules::new(&canonical);
             // A rule's body reads a relation some rule derives through
@@ -198,14 +216,15 @@ impl RuleRegistry {
             let derived = self.derived()?;
             let index = self.heads.read().map_err(poisoned)?;
             if let Some(rules) = index.get(&relation_key(field)) {
-                for rule in rules {
+                let read = field.content_type().filter(|_| !every_type);
+                for rule in rules.iter().filter(|rule| rule.concludes_for(read)) {
                     bundle.install_at(reading_derived(rule, &derived)?, self.installed(rule)?);
                 }
             }
             drop(index);
             match self.exact(&canonical)? {
-                Some(exact) => bundle.with_exact(exact),
-                None => bundle,
+                Some(exact) if !every_type => bundle.with_exact(exact),
+                _ => bundle,
             }
         } else {
             let derived = self.derived()?;
@@ -225,10 +244,6 @@ impl RuleRegistry {
                 ConceptRules::new(predicate)
             }
         };
-        self.bundles
-            .write()
-            .map_err(poisoned)?
-            .insert(entity, bundle.clone());
         Ok(bundle)
     }
 
@@ -241,14 +256,18 @@ impl RuleRegistry {
         let mut attributes = Vec::new();
         for (_, field) in predicate.with().iter() {
             let key = relation_key(field);
+            let read = field.content_type();
             let Some(heads) = index.get(&key) else {
                 continue;
             };
+            if !heads.iter().any(|head| head.concludes_for(read)) {
+                continue;
+            }
             let Some(attribute) = field.the().attribute() else {
                 return Ok(None);
             };
             attributes.push(attribute);
-            for head in heads {
+            for head in heads.iter().filter(|head| head.concludes_for(read)) {
                 let Some(origin) = head.origin() else {
                     return Ok(None);
                 };
@@ -283,20 +302,34 @@ impl RuleRegistry {
     /// returned rules carry the program analysis so evaluation
     /// switches to the semi-naive fixpoint. A rule the analysis
     /// quarantined is left out of the returned rules.
+    ///
+    /// A read of a relation on a cycle takes the rules deriving it under
+    /// every type, not under its own type alone: the cycle's rules are
+    /// evaluated together, and a cycle types each relation once (see
+    /// [`QuarantineReason::TypedRecursion`]), so these are the rules of
+    /// that one type and of none, and the read reads their answers
+    /// through its own type.
+    ///
+    /// [`QuarantineReason::TypedRecursion`]: super::QuarantineReason::TypedRecursion
     pub fn acquire(&self, predicate: &ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         let analysis = self.analysis()?;
         analysis.check(predicate)?;
-        let rules = self
-            .bundle(predicate)?
+        let recursive = analysis.is_recursive(&ProgramAnalysis::node(predicate));
+        let typed = predicate
+            .attribute_field()
+            .is_some_and(|(_, field)| field.content_type().is_some());
+        let bundle = match recursive && typed {
+            true => self.assemble(predicate, true)?,
+            false => self.bundle(predicate)?,
+        };
+        let rules = bundle
             .without(analysis.quarantined())
             .with_program(analysis.clone());
-        Ok(
-            if analysis.is_recursive(&ProgramAnalysis::node(predicate)) {
-                rules.with_recursion(analysis)
-            } else {
-                rules
-            },
-        )
+        Ok(if recursive {
+            rules.with_recursion(analysis)
+        } else {
+            rules
+        })
     }
 
     /// Merge every rule from `other` into this registry.
