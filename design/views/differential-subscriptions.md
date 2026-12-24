@@ -578,6 +578,11 @@ old path to the new, the card's subtree going with it (§1, example (i);
 variables, `?c`, which no parent scopes, so the mount finds the row that
 left one parent arriving under another in the same frame.
 
+Only within one repeat. A row that leaves one list of a view for another
+list, a to-do that goes from open to done, is removed and drawn anew,
+since each list draws its rows with markup of its own
+([#1453](https://github.com/dialog-db/dialog-db/issues/1453)).
+
 ### 3.2 A field of cardinality many inside a row
 
 **On hold (calls table of `design/notation-integration.md`, 2026-12-13,
