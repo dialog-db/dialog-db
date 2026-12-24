@@ -22,6 +22,7 @@ const CLAIMED: &str = "
     (claim (:z/title text) :app.z/title)
     (claim (:z/log {text entity}) :app.z.log)
     (claim (:z/n integer) :app.z/n)
+    (claim (:z/measure* any) :app.z/measure)
     (claim (:z/on entity) :app.z/on)
     (claim (:z/entries natural) :app.z/entries)
     (claim (:z/view {:html any}) :app.z/view)
@@ -46,11 +47,13 @@ const VIEWS: [&str; 5] = [
 ];
 
 /// Selects of the same read: its rows, and folds of them.
-const SELECTS: [&str; 4] = [
+const SELECTS: [&str; 5] = [
     "(select (?p :z/on ?m) (?p :z/log {?k ?m}))",
     "(select (?p :z/entries ?n))",
     "(select (?p :z/top {:n ?n}))",
     "(select (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
+    // Two numbers read as one integer are two equal rows (#1388).
+    "(select (?p :z/measure* (integer ?n)))",
 ];
 
 fn subscription_of(view: &str) -> Result<Subscription> {
@@ -225,6 +228,24 @@ async fn it_drops_a_row_reached_in_two_ways_when_another_takes_its_places() -> R
     page.write(r#"(assert (page:1 :z/log {"a" e:5}))"#).await?;
     page.write(r#"(assert (page:1 :z/log {"c" e:5}))"#).await?;
     page.write(r#"(assert (e:5 :z/n 4))"#).await?;
+    Ok(())
+}
+
+/// Two numbers of one entity that read as one integer answer a select
+/// twice, until #1388 is decided: a live select gives as many as one asked
+/// anew when one goes, and none when both have.
+#[dialog_common::test]
+async fn it_drops_an_equal_row_of_a_select_when_its_number_is_gone() -> Result<()> {
+    for order in [["1.25", "1.5"], ["1.5", "1.25"]] {
+        let mut page =
+            Page::open("(assert (page:1 :z/measure* 1.25)) (assert (page:1 :z/measure* 1.5))")
+                .await?;
+        for number in order {
+            page.write(&format!("(retract (page:1 :z/measure* {number}))"))
+                .await?;
+        }
+        assert!(page.selects[4].answers.is_empty());
+    }
     Ok(())
 }
 
