@@ -11,7 +11,7 @@ means that file. Requirement numbers R1 to R67 are those of
 `design/notation-requirements.md` on `feat/notation-integration`. His
 words are quoted from the dated record,
 `design/macros/design-clauses.md` on `claude/spec-001-inner-forms` (at
-`bca8e968`), with the date of the entry. "Specification 001" is
+`c6f960a1`), with the date of the entry. "Specification 001" is
 `design/specification/001-rules-about-syntax.md` on that branch.
 
 **What changed in this revision.** The centre. The first version stored
@@ -36,6 +36,12 @@ taken in:
   canonical rule entity": so a stored rule about syntax no longer holds
   its name in what it concludes (part 2.5, measured).
 - "Take the comma": `@doc/tag* :greeting, :lobby` is two facts.
+- A rule about syntax may read a form's `@key value`: "allow reading
+  them and if they read they become almost like decorators" (part 8).
+- Two of the three features of #1465: "Take as spelled", of a list
+  pattern that names its last items, and "Without each", of a pattern
+  for each item of a run. The third, `collection/apart`, is not taken
+  and his question about it is open (part 8, choice 5).
 
 Raised by him and not decided: whether the entity of an inductive rule
 and of a deductive rule should have different schemes. Part 4 takes a
@@ -456,6 +462,42 @@ The shape of the value is not new with this design. A quoted form kept
 as data in any fact is this value already, and `form:<h>` is its
 reference. So a release that changed it would change stored data
 whether or not rules about syntax are stored.
+
+**Layout 1 cannot be pinned yet.** The value is the reader's own tree:
+a call is `{:type :application :operator … :operand {:type :parameters
+:items […] :terms {…}}}`, where `terms` is "a map from parameter name
+to node" (`rust/dialog-notation/src/syntax.rs:1046-1056`). His
+decisions of 2026-12-24 change the reader, and none of it is built. So
+layout 1 is the layout the reader gives after those changes land, and
+no release stores a rule about syntax before then. What would move in
+the value:
+
+- *Labels are dropped.* A part written `name: value` is a named
+  parameter in `terms` today. What fills `terms` afterwards, and
+  whether a keyword among a call's parts is a part in order, is the
+  record's reading and not yet his words. Every body that reads a form
+  names `terms`: 18 of the 22 vectors, two or three times each. If the
+  `:parameters` node loses `terms` or holds something else in it, all
+  18 move.
+- *`@key value`.* Today `@name` reads as a plain word, so the pair is
+  two items in `items`. Afterwards it is taken out of the parts, by the
+  reader or by the core, which is open; if by the reader, it is not in
+  the value a pattern reads.
+- *The comma.* Today it is part of a word: `:greeting,` is the keyword
+  named `greeting,` and `[1, 2]` holds the word `1,`. Afterwards it is a
+  blank in a map and a list, and a mark after `@key* value`.
+- *A pattern for each item*, written `... PATTERN` and no longer
+  `... (each PATTERN)`: this changes the value of a quoted pattern, so
+  `written` in a map, and no ordinary form.
+
+As far as I can see none of these touches what (a) and (b) read and
+write, as long as the `:parameters` node keeps `items` and `terms` and
+a struct argument still fills `terms`, as `(app/do {:effect … :when
+…})` does today. The record does not say that it does. So the vectors
+on this branch pin the engine's four functions over today's reader, and
+are examples of the stored form. The vectors of layout 1 are recorded
+when the reader's changes have landed, from a form's text to the facts
+the driver writes for it.
 
 ### 2.4 Identity, and what is pinned
 
@@ -1496,11 +1538,18 @@ the reviews:
 - `:in` on a fact stays as it is: "It's just a keyword / named
   parameter." Decided by it (R45, R46).
 
+- A rule about syntax may read them: "I would say allow reading them
+  and if they read they become almost like decorators in other
+  languages, however if exposing that is a lot of work I'm ok with
+  leaving it out or deferring until core parts are done".
+
 Still open in the record, none of it his words yet: who takes `@key
-value` out of a form's parts, the reader or the core; whether a rule
-about syntax can read it as a fact about the form; whether `:name` in
-a core form is from now on written `@name`; what a form that gives no
-definition does with it. And the record's reading, to confirm: a
+value` out of a form's parts, the reader or the core; whether `:name`
+in a core form is from now on written `@name`; what a form that gives
+no definition does with it. A back-link, which he wished for the same
+night, is deferred in the record as an interim to confirm; nothing
+stored here stands in its way, since it would be one more fact, about
+another entity. And the record's reading, to confirm: a
 keyword among a call's parts is a part in order and no pair, so the
 pattern `... {?key ?value}` and the interim relations
 `syntax.form/keyed` and `syntax.form/after-keywords` fall away.
@@ -1527,6 +1576,35 @@ template that writes `@key value`. Neither is stored until its point is
 settled (part 2.3), and nothing else waits. No pattern is given such a
 pair, so no stored pattern moves.
 
+All of that holds only while a call's value keeps the shape it has
+today, which is the reader's to keep or change (part 2.3, "Layout 1
+cannot be pinned yet").
+
+**A rule that reads a form's `@key value`** reads it as a fact about
+the form, `(?f dialog.meta/name ?n)`, among the facts of the form the
+driver writes for one compile. So the layout gains one fact of the form
+for each `@key value`, under the relation the key names. The form's
+value does not change by it, if the pair is taken out of the parts
+before the value is made.
+
+Whether that is layout 1 or later (**proposed**): either, safely, and
+his words allow later. What makes later safe is already a row of part
+6's table: a release refuses the word of a rule that reads, of a form,
+a relation the release does not write and no rule in force derives. So
+a release without this meets a newer release's rule with a refusal
+that names the rule, and never compiles the form as if the rule were
+not there. The condition is that the commit's check and the reader of a
+peer's rule both go by a list of the relations of a form the release
+writes, not by a name's prefix: `dialog.meta/name` and `my/name` do not
+say by their names that they are read of a form. What would make this
+wrong: if he wants a rule that reads a relation nothing gives to stay
+inert without refusing its word, as an ordinary rule does today
+(`DeductiveRule::needing`). Then a read of a form's `@key` has to be
+stored under a relation whose name says it is the layout's.
+
+A stored rule that reads one is larger by one premise, and its word
+still finds it. It is not stored before the reader's change is built.
+
 `:in` in a template, `` `(?e :foo/bar ?v :in :session) ``, is two more
 parts of the fact in the value, as it is read today. Nothing moves.
 
@@ -1547,16 +1625,89 @@ syntax that writes a rule about syntax. Such a rule should not be
 stored before #1408's open calls are confirmed
 (`design-clauses.md`, 2026-12-23). No other stored rule depends on it.
 
-**The three features to review (#1465).** Here the dependence is new
-with this version. Specification 001 lists `after`, `each` and
-`collection/apart` as "features added to rules to get there, each open
-until Irakli confirms it as a feature of rules". Under the withdrawn
-design no stored rule held them. Under this one a stored rule does:
-(b)'s body holds `each`, and a set of two members compiles to
-`collection/member` and `collection/apart` (`engine-gaps.md`). They are
-in format 6, which is not released. So **each has to be confirmed or
-changed before a release stores a rule whose body uses it**, and that
-is before format 6 is released in any case. It is choice 5.
+**The three features of #1465.** Here the dependence is new with this
+version. Specification 001 lists `after`, `each` and `collection/apart`
+as "features added to rules to get there, each open until Irakli
+confirms it as a feature of rules". Under the withdrawn design no
+stored rule held them. Under this one a stored rule does. He answered
+two of the three on 2026-12-24:
+
+- *A list pattern that names its last items*, `[?first ... ?between
+  ?last]`: "Take as spelled". Its stored key is `after`
+  (`rust/dialog-query/src/pattern.rs:1089-1092`).
+- *A pattern for each item of a run*: "Without each". It is written
+  `[?head ... [?id ?qty]]`: the one form right after `...` describes
+  every item, and `... ?rest` is its plain case. The record: "the
+  notation's reading changes; the engine's side does not". Its stored
+  key is `each`, "in place of `...`" (`pattern.rs:1094-1096`). Six of
+  the 11 proposed bodies hold it: those of (b) and (c).
+- For both the record says that taking the feature is not approving
+  the code: the engine's change "has had no independent review; that
+  review comes before a merge".
+
+**The stored key `each`** (**proposed**: keep it). His decision is of
+what an author writes. A body is not read by authors, the engine's side
+is said not to change, and a rename moves six entities for no change in
+what runs. One thing has to hold with it, and belongs to the review
+that code is owed: a run whose pattern is a plain variable has one
+stored spelling. By his rule `... ?rest` is the plain case of `...
+PATTERN`, so `each` over a bare variable would say what `...` over it
+says. Either the strict read refuses that, or the canonical spelling
+writes it as `...`. Whether today's decoder accepts it was not checked.
+The alternative is one key: a run is `{"...": PATTERN}` always, and
+`each` goes. That is one construct fewer in the body, a change to an
+unreviewed part of the engine, and the six entities move. What would
+make keeping it wrong: if the review finds the two keys cannot be kept
+from saying one thing twice.
+
+**`collection/apart` is not taken.** His words: "I think I'm still not
+sure I understand why we need such formula and specifically why do we
+need it to produce every possible variant. Would making element order
+in set deterministic provide a better solution here e.g. order could be
+by the element hash and taking apart would be more like taking apart a
+list". The question put back to him, whether a set pattern's plain
+variables take the members in the set's own order, is not answered.
+
+The order he asks for is already in the layout. The value of a set
+node keeps its entries "in the order of its members", by the bytes each
+member has as a value, "and not as written"
+(`rust/dialog-notation/src/syntax.rs:1094-1113`). It is the same for
+every spelling of the form and on every replica. What his proposal
+would make of what is shown here:
+
+- *(b)'s two rules*: nothing. `#{... ?fact}` names no member. It is
+  compiled today to a list pattern over the set's entries with `each`,
+  and none of the 22 bodies holds `collection/member` or
+  `collection/apart` (checked in `design-vectors.txt`). Its two rules
+  come from the set that may be empty, which is step 0's fault and step
+  6's work, not from taking members apart.
+- *`#{?m}`, and `#{?first ... ?rest}`*: a list pattern over the
+  entries, one match, no formula. `?first` is the first member by
+  content. Not measured.
+- *`#{(item ?a) (other ?b)}` in two orders*: unchanged. A member
+  written with a shape still has to be looked for among the members,
+  since the order says nothing of where it sits. The two orders are two
+  stored rules with the same answers today (measured, part 2.4), and
+  stay so until the canonical spelling orders a set pattern's shaped
+  members, which is the identity work a reviewer described.
+- *Two plain variables*, `#{?a ?b}` and `#{?b ?a}`: two rules that
+  mean two things, as `[?a ?b]` and `[?b ?a]` do. `?a` is the first
+  member by content in one and the second in the other. That is the
+  cost the record names: which member a variable takes is fixed by
+  content, not by anything the author sees.
+- *Step 6* gets smaller. A set pattern of plain variables needs no new
+  kind of pattern and no new identity work: it is a list pattern, which
+  the labelling reads, and alike variables are told apart by their
+  place, so the search a reviewer measured for alike members does not
+  arise for them. What stays in step 6: shaped members, a map pattern
+  that is closed, a key that may be absent.
+
+One authored rule compiles to other bytes before and after such a
+change, so it is settled before a release stores a rule whose pattern
+names a set's members. All of this is in format 6, which is not
+released: **each feature a stored body uses is confirmed, and its code
+reviewed, before a release stores a rule that uses it.** What is left
+of it for him is choice 5.
 
 **The engine's gaps (#1407) and the bound on a match (#1466).** A gap
 decides which rules a release can compile whole, and so which it can
@@ -1667,7 +1818,9 @@ open points in what exists that a stored rule would make permanent.
   first body taken where an entity holds two
   (`rust/dialog-repository/src/rules.rs:168-173`). Reviewers found
   these in the engine as it is. They hold for ordinary rules today.
-- *The three features of #1465* confirmed or changed (choice 5).
+- *The features of #1465*: the two he took reviewed before a merge,
+  with one stored spelling for a run over a plain variable (part 8);
+  the third settled (choice 5).
 - *Which rule an answer came from* (part 2.5, choice 7). The record's
   interim is tried and measured both ways, the driver asking each rule
   by itself and the engine saying which rule a row came through, before
@@ -1745,7 +1898,9 @@ under way B this step is the larger work of that way instead.
 
 **Step 6. The engine's patterns gain what makes one authored rule one
 rule**: a set pattern, a map pattern that is closed, a key that may be
-absent. Each is a feature of rules with its own design and its own
+absent. If a plain variable in a set pattern takes members in the set's
+own order (choice 5), that part is a list pattern and needs nothing new
+(part 8). Each is a feature of rules with its own design and its own
 identity work, where the reviewer's findings on sets and on the search
 apply (part 2.4). New rules then compile to one rule. Nothing stored
 moves.
@@ -1935,7 +2090,9 @@ later step each.
 fact about ("On each definition"); whether a name is part of a
 definition's identity ("Outside identity"); what tells two rules apart
 ("canonical rule entity"); several values of one relation ("Take the
-comma"). The revision before those decisions listed the second as a
+comma"); whether a rule about syntax may read a form's `@key value`
+("allow reading them"); and two of the three features of #1465 ("Take
+as spelled", "Without each"). The revision before those decisions listed the second as a
 choice and proposed what he then decided.
 
 **1. What is stored for a rule about syntax.** *When a rule about
@@ -2034,20 +2191,29 @@ or among the rules that queries of data use?*
   form under both answers; what differs is the name of the attribute
   it is under.
 
-**5. The features a stored rule's body holds (#1465).** *May a stored
-rule hold `each`, `collection/member` and `collection/apart` as the
-engine's body spells them today?*
+**5. A plain variable in a set pattern.** *Does a plain variable in a
+set pattern take the set's members in the set's own order, one match,
+as a list pattern takes a list? Or does a set pattern give every way
+its members can be taken?*
 
-- The case: the stored rules of `app/assert-each` hold `each`; a
-  pattern with a set of two members compiles to the other two.
-- Yes: such rules can be stored once format 6 is released.
-- No, or spelled otherwise: they are refused for storing until it is
-  settled, and the spelling changes before format 6 is released.
-- He said: nothing found in the record beyond specification 001's own
-  line, that each is "open until Irakli confirms it as a feature of
-  rules". No proposal is made here: these features were not reviewed
-  for this document. What is proposed is only that it is decided before
-  a release stores a rule that uses one.
+- The case: `#{?first ... ?rest}` on a set of three members.
+- The set's own order: one match. `?first` is the first member by
+  content, the same on every replica; the author cannot see which it
+  will be. No formula, and step 6 gets smaller (part 8).
+- Every way: three matches, and a rule that treats `?first` unlike the
+  rest is refused as ambiguous. It needs `collection/apart`, which he
+  has not taken.
+- Nothing is proposed here: it is his question, put back to him and
+  open. What is stored for the rules shown here is the same under both;
+  a rule whose pattern names a set's members is not stored before it is
+  settled.
+- He said: "Would making element order in set deterministic provide a
+  better solution here e.g. order could be by the element hash and
+  taking apart would be more like taking apart a list" (2026-12-24).
+  Decided by him the same day, and no longer part of this choice: "Take
+  as spelled" for a list pattern that names its last items, and
+  "Without each" for a pattern for each item of a run. The code of
+  both has had no independent review.
 
 **6. A rule that concludes an expansion and reads no form.** *May a
 rule conclude an expansion or an error of a form without reading the
@@ -2155,7 +2321,16 @@ not from its document?*
   entity for the form with each definition pointing at it". That was
   said of relations, not of the map, and the map describes the one form
   that was written; but if he wants no entity for a form at all, the
-  map is one fact on each definition instead, and (b) holds it twice.
+  map is one fact on each definition instead.
+- The bytes of that, counting the map's `written` part alone (576, 956
+  and 1,128 bytes for (a), (b), (c), part 3) with the facts that carry
+  it: (a) 759 on the form's entity against 642 on its one definition;
+  (b) 1,256 against 2,044 on its two; (c) 1,662 against 4,776 on its
+  four. Each is held in three orders. The rest of the map is not
+  measured and repeats in the same way. With no entity for the form,
+  nothing says that two definitions came from one form but their maps
+  holding the same `written`, and the first check of part 3 has
+  nothing to hash against.
 
 **12. Bodies under their word.** *Should each stored rule's body be
 stored a second time under its word, so that a cold compile reads all
@@ -2417,6 +2592,15 @@ a group of compiled rules is whole (part 13, item 2).
   replica: not measured.
 - **Whether any store holds an effect with its name in its body**: not
   looked for.
+- **Whether today's decoder reads `each` over a bare variable**, and
+  what entity it gives beside `...` over the same variable: not
+  checked.
+- **A set pattern of plain variables** as a list pattern over the
+  set's entries: reasoned from the layout
+  (`rust/dialog-notation/src/syntax.rs:1094-1113`), not compiled or
+  run.
+- **The layout** is today's reader's. None of the reader's changes of
+  2026-12-24 is built, so no vector here is a vector of layout 1.
 - **Read and not tried**: `Rules` built from compiled rules (part 10,
   1d).
 - **Not read**: whether a stored fact of a relation of a form can reach
@@ -2434,7 +2618,7 @@ a group of compiled rules is whole (part 13, item 2).
   lint were not run. The two test files pass with and without
   `integration-tests`, and `cargo clippy -p dialog-notation
   --all-targets --all-features -- -D warnings` is clean.
-- **The record** is quoted from `design-clauses.md` at `bca8e968` and
+- **The record** is quoted from `design-clauses.md` at `c6f960a1` and
   from `design/notation-requirements.md` on `docs/notation-requirements`
   (lines 1696, 1892, 1900). Specification 001 is quoted from its text on
   `claude/spec-001-inner-forms`; he has not confirmed every part of it.
