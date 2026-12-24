@@ -8,8 +8,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::phase::{Macro, Refusal};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, check, check_forms};
+use dialog_notation::{Analyzer, Checked, Error, Step, Syntax, check, check_forms};
 
 #[path = "support/session.rs"]
 mod session;
@@ -208,11 +209,14 @@ fn it_tells_a_check_from_before_another_document_landed() -> Result<()> {
 fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, CLAIMS)?;
+    checked(&mut analyzer, "(claim (:board/tag* text) :app.board/tag)")?;
     let waiting = check(&analyzer, VIEW);
     for facts in [
         r#"(assert (b:1 :board/name "Home"))"#,
         r#"(retract (b:1 :board/name "Home"))"#,
         "(select (?b :board/name ?n))",
+        "(select (?b :board/tag* (count ?t)))",
+        "(select (?b :board/name _) (?b :board/tag* (count ?t)))",
     ] {
         checked(&mut analyzer, facts)?;
         assert!(analyzer.is_current(&waiting), "{facts}");
@@ -247,5 +251,69 @@ fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
     let by_one = check(&one, "(select (?b :board/name ?n))");
     assert!(one.is_current(&by_one));
     assert!(!other.is_current(&by_one));
+    Ok(())
+}
+
+/// A rule that folds what a select folded before is checked before or after
+/// that select landed, and answers alike: what the select asked with is not
+/// on the branch, and the rule brings its own.
+#[dialog_common::test]
+async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
+    let claims = r#"(claim (:board/tag* text) :app.board/tag)
+        (claim (:board/tags {:n any}) :app.board/tags)
+        (assert (b:1 :board/tag* "a"))
+        (assert (b:1 :board/tag* "b"))"#;
+    let select = "(select (?b :board/tag* (count ?n)))";
+    let rule = "(concept (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
+    let mut answered = Vec::new();
+    for first in ["", select] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(claims).await?;
+        if !first.is_empty() {
+            notebook.submit(first).await?;
+        }
+        notebook.submit(rule).await?;
+        answered.push(notebook.submit("(select (?b :board/tags ?v))").await?.0);
+    }
+    assert_eq!(answered[0], ["(b:1 :board/tags {:n 2})"]);
+    assert_eq!(answered[1], answered[0]);
+    Ok(())
+}
+
+/// A macro that writes its form as it is.
+#[derive(Debug)]
+struct Same;
+
+impl Macro for Same {
+    fn word(&self) -> &str {
+        "view/same"
+    }
+
+    fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {
+        Ok(form.clone())
+    }
+}
+
+/// What a host gives an analyzer beside documents, a macro, the policies it
+/// reads views under or the commands it serves, puts what was checked
+/// without it out of date.
+#[dialog_common::test]
+fn it_puts_a_check_out_of_date_by_what_a_host_gives() -> Result<()> {
+    let analyzer = Analyzer::new()?;
+    let waiting = check(&analyzer, "(select (?b :board/name ?n))");
+    assert!(analyzer.is_current(&waiting));
+    assert!(!analyzer.clone().with_macro(Same)?.is_current(&waiting));
+    assert!(
+        !analyzer
+            .clone()
+            .with_policies(dialog_html::policies())
+            .is_current(&waiting)
+    );
+    assert!(
+        !analyzer
+            .clone()
+            .serving(["app.board/reset"])
+            .is_current(&waiting)
+    );
     Ok(())
 }
