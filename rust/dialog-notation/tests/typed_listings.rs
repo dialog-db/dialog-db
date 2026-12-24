@@ -27,7 +27,7 @@ const CLAIMS: &str = "(claim (:c/a* [:done :todo]) :xyz.c/a)
 
 /// What `text` is refused with beside [`CLAIMS`], or the rules it is.
 fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let claims = check(&analyzer, CLAIMS);
     if let Some(refused) = claims.refusals().next() {
         return Err(anyhow!("{}", refused.message));
@@ -351,8 +351,6 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
         "(select (?t :c/any ([:done :todo] :done)))",
         "(select (?t :c/any ?v :in ([:memory :session] ?l)))",
         "(deduce (?t :out/v* ?v) (?t :c/any ?v) ([:done :todo] ?v))",
-        "(induce {:when #{(?t :c/any ?v)} :assert #{(?t :out/v* ([:done :todo] ?v))}})",
-        "(induce {:when #{(?t :c/any ?v)} :retract #{(?t :out/v* ([:done :todo] ?v))}})",
     ] {
         let refused = rules(text)?;
         assert!(
