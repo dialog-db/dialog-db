@@ -850,6 +850,7 @@ impl Stack {
                 .collect(),
             session: None,
             unshared: Vec::new(),
+            without: None,
         }
     }
 
@@ -970,6 +971,9 @@ mod withdrawn_layers_tests;
 
 #[cfg(test)]
 mod layer_change_tests;
+
+#[cfg(test)]
+mod typed_write_tests;
 
 #[cfg(test)]
 mod tests {
