@@ -10,8 +10,8 @@
 //! - what the design's own prototype of the stored body gives for shapes
 //!   its tests did not try. The prototype (the part of this file between
 //!   the two marks) is copied without change from
-//!   `tests/stored_definitions_design.rs` at `8d96808f`, since a test file
-//!   exports nothing.
+//!   `tests/stored_definitions_design.rs`, since a test file exports
+//!   nothing. Those lines are the same at `8d96808f` and at `4a39d6d0`.
 //!
 //! Every test prints lines that start `REVIEW`; the review cites them.
 //!
