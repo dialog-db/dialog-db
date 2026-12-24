@@ -3421,6 +3421,26 @@ Why: the maintainer ruled on 2026-12-17 that a type nobody declared is a hole th
 
 - Nothing stored is rewritten, the encoding does not change, and an older build reads what this one writes. A stored rule, a peer's included, that joins an `any` read with a typed one answers as it did with #1073's engine fix. A document that concludes a hole tied to a typed read into a field of another type, accepted before, is now refused at the check; a rule of it stored before keeps answering, and the same document submitted again is refused.
 
+### Opening a stack reads its durable layers together
+
+For [#1349](https://github.com/dialog-db/dialog-db/issues/1349).
+
+Opening a stack reads where the primary points each layer, and the layer
+declarations each layer's tree holds. It read one layer and then the next. It
+now asks for all of them at once and applies what it read in the layers' order.
+
+What this changes for you:
+
+- A cold open takes 4 round trips however many layers the stack has. It took 8
+  with three layers and 22 with ten.
+- The first commit after a pull that moved every layer does not follow their
+  number either: with no effect stored it takes 2 round trips. It took 4 with three layers and 11 with ten.
+- It fetches the same blocks, and the stack it opens is the same. A layer whose
+  tree does not read is still set aside alone and reported.
+
+Why: no layer's read depends on another's, so waiting for each cost two round
+trips a layer.
+
 ### A select with a read that may be missing beside its first read answers
 
 [#1095](https://github.com/dialog-db/dialog-db/pull/1095).
