@@ -950,14 +950,18 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     Ok(())
 }
 
-/// A claim a value of a defined concept can be of too is refused, whatever
-/// order the definitions came in, and one of no such value is taken: a
-/// record of a member no definition gives, or a text.
+/// A claim that a read of a defined concept fits too is refused, whatever
+/// order the definitions came in: one that shares a member with a
+/// definition, whatever else it has (`{:m ?v}` names some members only). One
+/// that no read by a member fits is taken: a record of a member no
+/// definition gives, or a text. The concept is read by its member as before
+/// beside either.
 #[dialog_common::test]
 fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
     const W1: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/n ?v))";
     const W2: &str = "(concept (?x :k/w* {:n ?v}) (?x :c/n ?v))";
     const B: &str = "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))";
+    const MQ: &str = "(concept (?x :k/w* {:m ?v :q ?q}) (?x :c/any ?v) (?x :c/n ?q))";
     for (before, claim, refused) in [
         (&[W][..], "(claim (:k/w* any) :xyz.mine/w)", true),
         (&[W], "(claim (:k/w* {:m text}) :xyz.mine/w)", true),
@@ -966,6 +970,14 @@ fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
             "(claim (:k/w* {:m text :n (option integer)}) :xyz.mine/w)",
             true,
         ),
+        (&[W], "(claim (:k/w* {:m any :z text}) :xyz.mine/w)", true),
+        (&[W], "(claim (:k/w* {:m text :z text}) :xyz.mine/w)", true),
+        (
+            &[W1, W2],
+            "(claim (:k/w* {:n integer :z text}) :xyz.mine/w)",
+            true,
+        ),
+        (&[MQ], "(claim (:k/w* {:m text :q text}) :xyz.mine/w)", true),
         (&[W1, B, W2], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
         (&[W1, W2, B], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
         (&[W2, W1, B], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
@@ -989,6 +1001,60 @@ fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
             "{before:?} {claim}: {read:?}"
         );
     }
+    Ok(())
+}
+
+/// Of a concept and a claim of its name that shares a member with it and has
+/// one more, whichever is written second is refused, in one text or in two.
+/// Were both taken, `{:m (text ?v)}` would read the claim and answer nothing.
+#[dialog_common::test]
+async fn it_refuses_a_concept_and_a_claim_that_share_a_member_in_either_order() -> Result<()> {
+    for claim in [
+        "(claim (:k/w* {:m any :z text}) :xyz.mine/w)",
+        "(claim (:k/w* {:m text :z text}) :xyz.mine/w)",
+    ] {
+        for texts in [vec![claim, W], vec![W, claim]] {
+            let mut notebook = session::Notebook::open().await?;
+            notebook.submit(KEPT).await?;
+            assert!(notebook.submit(&texts.concat()).await.is_err(), "{texts:?}");
+            notebook.submit(texts[0]).await?;
+            assert!(notebook.submit(texts[1]).await.is_err(), "{texts:?}");
+            if texts[0] == W {
+                for read in ["?v", "{:m ?v}", "{:m (text ?v)}", r#"{:m "a"}"#] {
+                    let select = format!("(select (x:1 :k/w* {read}))");
+                    assert_eq!(
+                        notebook.submit(&select).await?.0,
+                        [r#"(x:1 :k/w* {:m "a"})"#],
+                        "{claim} {read}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A write of a relation that two names derive, `:k/w` and `:k/w*`, is
+/// refused naming one of them, whichever was defined first.
+#[dialog_common::test]
+fn it_names_one_relation_of_two_in_either_order() -> Result<()> {
+    const ONE: &str = "(concept (?x :k/w {:m ?v}) (?x :c/k ?v))";
+    let mut named = Vec::new();
+    for texts in [[KEPT, W, ONE], [KEPT, ONE, W]] {
+        let mut analyzer = having(&texts)?;
+        for write in [
+            r#"(assert (x:1 :k/w {:m "q"}))"#,
+            r#"(assert (x:1 :k/w* {:m "q"}))"#,
+        ] {
+            let checked = check(&mut analyzer, write);
+            let refusal = checked.refusals().next().and_then(|it| it.refusal.clone());
+            match refusal {
+                Some(Error::Derived(derived)) => named.push(derived.relation.clone()),
+                other => panic!("{write}: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(named, vec![":k/w"; 4]);
     Ok(())
 }
 

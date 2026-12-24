@@ -1301,24 +1301,24 @@ pub(crate) fn shape(one: &Type, other: &Type) -> Type {
     Type::Record(between.into_iter().collect())
 }
 
-/// Whether a value can be of `one` and of `other`: two records can where
-/// each member one of them has alone may be missing, and one both have can
-/// be of both or may be missing from both.
+/// Whether one read can be of `one` and of `other`: of two records it can
+/// where they share a member it can read in both, `{:m ?v}`, whatever else
+/// either has, since a pattern names some members only, or where each may be
+/// empty.
 fn meets(one: &Type, other: &Type) -> bool {
     match (one, other) {
         (Type::Any, _) | (_, Type::Any) => true,
         (Type::Record(members), Type::Record(others)) => {
-            let within = |(name, field): &(String, Field), others: &[(String, Field)]| match others
-                .iter()
-                .find(|(other, _)| other == name)
-            {
-                Some((_, beside)) => {
-                    (field.optional && beside.optional) || meets(&field.kind, &beside.kind)
-                }
-                None => field.optional,
-            };
-            members.iter().all(|member| within(member, others))
-                && others.iter().all(|member| within(member, members))
+            let shared = members.iter().any(|(name, field)| {
+                others
+                    .iter()
+                    .any(|(other, beside)| name == other && meets(&field.kind, &beside.kind))
+            });
+            shared
+                || members
+                    .iter()
+                    .chain(others)
+                    .all(|(_, field)| field.optional)
         }
         (
             Type::Keyed { key, value },
@@ -1445,7 +1445,7 @@ impl Relations {
 
     /// The claim `claim` would take the place of were it declared: one
     /// of its name and value naming another attribute, or the claim of a
-    /// concept a definition of which gives a value `claim` holds too
+    /// concept a definition of which a read can be of as well as of `claim`
     /// ([`meets`]), whatever attribute `claim` names
     /// ([`crate::Error::Supplants`]): the definition was not checked against
     /// `claim`, and a read of the value would fit both. A claim of another
@@ -1723,6 +1723,10 @@ impl Relations {
             .derived
             .entry(derivation.attribute.clone())
             .or_insert_with(|| (derivation.name.clone(), Vec::new()));
+        // Of two names, `:k/w` and `:k/w*`, one whichever came first.
+        if derivation.name < kept.0 {
+            kept.0 = derivation.name.clone();
+        }
         for read in &derivation.reads {
             if !kept.1.contains(read) {
                 kept.1.push(read.clone());

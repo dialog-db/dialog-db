@@ -11717,10 +11717,12 @@ What this changes for you:
   still taken while another rule of the form was left.
 - A retraction that leaves a rule kept before reading nothing, as no
   definition left gives what it reads, is warned of.
-- A claim of a defined concept's name that a value of the concept can be of
-  too, `any` or a record the members of one of its definitions fit, is
-  refused, `Error::Supplants`, under the concept's own attribute too: it was
-  taken, and reads of the concept were then ambiguous. Retract the concept's
+- A claim of a defined concept's name that a read of the concept fits too,
+  `any` or a record that shares a member with one of its definitions
+  (`{:m any :z text}` beside `{:m ?v}`), is refused, `Error::Supplants`, under
+  the concept's own attribute too: it was taken, and reads of the concept were
+  then ambiguous, or answered nothing. Written first, such a claim refuses the
+  concept, as before. Retract the concept's
   rules and write the claim and the concept, in one text or in two. A claim of
   another value, `text`, is kept beside the concept, as before.
 - `Error::Derived` names what the definitions left read, in one order.
