@@ -26,7 +26,6 @@ use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
-use dialog_corpus::position::Position;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -154,11 +153,6 @@ pub enum Plan {
     /// Pure computation that derives bindings without touching the
     /// fact store.
     Formula(Header, FormulaQuery),
-    /// A `dialog/position` whose place keys an entry of a positional
-    /// collection the head writes: it reads a bound that is no position as
-    /// open ([`placed`]). Boxed: a second variant of a [`Formula`](Self::Formula)
-    /// in place would make every step of every plan larger.
-    Placed(Header, Box<FormulaQuery>),
     /// Variable constraint (equality, coalesce) that filters or infers
     /// bindings.
     Constraint(Header, Constraint),
@@ -185,7 +179,7 @@ impl Plan {
         match self {
             Plan::Scan(header, _) => header,
             Plan::OptionalScan(header, _) => header,
-            Plan::Formula(header, _) | Plan::Placed(header, _) => header,
+            Plan::Formula(header, _) => header,
             Plan::Constraint(header, _) => header,
             Plan::Concept(header, _) => header,
             Plan::Resolver(header, _) => header,
@@ -213,7 +207,6 @@ impl Plan {
             }
             Plan::Concept(_, query) => Premise::Assert(Proposition::Concept(query.clone())),
             Plan::Formula(_, query) => Premise::Assert(Proposition::Formula(query.clone())),
-            Plan::Placed(_, query) => Premise::Assert(Proposition::Formula(query.as_ref().clone())),
             Plan::Constraint(_, constraint) => {
                 Premise::Assert(Proposition::Constraint(constraint.clone()))
             }
@@ -276,15 +269,6 @@ impl Plan {
         }
     }
 
-    /// This step, where the head keys an entry of a positional collection by
-    /// the place it makes: [`Plan::Placed`] of a formula.
-    pub(crate) fn keying(self) -> Self {
-        match self {
-            Plan::Formula(header, query) => Plan::Placed(header, Box::new(query)),
-            step => step,
-        }
-    }
-
     /// Evaluate this plan with the given selection and environment.
     ///
     /// Each variant delegates to its own evaluator, which yields a
@@ -322,9 +306,6 @@ impl Plan {
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
-            // Boxed: it is the largest of these streams and the rarest, and
-            // every step of every plan would be as large.
-            Plan::Placed(_, query) => Box::pin(placed(*query, selection, env)),
             Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
@@ -386,9 +367,7 @@ impl Plan {
     /// constraint, a resolver, and a written-only scan read none.
     pub(crate) fn reads(&self) -> bool {
         match self {
-            Plan::Formula(..) | Plan::Placed(..) | Plan::Constraint(..) | Plan::Resolver(..) => {
-                false
-            }
+            Plan::Formula(..) | Plan::Constraint(..) | Plan::Resolver(..) => false,
             Plan::Scan(_, query) => !query.written_only(),
             Plan::OptionalScan(_, query) => !query.query().written_only(),
             _ => true,
@@ -442,7 +421,6 @@ impl Plan {
                 header.narrowing,
                 descent,
             )),
-            Plan::Placed(_, query) => Box::pin(placed(*query, selection, env)),
             Plan::Formula(header, query) => {
                 Box::pin(query.evaluate_viewed(selection, env, header.viewed))
             }
@@ -450,44 +428,6 @@ impl Plan {
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
             Plan::Recall(_, recall) => Box::pin(recall.evaluate_within(selection, env, descent)),
-        }
-    }
-}
-
-/// The rows of `query`, a `dialog/position` whose place keys an entry of a
-/// positional collection. A key is a position, so an entry placed beside a
-/// text that is none would be written nowhere and its member lost: such a
-/// bound is read as open, and the member placed as if it were not given.
-fn placed<'a, Env, M: Selection + 'a>(
-    query: FormulaQuery,
-    selection: M,
-    env: &'a Env,
-) -> impl Selection + 'a
-where
-    Env: crate::Scope<'a>,
-{
-    try_stream! {
-        for await candidate in selection {
-            let row = candidate?;
-            let mut terms = query.parameters();
-            for bound in ["after", "before"] {
-                let given = match terms.get(bound) {
-                    Some(Term::Constant(value)) => Some(value),
-                    Some(term) => term.name().and_then(|name| row.value_of(name)),
-                    None => None,
-                };
-                let malformed = matches!(
-                    given,
-                    Some(Value::String(text)) if Position::try_from(text.as_str()).is_err()
-                );
-                if malformed {
-                    terms.insert(bound.into(), Term::Constant(Value::String(String::new())));
-                }
-            }
-            let query = query.with_parameters(terms).unwrap_or_else(|_| query.clone());
-            for await placed in query.evaluate_viewed(row.seed(), env, None) {
-                yield placed?;
-            }
         }
     }
 }

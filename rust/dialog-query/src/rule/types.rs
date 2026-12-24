@@ -104,9 +104,6 @@ pub struct TypeEnv {
     /// The slots that hold values of their type whatever the body binds,
     /// where the body is one that is known of.
     typed_slots: Typed,
-    /// The variables that key an entry of a positional collection the head
-    /// writes ([`Self::keying`]).
-    positions: Vec<String>,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -432,7 +429,6 @@ impl TypeEnv {
             by_name,
             narrowings,
             dead_optionality,
-            positions: Vec::new(),
         })
     }
 
@@ -972,48 +968,6 @@ impl TypeEnv {
     /// binds ([`fit`]).
     pub(crate) fn typed_slots(&self) -> &Typed {
         &self.typed_slots
-    }
-
-    /// This environment, where `keys` are the variables the head writes an
-    /// entry of a positional collection under, and with them each variable
-    /// an equality of `premises` makes the same.
-    pub(crate) fn keying(mut self, keys: Vec<String>, premises: &[Premise]) -> Self {
-        self.positions = keys;
-        if self.positions.is_empty() {
-            return self;
-        }
-        let ties: Vec<(&str, &str)> = premises
-            .iter()
-            .filter_map(|premise| match premise {
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
-                    match (&equality.this, &equality.is) {
-                        (Pattern::Term(this), Pattern::Term(is)) => {
-                            Some((this.name()?, is.name()?))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect();
-        let mut at = 0;
-        while let Some(name) = self.positions.get(at).cloned() {
-            for (this, is) in &ties {
-                for (one, other) in [(this, is), (is, this)] {
-                    if *one == name && !self.positions.iter().any(|held| held == other) {
-                        self.positions.push(other.to_string());
-                    }
-                }
-            }
-            at += 1;
-        }
-        self
-    }
-
-    /// Whether the head writes an entry of a positional collection under
-    /// the variable `name`.
-    pub(crate) fn keys_a_position(&self, name: &str) -> bool {
-        self.positions.iter().any(|held| held == name)
     }
 
     /// The narrowing steps recorded during inference, in premise

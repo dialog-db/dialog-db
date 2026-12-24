@@ -127,30 +127,6 @@ What this changes for you:
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
 
-### `dialog/position` places beside any text, not only beside a position
-
-Pull request pending, for [#1089](https://github.com/dialog-db/dialog-db/issues/1089).
-
-`({:member ?t :after ?lo :before ?hi} dialog/position ?at)` read a bound that
-is no position as an open end, so a member added after `"c"` could land before
-it. It now gives a text that sorts between the bounds, whatever they are.
-Between two positions, or a position and an open end, it gives what it gave.
-
-What this changes for you:
-
-- A list whose places an author wrote by hand, `"a"`, `"b"`, `"c"`, can be
-  appended to and inserted into, and keeps its order.
-- Beside a text that is no position the answer may be no position either. Where
-  a rule writes a positional relation, `(?l :list/item* {?at ?t})`, under what
-  `dialog/position` gives, a bound that is no position is still read as open:
-  a key is a position, and the member is never lost. Its place is then a valid
-  one, but not beside that bound.
-- Where nothing sorts between the two bounds, the answer is the lower one.
-- `dialog_corpus::position` has a new function, `insert_text`.
-
-Why: a place that does not stand where it was asked for is a wrong answer the
-author cannot see.
-
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of

@@ -23,7 +23,8 @@
 //! Both are pure per-row computation — ordinary [`Formula`]s, sound
 //! under differential subscriptions with no extra machinery.
 
-use dialog_corpus::position::{Bias, insert_text};
+use dialog_corpus::position as fractional;
+use dialog_corpus::position::Bias;
 
 use dialog_corpus::Relation as CorpusRelation;
 
@@ -31,12 +32,21 @@ use crate::Formula;
 use crate::corpus::Entity;
 use crate::formula::Input;
 
+/// Resolve an optional bound: empty means open, and so does a text that
+/// does not parse as a position. A peer can write any text where a
+/// position is kept; a bound read from it that does not parse is left
+/// out, and the member is placed as if that neighbour were not there,
+/// so one malformed position never stops every later insert.
+fn bound(text: &str) -> Option<fractional::Position> {
+    if text.is_empty() {
+        return None;
+    }
+    fractional::Position::try_from(text).ok()
+}
+
 /// Derive the fractional position for `member` inserted between the
 /// `after` and `before` positions (empty string = open bound; both
-/// open = the first position). A bound may be any text, since an author
-/// or a peer can write one where a position is kept: the member then
-/// stands beside that text, at a text that may be no position either
-/// ([`insert_text`]). Registered as `dialog/position`.
+/// open = the first position). Registered as `dialog/position`.
 #[derive(Debug, Clone, Formula)]
 pub struct Position {
     /// The member being placed; its entity reference biases the
@@ -55,16 +65,22 @@ pub struct Position {
 }
 
 impl Position {
-    /// One row carrying the derived position; an exhausted range
-    /// projects nothing.
+    /// One row carrying the derived position, a bound that does not
+    /// parse read as open; an exhausted range projects nothing.
     pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let (after, before) = (bound(&input.after), bound(&input.before));
         let bias = Bias::derive(input.member.to_string().as_bytes());
-        match insert_text(&bias, &input.after, &input.before) {
-            Ok(is) => vec![Position {
+        use std::ops::Bound;
+        let bound = |position: &Option<fractional::Position>| match position {
+            Some(position) => Bound::Excluded(position.clone()),
+            None => Bound::Unbounded,
+        };
+        match fractional::insert(&bias, (bound(&after), bound(&before))) {
+            Ok(position) => vec![Position {
                 member: input.member.clone(),
                 after: input.after.clone(),
                 before: input.before.clone(),
-                is,
+                is: position.as_str().to_string(),
             }],
             Err(_) => Vec::new(),
         }
@@ -154,17 +170,20 @@ mod tests {
         assert_ne!(here, other);
     }
 
-    /// A bound that is no position is a place as any text is: the member
-    /// stands on the side of it that was asked for.
+    /// A bound that does not parse is read as open: the member is placed
+    /// as if that neighbour were not there, so a peer's malformed
+    /// position never stops an insert.
     #[dialog_common::test]
-    fn it_places_beside_a_bound_that_is_no_position() {
-        let after = derive(&member("x"), "not a position!", "").expect("derives");
-        assert!(after.as_str() > "not a position!", "{after}");
-        let before = derive(&member("x"), "", "0leadingdigit").expect("derives");
-        assert!(before.as_str() < "0leadingdigit", "{before}");
+    fn it_reads_a_malformed_bound_as_open() {
+        let open = derive(&member("x"), "", "").expect("derives");
+        assert_eq!(
+            derive(&member("x"), "not a position!", ""),
+            Some(open.clone())
+        );
+        assert_eq!(derive(&member("x"), "", "0leadingdigit"), Some(open));
         let first = derive(&member("a"), "", "").expect("derives");
-        let between = derive(&member("x"), &first, "zzz").expect("derives");
-        assert!(first < between && between.as_str() < "zzz", "{between}");
+        let after = derive(&member("x"), &first, "zzz").expect("derives");
+        assert!(after.as_str() > first.as_str(), "{after} after {first}");
     }
 
     /// Attribute decomposition filters to valid positions.
