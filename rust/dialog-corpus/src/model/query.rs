@@ -4,6 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::selector::Constrained;
 use crate::{DialogCorpusError, Entity, FactView, Selector, memory_layer};
@@ -149,17 +150,37 @@ impl Command for Preload {
     type Output = bool;
 }
 
-/// Command asking what the env takes a hint of a lookup as, so an evaluator
-/// knows how far to look ahead before it does: [`Likelihood::Likely`] where
-/// ranges are fetched on a guess, [`Likelihood::Needed`] where only lookups
-/// of rows in hand are, and `None` where hints are refused, or are not worth
-/// making yet: an evaluation that has waited for nothing so far finds what it
-/// reads at hand. An evaluator told `None` may ask again.
+/// Command an evaluator performs before it looks ahead, to say how many rows
+/// it is to hold and learn what the env makes of the lookups of them.
 pub struct Lookahead;
 
 impl Command for Lookahead {
-    type Input = ();
-    type Output = Option<Likelihood>;
+    type Input = Holding;
+    type Output = Outlook;
+}
+
+/// How many rows a premise holds ahead of the one it reads: what it said it
+/// would hold the last time, and what it is to hold from now on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Holding {
+    /// What it said last, zero at first.
+    pub before: usize,
+    /// What it is to hold now, zero once it has ended.
+    pub now: usize,
+}
+
+/// What an env makes of looking ahead ([`Lookahead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Outlook {
+    /// What a hint of a lookup is taken as: [`Likelihood::Likely`] where
+    /// ranges are fetched on a guess, [`Likelihood::Needed`] where only
+    /// lookups of rows in hand are. `None` where hints are refused, or are
+    /// not worth making yet, as nothing the evaluation read had to be fetched
+    /// from a remote so far: an evaluator may ask again.
+    pub likelihood: Option<Likelihood>,
+    /// How many rows the evaluation's premises hold ahead between them, the
+    /// asking one's included.
+    pub held: usize,
 }
 
 /// Command acquiring the env's ambient speculative-fetch state: the
@@ -264,6 +285,7 @@ impl Rank {
 #[derive(Debug)]
 pub struct PreloadQueue {
     state: parking_lot::Mutex<QueueState>,
+    fetched: AtomicU64,
 }
 
 impl Default for PreloadQueue {
@@ -281,7 +303,19 @@ impl PreloadQueue {
                 likely: Rank::default(),
                 maybe: Rank::default(),
             }),
+            fetched: AtomicU64::new(0),
         }
+    }
+
+    /// Say that the env asks a remote for a block, whoever wants it.
+    pub fn fetch(&self) {
+        self.fetched.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many blocks the env has asked a remote for. A reader that finds
+    /// it as it was when it began has had all it read at hand.
+    pub fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::Relaxed)
     }
 
     /// Whether hints are acted on: the budget admits at least one job.

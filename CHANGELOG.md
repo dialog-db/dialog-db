@@ -14,37 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A read that fetches nothing ahead still makes the lookups of the rows it holds together
-
-For [#1396](https://github.com/dialog-db/dialog-db/issues/1396).
-
-A premise that looks a field up for each row before it made one lookup after
-another where nothing is fetched on a guess (`FetchBudget::ZERO`), so on a
-replica that holds none of the tree every leaf was a round trip of its own.
-Those lookups are no guess: the rows are in hand, and each is made as its
-reader comes to it. They are now made together.
-
-What this changes for you:
-
-- A query, a rule's read and a subscription's poll wait for fewer round trips
-  on a cold replica. The entities of 10,000 that hold one text, 1,000 of them,
-  with one more field each: 250 round trips before, 15 now.
-- The reads an effect makes as a transaction commits are fetched ahead as a
-  query's are. They were not before, whatever the budget.
-- The first row is looked up alone. A premise then holds 16, 64 and at most
-  256 rows ahead, growing with what its reader has taken. A reader that stops
-  after a few rows may have fetched some blocks it did not use, and waits for
-  no more round trips.
-- `dialog_corpus::Likelihood` has a new variant, `Needed`, and there is a new
-  command, `Lookahead`, that says what an environment takes a lookup of a
-  held row as. An environment of your own that evaluates queries provides
-  it; answering `None` keeps lookups one by one.
-- An error a premise finds while it looks ahead comes after the rows before
-  it.
-
-Why: a zero budget is there to refuse guesses. It also refused what the read
-was sure to ask for.
-
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
@@ -592,9 +561,9 @@ What this changes for you:
 - **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. That holds of whichever row a read of the cell returns, where several hold the number.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer` (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
-- **A concept of fields of cardinality many asked for one value** merges the scans of its fields where a large enough share of its entities hold the value, and looks the other fields up entity by entity below that. The share is now about a twentieth for a number and a sixth for any other value; it was a third. What a number gains and pays, as the round trips of a replica that holds none of the tree and fetches nothing ahead:
+- **A concept of fields of cardinality many asked for one number** merges the scans of its fields where about a twentieth of its entities or more hold the number, and looks the other fields up entity by entity below that. The share was a third, as it still is for any other value. What a number gains and pays, as the round trips of a replica that holds none of the tree and fetches nothing ahead:
   - An eighth of 10,000 entities hold it: 9 where it took up to 213.
-  - Its estimate was often far too high, so some numbers that few entities hold were merged as well. One that 157 of 10,000 hold is now looked up: 11 where it took 9, and 138 blocks for 87. With the tree at hand the same read takes about a sixth of the time.
+  - Its estimate was often far too high, so some numbers that few entities hold were merged as well. One that 157 of 10,000 hold is now looked up: 11 where it took 9, and 138 blocks for 87. With the tree at hand the same read takes about a tenth of the time.
   - A number merged now that was looked up before reads more with the tree at hand: about 15 ms for 6 where 625 of 10,000 hold it.
 
   No answer changes.
@@ -9556,6 +9525,40 @@ What this changes for you:
 Why: a window of a sorted list paid for every row of the list to show the
 rows of one window. A window over an `integer:` position with bounds of
 zero or more still does, until a range can span number types.
+
+### A read that fetches nothing ahead still makes the lookups of the rows it holds together
+
+For [#1396](https://github.com/dialog-db/dialog-db/issues/1396).
+
+A premise that looks a field up for each row before it made one lookup after
+another where nothing is fetched on a guess (`FetchBudget::ZERO`), so on a
+replica that holds none of the tree every leaf was a round trip of its own.
+Those lookups are no guess: the rows are in hand, and each is made as its
+reader comes to it. They are now made together.
+
+What this changes for you:
+
+- A query, a rule's read and a subscription's poll wait for fewer round trips
+  on a cold replica. The entities of 10,000 that hold one text, 1,000 of them,
+  with one more field each: 250 round trips before, 15 now.
+- The reads an effect makes as a transaction commits are fetched ahead as a
+  query's are. They were not before, whatever the budget.
+- A read whose blocks are all at hand looks nothing up ahead: it starts to
+  once a remote was asked for a block. The first row is looked up alone. A
+  premise then holds 16, 64 and at most 256 rows ahead, growing with what its
+  reader has taken. A reader that stops after a few rows may have fetched some
+  blocks it did not use, and waits for no more round trips.
+- `dialog_corpus::Likelihood` has a new variant, `Needed`. A new command,
+  `Lookahead`, takes how many rows a premise is to hold (`Holding`) and
+  answers what the environment makes of it (`Outlook`). An environment of your
+  own that evaluates queries provides it; answering `Outlook::default()` keeps
+  lookups one by one. One that hydrates blocks itself says so with
+  `PreloadQueue::fetch`.
+- An error a premise finds while it looks ahead comes after the rows before
+  it.
+
+Why: a zero budget is there to refuse guesses. It also refused what the read
+was sure to ask for.
 
 ### Two attribute scans with a value range join every entity they share
 

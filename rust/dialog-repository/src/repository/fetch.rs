@@ -270,9 +270,6 @@ where
         this.start_jobs(false);
         this.reap(context);
         let polled = this.inner.poll_next_unpin(context);
-        if polled.is_pending() {
-            this.ahead.wait();
-        }
         // The inner poll may have enqueued new work (an evaluator hook
         // firing mid-evaluation): start it now so it overlaps with the
         // very fetch the inner stream is parked on, instead of waiting

@@ -633,8 +633,8 @@ impl<Env: ConditionalSync> Provider<dialog_corpus::Preload> for JoinEnv<'_, Env>
 
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::Lookahead> for JoinEnv<'_, Env> {
-    async fn execute(&self, (): ()) -> Option<dialog_corpus::Likelihood> {
-        None
+    async fn execute(&self, _: dialog_corpus::Holding) -> dialog_corpus::Outlook {
+        dialog_corpus::Outlook::default()
     }
 }
 

@@ -19,7 +19,7 @@ use async_stream::try_stream;
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Likelihood, Lookahead, Preload, PreloadRequest, Selector};
+use dialog_corpus::{Holding, Likelihood, Lookahead, Preload, PreloadRequest, Selector};
 use futures_util::StreamExt as _;
 
 use crate::error::EvaluationError;
@@ -31,14 +31,17 @@ use crate::selection::{Match, Selection};
 pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 
 /// How many rows a premise holds ahead of the one being probed where nothing
-/// is fetched on a guess, once its reader has taken `taken` before it. A
-/// reader that stops early never says so, so what it has taken is all there
-/// is to go by: the first row is probed alone, and what is asked for together
-/// then grows with what was taken.
-fn held_ahead(taken: usize) -> usize {
-    match taken {
-        0 => 0,
-        1..16 => 16,
+/// is fetched on a guess, once its reader has taken `taken` before it and the
+/// evaluation's other premises hold `others`, which they may have taken from
+/// this one to look ahead. A reader that stops early never says so, so what
+/// it has taken is all there is to go by: the first row is probed alone, and
+/// what is asked for together then grows with what was taken.
+fn held_ahead(taken: usize, others: usize) -> usize {
+    if taken == 0 {
+        return 0;
+    }
+    match taken.saturating_sub(others) {
+        0..16 => 16,
         16..64 => 64,
         _ => PROBE_LOOKAHEAD,
     }
@@ -53,11 +56,11 @@ fn held_ahead(taken: usize) -> usize {
 /// The env is asked with a row in hand what it takes a probe as
 /// ([`Lookahead`]), until it says. Where ranges are fetched on a guess, up to
 /// [`PROBE_LOOKAHEAD`] rows are held. Where nothing is, the probes are
-/// [`Likelihood::Needed`]: each is made once the reader asks for its row, so
-/// they need not wait for one another, and fewer rows are held
-/// ([`held_ahead`]). Where hints are refused, with nowhere to fetch from or
-/// nobody to drive them, the rows are passed on one by one and nothing is
-/// composed.
+/// [`Likelihood::Needed`], taken once anything the evaluation read had to be
+/// fetched: each is made once the reader asks for its row, so they need not
+/// wait for one another, and fewer rows are held ([`held_ahead`]). Until the
+/// env takes them, and where it refuses one, the rows are passed on one by
+/// one and nothing is composed.
 ///
 /// The rows themselves flow through unchanged and in order, and an error
 /// upstream comes after the rows before it. A `probe` of `None` (a row this
@@ -78,7 +81,8 @@ where
         // has refused one since.
         let mut offered = None;
         let mut refused = false;
-        let mut taken = 0;
+        let mut taken: usize = 0;
+        let mut holding = Holding::default();
         // Why the upstream ended, once it has.
         let mut ended: Option<Result<(), EvaluationError>> = None;
         loop {
@@ -91,17 +95,33 @@ where
                 },
             };
             if offered.is_none() && !refused {
-                offered = Provider::<Lookahead>::execute(env, ()).await;
+                offered = Provider::<Lookahead>::execute(env, holding).await.likelihood;
             }
+            let hold = match offered {
+                None => 0,
+                // What the reader took to look ahead itself says nothing of
+                // how far it will read: the rows the other premises hold are
+                // left out of what is counted as taken.
+                Some(Likelihood::Needed) => {
+                    let asked = Holding { before: holding.now, now: holding.now };
+                    let held = Provider::<Lookahead>::execute(env, asked).await.held;
+                    let others = held.saturating_sub(holding.now);
+                    let hold = held_ahead(taken, others);
+                    if hold != holding.now {
+                        let holds = Holding { before: holding.now, now: hold };
+                        Provider::<Lookahead>::execute(env, holds).await;
+                        holding = Holding { before: hold, now: hold };
+                    }
+                    hold
+                }
+                Some(_) => PROBE_LOOKAHEAD - 1,
+            };
             // Top the window up without waiting: parking here on a stalled
             // upstream would starve the row in hand, and the hints of those
             // already buffered, behind an await they do not need.
             while let Some(likelihood) = offered
                 && ended.is_none()
-                && window.len() < match likelihood {
-                    Likelihood::Needed => held_ahead(taken),
-                    _ => PROBE_LOOKAHEAD - 1,
-                }
+                && window.len() < hold
             {
                 let candidate = match poll_now(&mut selection).await {
                     None => break,
@@ -127,6 +147,10 @@ where
             yield base;
             taken += 1;
         }
+        if holding.now > 0 {
+            let ends = Holding { before: holding.now, now: 0 };
+            Provider::<Lookahead>::execute(env, ends).await;
+        }
         if let Some(ended) = ended {
             ended?;
         }
@@ -150,6 +174,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialog_corpus::Outlook;
     use futures_util::stream;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -164,6 +189,7 @@ mod tests {
         /// held row, where it is to.
         after: usize,
         asked: AtomicUsize,
+        held: Mutex<usize>,
         hinted: Mutex<Vec<Likelihood>>,
     }
 
@@ -173,6 +199,7 @@ mod tests {
                 takes,
                 after: usize::MAX,
                 asked: AtomicUsize::new(0),
+                held: Mutex::default(),
                 hinted: Mutex::default(),
             }
         }
@@ -191,10 +218,15 @@ mod tests {
 
     #[dialog_capability::provider]
     impl Provider<Lookahead> for Listening {
-        async fn execute(&self, (): ()) -> Option<Likelihood> {
+        async fn execute(&self, holding: Holding) -> Outlook {
             let asked = self.asked.fetch_add(1, Ordering::Relaxed);
             let later = (asked >= self.after).then_some(Likelihood::Needed);
-            self.takes.or(later)
+            let mut held = self.held.lock().expect("no panic");
+            *held = *held + holding.now - holding.before;
+            Outlook {
+                likelihood: self.takes.or(later),
+                held: *held,
+            }
         }
     }
 
@@ -231,6 +263,27 @@ mod tests {
                 .iter()
                 .all(|it| *it == Likelihood::Needed)
         );
+        Ok(())
+    }
+
+    /// The rows a later premise only holds are no sign that the reader reads
+    /// on: they are left out of what it has taken.
+    #[dialog_common::test]
+    async fn it_leaves_out_the_rows_another_premise_holds() -> anyhow::Result<()> {
+        let env = Listening::to(Some(Likelihood::Needed));
+        let holds = Holding { before: 0, now: 16 };
+        Provider::<Lookahead>::execute(&env, holds).await;
+        let mut read = Box::pin(pipelined(rows(1000), &env, probe));
+        let mut hinted = Vec::new();
+        for taken in 1..=33 {
+            read.next().await.expect("a row")?;
+            if matches!(taken, 17 | 32 | 33) {
+                hinted.push(env.hinted.lock().expect("no panic").len());
+            }
+        }
+        assert_eq!(hinted, [31, 46, 95], "16 ahead until it took 16 past those");
+        while read.next().await.transpose()?.is_some() {}
+        assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");
         Ok(())
     }
 

@@ -12,9 +12,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Lookahead, Overlaid, Preload, PreloadQueue, PreloadRequest, Select, SelectIn,
-    Selector, SortKey, Speculation, Statement, sort_key,
+    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding, LayerIndex,
+    Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue, PreloadRequest,
+    Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -44,7 +44,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::ptr;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
 
@@ -855,25 +855,21 @@ pub(crate) struct Ahead {
     /// The env's own queue, once the query's rows are driven: nothing is
     /// taken before, as nobody would fetch it.
     ambient: OnceLock<Arc<PreloadQueue>>,
+    /// How many blocks the env had fetched when the query began.
+    began: OnceLock<u64>,
     /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
     /// are the query's own: no other evaluation drives them, and they end
     /// with it.
     needed: PreloadQueue,
-    /// Whether the evaluation has waited for anything yet. Until it has,
-    /// what it reads is at hand, and looking ahead would be work for
-    /// nothing.
-    waited: AtomicBool,
+    /// How many rows the query's premises hold ahead between them.
+    held: AtomicUsize,
 }
 
 impl Ahead {
     /// Say that the query's rows are driven, beside the hints of `ambient`.
     pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
+        self.began.get_or_init(|| ambient.fetched());
         let _ = self.ambient.set(ambient);
-    }
-
-    /// Say that the query's rows are waited for.
-    pub(crate) fn wait(&self) {
-        self.waited.store(true, AtomicOrdering::Relaxed);
     }
 
     /// The next lookup of a row the query holds.
@@ -2431,16 +2427,27 @@ impl Provider<Preload> for QueryEnv<'_> {
 
 #[dialog_capability::provider]
 impl Provider<Lookahead> for QueryEnv<'_> {
-    async fn execute(&self, (): ()) -> Option<Likelihood> {
+    async fn execute(&self, holding: Holding) -> Outlook {
+        let ahead = &self.ahead;
+        let held = &ahead.held;
+        held.fetch_add(holding.now, AtomicOrdering::Relaxed);
+        let before = held.fetch_sub(holding.before, AtomicOrdering::Relaxed);
+        let mut outlook = Outlook {
+            held: before - holding.before,
+            ..Outlook::default()
+        };
         if !self.fetches() {
-            return None;
+            return outlook;
         }
-        let ambient = self.ahead.ambient.get()?;
-        if ambient.listening() {
-            return Some(Likelihood::Likely);
-        }
-        let waited = self.ahead.waited.load(AtomicOrdering::Relaxed);
-        waited.then_some(Likelihood::Needed)
+        let Some(ambient) = ahead.ambient.get() else {
+            return outlook;
+        };
+        let began = ahead.began.get().copied().unwrap_or_default();
+        outlook.likelihood = match ambient.listening() {
+            true => Some(Likelihood::Likely),
+            false => (ambient.fetched() > began).then_some(Likelihood::Needed),
+        };
+        outlook
     }
 }
 

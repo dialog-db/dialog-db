@@ -330,8 +330,8 @@ pub(crate) mod test {
 
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::Lookahead> for TestEnv<'_> {
-        async fn execute(&self, (): ()) -> Option<dialog_corpus::Likelihood> {
-            None
+        async fn execute(&self, _: dialog_corpus::Holding) -> dialog_corpus::Outlook {
+            dialog_corpus::Outlook::default()
         }
     }
 

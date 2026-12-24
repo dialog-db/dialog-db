@@ -31,31 +31,21 @@ use std::sync::Arc;
 /// all-broad concept join — every attribute a full entity range — has a ratio
 /// near 1, while pinning one attribute to a value collapses that scan's range
 /// to a narrow band and pushes the ratio well past this threshold.
-///
-/// This is the ratio where the loop's probes are reads the narrow scan makes
-/// anyway (see [`checks_cells`]); where they are not, a merge pays for longer
-/// ([`MERGE_PROBE_BALANCE`]).
 const MERGE_COST_BALANCE: usize = 3;
 
-/// The ratio where the nested loop's probes read leaves nothing else reads.
-///
-/// The entities a narrow scan admits are spread over the tree, so probing
-/// them reads about every leaf of the entity index, one after another where
-/// nothing is fetched ahead, while a merge reads one contiguous range of each
-/// attribute. On a cold replica of 1,000 to 30,000 entities, a value that a
-/// quarter of them hold is read in fewer round trips and blocks by the merge,
-/// and 4 is too low for it. Above 6 a merge decodes a range many times as
-/// wide as what is asked for.
-const MERGE_PROBE_BALANCE: usize = 6;
-
 /// The ratio where the narrow scan is of one number and the loop's probes
-/// read leaves nothing else reads.
+/// read leaves nothing else reads (see [`checks_cells`]).
 ///
 /// A number's estimate used to count far more than it holds, so nearly every
 /// read of one merged, and took a few round trips on a cold replica. Counted
 /// as they are, a number that a twentieth of the entities hold still takes
 /// fewer by the merge. Past that the loop, which looks up the rows it holds
 /// together, takes about as many and reads less.
+///
+/// The ratios say nothing of what the replica holds already. Merging only
+/// where blocks have to be fetched would take fewer round trips the first
+/// time and spare the time of a merge later, but the two plans read other
+/// blocks: the same read, asked again, would look up what it never fetched.
 const MERGE_NUMBER_BALANCE: usize = 20;
 
 /// Whether `query`, reading `selector`, checks each fact it finds against the
@@ -558,12 +548,10 @@ impl Conjunction {
             let size = estimate(selector).await;
             // The narrowest scan is the one the loop would drive from.
             if size < min_size {
-                balance = if checks {
-                    MERGE_COST_BALANCE as u64
-                } else if asks_a_number(query, base) {
+                balance = if !checks && asks_a_number(query, base) {
                     MERGE_NUMBER_BALANCE as u64
                 } else {
-                    MERGE_PROBE_BALANCE as u64
+                    MERGE_COST_BALANCE as u64
                 };
             }
             min_size = min_size.min(size);

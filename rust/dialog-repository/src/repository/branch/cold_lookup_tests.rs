@@ -40,8 +40,9 @@ const ENTITIES: usize = 1000;
 const HELD: usize = 40;
 
 /// The most round trips a read of the entities that hold the text may take.
-/// Looked up one after another, their leaves alone take 20 and more.
-const TRIPS: u64 = 12;
+/// Looked up one after another, their leaves alone take 20 and more; together
+/// they take up to 13, as chance has the lookups overlap.
+const TRIPS: u64 = 16;
 
 type Env = Counting<Peer<VolatileSpace, Session>>;
 
@@ -204,12 +205,15 @@ async fn it_looks_up_the_rows_a_read_holds_together() -> Result<()> {
     Ok(())
 }
 
-/// Read again, with every block at hand, the same query fetches nothing.
+/// Read again, with every block at hand, the same query fetches nothing, and
+/// the env counts a fetch only where it asked a remote: a read of its own
+/// store is none, however long it takes.
 #[dialog_common::test]
 async fn it_fetches_nothing_for_a_read_that_has_its_blocks() -> Result<()> {
     let (env, branch) = cold_replica().await?;
     for fetches in [true, false] {
         env.reset();
+        let before = Provider::<Speculation>::execute(&env, ()).await.fetched();
         let rows: Vec<_> = branch
             .query()
             .select(query("many")?)
@@ -218,6 +222,8 @@ async fn it_fetches_nothing_for_a_read_that_has_its_blocks() -> Result<()> {
             .await?;
         assert_eq!(rows.len(), HELD);
         assert_eq!(env.round_trips() > 0, fetches);
+        let counted = Provider::<Speculation>::execute(&env, ()).await.fetched();
+        assert_eq!(counted > before, fetches);
     }
     Ok(())
 }
