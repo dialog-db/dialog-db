@@ -26,6 +26,8 @@ hands one worktree what it built for another.
 
 ## 1243, 1299, 1314: generated programs, live against fresh
 
+The scripts look for these files in `/SCRATCH/gen`.
+
 - `zz_gen.rs` (`zz_gen2.rs` also compares what is reported) reads programs
   from the file `ZZ_IN` and writes what each read answers to `ZZ_OUT`. A line
   `STANDING` is a live read that differs from a fresh one. Programs are parted
@@ -51,6 +53,6 @@ hands one worktree what it built for another.
 ## 1397: the browser that waits for ever
 
 - `browser-hang-server.py` is a slow HTTP/1.1 server; `browser-hang.patch` the
-  first test against it, on v0.5.0's successor. The tests that stayed are in
+  first test against it. The tests that stayed are in
   `rust/dialog-remote-s3/src/fetch/tests.rs`; `hangh.sh
   web-integration-tests` runs them in Chromium.
