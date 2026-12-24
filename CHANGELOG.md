@@ -127,6 +127,24 @@ What this changes for you:
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
 
+### `(max ?v)` and `(min ?v)` read a relation that is derived from itself
+
+Pull request pending, for [#1378](https://github.com/dialog-db/dialog-db/issues/1378).
+
+`(?x :k/r* (max ?v))` in a rule's body, where a rule of `:k/r*` reads `:k/r*`,
+picks among every value the rules derive for `?x`, stored values included, as
+it does for a relation no rule reads itself.
+
+What this changes for you:
+
+- Such a rule was accepted, and every read of it failed: "is derived on a
+  cycle of rules, whose rows keep no layer, cause, pick ...". It answers now,
+  asked once and live. So do the engine's `last` and `top`.
+- A read that binds the layer, the cause or whether a fact was deduced is
+  still refused of such a relation, with the same error less the pick.
+
+Why: what the check accepts must answer.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
