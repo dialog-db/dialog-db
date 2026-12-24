@@ -3299,9 +3299,9 @@ What this changes for you:
   leaves, `{:a ?a ... ?v}`, is a record of the members it does not name, and
   what a `coalesce` gives is its source or its fallback, so both have to fit.
 - For now, a member claimed `any` goes whole into `any` alone, and a value
-  claimed `any` into no claim of a record. Write such a member by name,
-  `{:a ?a}`: it is narrowed to the claim's type when the rule runs, which a
-  record written whole is not yet ([#1576](https://github.com/dialog-db/dialog-db/issues/1576)).
+  claimed `any` into no claim of a record. Write such a member by name with its
+  type, `{:a (text ?a)}`, which reads what is of that type alone. A record
+  written whole is not narrowed so yet ([#1576](https://github.com/dialog-db/dialog-db/issues/1576)).
 - A record read whole through a concept with no written claim is refused, as
   nothing says which members it has.
 - A required member given by a variable read under `option` alone is refused,

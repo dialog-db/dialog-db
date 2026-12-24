@@ -153,7 +153,12 @@ impl Write<'_> {
         let mut why =
             "no claim says which members the concept it is read through gives it".to_string();
         if !self.retracted {
-            let known = read.concluded(concept);
+            // Of a record inside the one it concludes, or what a pattern of
+            // it leaves, the definitions are not asked.
+            let known = read
+                .is_whole(name, concept)
+                .then(|| read.concluded(concept))
+                .flatten();
             // What the definitions known here conclude is not what the check
             // of a member read by name goes by, so it is read as any there.
             let named: Option<Vec<(String, Field)>> = known.as_ref().map(|known| {
@@ -164,8 +169,18 @@ impl Write<'_> {
                 known.iter().map(any).collect()
             });
             let way = read.by_name(name, self.declared, named.as_deref());
+            let misfit = known
+                .as_ref()
+                .and_then(|known| unfitted(self.declared, &[record_of(known)], read));
+            if let Some(Why::Lacks(member)) = &misfit {
+                return Some(self.refused(
+                    name,
+                    None,
+                    self.said(name, &format!("{why}; {}", bound_apart(member))),
+                ));
+            }
             let claim = known
-                .filter(|known| unfitted(self.declared, &[record_of(known)], read).is_none())
+                .filter(|_| misfit.is_none())
                 .and_then(|known| written_claim(concept, &known, read))
                 .map(|claim| format!("write a claim for the concept before it, `{claim}`"));
             let ways: Vec<String> = way.into_iter().chain(claim).collect();
@@ -343,6 +358,15 @@ fn unfitted(declared: &Members, records: &[Record], read: &Read) -> Option<Why> 
     lacks.or(other).or(open).or(may).or(unnamed)
 }
 
+/// What to write of a record that never has a value of the claim's for
+/// `member`.
+fn bound_apart(member: &str) -> String {
+    format!(
+        "write the record by its members, with `:{member}` bound by a premise that reads a \
+         value of its type"
+    )
+}
+
 /// Why the member `name`, a value `held` describes, need not be of the type
 /// `kind`, or `None` where it is; `tied` says whether an equality gives it a
 /// case of a listing.
@@ -420,12 +444,7 @@ impl Why {
 
     /// A way to write the rule that is taken, after what is said.
     fn way(&self, name: &str, declared: &Members, records: &[Record], read: &Read) -> String {
-        let bind = |member: &str| {
-            format!(
-                "; write the record by its members, with `:{member}` bound by a premise that \
-                 reads a value of its type"
-            )
-        };
+        let bind = |member: &str| format!("; {}", bound_apart(member));
         match self {
             Why::Lacks(member) | Why::Other(member, _) => return bind(member),
             Why::No(_) => return "; write a record, by its members".to_string(),
@@ -669,6 +688,22 @@ impl<'a> Read<'a> {
             .min_by_key(|claim| (claim.name.clone(), claim.to_write()))
     }
 
+    /// Whether `variable`, or one tied to it by an equality, is the whole
+    /// value a premise reads of `concept`.
+    fn is_whole(&self, variable: &str, concept: &Claim) -> bool {
+        let tied = tied_to(variable, self.premises);
+        self.premises.iter().map(unelected).any(|premise| {
+            let Some((_, _, value)) = fact_parts(&premise) else {
+                return false;
+            };
+            matches!(
+                option(&value).unwrap_or(&value),
+                Syntax::Variable(name) if tied.contains(name.as_str())
+            ) && claim_of(&premise, self.relations)
+                .is_some_and(|claim| (&claim.name, &claim.the) == (&concept.name, &concept.the))
+        })
+    }
+
     /// The members the definitions of `concept` held here give its record,
     /// in one order whatever order they are in; `None` where one gives a
     /// value that is no record, or none is held.
@@ -689,7 +724,8 @@ impl<'a> Read<'a> {
 
     /// How to read `variable`, a record, by the members `declared` names and
     /// write them so, `known` the members it is read to have; `None` where it
-    /// is elected, which no pattern reads, or has none of them.
+    /// is elected, which no pattern reads, has none of them, or never has one
+    /// the claim requires.
     fn by_name(
         &self,
         variable: &str,
@@ -711,9 +747,13 @@ impl<'a> Read<'a> {
         let mut writes = Vec::new();
         for (name, field) in declared {
             let held = known.map(|known| known.iter().find(|(known, _)| known == name));
-            // One the record never has is left out where the claim lets it.
-            if matches!(held, Some(None)) && field.optional {
-                continue;
+            // One the record never has is left out where the claim lets it,
+            // and has no read by name where it does not.
+            if matches!(held, Some(None)) {
+                match field.optional {
+                    true => continue,
+                    false => return None,
+                }
             }
             let held = held.flatten().map(|(_, field)| &field.kind);
             let read = match (&field.kind, held) {
@@ -723,6 +763,11 @@ impl<'a> Read<'a> {
                     format!("?{name}")
                 }
                 (Type::Enum(_), _) => format!("({} ?{name})", field.kind.form()),
+                // One not read as a type is read as the claim's: a pattern
+                // over a value of `any` is not narrowed to it.
+                (Type::Word(_), None | Some(Type::Any)) => {
+                    format!("({} ?{name})", field.kind.form())
+                }
                 _ => format!("?{name}"),
             };
             // An optional member is written under `option` too: a rule that

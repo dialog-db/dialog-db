@@ -253,10 +253,14 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
 async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
     let facts = "(claim (:in/w* any) :xyz.in/w) (claim (:out/any* {:a any}) :xyz.out/any)
          (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
-         (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))";
+         (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))
+         (assert (c:3 :in/w* {:a 7})) (assert (c:3 :in/w* {:a :zz}))
+         (concept (?x :k/any* ?v) (?x :in/any* ?v)) (concept (?x :k/w* ?v) (?x :in/w* ?v))";
     for (read, expected) in [
         ("(?x :in/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
         ("(?x :in/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
+        ("(?x :k/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
+        ("(?x :k/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
         ("(?x :in/any* {:a ?q}) (?v = {:a ?q})", None),
         ("(?x :in/w* ?w) (?v = ?w)", None),
         (
@@ -279,6 +283,11 @@ async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
         );
         assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
     }
+    // A member a concept never gives has no read by name to say.
+    let program = "(concept (?x :k/w* {:a ?a}) (?x :in/same* {:a ?a}))
+         (deduce (?x :out/both* ?v) (?x :k/w* ?v))";
+    let whole = misfit(program).await?.whole.expect("a record is written");
+    assert!(whole.contains("with `:b` bound by a premise"), "{whole}");
     let into_any = format!("{facts} (deduce (?x :out/any* ?v) (?x :in/any* ?v))");
     assert_eq!(concluded(&into_any, "out/any*").await?.len(), 4);
     // Shown to fit by another premise, it is taken.
