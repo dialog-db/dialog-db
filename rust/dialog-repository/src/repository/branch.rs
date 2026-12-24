@@ -140,6 +140,8 @@ mod derived_optional_tests;
 #[cfg(test)]
 mod derived_standing_tests;
 #[cfg(test)]
+mod derives_lookup_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod dormancy_tests;
