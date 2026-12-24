@@ -624,10 +624,12 @@ where the one form after `...` describes every item left and each variable in
 it holds the list of what it took (built as `[... (each PATTERN)]`, so the
 notation changes). The third, a formula that gives a member of a collection
 and the collection without it, is not taken. In its place, his leaning of the
-same day and not built: a set pattern is matched in one pass over the set's
-members in the order the set keeps them, each member going to the first part
-of the pattern that takes it, so `#{... (assert ?a) ... (retract ?r)}` parts a
-set by shape in one match.
+same day and not built: a set pattern parts a set by shape. A run in it,
+`... PATTERN`, holds every member that fits PATTERN, whatever the order of the
+set or of the pattern's parts, so `#{... (assert ?a) ... (retract ?r)}` gives
+two sets from one in one match. Irakli: "order or algorithm does not matter
+you just get multiple sets from the one source set". Open: a member that fits
+two runs, and a part that takes one member.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
