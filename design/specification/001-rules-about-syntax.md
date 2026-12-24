@@ -633,8 +633,10 @@ fit it, the more specific takes it, so in `#{... (assert ?a) ... (?op ?x)}`
 `?op` holds no `assert`, in whichever order the two are written (his
 expectation and leaning of the same day; "more specific" is the reading to
 confirm). A set pattern is closed: a member that fits no part means no match,
-and `...` alone or `... ?other` lets the others through. Open: two runs where
-neither is more specific, and a part that takes one member.
+and `...` alone or `... ?other` lets the others through. More specific is decided from the left,
+his words of the same day: two patterns are compared part by part as written
+and the first part that differs decides, so `(assert ?a)` is more specific than
+`(?op :b)`. Open: a part that takes one member.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
