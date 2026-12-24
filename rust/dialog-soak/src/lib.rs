@@ -57,3 +57,6 @@ pub use sweep::{SweepConfig, sweep};
 
 #[cfg(test)]
 mod rule_lookup_tests;
+
+#[cfg(test)]
+mod optional_layer_tests;
