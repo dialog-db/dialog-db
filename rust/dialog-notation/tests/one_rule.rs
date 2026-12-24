@@ -166,10 +166,11 @@ const EVERY: &[&str] = &[
 /// Every form but `concept`, the one that lifts a number tied in its body.
 const NUMBERS: &[&str] = &["deduce", "deduce, core", "effect", "induce, core"];
 
-/// What is several rules, by case and form. A number is never lifted: one
-/// written in a read is compared exactly with what is stored, and a
-/// variable has its type's view of it, so the two are two rules. That a
-/// `concept` lifts one is #1281.
+/// What is several rules, by case and form. The number rows wait for
+/// #1592, with which a number written in a read is seen through the
+/// claim's type as a stored one is: until then a number written in a read
+/// and a variable tied to it answer differently, so they are two rules.
+/// That a `concept` makes them one already is #1281.
 const APART: &[(&str, &[&str])] = &[
     ("an order turned", EVERY),
     ("an order of two reads turned", EVERY),
