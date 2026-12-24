@@ -1,0 +1,176 @@
+$ A evaluates (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title ?x)) (assert (todo:1 :todo/title "milk"))
+$   rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$ A holds
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$     dialog.attribute/cardinality: rows []
+$     dialog.attribute/among: rows []
+$     dialog.attribute/description: rows []
+$     dialog.attribute/revoked: rows []
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/derives: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/derives* on:app.todo/loud)"]
+$     dialog.rule/reads: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/reads* on:app.todo/title)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$ B pulled; each line by an analyzer that read nothing before
+$   (select (?t :todo/title ?x))
+$     REFUSED Some(Undeclared(":todo/title")) | :todo/title is a relation no claim declares: declare it, `(claim (:todo/title text) :domain.name/name)`
+$   (select (?t :app.todo/title ?x))
+$     REFUSED Some(Undeclared(":app.todo/title")) | :app.todo/title is a relation no claim declares: declare it, `(claim (:todo/title text) :app.todo/title)`
+$   (select (?t :todo/loud ?x))
+$     REFUSED Some(Undeclared(":todo/loud")) | :todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :domain.name/name)`
+$   (select (?t :app.todo/loud ?x))
+$     REFUSED Some(Undeclared(":app.todo/loud")) | :app.todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :app.todo/loud)`
+$   (claim (:todo/title text) :app.todo/title) (select (?t :todo/title ?x))
+$     rows ["(todo:1 :todo/title \"milk\")"]
+$   (claim (:todo/loud any) :app.todo/loud) (select (?t :todo/loud ?x))
+$     rows ["(todo:1 :todo/loud \"milk\")"]
+$   (claim (:todo/title natural) :app.todo/title) (select (?t :todo/title ?x))
+$     rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title ?x)) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "", evaluates the rule 
+$   B REFUSED Some(Undeclared(":todo/title")) | :todo/title is a relation no claim declares: declare it, `(claim (:todo/title text) :domain.name/name)`
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: REFUSED Some(Undeclared(":todo/loud")) | :todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :domain.name/name)`
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title ?x)) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/loud any) :app.todo/loud)", evaluates the rule 
+$   B REFUSED Some(Undeclared(":todo/title")) | :todo/title is a relation no claim declares: declare it, `(claim (:todo/title text) :domain.name/name)`
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: REFUSED Some(Undeclared(":todo/loud")) | :todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :domain.name/name)`
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title ?x)) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud)", evaluates the rule 
+$   B rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title ?x)) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/title any) :app.todo/title) (claim (:todo/loud any) :app.todo/loud)", evaluates the rule (assert (todo:2 :todo/title 7))
+$   B rows [] | installs ["rule:9LjC95754nPVznXDJwFueQgLpzYE7PTmF8Dz6yNwasSQ"]
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")", "(todo:2 :todo/loud 7)"]
+$   B as declared: rows ["(todo:1 :todo/loud \"milk\")", "(todo:2 :todo/loud 7)"]
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")", "(todo:2 :n/loud* 7)"]; title rows ["(todo:1 :n/title* \"milk\")", "(todo:2 :n/title* 7)"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")", "(todo:2 :n/loud* 7)"]; title rows ["(todo:1 :n/title* \"milk\")", "(todo:2 :n/title* 7)"]
+$     dialog.rule/conclusion: rows ["(rule:9LjC95754nPVznXDJwFueQgLpzYE7PTmF8Dz6yNwasSQ :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)", "(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title ?x)) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/title natural) :app.todo/title) (claim (:todo/loud any) :app.todo/loud)", evaluates the rule (assert (todo:2 :todo/title 7))
+$   B rows [] | installs ["rule:9Hy9eEfH3NpXbs66fhUn2k85mXNvGGe7VF6vM7FP4SbK"]
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")", "(todo:2 :todo/loud 7)"]
+$   B as declared: rows ["(todo:1 :todo/loud \"milk\")", "(todo:2 :todo/loud 7)"]
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")", "(todo:2 :n/loud* 7)"]; title rows ["(todo:1 :n/title* \"milk\")", "(todo:2 :n/title* 7)"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")", "(todo:2 :n/loud* 7)"]; title rows ["(todo:1 :n/title* \"milk\")", "(todo:2 :n/title* 7)"]
+$     dialog.rule/conclusion: rows ["(rule:9Hy9eEfH3NpXbs66fhUn2k85mXNvGGe7VF6vM7FP4SbK :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)", "(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title (text ?x))) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "", evaluates the rule 
+$   B REFUSED Some(Undeclared(":todo/title")) | :todo/title is a relation no claim declares: declare it, `(claim (:todo/title text) :domain.name/name)`
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: REFUSED Some(Undeclared(":todo/loud")) | :todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :domain.name/name)`
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title (text ?x))) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/loud any) :app.todo/loud)", evaluates the rule 
+$   B REFUSED Some(Undeclared(":todo/title")) | :todo/title is a relation no claim declares: declare it, `(claim (:todo/title text) :domain.name/name)`
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: REFUSED Some(Undeclared(":todo/loud")) | :todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :domain.name/name)`
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title (text ?x))) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud)", evaluates the rule 
+$   B rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title (text ?x))) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/title any) :app.todo/title) (claim (:todo/loud any) :app.todo/loud)", evaluates the rule (assert (todo:2 :todo/title 7))
+$   B rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")", "(todo:2 :n/title* 7)"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")", "(todo:2 :n/title* 7)"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ == A: (claim (:todo/title text) :app.todo/title) (claim (:todo/loud any) :app.todo/loud) (deduce (?t :todo/loud ?x) (?t :todo/title (text ?x))) (assert (todo:1 :todo/title "milk"))
+$   A rows [] | installs ["rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD"]
+$   B declares "(claim (:todo/title natural) :app.todo/title) (claim (:todo/loud any) :app.todo/loud)", evaluates the rule (assert (todo:2 :todo/title 7))
+$   B REFUSED Some(Refused("(?t :todo/title (text ?x)) (text ?x) is typed text, and the value is natural")) | (?t :todo/title (text ?x)) (text ?x) is typed text, and the value is natural
+$   after both synced
+$   A as declared: rows ["(todo:1 :todo/loud \"milk\")"]
+$   B as declared: REFUSED Some(Undeclared(":todo/loud")) | :todo/loud is a relation no claim declares: declare it, `(claim (:todo/loud text) :domain.name/name)`
+$   A by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$   B by any: loud rows ["(todo:1 :n/loud* \"milk\")"]; title rows ["(todo:1 :n/title* \"milk\")"]
+$     dialog.rule/conclusion: rows ["(rule:Ffk6X2ABdQyJ3JnRrQYn5fxoX6ainiJEBhaJzFvuemuD :z/conclusion* concept:FXGrm8BAtBDsybhnYJvZ17R8mJeAEEENZK6y8ynF7Ljj)"]
+$     dialog.rule/quarantined: rows []
+$     dialog.rule/invalid: rows []
+$     dialog.attribute/identifier: rows []
+$     dialog.attribute/type: rows []
+$ control: the engine's declare of app.todo/title
+$     dialog.attribute/identifier: rows ["(the:FiNANbZ9FGt4n4w2yy5SxYCf1gFwDUoSiKQ6xb4xRGuM :z/identifier* \"app.todo/title\")"]
+$     dialog.attribute/type: rows ["(the:FiNANbZ9FGt4n4w2yy5SxYCf1gFwDUoSiKQ6xb4xRGuM :z/type* \"text:\")"]
+$     dialog.attribute/cardinality: rows ["(the:FiNANbZ9FGt4n4w2yy5SxYCf1gFwDUoSiKQ6xb4xRGuM :z/cardinality* \"one\")"]
+$     dialog.attribute/among: rows []
+$     dialog.attribute/description: rows []
+$     dialog.attribute/revoked: rows []
