@@ -1048,13 +1048,14 @@ pub enum Error {
          record of its head the same members, each of one type"
     )]
     Unlike(String, String, String),
-    /// A member of a concept that its premises read by listings with no
-    /// case in common, so that it can hold no value: the head as written,
-    /// the member, and the listings, in one order whatever order the
+    /// A member of a concept, or a variable, that its premises read by
+    /// listings with no case in common, so that it can hold no value: the
+    /// head as written, or a read of the variable, the member or the
+    /// variable, and the listings, in one order whatever order the
     /// premises are in.
     #[error(
         "{0} gives {1} a value its premises read as {read}: no case is in all of them, so there \
-         is no such value and the concept would hold nothing",
+         is no such value and nothing would be answered",
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),

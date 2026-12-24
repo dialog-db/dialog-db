@@ -248,6 +248,16 @@ them were one decision written five times.
 
 #### Compatibility and migration
 
+- A rule that reads by a listing, `([:done :todo] ?v)`, is stored with a new
+  slot in the type of its variable, `among`. Nothing stored is rewritten, and
+  every other rule keeps its identity. An older release does not know the
+  slot: it sets such a rule aside and reports it under `dialog.rule/invalid`,
+  and every other rule and fact answers as before. Nothing to run.
+- A stored rule that reads a relation another rule concludes by a type on a
+  `_`, or on a variable nothing else reads, `(?t :d/one (text _))`, answers
+  only for a value of that type, where it answered for any. The rule and its
+  identity are as they were; what it concludes is read anew. An older release
+  still answers for any. Nothing to run.
 - **Session layers** (#1381): nothing that is stored or synced changes. A
   backup of a stack keeps its format; it now lists the values of one cell oldest
   first, and a restore takes them in that order. A backup an older release
@@ -9380,6 +9390,54 @@ What this changes for you:
 
 Why: a caller can tell a key it should fix from an induction that
 failed, without reading a message.
+
+### A variable can be typed by the cases it may be
+
+[#1404](https://github.com/dialog-db/dialog-db/pull/1404), the second part of
+[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
+
+A claim may list its cases, `(claim (:todo/state [:done :todo]) …)`, and a
+read could not say the listing it reads by. Of two claims of one name that
+both list cases, none could be named, and a read through a listing answered
+any case another claim had stored under the attribute.
+
+What this changes for you:
+
+- `([:done :todo] ?v)` is taken as the value of a fact, and as a member of its
+  record, in a premise of a rule or a concept, in a select, in an effect and
+  within `unless`. It reads by the claim that lists those cases, in any order.
+- It is a type of the variable: the value is chosen among the listed cases
+  before one is elected, in every premise that reads the variable on the same
+  side of an `unless`. A value written out is compared with the one elected
+  among the values of its type, as before.
+- On a member of a one-valued record a listing does as `(text ?v)` does there
+  until [#1310](https://github.com/dialog-db/dialog-db/issues/1310): the record
+  is elected first, and one whose member is not listed answers nothing.
+- A variable read so may be written into a claim that lists every one of its
+  cases, also where it is read from an attribute of `any` or `keyword`.
+- A listing no value of the claim fits is refused at the check,
+  `Error::Refused`, as are two listings of one variable with no case in
+  common, `Error::Disjoint`.
+- A type written on a variable that `=` ties to a constant, `(text ?v)
+  (?v = "t")`, is a value of that type equal to the constant, in either order.
+  It was refused, "(text \"t\") is not a term". A constant that is not of the
+  type is refused naming both, in an effect too, which took it and never
+  answered.
+- A type within `unless` leaves the reads outside it as they are, also where
+  `=` ties its variable to a constant: `(?t :c/n ?v) (?v = :a) (unless (?t
+  :c/one (text ?v)))` reads `:a` as it does without the `unless`.
+- A type on a `_`, or on a variable nothing else reads, is asked of a value a
+  rule concludes too: `(deduce (?t :out/v* 1) (?t :d/one (text _)))` concluded
+  for a `:d/one` that is no text, where another rule concludes `:d/one`.
+- In a concept's head a listing is refused as before.
+- `dialog_query::type_system::Refinement` has a new public field, `among`: code
+  that builds one by its fields has to name it. `Type::with_among` types a
+  term by the entities it may be.
+- `Refinement::conforms` is a `Conformance`, which reads as the
+  `BTreeSet<ConceptRef>` it was and is collected from one. It is kept beside
+  the refinement, so a rule that lists nothing does not pay for the new field.
+
+Why: what a claim may declare, a read has to be able to name.
 
 ### The greatest keys of a collection are read from its end
 
