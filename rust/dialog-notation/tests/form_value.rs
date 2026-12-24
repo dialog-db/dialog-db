@@ -505,7 +505,9 @@ fn bytes_of_the_forms() -> Result<()> {
         ("(b) pattern", EACH_PATTERN_B),
         ("(b) template", EACH_TEMPLATE_B),
     ] {
-        let today = bytes_of(&tree(text)?.value()?);
+        let today = tree(text)?.value()?;
+        println!("FORM today {label}: {}", shown(&today));
+        let today = bytes_of(&today);
         let (node, _) = form(text)?;
         let proposed = plain(&node, Layout::Proposed)?;
         let other = plain(&node, Layout::CallIsList)?;
