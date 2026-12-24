@@ -66,6 +66,9 @@
 //! layer, keep theirs, and so do effects whose only premise is their
 //! command. The fixtures ported their session facts to `:in :session` at
 //! the same time.
+//! One rule of the notebook's was recorded again when an equality came to
+//! have no first side (#1435): `(unless (?old = ?k))` and
+//! `(unless (?k = ?old))` are one premise, under one identity.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -228,7 +231,7 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:2mMXctxGtpDe5m7QFiCvQK67UsGwtQ4dBVPyg2eoZ32n",
             "induce rule:5X4ThrQEzh8mRCdaAqZqJqT2tKdun4gNMfYZ7uLkAj6s",
             "induce rule:DGNVQVUyGgoxQjuJWWtkd7wQFBcUP38EJDtJHN4w5gLy",
-            "induce rule:Ewf7UoVQvMGtGPwb67YXbFvzYKz9dbwVPcELCCuZGvmb",
+            "induce rule:6gWmsfcWhqDwpeAFp1LVq1iVKyemH6wagUiHNG261nTT",
             "induce rule:3uGyxETPfqsaFh9bLWt8AigsEYX98xqocmieiUuwq1oA",
             "induce rule:95DTpcQX5jpTqr2uYPLvDZrZnNDwLqiVBZCsV29LN9ZK",
         ],

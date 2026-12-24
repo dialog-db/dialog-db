@@ -834,7 +834,7 @@ fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
 /// What a frame costs the mount, printed: the first snapshot of one row
 /// holding `cards` rows, then one hole set and one row inserted. A
 /// measurement, not a check: run it with
-/// `cargo test --release -p dialog-notation --test mount -- --ignored --nocapture`.
+/// `cargo test --release -p dialog-notation --test suite mount:: -- --ignored --nocapture`.
 /// It reads the clock, so it runs on native alone; on wasm the mount's
 /// tests above check the same frames for what they do, not how long.
 #[cfg(not(target_arch = "wasm32"))]
