@@ -129,7 +129,7 @@ differently, and the one without dropped a condition the author wrote.
 
 ### An optional read in a layer another premise binds keeps its row, in any premise order
 
-Pull request pending, for [#1331](https://github.com/dialog-db/dialog-db/issues/1331).
+[#1476](https://github.com/dialog-db/dialog-db/pull/1476), for [#1331](https://github.com/dialog-db/dialog-db/issues/1331).
 
 `(?d :doc/note (option ?n) :in ?l)` beside `(?d :doc/shared* ?l)` reads the
 note of the layer `?l` names, and where that layer holds none it gives the row
@@ -146,6 +146,9 @@ What this changes for you:
 - These reads failed, and answer now: the same, merged, where some entity has
   no value of the relation in any layer. The error was `Can not set "l" to
   Absent because it is already set`.
+- A live query over such a read follows every write. It missed a new entity
+  with no optional value, and dropped one whose optional value was retracted
+  ([#1523](https://github.com/dialog-db/dialog-db/issues/1523)).
 - Two optional reads of one variable, `(option ?n)`, compare what the layer
   read holds. A value in another layer no longer drops the row.
 - A name no layer has, bound by a stored or a derived fact, is a layer that
