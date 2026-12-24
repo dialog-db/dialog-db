@@ -14,27 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
-### A sync does not ask a remote for a layer's tree the remote just served it
+### A write reads the nodes its buffered writes go to together
 
-For [#1348](https://github.com/dialog-db/dialog-db/issues/1348).
+[#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
 
-A push that moves a durable layer sends what the layer's new tree adds over the
-one the remote held, once it knows the remote holds that one. It asked by
-fetching the root of the tree and dropping it. When the sync had just read that
-root from the same remote, it fetched it twice. It now takes the first as the
-answer.
+When the writes buffered in an index node outgrow it, it hands the largest
+groups to its children. It read those children one after another, and over a
+remote each took a round trip. It now reads them together, level by level.
 
 What this changes for you:
 
-- A `Stack::sync` that pulls and pushes a layer another replica moved takes one
-  request and one round trip less for it.
-- The remote is still asked when the root came from the local store, from a
-  cache or from another remote, or when the sync pulled nothing. A plain push
-  asks as before.
-- `hydrate` asks that its environment `Holds`. A peer does.
+- A commit or a merge that has to fetch such nodes waits for fewer round trips.
+  The nodes it reads and the tree it writes are the same.
 
-Why: a remote holds a block only with every block under it, so a remote that
-served the root holds the tree.
+Why: which children take writes is known before any of them is read.
 
 ### Breaking: a concept or a view is not named by a `!` name
 
@@ -4288,6 +4281,28 @@ What this changes for you:
 Why: data a peer writes must never break a working replica, and what
 the checker accepts must run.
 
+### A sync does not ask a remote for a layer's tree the remote just served it
+
+For [#1348](https://github.com/dialog-db/dialog-db/issues/1348).
+
+A push that moves a durable layer sends what the layer's new tree adds over the
+one the remote held, once it knows the remote holds that one. It asked by
+fetching the root of the tree and dropping it. When the sync had just read that
+root from the same remote, it fetched it twice. It now takes the first as the
+answer.
+
+What this changes for you:
+
+- A `Stack::sync` that pulls and pushes a layer another replica moved takes one
+  request and one round trip less for it.
+- The remote is still asked when the root came from the local store, from a
+  cache or from another remote, or when the sync pulled nothing. A plain push
+  asks as before.
+- `hydrate` asks that its environment `Holds`. A peer does.
+
+Why: a remote holds a block only with every block under it, so a remote that
+served the root holds the tree.
+
 ### A rule reading a keyed collection sees the entries another rule concludes into it
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025) (branch `feat/m1-keyed-read`).
@@ -4616,6 +4631,27 @@ What this changes for you:
 - A rule concluding several `(syntax …)`, one of which is no core form, `(syntax (assert ?a)) (syntax (frobnicate ?a))`, `(syntax 42)` or `(syntax (select …))`, is refused, `Error::Refused`, as the single conclusion is, said as that form; nothing of its use is written. The member was dropped and the others applied.
 
 Why: a rule concludes one fact a conclusion everywhere else; `all` was a form a document could write and the notation read in a way of its own.
+
+### A relation dialog derives of its revisions is read under any type that takes its values
+
+[#1590](https://github.com/dialog-db/dialog-db/pull/1590), for [#689](https://github.com/dialog-db/dialog-db/issues/689).
+
+`(claim (:rev/edition natural) :dialog.revision/edition)` answers a row for
+each revision. A claim over such a relation answered only under the exact type
+that dialog concludes it under, width included, and nothing under any other.
+
+What this changes for you:
+
+- An edition reads as `natural`, `integer`, `float` and `any`, each as it
+  reads a stored number, in a `select`, a concept, a rule and a standing read.
+- Under a type that takes no such value, `text` say, it answers nothing, as a
+  stored number does.
+
+Why: the type of a claim says how a value is read, and it says the same of a
+value that is derived.
+
+Compatibility: nothing stored is rewritten. A rule already stored that reads
+such a relation under another type starts to answer.
 
 ### The check refuses what the commit would: writes into `dialog.`, invalid attribute names, channel deductions, unlisted cases through a variable
 
