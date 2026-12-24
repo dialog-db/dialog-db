@@ -1405,11 +1405,15 @@ async fn it_never_holds_the_thread_for_long_while_it_judges() -> Result<()> {
             sleep(Duration::from_millis(1)).await;
         }
         waits.sort();
-        println!(
+        let said = format!(
             "HELD {longest:?} of {worked:?}, {} reads beside it, the longest {:?}",
             waits.len(),
             waits.last()
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        println!("{said}");
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_test::console_log!("{said}");
         assert!(waits.len() >= 5);
         least = least.min(longest.as_secs_f64() / worked.as_secs_f64());
     }
