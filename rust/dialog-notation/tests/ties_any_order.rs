@@ -906,8 +906,9 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
                 let premises = [body[a], body[b], body[c]].join(" ");
                 let text = form.replace("BODY", &premises);
                 let mut analyzer = dialog_notation::Analyzer::new()?;
-                dialog_notation::check(&mut analyzer, claims);
-                let checked = dialog_notation::check(&mut analyzer, &text);
+                let claimed = dialog_notation::check(&analyzer, claims);
+                analyzer.applied(&claimed);
+                let checked = dialog_notation::check(&analyzer, &text);
                 let refused = checked.refusals().next().map(|said| said.refusal.clone());
                 match refused {
                     Some(Some(Error::Refused(why))) => said.insert(why),

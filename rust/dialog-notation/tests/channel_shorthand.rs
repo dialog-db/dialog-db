@@ -140,25 +140,31 @@ async fn on_a_stack(documents: &[&str], reads: &[&str]) -> Result<Vec<Vec<String
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
     stack.channel(&"channel:outbox".parse()?)?;
     let mut analyzer = Analyzer::new()?;
-    let mut checked = |text: &str| {
-        let checked = check(&mut analyzer, text);
+    let checked = |analyzer: &Analyzer, text: &str| {
+        let checked = check(analyzer, text);
         let refused: Vec<String> = checked.refusals().map(|r| r.message.clone()).collect();
         assert!(refused.is_empty(), "{text}: {refused:?}");
         checked
     };
     for document in documents {
-        let document = checked(document);
-        let (transaction, _) =
-            dialog_notation::stage(stack.transaction(), &document, &notebook.operator).await?;
+        let document = checked(&analyzer, document);
+        let (transaction, _) = dialog_notation::stage(
+            stack.transaction(),
+            &analyzer,
+            &document,
+            &notebook.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()
             .perform(&notebook.operator)
             .await?;
+        analyzer.applied(&document);
     }
     let mut answered = Vec::new();
     for read in reads {
-        let read = checked(read);
+        let read = checked(&analyzer, read);
         let mut found = Vec::new();
         for form in dialog_notation::answer(&stack, &read, &notebook.operator)
             .await
@@ -270,7 +276,7 @@ fn it_refuses_a_misplaced_fact_with_no_subject() -> Result<()> {
         ),
     ];
     for (form, is) in cases {
-        let checked = check(&mut Analyzer::new()?, &format!("{CLAIMS} {form}"));
+        let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {form}"));
         let errors: Vec<Error> = checked
             .refusals()
             .filter_map(|said| said.refusal.clone())
@@ -440,7 +446,7 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
             documents.push(format!("{M} {definition}"));
         }
         for document in documents {
-            let checked = check(&mut Analyzer::new()?, &document);
+            let checked = check(&Analyzer::new()?, &document);
             let errors: Vec<Error> = checked
                 .refusals()
                 .filter_map(|said| said.refusal.clone())
