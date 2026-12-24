@@ -68,6 +68,18 @@ def pages(path):
         page += 1
 
 
+def pull(number):
+    """The pull request of that number, or None where it is an issue."""
+    try:
+        return api(f"repos/{REPO}/pulls/{number}")
+    except subprocess.CalledProcessError:
+        # A task that names an issue as its pull request must not stop the
+        # page, and neither may a failed call look like one.
+        if "pull_request" in api(f"repos/{REPO}/issues/{number}"):
+            raise
+        return None
+
+
 def sections(body):
     """The `### Heading` sections of an issue body, as written by the form."""
     found = {}
@@ -191,10 +203,14 @@ def collect():
                 continue
             fields = sections(clean(issue.get("body")))
             named = REF.findall(fields.get("pull request", ""))
-            number = int(named[0]) if named else linked.get(issue["number"])
+            # The first number that is a pull request: an open one is meant
+            # before one that landed, which finished a part of the task.
+            found = [r for r in (prs.get(int(n)) or pull(int(n)) for n in named) if r]
+            found.sort(key=lambda r: r["state"] != "open")
+            raw = found[0] if found else prs.get(linked.get(issue["number"]))
             pr = None
-            if number:
-                raw = prs.get(number) or api(f"repos/{REPO}/pulls/{number}")
+            if raw:
+                number = raw["number"]
                 pr = {
                     "number": number,
                     "draft": raw["draft"],
