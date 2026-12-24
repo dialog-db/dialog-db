@@ -43,7 +43,7 @@
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
-//!     &mut analyzer,
+//!     &analyzer,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
@@ -54,7 +54,8 @@
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
+//! // From here on, documents may use what this one defines.
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let Ok(rows) = &applied.answers.forms[0].answered else {
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
@@ -124,7 +125,7 @@
 //!     "(claim (:todo/text text) :xyz.todo/text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
-//! let mut analyzer = Analyzer::new()?;
+//! let analyzer = Analyzer::new()?;
 //! let analysis = analyzer.analyze(&trees);
 //! assert!(analysis.diagnostics.is_empty());
 //! let steps = compile(&analysis.analyzed[0])?;
@@ -173,9 +174,10 @@
 //!
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
-//! # let checked = check(&mut Analyzer::new()?, document);
+//! # let mut analyzer = Analyzer::new()?;
+//! # let checked = check(&analyzer, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
 //! for form in applied.answers.forms {
 //!     answers.extend(form.answered?.iter().map(ToString::to_string));
@@ -385,11 +387,12 @@ impl Error {
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
-            Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             Error::Electors(a, b, c) => Error::Electors(a, b, c),
             Error::ElectsEvery(a, b) => Error::ElectsEvery(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
+            Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
@@ -592,6 +595,27 @@ impl Mistyped {
     }
 }
 
+/// What [`Error::ByName`] says of the retract of `name`, which `rules`
+/// define.
+fn by_name(name: &str, rules: &[String]) -> String {
+    let refused = format!("`(retract :{name})` names no rule: a rule is retracted by its entity");
+    match rules {
+        [] => {
+            format!("{refused}, `(retract rule:…)`, and a fact by its subject, relation and value")
+        }
+        _ => {
+            let each: Vec<String> = rules
+                .iter()
+                .map(|rule| format!("`(retract {rule})`"))
+                .collect();
+            format!(
+                "{refused}, and what is known here of that name is retracted by {}",
+                each.join(" and ")
+            )
+        }
+    }
+}
+
 /// What [`Error::Supplants`] says: `claim` would replace `earlier`, a
 /// claim as written, or the relation a concept inferred its claim of.
 fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
@@ -599,8 +623,9 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
         true => format!(
             "{claim} would take the place of the claim a concept of {earlier} gave it: what \
              reads {earlier} would stop reading what that concept derived or what was written \
-             under its claim; give the claim another name, or, for a concept written anew, \
-             declare the claim first and write the concept over it"
+             under its claim; give the claim another name, or retract the concept's rules and \
+             write the claim and then the concept, in one text or in two, and any rule that \
+             reads {earlier} after them"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \
@@ -1041,15 +1066,6 @@ pub enum Error {
     /// the second given.
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
-    /// Two definitions of a concept that infers its claim whose heads
-    /// give different members, or one member two types, in one document
-    /// or the second in a later one: the first head (or the claim the
-    /// earlier document inferred), the second, and the concept's name.
-    #[error(
-        "{0} and {1} define {2} with different members: every definition of a concept gives the \
-         record of its head the same members, each of one type"
-    )]
-    Unlike(String, String, String),
     /// Two definitions of one relation whose heads elect its record
     /// differently, `{:at (max ?t)}` and `{:at (min ?t)}`, in one document
     /// or the second in a later one: the relation, how the one that stands
@@ -1067,13 +1083,14 @@ pub enum Error {
          without the `*`, or leave the elector out"
     )]
     ElectsEvery(String, String),
-    /// A member of a concept that its premises read by listings with no
-    /// case in common, so that it can hold no value: the head as written,
-    /// the member, and the listings, in one order whatever order the
+    /// A member of a concept, or a variable, that its premises read by
+    /// listings with no case in common, so that it can hold no value: the
+    /// head as written, or a read of the variable, the member or the
+    /// variable, and the listings, in one order whatever order the
     /// premises are in.
     #[error(
         "{0} gives {1} a value its premises read as {read}: no case is in all of them, so there \
-         is no such value and the concept would hold nothing",
+         is no such value and nothing would be answered",
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
@@ -1086,6 +1103,22 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A retraction, by its entity, of one of several rules a form before
+    /// it in the same text stands for, as a macro's that concludes two
+    /// concepts: the rule and the relation it derives. A form of a text is
+    /// read whole or not at all, so what uses the rules left could not be
+    /// told from what uses the one retracted.
+    #[error(
+        "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
+         the text retracts it without the rest: retract it in a text of its own, after this one"
+    )]
+    RetractedPart(String, String),
+    /// A retract of a name alone, `(retract :todo/open)`: the name, and the
+    /// entities of the rules known here that define it, sorted. A rule is
+    /// retracted by its entity: a name may be defined by several, some of
+    /// them other writers'.
+    #[error("{}", by_name(.0, .1))]
+    ByName(String, Vec<String>),
     /// A handler that sends a command's required field from a variable
     /// the view reads only under `(option …)`, which a row may hold no
     /// value of: the event's kind, the command, the field and the

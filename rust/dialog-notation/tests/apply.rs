@@ -45,8 +45,9 @@ impl Document {
     }
 
     async fn apply(&mut self, text: &str) -> Result<Applied, ApplyError> {
-        let checked = check(&mut self.analyzer, text);
-        apply(&self.branch, &checked, &self.operator).await
+        let checked = check(&self.analyzer, text);
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
+        Ok(applied)
     }
 
     /// What `select` answers, each as text, sorted.
@@ -125,10 +126,10 @@ async fn it_applies_nothing_of_a_refused_document() -> Result<()> {
 /// change nothing.
 #[dialog_common::test]
 async fn it_installs_a_rule_written_twice_once() -> Result<()> {
-    let mut document = Document::open().await?;
+    let document = Document::open().await?;
     let rule = r#"(induce {:when   #{(?t :n/v 3)}
                            :assert #{(?t :m/tag* "seen")}})"#;
-    let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
+    let checked = check(&document.analyzer, &format!("{rule} {rule}"));
     assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
     Ok(())
 }
@@ -149,10 +150,7 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
     let held = vec!["(x:1 :n/v 1)".to_string()];
     let none = Vec::<String>::new();
 
-    let checked = check(
-        &mut document.analyzer,
-        &format!("{assert} {retract} {assert}"),
-    );
+    let checked = check(&document.analyzer, &format!("{assert} {retract} {assert}"));
     assert_eq!(checked.steps().len(), 3, "{:?}", checked.steps());
     document
         .apply(&format!("{assert} {retract} {assert}"))
@@ -182,7 +180,7 @@ async fn it_runs_a_write_written_again_in_its_place() -> Result<()> {
 
     let rule = r#"(induce {:when   #{(?t :n/v 1)}
                            :assert #{(?t :m/tag* "seen")}})"#;
-    let checked = check(&mut document.analyzer, &format!("{rule} {rule}"));
+    let checked = check(&document.analyzer, &format!("{rule} {rule}"));
     assert_eq!(checked.steps().len(), 1, "{:?}", checked.steps());
     Ok(())
 }
@@ -203,15 +201,22 @@ async fn it_reports_the_select_a_select_repeats() -> Result<()> {
             (vec![again, m, again, m], vec![(2, 0), (3, 1)]),
         ] {
             let mut document = Document::open().await?;
-            check_forms(
-                &mut document.analyzer,
+            let claims = check_forms(
+                &document.analyzer,
                 "(claim (:q/v* integer) :xyz.q/v)
                  (claim (:o/m integer) :xyz.o/m)
                  (claim (:o/again integer) :xyz.o/m)",
             );
-            let checked = check_forms(&mut document.analyzer, &forms.join(" "));
+            document.analyzer.applied(&claims);
+            let checked = check_forms(&document.analyzer, &forms.join(" "));
             let transaction = document.branch.transaction();
-            let (_, report) = stage(transaction, &checked, &document.operator).await?;
+            let (_, report) = stage(
+                transaction,
+                &document.analyzer,
+                &checked,
+                &document.operator,
+            )
+            .await?;
             let repeats: Vec<(usize, usize)> = report
                 .forms
                 .iter()
@@ -234,9 +239,9 @@ async fn it_reports_the_select_a_select_repeats() -> Result<()> {
 /// again `Repeats` the form it repeats, installed once.
 #[dialog_common::test]
 async fn it_reports_what_each_form_staged() -> Result<()> {
-    let mut document = Document::open().await?;
+    let document = Document::open().await?;
     let checked = check_forms(
-        &mut document.analyzer,
+        &document.analyzer,
         r#"(claim (:q/v* integer) :xyz.q/v)
            (assert (x:1 :n/v 1))
            (select (?t :m/tag* ?g))
@@ -246,7 +251,13 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     :assert #{(?t :m/tag* "ruled")}})"#,
     );
     let transaction = document.branch.transaction();
-    let (transaction, report) = stage(transaction, &checked, &document.operator).await?;
+    let (transaction, report) = stage(
+        transaction,
+        &document.analyzer,
+        &checked,
+        &document.operator,
+    )
+    .await?;
     let did: Vec<String> = report
         .forms
         .iter()
@@ -257,6 +268,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                 .map(|did| match did {
                     Did::Asserted(statement) => format!("asserted {:?}", statement.this),
                     Did::Retracted(statement) => format!("retracted {:?}", statement.this),
+                    Did::NotStored(statement) => format!("not stored {:?}", statement.this),
                     Did::Issued(_) => "issued".into(),
                     Did::Installed(kind, entity) => {
                         format!("installed {kind:?} {}", entity.is_some())
@@ -303,9 +315,15 @@ async fn it_stages_nothing_of_a_refused_document_and_what_check_forms_kept() -> 
     let mut document = Document::open().await?;
     let before = document.branch.revision();
     let text = r#"(assert (x:1 :k/lvl "a")) (assert (x:2 :k/nope "b"))"#;
-    let checked = check(&mut document.analyzer, text);
-    let (transaction, report) =
-        stage(document.branch.transaction(), &checked, &document.operator).await?;
+    let checked = check(&document.analyzer, text);
+    document.analyzer.applied(&checked);
+    let (transaction, report) = stage(
+        document.branch.transaction(),
+        &document.analyzer,
+        &checked,
+        &document.operator,
+    )
+    .await?;
     assert!(
         report
             .forms
@@ -321,9 +339,14 @@ async fn it_stages_nothing_of_a_refused_document_and_what_check_forms_kept() -> 
     document.branch.refresh(&document.operator).await?;
     assert_eq!(document.branch.revision(), before);
 
-    let checked = check_forms(&mut document.analyzer, text);
-    let (transaction, report) =
-        stage(document.branch.transaction(), &checked, &document.operator).await?;
+    let checked = check_forms(&document.analyzer, text);
+    let (transaction, report) = stage(
+        document.branch.transaction(),
+        &document.analyzer,
+        &checked,
+        &document.operator,
+    )
+    .await?;
     assert!(report.forms[0].refused.is_none() && report.forms[1].refused.is_some());
     transaction
         .commit()
@@ -345,12 +368,18 @@ async fn it_stages_a_document_into_a_stacks_transaction() -> Result<()> {
     let mut document = Document::open().await?;
     let stack = document.branch.stack().perform(&document.operator).await?;
     let checked = check(
-        &mut document.analyzer,
+        &document.analyzer,
         r#"(assert (x:7 :n/v 1))
            (induce {:when   #{(?t :n/v 1)}
                     :assert #{(?t :m/tag* "stacked")}})"#,
     );
-    let (transaction, report) = stage(stack.transaction(), &checked, &document.operator).await?;
+    let (transaction, report) = stage(
+        stack.transaction(),
+        &document.analyzer,
+        &checked,
+        &document.operator,
+    )
+    .await?;
     assert!(
         matches!(report.forms[0].did.as_slice(), [Did::Asserted(_)]),
         "{report:?}"
@@ -382,7 +411,7 @@ async fn it_stages_a_document_into_a_stacks_transaction() -> Result<()> {
 async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()> {
     let mut document = Document::open().await?;
     let mut checked = check(
-        &mut document.analyzer,
+        &document.analyzer,
         r#"(assert (x:1 :k/lvl "a"))
            (select (?t :k/lvl ?l))
            (select (x:1 :k/lvl ?l))"#,
@@ -395,7 +424,13 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
         panic!("no query: {:?}", checked.step_forms());
     };
     query.select.terms = dialog_query::Parameters::new();
-    let applied = apply(&document.branch, &checked, &document.operator).await?;
+    let applied = apply(
+        &mut document.analyzer,
+        &document.branch,
+        &checked,
+        &document.operator,
+    )
+    .await?;
     let forms: Vec<usize> = applied.answers.forms.iter().map(|form| form.form).collect();
     assert_eq!(forms, vec![1, 2]);
     assert!(

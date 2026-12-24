@@ -249,6 +249,11 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_unconstrained`].
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.every().is_unconstrained()
+    }
+
     /// The read of every claim, the one this read elects among.
     fn every(&self) -> &AttributeQueryAll {
         match self {
@@ -362,8 +367,8 @@ impl DynamicAttributeQuery {
     ///
     /// A read of a named relation first asks the environment whether
     /// any rule derives the relation ([`DerivesRelation`]), which it
-    /// answers from the relations its rule set derives, kept beside that
-    /// set, without reading storage. While none does, the read is the
+    /// looks up by the relation's own keys and keeps while its rules are
+    /// unchanged. While none does, the read is the
     /// scan of the written facts, which each cardinality variant boxes
     /// where it builds it, and asks for no rules. When one may, it asks
     /// for the rules deducing into the relation, as a concept read of
@@ -469,6 +474,12 @@ impl DynamicAttributeQuery {
             },
             is => is.clone(),
         };
+        self.reading(of, is)
+    }
+
+    /// This read of the entity `of` and the value `is`, every other term
+    /// as it is: how a caller names a blank it needs bound.
+    pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
         let query = DynamicAttributeQuery::new(
             self.the().clone(),
             of,
@@ -622,7 +633,13 @@ impl DynamicAttributeQuery {
     /// The read of the attribute concept over `relation` this read makes,
     /// at `key` where `relation` is a keyed collection.
     fn read_of(&self, relation: The, key: Option<Term<Any>>) -> (ConceptQuery, Option<Ranking>) {
-        let mut descriptor = AttributeDescriptor::over(relation, "", self.cardinality(), None);
+        // A ranking chooses among every value, so the stored ones are read as
+        // many: under cardinality one the scan hands over the newest alone.
+        let cardinality = match self.ranking() {
+            Some(_) => Cardinality::Many,
+            None => self.cardinality(),
+        };
+        let mut descriptor = AttributeDescriptor::over(relation, "", cardinality, None);
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), self.of().clone().into());
         terms.insert(ConceptDescriptor::VALUE.to_string(), self.is().clone());

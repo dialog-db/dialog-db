@@ -731,6 +731,21 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     if let Some(kind) = kind {
         held = wrap(&kind, held)?;
     }
+    if let Some((cases, _)) = super::listing(option(&fact.is).unwrap_or(&fact.is)) {
+        held = Syntax::Application(
+            Box::new(Syntax::Constant(syntax::entity(&format!(
+                "{}:",
+                primitive::ONLY
+            ))?)),
+            Parameters {
+                items: vec![held],
+                terms: BTreeMap::from([(
+                    "cases".into(),
+                    Syntax::Tuple(cases.into_iter().map(keyword).collect()),
+                )]),
+            },
+        );
+    }
     let (cardinality, elector) = match fact.selector {
         Selector::One => ("one", None),
         Selector::Many => ("many", None),
@@ -829,7 +844,9 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     let inner = || operand.items.first().and_then(reported);
     match word {
         Some("one" | "many" | "max" | "min") => inner(),
-        Some(word) if word == primitive::IN || word == primitive::DEDUCED => inner(),
+        Some(word) if [primitive::IN, primitive::DEDUCED, primitive::ONLY].contains(&word) => {
+            inner()
+        }
         Some(word) if word == primitive::CHANNEL => inner(),
         Some(word) if word == primitive::OPTIONAL => {
             let inner = inner()?;

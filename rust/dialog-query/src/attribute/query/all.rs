@@ -912,18 +912,21 @@ impl AttributeQueryAll {
             },
         );
 
+        // Every fact has the one cause ([`CAUSE`]), so a bound one is
+        // nothing to look up by: the scan needs another slot supplied.
         schema.insert(
             "cause".to_string(),
             Field {
                 description: "Causal stamp of the relation".to_string(),
                 content_type: Some(Kind::from(Type::Bytes)),
-                requirement: slot,
+                requirement: Requirement::Optional,
                 cardinality: Cardinality::One,
             },
         );
 
-        // The layer never constrains the lookup by itself: bound, it
-        // narrows the read to one layer; unbound, the scan binds it.
+        // Bound, the layer narrows the read to one layer; unbound, the
+        // scan binds it. It is not enough to look up by: the layer can be
+        // the primary, and the scan then reads every fact there is.
         schema.insert(
             "in".to_string(),
             Field {
@@ -951,6 +954,20 @@ impl AttributeQueryAll {
         }
 
         schema
+    }
+
+    /// Whether nothing can constrain this scan, whatever runs before it:
+    /// it holds no constant and no range to look up by, and names no
+    /// variable that another premise could bind to one. A layer is not
+    /// one of them: scanning by it alone reads every fact it holds.
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.the.is_blank()
+            && self.of.is_blank()
+            && self.is.is_blank()
+            && matches!(
+                Selector::<Constrained>::try_from(&self.clone().with_layer(Term::blank())),
+                Err(EvaluationError::EmptySelector { .. })
+            )
     }
 
     /// Estimate cost for Cardinality::Many semantics.
@@ -1733,9 +1750,8 @@ mod tests {
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::the;
-    use crate::type_system::{Interval, IntervalBound, NameShape, Refinement, Views};
+    use crate::type_system::{Conformance, Interval, IntervalBound, NameShape, Refinement, Views};
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
-    use std::collections::BTreeSet;
 
     /// A prefix refinement stamped onto a variable term becomes a
     /// range bound on the selector — the end of the
@@ -2014,9 +2030,10 @@ mod tests {
             Primitive::STRING_LIKE,
             Refinement {
                 prefix: None,
-                conforms: BTreeSet::default(),
+                conforms: Conformance::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {
@@ -2062,9 +2079,10 @@ mod tests {
             Primitive::from(Type::Symbol),
             Refinement {
                 prefix: None,
-                conforms: BTreeSet::default(),
+                conforms: Conformance::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {

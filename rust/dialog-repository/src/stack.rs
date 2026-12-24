@@ -850,6 +850,7 @@ impl Stack {
                 .collect(),
             session: None,
             unshared: Vec::new(),
+            earlier: None,
         }
     }
 
@@ -927,6 +928,9 @@ mod keyed_read_layers_tests;
 
 #[cfg(test)]
 mod derived_errors_tests;
+
+#[cfg(test)]
+mod retractions_tests;
 
 #[cfg(test)]
 mod staged_retraction_tests;

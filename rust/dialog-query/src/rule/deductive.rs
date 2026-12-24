@@ -919,6 +919,12 @@ impl DeductiveRule {
         }
     }
 
+    /// Whether this rule is `other` itself, or a clone of it: told without
+    /// an identity being computed.
+    pub(crate) fn shares_analysis(&self, other: &DeductiveRule) -> bool {
+        Arc::ptr_eq(&self.analysis, &other.analysis)
+    }
+
     /// This rule's stored body: its canonical spelling in the current
     /// [body format](crate::rule::body), the same bytes for every
     /// spelling of the rule, so a rule's body is found by encoding the

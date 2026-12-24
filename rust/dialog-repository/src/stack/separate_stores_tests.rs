@@ -95,6 +95,8 @@ use crate::{
     SiteAddress, Stack, SyncError, Tracking, TreeReference,
 };
 
+mod rewritten_fact_tests;
+
 /// One replica: a peer with a store of its own, its repository, and the
 /// stack on the branch it syncs with the remote.
 struct Apart<S: PeerSpace> {
@@ -1290,6 +1292,188 @@ async fn it_reads_a_claim_it_could_not_fetch_once_a_sync_reaches_the_remote_on_t
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
     back_online(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+}
+
+/// A stack of ten layers a peer declared, one between the others at a tree
+/// `a` cannot read, offline, and the others at trees `a` holds whole. With
+/// `rooted`, `a` holds the root of the tree and nothing under it, so the
+/// revision reads and the tree's declarations do not. Without, `a` never
+/// fetched a block of it.
+///
+/// The layers are read together as the stack opens, and what each read
+/// found is applied to its own layer: the stack opens, the one layer alone
+/// is reported, and a read of it fails naming its tree and the block that is
+/// missing. The layers before it and after it read what `b` wrote.
+async fn one_of_ten_unread<S: PeerSpace>(replicas: Vec<Apart<S>>, rooted: bool) -> Result<()> {
+    use dialog_capability::Provider;
+    use dialog_common::Blake3Hash;
+    use dialog_corpus::tree::CorpusNode;
+
+    let (mut a, mut b) = pair(replicas);
+    let beside = (0..4)
+        .map(|index| format!("memory:before{index}"))
+        .chain((0..5).map(|index| format!("memory:over{index}")))
+        .map(|name| Ok(name.parse()?))
+        .collect::<Result<Vec<Entity>>>()?;
+    let mut declared = b.stack.primary().transaction();
+    for layer in &beside {
+        declared = declared.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+    }
+    declared.commit().publish().perform(&b.operator).await?;
+    b.reopen().await?;
+    b.commit(many("b").0).await?;
+    for layer in &beside {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: QueryRelation::from("doc/note".parse::<Relation>()?),
+            of: "doc:beside".parse()?,
+            is: Value::String(format!("in {layer}")),
+            cardinality: Some(Cardinality::Many),
+        }
+        .at(layer.clone())
+        .assert(&mut changes);
+        b.commit(changes).await?;
+    }
+    b.sync(Download::QueriedRanges).await?;
+    a.pull_unfetched().await?;
+    a.offline().await?;
+
+    let theirs = b.stack.pointed(&notes()).expect("b points the layer");
+    let root = Blake3Hash::from(*theirs.tree.hash());
+    let subject = b.stack.primary().of();
+    let under = reachable_blocks(&b.operator, subject, once(root.clone())).await?;
+    assert!(under.len() > 1, "the tree has blocks under its root");
+    let mut given: Vec<_> = rooted.then(|| root.clone()).into_iter().collect();
+    for layer in &beside {
+        let pointed = b.stack.pointed(layer).expect("b points the layer");
+        let root = Blake3Hash::from(*pointed.tree.hash());
+        given.extend(reachable_blocks(&b.operator, subject, once(root)).await?);
+    }
+    let mut nodes = Vec::new();
+    for block in given {
+        let read = nodes::Read::new(b.stack.primary().subject(), block);
+        let node = Provider::<nodes::Read<CorpusNode>>::execute(&b.operator, read).await?;
+        nodes.push(node.expect("b holds its own trees"));
+    }
+    nodes::Write::new(a.stack.primary().subject(), nodes)
+        .perform(&a.operator)
+        .await?;
+
+    a.reopen().await?;
+    let durables = a.stack.durables();
+    let place = durables.layers().iter().position(|layer| *layer == notes());
+    assert_eq!(place, Some(4), "{:?}", durables.layers());
+    let aside: Vec<Entity> = a
+        .stack
+        .set_aside()
+        .into_iter()
+        .map(|aside| aside.layer)
+        .collect();
+    assert_eq!(aside, vec![notes()], "only the unread layer is reported");
+    let refused = read(&a.stack, &a.operator).await;
+    let missing = |block: &Blake3Hash| (*block != root) == rooted;
+    assert!(
+        under
+            .iter()
+            .filter(|block| missing(block))
+            .any(|block| unread_layer_at(&refused, &theirs.tree, block.as_bytes())),
+        "{refused:?}"
+    );
+    for layer in &beside {
+        assert_eq!(
+            a.stack.pointed(layer),
+            b.stack.pointed(layer),
+            "{layer} stands where b's claim names"
+        );
+        let query = AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>()?))
+                .of(Term::<Entity>::var("e"))
+                .is(Term::<String>::var("v")),
+        )
+        .with_layer(Term::Constant(Value::Entity(layer.clone())));
+        let found: Vec<dialog_query::Claim> = a
+            .stack
+            .query()
+            .select(query)
+            .perform(&a.operator)
+            .try_vec()
+            .await?;
+        let found: Vec<Value> = found.into_iter().map(|claim| claim.is).collect();
+        assert_eq!(found, vec![Value::String(format!("in {layer}"))]);
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_that_does_not_read_through() -> Result<()> {
+    let seed = Seed::new(87_001);
+    let _entropy = seed.entropy();
+    one_of_ten_unread(apart(&seed, volatile_peers(&seed, 2).await).await?, true).await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_that_does_not_read_through_on_the_filesystem() -> Result<()>
+{
+    let seed = Seed::new(87_002);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_of_ten_unread(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+        true,
+    )
+    .await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_it_never_fetched() -> Result<()> {
+    let seed = Seed::new(87_003);
+    let _entropy = seed.entropy();
+    one_of_ten_unread(apart(&seed, volatile_peers(&seed, 2).await).await?, false).await
+}
+
+#[dialog_common::test]
+async fn it_opens_the_layers_beside_one_it_never_fetched_on_the_filesystem() -> Result<()> {
+    let seed = Seed::new(87_004);
+    let _entropy = seed.entropy();
+    let root = tempfile::tempdir()?;
+    one_of_ten_unread(
+        apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?,
+        false,
+    )
+    .await
+}
+
+/// A cardinality-one write of the number a durable layer answers with leaves
+/// the layer where it is, also with a `4.3` beside it that reads as 4 too
+/// (#1426).
+#[dialog_common::test]
+async fn it_leaves_the_elected_number_of_a_durable_layer() -> Result<()> {
+    let seed = Seed::new(142_601);
+    let _entropy = seed.entropy();
+    let (a, _b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+    let write = |is: Value, cardinality| -> Result<Changes> {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: QueryRelation::from("doc/size".parse::<Relation>()?),
+            of: "doc:sized".parse()?,
+            is,
+            cardinality: Some(cardinality),
+        }
+        .at(notes())
+        .assert(&mut changes);
+        Ok(changes)
+    };
+    for number in [Value::Float(4.3), Value::UnsignedInt(4)] {
+        a.commit(write(number, Cardinality::Many)?).await?;
+    }
+    let before = a.stack.pointed(&notes());
+    a.commit(write(Value::UnsignedInt(4), Cardinality::One)?)
+        .await?;
+    assert_eq!(a.stack.pointed(&notes()), before, "the write does nothing");
+    a.commit(write(Value::UnsignedInt(5), Cardinality::One)?)
+        .await?;
+    assert_ne!(a.stack.pointed(&notes()), before, "another number moves it");
+    Ok(())
 }
 
 /// `doc/tag` of `doc:<id>` as `tag <id>`, in the primary.
@@ -2561,19 +2745,19 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
     retraction_through(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
-/// One block of a replica's own claim, the layer's newest, is on no
-/// store: an interior block under the root, which the stack reads
-/// nowhere on its own account, so it opens with nothing reported, and
-/// which an assertion into the layer, a retraction from it and a rule
-/// reading it all read. Each is refused with its own error, naming the
-/// layer, the tree and the block, whatever order they run in, on the
+/// The blocks of a replica's own claim, the layer's newest, are on no
+/// store but for the ones the stack reads on its own account, so it opens
+/// with nothing reported. An assertion into the layer, a retraction from
+/// it and a rule reading it each read one that is missing. Each is refused
+/// with its own error, naming the layer, the tree and a missing block,
+/// whatever order they run in, on the
 /// first run of each and the run after it: the assertion and the
 /// retraction with `LayerUnread`, the commit whose rule reads the layer,
 /// writing nothing into it, with `Fact(UnreadLayer)`. None writes
 /// anything, and after the first the layer stands at the tree and is
-/// reported. The assertion and the retraction write the attribute the
-/// rule reads, so each fires the rule, whose read meets the block before
-/// the write does: the write is refused as a write all the same.
+/// reported. The assertion writes the attribute the rule reads, so it
+/// fires the rule, whose read may meet a block before the write does: the
+/// write is refused as a write all the same.
 ///
 /// Before the layers re-review of round 5, one cause had up to four
 /// outcomes, by what ran before: a write gave `LayerUnread`, or
@@ -2581,7 +2765,7 @@ async fn it_refuses_a_retraction_from_a_tree_it_cannot_read_through_on_the_files
 /// first run and `Fact(UnreadLayer)` after it; a retraction gave
 /// `RetractionUnread`, which did not hold the tree as unread, so what
 /// ran after it saw nothing.
-async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
+async fn missing_blocks<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
     #[derive(Debug, Clone, Copy)]
     enum Write {
         Assertion,
@@ -2673,35 +2857,34 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         }
     };
 
-    // The block: the first of the tree's blocks the stack does not read
-    // on its own account that each of the three meets, the same for all.
-    let mut met = Vec::new();
+    // The blocks each of the three meets: every one the stack does not read
+    // on its own account is missing, and each write is refused at one. They
+    // need not meet the same one: a retraction and a rule's read share none.
+    let missing = |shown: &str| {
+        beyond
+            .iter()
+            .filter(|block| shown.contains(&block.as_bytes().to_base58()))
+            .count()
+            == 1
+    };
     for write in [Assertion, Retraction, RuleRead] {
         let (failing, _, stack) = open(beyond.clone()).await?;
         let refused = run(stack, failing, write).await;
-        let named: Vec<&Blake3Hash> = beyond
-            .iter()
-            .filter(|block| shown(&refused).contains(&block.as_bytes().to_base58()))
-            .collect();
-        assert!(named.len() == 1, "{write:?} names one block: {refused:?}");
-        met.push(named[0].clone());
+        assert!(
+            missing(&shown(&refused)),
+            "{write:?} names one block: {refused:?}"
+        );
     }
-    assert!(
-        met.iter().all(|block| *block == met[0]),
-        "the three meet one block first: {met:?}"
-    );
-    let block = met[0].clone();
 
     let refused_as = |write: Write, outcome: &Result<(), CommitError>| match write {
-        Assertion | Retraction => unwritable_layer_at(outcome, &own.tree, block.as_bytes()),
-        RuleRead => {
-            let block = block.as_bytes().to_base58();
-            matches!(
-                outcome,
-                Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
-                    if *layer == notes() && *tree == own.tree.to_string() && reason.contains(&block)
-            )
-        }
+        Assertion | Retraction => beyond
+            .iter()
+            .any(|block| unwritable_layer_at(outcome, &own.tree, block.as_bytes())),
+        RuleRead => matches!(
+            outcome,
+            Err(CommitError::Fact(DialogCorpusError::UnreadLayer { layer, tree, reason }))
+                if *layer == notes() && *tree == own.tree.to_string() && missing(reason)
+        ),
     };
     let variant = |outcome: &Result<(), CommitError>| match outcome {
         Ok(()) => "landed".to_string(),
@@ -2721,7 +2904,7 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
         [RuleRead, Assertion, Retraction],
         [RuleRead, Retraction, Assertion],
     ] {
-        let (failing, branch, stack) = open(vec![block.clone()]).await?;
+        let (failing, branch, stack) = open(beyond.clone()).await?;
         assert_eq!(reports(&stack), Vec::<String>::new(), "{order:?}: opens");
         let head = branch.revision();
         for write in order {
@@ -2752,19 +2935,19 @@ async fn one_cause<S: PeerSpace>(replicas: Vec<Apart<S>>) -> Result<()> {
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order() -> Result<()> {
+async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order() -> Result<()> {
     let seed = Seed::new(4171);
     let _entropy = seed.entropy();
-    one_cause(apart(&seed, volatile_peers(&seed, 2).await).await?).await
+    missing_blocks(apart(&seed, volatile_peers(&seed, 2).await).await?).await
 }
 
 #[dialog_common::test]
-async fn it_refuses_each_write_through_one_missing_block_alike_in_any_order_on_the_filesystem()
+async fn it_refuses_each_write_through_a_missing_block_alike_in_any_order_on_the_filesystem()
 -> Result<()> {
     let seed = Seed::new(4172);
     let _entropy = seed.entropy();
     let root = tempfile::tempdir()?;
-    one_cause(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
+    missing_blocks(apart(&seed, filesystem_peers(&seed, 2, root.path()).await?).await?).await
 }
 
 /// [`quiesce`], for replicas of which one published a head without the

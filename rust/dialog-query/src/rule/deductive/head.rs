@@ -24,8 +24,9 @@ use crate::rule::deductive::{DeductiveRule, Origin};
 use crate::rule::write::{Polarity, Write, Writes};
 use crate::rule::{compile_internal, compile_selective};
 use crate::term::Term;
-use crate::type_system::{Primitive, Type as Kind};
+use crate::type_system::{Primitive, Type as Kind, reads_concluded};
 use crate::types::Any;
+use crate::types::Type as ValueType;
 
 /// One attribute of a rule's head, and the rule re-headed to derive
 /// that attribute alone.
@@ -56,6 +57,16 @@ impl DeductiveRule {
             self.conclusion().attribute_field().map(|(_, field)| field)
         } else {
             None
+        }
+    }
+
+    /// Whether a read declaring the type `read` over the relation this
+    /// head concludes reads it ([`reads_concluded`]): `true` for a rule
+    /// that is not one attribute's head, which no type narrows.
+    pub fn concludes_for(&self, read: Option<ValueType>) -> bool {
+        match self.conclusion().attribute_field() {
+            Some((_, field)) => reads_concluded(read, field.content_type()),
+            None => true,
         }
     }
 

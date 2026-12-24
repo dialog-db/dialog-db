@@ -63,6 +63,15 @@
 (concept (cfg:sidebar :sidebar/top {:at (max ?at)})
   (?layer :layer/rank {:at ?at}))
 
+; The highest valid position any layer has, which a new layer goes after.
+; `dialog/position` between a place and itself is that place, and for a
+; text that is no position, as a peer can write, another one: so only
+; valid positions are ranked, and no text a peer wrote stands in for the
+; last of them.
+(concept (cfg:sidebar :sidebar/last {:at (max ?at)})
+  (?layer :layer/rank {:at ?at})
+  ({:member ?layer :after ?at :before ?at} dialog/position ?at))
+
 ; The layer just below another: of the lower ranks, the highest.
 (concept (?layer :layer/below {:at (max ?at) :layer ?other})
   (?layer :layer/rank {:at ?mine})
@@ -82,8 +91,15 @@
 (induce {:when   #{(_ :todo/create-layer! {:name ?name})
                    ({:name ?name} layer/memory ?layer)
                    (unless (?layer :layer/rank _))
-                   (cfg:sidebar :sidebar/top {:at ?top})
-                   ({:member ?layer :after ?top :before ""} dialog/position ?at)}
+                   (cfg:sidebar :sidebar/last {:at ?last})
+                   ({:member ?layer :after ?last :before ""} dialog/position ?at)}
+         :assert #{(?layer :layer/type :branch :layer/label ?name :layer/position ?at)
+                   (cfg:sidebar :sidebar/layer* ?layer)}})
+(induce {:when   #{(_ :todo/create-layer! {:name ?name})
+                   ({:name ?name} layer/memory ?layer)
+                   (unless (?layer :layer/rank _))
+                   (unless (cfg:sidebar :sidebar/last _))
+                   ({:member ?layer :after "" :before ""} dialog/position ?at)}
          :assert #{(?layer :layer/type :branch :layer/label ?name :layer/position ?at)
                    (cfg:sidebar :sidebar/layer* ?layer)}})
 
@@ -257,10 +273,12 @@
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/position ?at :in ?layer))
 
-; The greatest position of the todo list.
+; The greatest valid position of the todo list, as `:sidebar/last` is of
+; the layers.
 (concept (cfg:sidebar :todo/last {:at (max ?at)})
   (?todo :todo/listed _)
-  (?todo :todo/placed {:at ?at}))
+  (?todo :todo/placed {:at ?at})
+  ({:member ?todo :after ?at :before ?at} dialog/position ?at))
 
 (induce {:when   #{(_ :todo/add! {:title ?title :at ?at})
                    ({:title ?title :at ?at} entity/from ?todo)

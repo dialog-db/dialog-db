@@ -239,7 +239,7 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
             )),
         }
     }
-    let analysis = analyzer.clone().analyze(&trees);
+    let analysis = analyzer.analyze(&trees);
     for diagnostic in &analysis.diagnostics {
         // The way to what is said starts at the tree, by its place among
         // the trees analyzed, which is its place among the forms given
@@ -341,11 +341,12 @@ fn word(error: &Error) -> &str {
         Error::ClaimLayer(..) => "claim-layer",
         Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
-        Error::Unlike(..) => "unlike",
         Error::Electors(..) => "electors",
         Error::ElectsEvery(..) => "elects-every",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
+        Error::RetractedPart(..) => "retracted-part",
+        Error::ByName(..) => "by-name",
         Error::Shape(_) => "shape",
         Error::Unfilled(..) => "unfilled",
         Error::StarredView(_) => "starred-view",

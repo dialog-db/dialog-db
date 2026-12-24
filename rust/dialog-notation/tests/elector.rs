@@ -104,11 +104,12 @@ async fn pull(into: &Notebook, from: &Notebook) -> Result<()> {
 /// What the check refuses of `last`, evaluated after `before`.
 fn refused(before: &str, last: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let first = check(&mut analyzer, before);
+    let first = check(&analyzer, before);
     if let Some(refusal) = first.refusals().next() {
         bail!("{before}: {}", refusal.message);
     }
-    Ok(check(&mut analyzer, last)
+    analyzer.applied(&first);
+    Ok(check(&analyzer, last)
         .refusals()
         .map(|refusal| refusal.message.clone())
         .collect())
@@ -354,8 +355,8 @@ async fn it_sets_aside_the_rules_an_unreleased_build_stored() -> Result<()> {
 
 /// The rules `definition` compiles to, evaluated after [`CLAIMS`].
 fn compiled(definition: &str) -> Result<Vec<DeductiveRule>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, &format!("{CLAIMS} {definition}"));
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &format!("{CLAIMS} {definition}"));
     if let Some(refusal) = checked.refusals().next() {
         bail!("{definition}: {}", refusal.message);
     }
@@ -372,10 +373,12 @@ fn compiled(definition: &str) -> Result<Vec<DeductiveRule>> {
 /// What the check refuses `last` with, evaluated after `before`.
 fn refusals(before: &str, last: &str) -> Result<Vec<Refused>> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    if let Some(refusal) = check(&mut analyzer, before).refusals().next() {
+    let first = check(&analyzer, before);
+    if let Some(refusal) = first.refusals().next() {
         bail!("{before}: {}", refusal.message);
     }
-    Ok(check(&mut analyzer, last)
+    analyzer.applied(&first);
+    Ok(check(&analyzer, last)
         .refusals()
         .filter_map(|refusal| refusal.refusal.clone())
         .collect())
