@@ -1,26 +1,45 @@
 //! Experiments for `design/macros/stored-definitions-design.md`.
 //!
-//! The design stores a rule about syntax as one ordinary rule whose body
-//! holds the pattern and the template as the forms the author wrote, in
-//! the body's own encoding, with the rule's variables named by the
-//! engine's canonical labelling. These tests build that body for the
-//! rules the document shows, from their text, and measure it:
+//! The design was revised after review, and this file holds the
+//! experiments of both versions.
 //!
-//! - its bytes, beside the bytes of the same pattern as the value the
-//!   notation keeps a form as;
-//! - that two spellings of a rule (other names, premises, set members or
-//!   keys in another order) are one body, byte for byte;
-//! - what the labelling does with members that are alike but for their
-//!   variables, and over generated rules;
-//! - that a rule read back from its body alone is stored again as the
-//!   same body and expands a form as the rule as written does;
-//! - with `integration-tests`, that such a body pushed by one replica is
-//!   found by its word on a second that held no block, and compiles a
-//!   form there (`synced`).
+//! **What the revised design stores**: the ordinary rules a rule about
+//! syntax compiles to on the engine alone, in the engine's body of
+//! today, under the entities the engine gives them. Measured by:
 //!
-//! The body built here is the proposed one, not one the engine reads:
-//! nothing in the crates is changed. The labelling is the engine's own
-//! (`dialog_query::rule::canonical::labelling`), given atoms made here.
+//! - `what_one_rule_lowers_to_alone_and_among_others`: the rules each
+//!   example rule compiles to, with their bytes and entities (the lines
+//!   `VECTOR`, kept in `design-vectors.txt`); that each decodes, is
+//!   stored as its entity and encodes again to the same bytes; that it
+//!   compiles to the same entities alone, among the others, and written
+//!   in another spelling;
+//! - `what_a_stored_rule_is_without_its_name_in_the_conclusion`: the
+//!   same rules with the rule's name taken out of what they conclude,
+//!   as his decision of 2026-12-24 asks: the engine reads them, and one
+//!   rule under two names or none is one entity;
+//! - `what_a_set_in_a_pattern_compiles_to_today`: what the two
+//!   evaluators answer for a set in a pattern;
+//! - `what_lowering_at_load_costs`: decoding stored rules beside
+//!   compiling them from text;
+//! - `richer_claims_as_attribute_declarations`: a claim as a content of
+//!   its own;
+//! - with `integration-tests`,
+//!   `synced::it_syncs_the_ordinary_rule_a_rule_about_syntax_compiles_to`:
+//!   such rules pushed by one replica are found by their word on a
+//!   second that held no block, and the engine reads them there.
+//!
+//! **What the first version stored, now withdrawn**: one rule whose body
+//! holds the pattern and the template as the forms the author wrote
+//! (`Node`, `labelled`, `report` and the tests that use them, with the
+//! generator and `synced::it_syncs_a_rule_about_syntax_and_compiles_with_it`).
+//! They are kept as they were reviewed, as the record of that body and
+//! of what its labelling did. A reviewer found faults in that body which
+//! these tests do not repair; the document says which, and why the body
+//! is withdrawn.
+//!
+//! Nothing in the crates is changed. The labelling is the engine's own
+//! (`dialog_query::rule::canonical::labelling`), given atoms made here
+//! for the withdrawn body only.
 //!
 //! Every test prints lines that start `DESIGN`; the document cites them.
 //!
@@ -1076,7 +1095,7 @@ async fn a_claim_as_an_attribute_declaration() -> Result<()> {
 fn claimed(claim: &dialog_notation::DeclaredClaim) -> Ipld {
     let kind = spell(&node(&claim.claim.value.form()), &Naming::Holes);
     map([
-        ("format", Ipld::Integer(7)),
+        ("format", Ipld::Integer(1)),
         (
             "claim",
             map([
@@ -1342,6 +1361,199 @@ fn what_lowering_at_load_costs() -> Result<()> {
     Ok(())
 }
 
+/// What the lowering that exists gives for a rule about syntax, alone
+/// and with other rules beside it: how many ordinary rules, each with
+/// the entity the engine gives it and the bytes of its body. These are
+/// rules of today's format, which the engine evaluates as it is.
+///
+/// It reports whether the rules one rule lowers to are the same rules
+/// when others stand beside it, which is whether the lowering is a
+/// function of the one rule.
+#[test]
+fn what_one_rule_lowers_to_alone_and_among_others() -> Result<()> {
+    let lowered = |text: &str| -> Result<Vec<(String, String)>> {
+        let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
+            .map_err(|error| anyhow!("{error}"))?;
+        Ok(rules
+            .lowered()
+            .iter()
+            .flat_map(|lowered| {
+                lowered
+                    .rules
+                    .iter()
+                    .map(|rule| (lowered.name.clone(), rule.to_string()))
+            })
+            .collect())
+    };
+    let entities = |text: &str| -> Result<BTreeMap<String, usize>> {
+        let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
+            .map_err(|error| anyhow!("{error}"))?;
+        Ok(rules
+            .compiled()
+            .map(|rule| (rule.this().to_string(), rule.encode().len()))
+            .collect())
+    };
+    let each = [
+        ("a", SMALLEST),
+        ("b", EACH),
+        ("b-induce", INDUCE),
+        ("c", PAIRS),
+    ];
+    let mut alone = BTreeMap::new();
+    for (label, text) in each {
+        let given = entities(text)?;
+        let authored = lowered(text)?;
+        println!(
+            "DESIGN lowered {label}: {} ordinary rule(s), bodies of {:?} bytes, entities {:?}",
+            given.len(),
+            given.values().collect::<Vec<_>>(),
+            given
+                .keys()
+                .map(|entity| entity.chars().take(13).collect::<String>())
+                .collect::<Vec<_>>()
+        );
+        let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
+            .map_err(|error| anyhow!("{error}"))?;
+        for rule in rules.compiled() {
+            let body = rule.encode();
+            let again = DeductiveRule::decode(&body).map_err(|error| anyhow!("{error}"))?;
+            assert!(
+                again.stored_as(&rule.this()),
+                "a body is stored as its entity"
+            );
+            assert_eq!(again.encode(), body, "a body decoded encodes to itself");
+            println!(
+                "VECTOR {label} {} {} {}",
+                rule.this(),
+                body.len(),
+                body.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+        }
+        for (name, rule) in &authored {
+            println!("DESIGN lowered {label} {name}: {rule}");
+        }
+        alone.insert(label, given);
+    }
+    let together = entities(&format!("{SMALLEST}\n{EACH}\n{INDUCE}\n{PAIRS}"))?;
+    for (label, given) in &alone {
+        let kept = given
+            .keys()
+            .filter(|entity| together.contains_key(*entity))
+            .count();
+        println!(
+            "DESIGN lowered {label} among the other three: {kept} of its {} rules are the same entity",
+            given.len()
+        );
+    }
+    println!(
+        "DESIGN lowered: the four rules together lower to {} ordinary rules",
+        together.len()
+    );
+    // The same rule written with other variable names, and with its
+    // premises, members and entries in another order.
+    for (label, text, other) in [
+        ("a", SMALLEST, SMALLEST_RENAMED),
+        ("b", EACH, EACH_RESPELLED),
+        ("b-induce", INDUCE, INDUCE_RESPELLED),
+        ("c", PAIRS, PAIRS_RESPELLED),
+    ] {
+        let (one, two) = (entities(text)?, entities(other)?);
+        let alike = one
+            .keys()
+            .filter(|entity| two.contains_key(*entity))
+            .count();
+        println!(
+            "DESIGN lowered {label} respelled: {alike} of its {} rules are the same entity as \
+             compiled from the other spelling, which compiles to {}",
+            one.len(),
+            two.len()
+        );
+    }
+    let unnamed = entities(SMALLEST_UNNAMED)?;
+    let renamed = entities(
+        "(deduce (?form :syntax/expansion `(?todo :todo/overdue true))\n  \
+         (?form :syntax/form `(app/overdue ?todo)))",
+    )?;
+    println!(
+        "DESIGN lowered a with no name, respelled: the same entity: {}",
+        unnamed.keys().eq(renamed.keys())
+    );
+    Ok(())
+}
+
+/// What exists today for a set in a pattern, on the two evaluators: the
+/// rules the engine's lowering gives (their entities), and what each
+/// evaluator answers for a form with no member, one member and two.
+/// Nothing is asserted about which answer is right: the test records
+/// what a rule stored as it compiles today would do.
+#[tokio::test]
+async fn what_a_set_in_a_pattern_compiles_to_today() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let patterns = [
+        ("empty", "#{}"),
+        ("one-variable", "#{?m}"),
+        ("one-shaped", "#{(item ?a)}"),
+        ("two-alike", "#{(item ?a) (item ?b)}"),
+        ("two-unlike", "#{(item ?a) (other ?b)}"),
+        ("two-unlike-reordered", "#{(other ?b) (item ?a)}"),
+    ];
+    let forms = [
+        "(app/x #{})",
+        "(app/x #{(item 1)})",
+        "(app/x #{(item 1) (item 2)})",
+        "(app/x #{(item 1) (other 2)})",
+    ];
+    let mut entities = BTreeMap::new();
+    for (label, pattern) in patterns {
+        let text = format!(
+            "(deduce (?f :syntax/expansion `(app/seen true)) (?f :syntax/form `(app/x {pattern})))"
+        );
+        for eval in [Eval::Engine, Eval::Inverted] {
+            let rules = match Rules::read_by(&text, eval) {
+                Ok(rules) => rules,
+                Err(error) => {
+                    println!("DESIGN set {label} {eval:?}: refused when read: {error}");
+                    continue;
+                }
+            };
+            if matches!(eval, Eval::Engine) {
+                let given: Vec<String> = rules
+                    .compiled()
+                    .map(|rule| rule.this().to_string().chars().take(13).collect())
+                    .collect();
+                println!(
+                    "DESIGN set {label}: compiles to {} rule(s) {given:?}",
+                    given.len()
+                );
+                entities.insert(label, given);
+            }
+            let mut answers = Vec::new();
+            for form in forms {
+                let read = read(form)?;
+                let syntax = Syntax::try_from(read.first().ok_or_else(|| anyhow!("a form"))?)?;
+                let answer = match rules.expand(&[syntax], &operator).await {
+                    Ok(mut expanded) => match expanded.remove(0) {
+                        Ok(expanded) => format!("{} form(s)", expanded.forms.len()),
+                        Err(error) => format!("refused ({})", error.to_string().len()),
+                    },
+                    Err(error) => format!("failed ({})", error.to_string().len()),
+                };
+                answers.push(format!("{form} -> {answer}"));
+            }
+            println!("DESIGN set {label} {eval:?}: {}", answers.join("; "));
+        }
+    }
+    println!(
+        "DESIGN set: empty and one-variable are the same rule(s): {}; two-unlike and its \
+         reordering are the same rule(s): {}",
+        entities.get("empty") == entities.get("one-variable"),
+        entities.get("two-unlike") == entities.get("two-unlike-reordered")
+    );
+    Ok(())
+}
+
 const TWO_BLANK_MEMBERS: &str = r#"(deduce (?f :syntax/expansion `(app/two true))
   (?f :syntax/form `(app/count #{(item ?a) (item ?b)})))"#;
 const ONE_BLANK_MEMBER: &str = r#"(deduce (?f :syntax/expansion `(app/two true))
@@ -1599,6 +1811,166 @@ fn generated_rules_in_two_spellings_are_one_body() -> Result<()> {
     Ok(())
 }
 
+/// What a compiled rule's body is when its conclusion holds the value
+/// of the expansion alone, without the name of the rule beside it: the
+/// body as the lowering gives it, with `{rule: NAME, is: VALUE}` in the
+/// conclusion replaced by `VALUE`.
+fn without_its_name(body: &[u8]) -> Result<Vec<u8>> {
+    let mut ipld: Ipld = serde_ipld_dagcbor::from_slice(body)?;
+    let Ipld::Map(envelope) = &mut ipld else {
+        bail!("a body that is not a map");
+    };
+    let Some(Ipld::Map(rule)) = envelope.get_mut("rule") else {
+        bail!("a body with no rule");
+    };
+    let Some(Ipld::List(conclusions)) = rule.get_mut("deduce") else {
+        bail!("a rule that deduces nothing");
+    };
+    for conclusion in conclusions {
+        let Ipld::Map(conclusion) = conclusion else {
+            bail!("a conclusion that is not a map");
+        };
+        // A rule that concludes a relation of the author's own, which a
+        // rule about syntax then reads, holds no name: it is left as it
+        // is.
+        let named = conclusion
+            .get("is")
+            .and_then(|wrapped| held(wrapped, "match").ok())
+            .and_then(|pattern| held(pattern, "map").ok());
+        let Some(Ipld::List(entries)) = named else {
+            continue;
+        };
+        let mut value = None;
+        let mut rule = false;
+        for entry in entries {
+            let Ipld::List(pair) = entry else {
+                bail!("an entry that is not a pair");
+            };
+            match held(&pair[0], "text:")? {
+                Ipld::String(key) if key == "is" => value = Some(pair[1].clone()),
+                Ipld::String(key) if key == "rule" => rule = true,
+                _ => {}
+            }
+        }
+        let (Some(value), true, 2) = (value, rule, entries.len()) else {
+            continue;
+        };
+        // A pattern in a term's place is under `match`; a variable or a
+        // constant stands there bare.
+        let bare = matches!(&value, Ipld::Map(map) if map.len() == 1
+            && map.keys().all(|key| key == "?" || key.ends_with(':')));
+        let value = if bare {
+            value
+        } else {
+            Ipld::Map(BTreeMap::from([("match".to_string(), value)]))
+        };
+        conclusion.insert("is".to_string(), value);
+    }
+    Ok(serde_ipld_dagcbor::to_vec(&ipld)?)
+}
+
+/// A compiled rule with its name taken out of its conclusion.
+struct Nameless {
+    /// The entity the engine gives it.
+    entity: String,
+    /// The bytes of the body the lowering wrote, with the name.
+    with: usize,
+    /// Its canonical body.
+    body: Vec<u8>,
+    /// Whether the body as rewritten was already the canonical one.
+    canonical: bool,
+}
+
+/// His decision of 2026-12-24: a rule is told from another by its
+/// entity, never by its name, and a name is outside what identifies a
+/// definition. So a stored rule about syntax cannot hold its name in
+/// what it concludes, as the lowering writes it today. This measures
+/// the body without it: whether the engine reads it, its bytes, and
+/// whether one rule under two names, or under none, is then one entity.
+#[test]
+fn what_a_stored_rule_is_without_its_name_in_the_conclusion() -> Result<()> {
+    let stripped = |text: &str| -> Result<Vec<Nameless>> {
+        let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
+            .map_err(|error| anyhow!("{error}"))?;
+        rules
+            .compiled()
+            .map(|rule| {
+                let body = rule.encode();
+                let bare = without_its_name(&body)?;
+                let read = DeductiveRule::decode(&bare).map_err(|error| anyhow!("{error}"))?;
+                let again = read.encode();
+                let stored = DeductiveRule::decode(&again).map_err(|error| anyhow!("{error}"))?;
+                assert!(
+                    stored.stored_as(&read.this()),
+                    "a body is stored as its entity"
+                );
+                assert_eq!(stored.encode(), again, "a body decoded encodes to itself");
+                Ok(Nameless {
+                    entity: read.this().to_string(),
+                    with: body.len(),
+                    canonical: again == bare,
+                    body: again,
+                })
+            })
+            .collect()
+    };
+    for (label, text) in [
+        ("a", SMALLEST),
+        ("b", EACH),
+        ("b-induce", INDUCE),
+        ("c", PAIRS),
+    ] {
+        for (index, rule) in stripped(text)?.into_iter().enumerate() {
+            let Nameless {
+                entity,
+                with,
+                body,
+                canonical,
+            } = rule;
+            println!(
+                "DESIGN nameless {label}: {with} bytes with the name in the conclusion, {} \
+                 without; the engine reads it; as rewritten, before the engine names its \
+                 variables again, it is already the canonical bytes: {canonical}; entity {entity}",
+                body.len()
+            );
+            println!(
+                "VECTOR nameless-{label} {entity} {} {}",
+                body.len(),
+                body.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+            if label == "a" && index == 0 {
+                let ipld: Ipld = serde_ipld_dagcbor::from_slice(&body)?;
+                let mut said = String::new();
+                shown(&ipld, &mut said);
+                println!("DESIGN nameless a body: {said}");
+            }
+        }
+    }
+    let entities = |text: &str| -> Result<BTreeSet<String>> {
+        Ok(stripped(text)?
+            .into_iter()
+            .map(|rule| rule.entity)
+            .collect())
+    };
+    let named = entities(SMALLEST)?;
+    let other = entities(&SMALLEST.replace(":name :app/overdue", ":name :app/late"))?;
+    let unnamed = entities(SMALLEST_UNNAMED)?;
+    let respelled = entities(SMALLEST_RENAMED)?;
+    println!(
+        "DESIGN nameless a: under another name the same entity: {}; with no name the same \
+         entity: {}; respelled the same entity: {}",
+        named == other,
+        named == unnamed,
+        named == respelled
+    );
+    assert_eq!(named, other, "a name is no part of the body");
+    assert_eq!(named, unnamed, "nor is having one");
+    assert_eq!(named, respelled, "nor are the names of variables");
+    Ok(())
+}
+
 /// A part of a decoded body, by its key.
 fn held<'a>(ipld: &'a Ipld, key: &str) -> Result<&'a Ipld> {
     match ipld {
@@ -1845,6 +2217,138 @@ mod synced {
             Ipld::String(word) => Ok(word.clone()),
             _ => bail!("an operator that is not a word"),
         }
+    }
+
+    /// The word an ordinary rule that a rule about syntax compiles to
+    /// takes: the text its premise over the form's operator holds, read
+    /// from the body.
+    fn word_taken(body: &[u8]) -> Option<String> {
+        let ipld: Ipld = serde_ipld_dagcbor::from_slice(body).ok()?;
+        let Ipld::List(premises) = held(held(&ipld, "rule").ok()?, "when").ok()? else {
+            return None;
+        };
+        premises.iter().find_map(|premise| {
+            let the = held(held(held(premise, "assert").ok()?, "the").ok()?, "symbol:").ok()?;
+            if !matches!(the, Ipld::String(the) if the == "syntax.form/operator") {
+                return None;
+            }
+            match held(held(held(premise, "where").ok()?, "is").ok()?, "text:").ok()? {
+                Ipld::String(word) => Some(word.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    /// The same path with what the revised design stores: the ordinary
+    /// rule a rule about syntax compiles to, in the engine's body of
+    /// today, under the entity the engine gives it. One replica stores
+    /// the rules that (a), (b) and (c) compile to, each with an index
+    /// fact for its word, and two index facts no body bears out. A
+    /// second, holding no block, finds the rule of `app/overdue`, reads
+    /// its body, decodes it with the engine's decoder and checks it
+    /// against its entity with the engine's own check.
+    ///
+    /// The facts are under `design.` names, and the second replica does
+    /// not compile a form with the rule: the driver has no entry that
+    /// takes a rule already compiled. It evaluates exactly such rules
+    /// when it reads them from text (`Rules::compiled`).
+    #[dialog_common::test]
+    async fn it_syncs_the_ordinary_rule_a_rule_about_syntax_compiles_to(
+        s3: S3Address,
+    ) -> Result<()> {
+        let (writer, here, subject) = support::s3::joined(&s3, None).await?;
+        let mut transaction = here.transaction();
+        let mut written = BTreeMap::new();
+        for text in [SMALLEST, EACH, PAIRS] {
+            let rules = Rules::read_by(&format!("{PORT_CLAIMS}\n{text}"), Eval::Engine)
+                .map_err(|error| anyhow!("{error}"))?;
+            for rule in rules.compiled() {
+                let word = word_taken(&rule.encode())
+                    .ok_or_else(|| anyhow!("a rule that takes no word"))?;
+                let this = rule.this();
+                transaction = transaction
+                    .assert(Stored(SOURCE, this.clone(), Value::Bytes(rule.encode())))
+                    .assert(Stored(
+                        TAKES,
+                        this.clone(),
+                        Value::Entity(entity(&format!("word:{word}"))),
+                    ));
+                written.insert(this.to_string(), (word, rule.encode()));
+            }
+        }
+        let other = written
+            .iter()
+            .find(|(_, (word, _))| word != "app/overdue")
+            .map(|(this, _)| this.clone())
+            .ok_or_else(|| anyhow!("no rule of another word"))?;
+        transaction = transaction
+            .assert(Stored(
+                TAKES,
+                entity(&format!("rule:{}", [9u8; 32].to_base58())),
+                Value::Entity(entity("word:app/overdue")),
+            ))
+            .assert(Stored(
+                TAKES,
+                entity(&other),
+                Value::Entity(entity("word:app/overdue")),
+            ));
+        transaction.commit().publish().perform(&writer).await?;
+        here.push().perform(&writer).await?;
+
+        let (peer, branch, _) = support::s3::joined(&s3, Some(subject)).await?;
+        branch.pull(Download::MinimalRanges).perform(&peer).await?;
+        let env = Counting::new(peer);
+        let the = |name: &str| -> Relation { name.parse().expect("an attribute") };
+        let indexed = select(
+            &branch,
+            &env,
+            Selector::new()
+                .the(the(TAKES))
+                .is(Value::Entity(entity("word:app/overdue"))),
+        )
+        .await?;
+        let (mut rules, mut set_aside) = (Vec::new(), 0);
+        for fact in &indexed {
+            let bodies = select(
+                &branch,
+                &env,
+                Selector::new().the(the(SOURCE)).of(fact.of.clone()),
+            )
+            .await?;
+            // The rule of an entity is a body under it that decodes and
+            // whose identity is the entity; it is in force for the word
+            // where it takes the word.
+            let rule = bodies.iter().find_map(|body| match &body.is {
+                Value::Bytes(bytes) => DeductiveRule::decode(bytes)
+                    .ok()
+                    .filter(|rule| rule.stored_as(&fact.of))
+                    .filter(|_| word_taken(bytes).as_deref() == Some("app/overdue"))
+                    .map(|rule| (rule, bytes.clone())),
+                _ => None,
+            });
+            match rule {
+                Some(rule) => rules.push((fact.of.to_string(), rule)),
+                None => set_aside += 1,
+            }
+        }
+        let fetched = env.count("hydrate::Hydrate");
+        assert_eq!((rules.len(), set_aside), (1, 2));
+        let (this, (rule, bytes)) = &rules[0];
+        let (_, stored) = &written[this];
+        assert_eq!(bytes, stored, "the body read is the body written");
+        assert_eq!(&rule.encode(), stored, "and the rule read encodes to it");
+        println!(
+            "DESIGN synced as compiled: {} ordinary rules, which (a), (b) and (c) compile to, stored \
+             on one replica under the entities the engine gives them, with an index fact each; a \
+             second replica that held no block found {} index facts for `app/overdue`, set aside \
+             {set_aside} that no body bears out, and read 1 body of {} bytes in {fetched} requests; \
+             the engine decodes it, its identity is its entity {this}, and it encodes again to the \
+             same bytes",
+            written.len(),
+            indexed.len(),
+            bytes.len()
+        );
+        Ok(())
     }
 
     #[dialog_common::test]
