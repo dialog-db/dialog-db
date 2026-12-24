@@ -910,7 +910,19 @@ an index fact reads the body, checks it against its entity
 (`stored_as`), and checks that a premise's form pattern has that word.
 An index fact with no body, or one the body does not bear out, is not
 used and is reported. A body with no index fact is found on the branch
-by no compile on any replica, so all replicas agree. (A source text's
+by no compile on any replica, so all replicas agree.
+
+Where it is reported: with the other reasons a rule is set aside, under
+`dialog.rule/invalid` and `dialog.rule/error`, which are answered when
+asked and never stored. Today's reasons are `older`, `newer`, `forged`,
+`undecodable`, `ill-typed`, `reserved`, `channel-conclusion`, `placed`,
+`needs`, `cycle`, `reads-itself` and `unlike`
+(`rust/dialog-repository/src/rules/error.rs:145-160`). **Proposed**: two
+more, `misfiled` for an index fact that its entity's body does not bear
+out or that has no body, and `unfiled` for a rule with a form pattern in
+a premise and no index fact for its word. Neither sets the rule's body
+aside for what else reads it: they say that the index and the body
+disagree, and which word a compile will not find it by. (A source text's
 own rules are in force for that text whatever the branch holds, as
 specification 001 says.)
 
@@ -1016,7 +1028,7 @@ happens:
 | 1 | Two replicas of one release store the same rule in two spellings | one entity, one body, two maps | the same |
 | 2 | Two releases store the same rule, and both read the text as the same form | one entity, one body: the body is a function of the form and not of the release | the same |
 | 3 | Two releases whose readers read one text as two forms (a change such as #1464, part 8) | two entities, each a valid rule that means what its body says | both rules are in force on both replicas. A form both match is #1235's case. The migration of part 7 brings them to one |
-| 4 | Two releases lower or match a pattern differently | nothing differs | **they can compile one form two ways from one stored rule.** That is a fault in one of them, found by the conformance cases of part 11, which every release runs. A change of meaning made on purpose is a new format, never a new reading of an old one |
+| 4 | Two releases lower or match a pattern differently | nothing differs | **they can compile one form two ways from one stored rule.** That is a fault in one of them, found by the conformance cases of part 11 and the file of stored bodies of part 7, which every release runs. A change of meaning made on purpose is a new format, never a new reading of an old one |
 | 5 | A peer stores a body that is not spelled canonically: other variable names, members unsorted, a variable written once kept | the peer's bytes, under the entity | a reader takes the rule from the decoded body and computes its identity from that (`stored_as`), never from the bytes. If the identity is the entity, it is that rule and means the same everywhere. Measured for format 6: an ordinary rule's body with `~0` written `x0` decodes, its identity is the entity, and it encodes again to the canonical bytes (`DESIGN respelled body`). `Branch::upgrade_rules` rewrites it in the canonical bytes. If the identity is not the entity it is `forged` |
 | 6 | A body that does not hash to its entity | the bytes | `forged`: set aside and reported, on every replica of every release alike |
 | 7 | A body that is not the envelope, or does not decode in a format the release reads | the bytes | `undecodable`: set aside and reported. Every release that reads that format agrees |
@@ -1115,7 +1127,13 @@ old fact as a map of names alone. That is cheap and not owed.
    and refuses forms of that word (part 6).
 4. A feature never changes what an existing spelling means. If a meaning
    must change, the new meaning gets a new spelling in a new format and
-   the old spelling keeps the old meaning.
+   the old spelling keeps the old meaning. **Proposed**, so that this is
+   checked and not only said: a file of stored bodies in the repository,
+   each with forms and what the form compiles to under it, which every
+   release's tests run byte for byte. A change that alters a line of
+   that file for a format a release has written is refused in review; it
+   is a new format. Specification 001's conformance cases are the first
+   entries. This is what stands against case 4 of part 6.
 5. A release may stop evaluating an old format only by shipping its
    migration in `upgrade_rules`: decode the old body, build the rule in
    the current format, retract the old body, assert the new, and where
@@ -1479,8 +1497,10 @@ through the checked API, on the volatile and the filesystem provider:
     its word is refused at the check, naming the rule; a form of another
     word compiles.
 31. An index fact with no body, and one whose body has no such word, is
-    not used and is reported; the word compiles as without it.
-32. A body with no index fact is used by no compile.
+    not used and is reported as `misfiled`; the word compiles as without
+    it.
+32. A body with no index fact is used by no compile, and is reported as
+    `unfiled`.
 33. A body spelled otherwise than canonically, whose identity is its
     entity, means what the canonical body means.
 34. An index fact for a word with no namespace is not used and is
@@ -1509,6 +1529,8 @@ Versions and migration:
     and writes nothing.
 42. A claim defined on one replica is found on a second by the short
     name a form writes, with no other claim fetched from another block.
+43. The file of stored bodies: each body of a format a release has
+    written compiles each of its forms to the bytes the file holds.
 
 ## 12. For the maintainer
 
@@ -1773,7 +1795,8 @@ may be right, and readings 1 and 2 of part 12 say so.
    format this branch writes.
 2. The index fact keeps the spike's name, `dialog.rule/takes`. The
    alternative is `dialog.rule/guards`, if #1410 gives ordinary rules
-   the same index under one name.
+   the same index under one name. The two reasons an index and a body
+   disagree are called `misfiled` and `unfiled`.
 3. The map is renamed `dialog.source/map`. The alternative is to keep
    `dialog.source/names` and let it hold more than names.
 4. A variable written once is stored as a blank, as the engine spells a
