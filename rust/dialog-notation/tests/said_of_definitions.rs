@@ -296,3 +296,31 @@ fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
     assert!(compile(&trees[0]).is_err());
     Ok(())
 }
+
+/// A rule a document names, retracts, and says nothing more of leaves no
+/// name, and one it names and retracts beside others leaves the others
+/// theirs, whether the document is checked whole or form by form.
+#[dialog_common::test]
+fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
+    let loud = format!("{DEDUCE} @name :n/loud)");
+    let seen = "(deduce (?t :todo/seen ?x) (?t :todo/title ?x) @name :n/seen)";
+    let [rule] = rules(&loud)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("one"))?;
+    let text = format!("{loud} {seen} (retract {rule})");
+    for checked in [
+        check(&mut analyzer()?, &text),
+        check_forms(&mut analyzer()?, &text),
+    ] {
+        assert_eq!(checked.refusals().next(), None);
+        let said: Vec<usize> = checked
+            .steps()
+            .iter()
+            .zip(checked.step_forms())
+            .filter(|(step, _)| matches!(step, Step::Relate(_)))
+            .map(|(_, at)| *at)
+            .collect();
+        assert_eq!(said, [0, 1], "each beside its rule");
+    }
+    Ok(())
+}
