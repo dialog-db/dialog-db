@@ -26,8 +26,8 @@ use dialog_query::query::Application;
 use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
 use crate::{
-    Branch, CommitError, Line, QueryLayer, Revision, SelectQuery, SnapshotClaims, Stack, StackEnv,
-    Transaction, TransactionBatch, TransactionCommit, TransactionQuery,
+    Branch, CommitError, Line, QueryLayer, Retractions, Revision, SelectQuery, SnapshotClaims,
+    Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit, TransactionQuery,
 };
 
 /// A transaction through a [`Stack`], opened by [`Stack::transaction`],
@@ -147,6 +147,13 @@ impl<L: Line> StackTransaction<L> {
     /// Retract a claim from this transaction.
     pub fn retract<C: Statement>(mut self, claim: C) -> Self {
         self.transaction = self.transaction.retract(claim);
+        self
+    }
+
+    /// Have the commit put in `retractions` which of the facts this
+    /// transaction retracts it found stored. See [`Transaction::tell`].
+    pub fn tell(mut self, retractions: &Retractions) -> Self {
+        self.transaction = self.transaction.tell(retractions);
         self
     }
 
