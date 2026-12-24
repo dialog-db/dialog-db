@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A browser's requests to an access service go on while large blobs lie unread
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
+[#1555](https://github.com/dialog-db/dialog-db/pull/1555), for [#1548](https://github.com/dialog-db/dialog-db/issues/1548).
 
 In a browser, over HTTP/1.1, six blobs of about 2.5 MB or more opened from an
 access service and not read stopped every other request to it: a cell read or
