@@ -740,6 +740,51 @@ where
         }
     }
 
+    /// The entries within `scope` that `other` holds and this tree does not,
+    /// or holds with another value, as [`Change::Add`]s.
+    ///
+    /// No block of this tree is fetched for it: where one is not in the
+    /// local archive, the entries of `other` it could have been compared
+    /// with are all reported, those both trees hold among them. So this
+    /// costs no block more than reading `other` whole, and what a caller
+    /// gets is a superset of what differs, which suits one that applies the
+    /// entries to this tree or screens them against it.
+    ///
+    /// What this tree alone holds is not reported.
+    pub fn additions_within<'a, Env>(
+        &'a self,
+        other: &'a Self,
+        scope: &'a [core::ops::RangeInclusive<Key>],
+        self_storage: &'a Env,
+        other_storage: &'a Env,
+        prefetch: Prefetch,
+    ) -> impl Differential<Key, Value> + ConditionalSend + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Key: ConditionalSync,
+        Value: PartialEq + ConditionalSync,
+        D: ConditionalSync,
+    {
+        async_stream::try_stream! {
+            let difference = TreeDifference::compute_additions(
+                self,
+                other,
+                self_storage,
+                other_storage,
+                scope,
+                prefetch,
+            )
+            .await?;
+            for await change in difference.changes_within(scope) {
+                if let change @ crate::Change::Add(_) = change? {
+                    yield change;
+                }
+            }
+        }
+    }
+
     /// [`differentiate_within`](Self::differentiate_within), scoped to the
     /// union of `cover`: sets kept sorted and disjoint as they are recorded
     /// (a subscription's demand cover), borrowed as they are. Building the

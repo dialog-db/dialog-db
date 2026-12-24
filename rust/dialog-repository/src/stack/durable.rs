@@ -1763,9 +1763,8 @@ async fn rivals(
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
-/// holds is integrated onto `ours`'s tree, screened by what `ours` has
-/// seen, from the empty tree, since a layer keeps no sync base
-/// ([`integrate`]), and a merge revision is minted on `line` naming both
+/// holds that `ours`'s tree does not is integrated onto that tree, screened
+/// by what `ours` has seen ([`integrate`]), and a merge revision is minted on `line` naming both
 /// as parents ([`record_merge`]). A merge that leaves either tree as it
 /// was takes that side instead, so mutual merges quiesce.
 async fn merge_two<Env: MintEnv + TreeEnv>(
@@ -1787,16 +1786,16 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let rewrites = &durables.caches.rewrites;
     let at =
         |revision: &Revision| Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
-    let base = Index::empty_in(subject.clone());
     let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
     let local = aligned_in(rewrites, at(&ours), store, env).await?;
     let strangers = unacquainted(&ours_context, &theirs_context);
+    let nothing = strangers.then(|| Index::empty_in(subject.clone()));
     let Integrated {
         mut merged,
         mut delta,
         context,
     } = integrate::<CommitError>(
-        (&base, &upstream, local),
+        (nothing.as_ref(), &upstream, local),
         ours_context.clone(),
         strangers,
         durables.archive(),

@@ -1398,7 +1398,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             mut delta,
             context: merged_context,
         } = integrate::<PullError>(
-            (&base_tree, &upstream_tree, local_index),
+            (Some(&base_tree), &upstream_tree, local_index),
             local_context,
             unacquainted,
             branch.archive(),
@@ -1572,13 +1572,20 @@ pub(crate) struct Integrated {
 /// empty tree as the base, every claim and record the upstream holds is
 /// integrated, screened as on a first contact.
 ///
+/// With no base, the upstream is compared with the local tree itself, and
+/// what it adds to that is integrated. That is the empty base without the
+/// entries both trees hold: a local head has observed every claim and every
+/// record its own tree holds, so the screens drop them, and an entry that
+/// stands already changes nothing. What the local tree alone holds is its
+/// own, and stays.
+///
 /// The trees come aligned (see [`aligned`]), and `local_context` is the
 /// local head's full context. `unacquainted` integrates unscreened, for
 /// sides that have never observed one another (`merge::unacquainted`).
 /// A branch pull and the merge of a durable layer two replicas moved
 /// (`stack::durable::merge`) both merge through this.
 pub(crate) async fn integrate<E>(
-    (base_tree, upstream_tree, local_index): (&Index, &Index, Index),
+    (base_tree, upstream_tree, local_index): (Option<&Index>, &Index, Index),
     local_context: Arc<Context>,
     unacquainted: bool,
     archive: ArchiveScope,
@@ -1590,7 +1597,7 @@ where
     let tree_store = store;
     let screen_store = store;
     let mut merged = local_index.clone();
-    let local_snapshot = local_index;
+    let local_snapshot = local_index.clone();
 
     // History changes are screened + emitted first, data changes
     // second; chaining them into one stream integrated in a single
@@ -1604,20 +1611,24 @@ where
     // fetches each frontier level in one network round trip instead
     // of one per block (the serial chain a fresh clone otherwise
     // degenerates into).
-    let history_changes = base_tree.differentiate_within_with(
-        upstream_tree,
-        &history_scope,
-        &tree_store,
-        &tree_store,
-        dialog_search_tree::Prefetch::Eager,
-    );
-    let data_changes = base_tree.differentiate_within_with(
-        upstream_tree,
-        &data_scope,
-        &tree_store,
-        &tree_store,
-        dialog_search_tree::Prefetch::Eager,
-    );
+    let changes = |scope| match base_tree {
+        Some(base_tree) => Either::Left(base_tree.differentiate_within_with(
+            upstream_tree,
+            scope,
+            &tree_store,
+            &tree_store,
+            dialog_search_tree::Prefetch::Eager,
+        )),
+        None => Either::Right(local_index.additions_within(
+            upstream_tree,
+            scope,
+            &tree_store,
+            &tree_store,
+            dialog_search_tree::Prefetch::Eager,
+        )),
+    };
+    let history_changes = changes(&history_scope);
+    let data_changes = changes(&data_scope);
     let screened_history = if unacquainted {
         Either::Left(history_changes)
     } else {
