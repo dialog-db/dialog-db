@@ -2934,6 +2934,8 @@ pub(crate) fn read_as_disjoint_types(
     let mut met: std::collections::BTreeMap<String, (u8, Vec<Read>)> = Default::default();
     for (at, premise) in premises.iter().enumerate() {
         let members = members_of(premise);
+        // The premise at a place, where it is not this one.
+        let other = |there: usize| premises.get(there).filter(|_| there != at);
         // `optional`: the fact's whole value may be missing, however the
         // option is written, `(option ?y)`, `(option (float ?y))` or
         // `(option (option ?y))`; a record's member that may be missing
@@ -2967,7 +2969,7 @@ pub(crate) fn read_as_disjoint_types(
                     .iter()
                     .find(|(_, _, earlier, _, _)| meet_values(*earlier, read).is_none())
                     .or(reads.last())?;
-                let error = disjoint_refused(premise, &name, &word, first, was, *there == at);
+                let error = disjoint_refused(premise, &name, &word, first, was, other(*there));
                 return Some((premise.clone(), error));
             };
             // A fact whose value may be missing, read as a number type
@@ -2984,7 +2986,7 @@ pub(crate) fn read_as_disjoint_types(
                 })
             {
                 let error =
-                    optional_across_refused(premise, &name, &word, first, was, *there == at);
+                    optional_across_refused(premise, &name, &word, first, was, other(*there));
                 return Some((premise.clone(), error));
             }
             *may = both;
@@ -3231,6 +3233,12 @@ fn primitives(word: &str) -> Option<u8> {
     })
 }
 
+/// Whether a claim of the type `word` reads one kind of value and no number
+/// is of it: `text`, or an `entity`, and not `integer`, nor `any`.
+pub(super) fn holds_no_number(word: &str) -> bool {
+    primitives(word).is_some_and(|kinds| meet_values(kinds, 0b111).is_none())
+}
+
 /// The kinds of value both `a` and `b` hold ([`primitives`]), where a number
 /// type is the set of numbers it holds: a natural is an integer and a whole
 /// float is an integer, so a natural and an integer meet at the naturals,
@@ -3261,9 +3269,34 @@ fn meet_values(a: u8, b: u8) -> Option<u8> {
     (both != 0).then_some(both)
 }
 
+/// What two reads of one value say of it, each by its premise, for
+/// [`disjoint_refused`] and [`optional_across_refused`].
+fn two_reads(
+    premise: &Syntax,
+    this: &str,
+    word: &str,
+    first: &str,
+    was: &str,
+    other: Option<&Syntax>,
+) -> String {
+    match (this == first, other) {
+        (true, Some(other)) => {
+            format!("{premise} reads ?{this} as {word}, and {other} reads it as {was}")
+        }
+        (true, None) => format!("{premise} reads ?{this} as {word} and as {was}"),
+        (false, Some(other)) => format!(
+            "{premise} reads ?{this} as {word}, and {other} reads ?{first}, which `=` ties to \
+             it, as {was}"
+        ),
+        (false, None) => format!(
+            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, as {was}"
+        ),
+    }
+}
+
 /// The refusal of `premise`, which reads `?this` as `word` where `?first` is
 /// read as `was`, another number type, and one of the two reads is of a
-/// fact whose value may be missing (`(option …)`), with `itself` as in
+/// fact whose value may be missing (`(option …)`), with `other` as in
 /// [`disjoint_refused`]: Dialog-DB reads such a fact through the type of
 /// the read beside it, a stored `4.3` as the natural `4`, so it would match
 /// where the two are not one number.
@@ -3273,17 +3306,9 @@ fn optional_across_refused(
     word: &str,
     first: &str,
     was: &str,
-    itself: bool,
+    other: Option<&Syntax>,
 ) -> Error {
-    let read = match (this == first, itself) {
-        (true, false) => {
-            format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}")
-        }
-        (true, true) => format!("{premise} reads ?{this} as {word} and as {was}"),
-        (false, _) => format!(
-            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
-        ),
-    };
+    let read = two_reads(premise, this, word, first, was, other);
     Error::Unsupported(format!(
         "{read}, one of them a fact that may be missing: a value read through a fact that may \
          be missing and through a claim of another number type is not matched by its exact \
@@ -3293,25 +3318,17 @@ fn optional_across_refused(
 
 /// The refusal of `premise`, which reads `?this` as `word` where `?first`,
 /// the same variable or one a `=` ties to it, is read as `was`, a type no
-/// value is of as well, by `premise` `itself` or another
-/// ([`read_as_disjoint_types`]).
+/// value is of as well, by `other`, or by `premise` itself where that is
+/// `None` ([`read_as_disjoint_types`]).
 fn disjoint_refused(
     premise: &Syntax,
     this: &str,
     word: &str,
     first: &str,
     was: &str,
-    itself: bool,
+    other: Option<&Syntax>,
 ) -> Error {
-    let read = match (this == first, itself) {
-        (true, false) => {
-            format!("{premise} reads ?{this} as {word}, and another premise reads it as {was}")
-        }
-        (true, true) => format!("{premise} reads ?{this} as {word} and as {was}"),
-        (false, _) => format!(
-            "{premise} reads ?{this} as {word}, and ?{first}, which `=` ties to it, is read as {was}"
-        ),
-    };
+    let read = two_reads(premise, this, word, first, was, other);
     Error::Refused(format!(
         "{read}: no value is both, so the premises would match nothing"
     ))

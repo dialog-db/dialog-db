@@ -282,39 +282,98 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
     })
 }
 
-/// A read among `others` of `variable`, or of a variable equalities tie
-/// to it, directly or along a chain, at a type other than `kind`'s, with
-/// the type it reads: `(?b :board/limit ?n)` of an integer, or
-/// `(?b :board/title ?n)` of a text, beside a count's `?n`. What a formula
-/// makes of another type is one too. A type that says no one kind of
-/// value, `any` among them, is not. What a read gives a variable is what
-/// the check of two reads takes it to give ([`super::resolve::typed_reads`]),
-/// a type written on it among them, `(?b :board/title (text ?n))`.
-fn mistyped(
+/// A read among `others` of `variable`, or of a variable an equality
+/// ties to it, at a kind of number other than `kind`'s, with the type it
+/// reads: `(?b :board/limit ?n)` of an integer, beside a count's `?n`.
+///
+/// Such a rule matches nothing though the two may be one number, as
+/// Dialog-DB does not meet a count with a number of another type there. A
+/// longer chain of ties is not refused: it answers in a view and in some
+/// rules.
+fn another_number(
     variable: &str,
     kind: &str,
     others: &[&Syntax],
     relations: &Relations,
 ) -> Option<(String, String)> {
     let class = |word: &str| crate::primitive::sized(word).0.to_string();
-    let told = |word: &str| {
-        matches!(
-            class(word).as_str(),
-            "natural" | "integer" | "float" | "text" | "boolean" | "entity" | "symbol" | "bytes"
-        )
-    };
+    let numeric = |word: &str| matches!(class(word).as_str(), "natural" | "integer" | "float");
+    // The variables an equality ties to `variable`, and itself.
+    let mut tied = vec![variable.to_string()];
+    for premise in others {
+        if let Some((Syntax::Variable(left), "=", Syntax::Variable(right))) =
+            super::formula_parts(premise)
+        {
+            if left == variable {
+                tied.push(right.clone());
+            } else if right == variable {
+                tied.push(left.clone());
+            }
+        }
+    }
+    let is_tied = |value: &Syntax| matches!(value, Syntax::Variable(name) if tied.contains(name));
+    for premise in others {
+        if premise.applies() == Some("unless") || folds(premise) {
+            continue;
+        }
+        let Some((Some(_), relation, value)) = fact_parts(premise) else {
+            continue;
+        };
+        let Some(claim) = relation
+            .as_label()
+            .and_then(|name| relations.claims(name).first())
+        else {
+            continue;
+        };
+        let words: Vec<&str> = match (&value, &claim.value) {
+            (Syntax::Map(entries), super::claim::Type::Record(members)) => entries
+                .iter()
+                .filter(|(_, value)| is_tied(value))
+                .filter_map(|(key, _)| {
+                    let name = super::member(key)?;
+                    members
+                        .iter()
+                        .find(|(known, _)| known == name)
+                        .and_then(|(_, field)| field.kind.word())
+                })
+                .collect(),
+            (value, kind) if is_tied(value) => kind.word().into_iter().collect(),
+            _ => Vec::new(),
+        };
+        if let Some(word) = words
+            .into_iter()
+            .find(|word| numeric(word) && class(word) != class(kind))
+        {
+            return Some((premise.to_string(), word.to_string()));
+        }
+    }
+    None
+}
+
+/// A premise among `others` that gives `variable`, or a variable equalities
+/// tie to it, directly or along a chain, a value that is no number, with the
+/// type of it: `(?b :board/title ?n)` of a text, beside a count's `?n`, or a
+/// formula that makes a text. A type that says no one kind of value, `any`
+/// among them, is not one. What a read gives a variable is what the check of
+/// two reads takes it to give ([`super::resolve::typed_reads`]), a type
+/// written on it among them, `(?b :board/title (text ?n))`.
+fn no_number(
+    variable: &str,
+    others: &[&Syntax],
+    relations: &Relations,
+) -> Option<(String, String)> {
     let root = super::view::tied_classes(others.iter().copied());
     let class_of = |name: &str| super::view::class_of(&root, name);
     let tied = class_of(variable);
+    let is_told =
+        |name: &str, word: &str| class_of(name) == tied && super::resolve::holds_no_number(word);
     for premise in others {
         if premise.applies() == Some("unless") || folds(premise) {
             continue;
         }
         let read = super::resolve::typed_reads(&super::resolve::members_of(premise), relations)
             .into_iter()
-            .find(|(name, word, _)| {
-                class_of(name) == tied && told(word) && class(word) != class(kind)
-            });
+            .find(|(name, word, _)| is_told(name, word));
         if let Some((_, word, _)) = read {
             return Some((premise.to_string(), word));
         }
@@ -327,7 +386,7 @@ fn mistyped(
         .collect();
     super::view::values_made(&others, relations)
         .into_iter()
-        .find(|(_, name, word)| class_of(name) == tied && told(word))
+        .find(|(_, name, word)| is_told(name, word))
         .map(|(at, _, word)| (others[at].to_string(), word))
 }
 
@@ -1319,7 +1378,8 @@ fn folding(
     // match no count, as Dialog-DB refuses a variable read at two
     // kinds of number.
     if identity != "any"
-        && let Some((read, word)) = mistyped(out, identity, others, relations)
+        && let Some((read, word)) = another_number(out, identity, others, relations)
+            .or_else(|| no_number(out, others, relations))
     {
         return Err(Error::Refused(format!(
             "Dialog-DB refuses the rule: ?{out} is a count, a {identity}, by {premise}, \

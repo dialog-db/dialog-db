@@ -2349,13 +2349,15 @@ What this changes for you:
   into an `integer`.
 - An integer read tied to a natural, `(?c :c/i ?n) (?c :c/n ?a) (?n = ?a)`,
   is a natural, so a select or a page may put it into one. It was refused.
-- A count tied to an integer through several `=` is refused, as it was
-  through one, `Error::Refused`: no count is an integer to Dialog-DB. Such a
-  rule was accepted and answered nothing. Declare the claim `natural`.
+- A count tied to a float, `(?c :c/s* (count ?a)) (?n = ?a) (?c :c/f ?b)
+  (?n = ?b)`, holds a natural. A page that sends `?n` into a `float` is
+  refused, and one that sends it into a `natural` is taken. A count tied to
+  a number of another type is otherwise accepted or refused as before.
 - `=` between values of types no value is both of is refused,
   `Error::Refused`, also where a formula, arithmetic, a count or a value
-  written out gives one of them. Of two written claims it was refused
-  already; these were accepted and matched nothing:
+  written out gives one of them. The refusal names both premises. Of two
+  written claims it was refused already; these were accepted and matched
+  nothing:
   - a count, `(?c :c/title ?n) (?c :c/tag* (count ?n))` of a text `:c/title`;
   - arithmetic, `({:of ?q :with 1} math/sum ?a) (?c :c/title ?b) (?a = ?b)`;
   - a value written out, `(?c :c/title ?n) (?n = 1)`;
@@ -2374,9 +2376,9 @@ Why: a tie means one thing wherever it is written.
 #### Compatibility and migration
 
 - Nothing stored changes and every rule keeps its identity: only the check of
-  a submitted text differs. A rule an earlier release stored that ties a
-  count to an integer stays, and answers nothing as before. Notation text an
-  app keeps is checked again when it is submitted.
+  a submitted text differs. A rule an earlier release stored that this one
+  refuses stays, and answers as before. Notation text an app keeps is
+  checked again when it is submitted.
 
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 

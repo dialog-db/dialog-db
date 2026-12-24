@@ -376,22 +376,16 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
     Ok(())
 }
 
-/// A count and an integer read tied to it are refused at any distance, in
-/// a rule and in a view, as they are where one variable is both: no count
-/// is an integer to Dialog-DB, so the rule would match nothing.
+/// A count tied to a number of another type by one `=`, or read as one
+/// itself, is refused, as it was before ties were followed. Tied by more it
+/// is accepted: the two may be one number, and a view shows it.
 #[dialog_common::test]
-fn it_refuses_a_count_tied_to_an_integer_at_any_distance() -> Result<()> {
+fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
     let analyzer = analyzer()?;
     let deduce = "(deduce (?c :out/i ?n) %)".to_string();
     for premises in [
         &["(?c :c/s* (count ?n))", "(?c :c/i ?n)"][..],
         &["(?c :c/s* (count ?n))", "(?c :c/i ?b)", "(?n = ?b)"],
-        &[
-            "(?c :c/s* (count ?a))",
-            "(?n = ?a)",
-            "(?c :c/i ?b)",
-            "(?n = ?b)",
-        ],
     ] {
         for form in [&deduce, &send("n")] {
             let found = alike(&analyzer, form, premises)?;
@@ -402,14 +396,47 @@ fn it_refuses_a_count_tied_to_an_integer_at_any_distance() -> Result<()> {
             );
         }
     }
-    let natural = [
-        "(?c :c/s* (count ?a))",
-        "(?n = ?a)",
+    let any = "(deduce (?c :out/a ?n) %)".to_string();
+    for read in [
         "(?c :c/n ?b)",
-        "(?n = ?b)",
-    ];
-    assert_accepted(&analyzer, &deduce, &natural)?;
-    assert_accepted(&analyzer, &send("n"), &natural)
+        "(?c :c/i ?b)",
+        "(?c :c/f ?b)",
+        "(?c :c/g ?b)",
+        "(?c :c/m ?b)",
+        "(?c :c/a (integer ?b))",
+    ] {
+        let chain = ["(?c :c/s* (count ?a))", "(?n = ?a)", read, "(?n = ?b)"];
+        for form in [&any, &send("a")] {
+            assert_accepted(&analyzer, form, &chain)?;
+        }
+    }
+    Ok(())
+}
+
+/// A view that ties a count along a chain to a number of another type shows
+/// it where the two are one number and nowhere else. Whether a rule or a
+/// select of such a tie finds the row still depends on the order its
+/// premises run in, which is the engine's (#1440).
+#[dialog_common::test]
+async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
+    let facts = "(assert (x:1 :c/label \"one\")) (assert (x:2 :c/label \"two\"))
+        (assert (x:1 :c/s* \"p\")) (assert (x:1 :c/s* \"q\")) (assert (x:1 :c/s* \"r\"))
+        (assert (x:2 :c/s* \"p\"))
+        (assert (x:1 :c/i 3)) (assert (x:1 :c/g 3.0)) (assert (x:1 :c/a 3))
+        (assert (x:2 :c/i 3)) (assert (x:2 :c/g 3.0)) (assert (x:2 :c/a 3))";
+    let chain = "(?c :c/label ?l) (?c :c/s* (count ?a)) (?n = ?a) (?n = ?b)";
+    for read in ["(?c :c/i ?b)", "(?c :c/g ?b)", "(?c :c/a (integer ?b))"] {
+        let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
+        notebook.submit(&format!("{} {facts}", claims())).await?;
+        notebook
+            .submit(&format!(
+                "(view/html (?c :app/button [:p ?n]) {chain} {read})"
+            ))
+            .await?;
+        let (rows, _) = notebook.submit("(select (?c :app/button ?h))").await?;
+        assert_eq!(rows, ["(x:1 :app/button {:html [:p 3]})"], "{read}");
+    }
+    Ok(())
 }
 
 /// A refusal of arithmetic lists the types a term is read as in one
