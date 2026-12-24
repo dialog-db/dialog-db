@@ -1342,7 +1342,7 @@ impl<'a> Giving<'a> {
             .cloned()
             .collect();
         Giving {
-            read: super::view::types_written(&others, relations),
+            read: super::view::types_checked(&others, relations, Claim::written),
             types,
             premises,
             open: Vec::new(),

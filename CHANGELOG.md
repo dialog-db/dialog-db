@@ -3615,6 +3615,9 @@ What this changes for you:
   still does.
 - The error names the source or the fallback that does not fit, and what to
   write. It is in the new field `given` of `Unlisted` and `Mistyped`.
+- The error for an unlisted value says to type the variable where it is read,
+  `([:done :todo] ?v)`. That is now taken in a premise of a view and of an
+  `(induce {:when …})` too, where it was refused as not built.
 
 Why: what a claim lists is all it holds, whichever way a value comes in.
 

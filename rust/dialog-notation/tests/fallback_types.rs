@@ -384,3 +384,27 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     }
     Ok(())
 }
+
+/// A fallback is held by the types a write of it is checked by: an integer
+/// that `=` ties to a float is one a float field holds (#1438).
+#[dialog_common::test]
+fn it_holds_a_fallback_tied_to_a_float_in_any_order() -> Result<()> {
+    let claims = "(claim (:c/z natural) :xyz.c/z) (claim (:c/int integer) :xyz.c/int)
+        (claim (:c/float float) :xyz.c/float) (claim (:out/f* float) :xyz.out/f)";
+    let given = [
+        "(?t :c/z _)",
+        "(?t :c/float (option ?u))",
+        "(?t :c/int ?f)",
+        "({:source ?u :fallback ?f} coalesce ?v)",
+    ];
+    for tied in [
+        ["(?t :c/float ?g)", "(?f = ?g)"],
+        ["(?f = ?g)", "(?t :c/float ?g)"],
+    ] {
+        for premises in [[&given[..], &tied].concat(), [&tied[..], &given].concat()] {
+            let text = format!("(deduce (?t :out/f* ?v) {})", premises.join(" "));
+            assert_eq!(refused(&format!("{claims} {text}"))?, None, "{text}");
+        }
+    }
+    Ok(())
+}
