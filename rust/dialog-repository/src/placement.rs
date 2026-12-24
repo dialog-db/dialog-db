@@ -293,7 +293,7 @@ fn revisions(
     channels: &[Channel],
     own: &Ephemeral,
 ) -> Vec<Row> {
-    let chain = |memory: &Ephemeral| Value::String(memory.revision().hash.as_bytes().to_base58());
+    let chain = |memory: &Ephemeral| Value::String(memory.settled().as_bytes().to_base58());
     let session = session_layer();
     let mut rows = Vec::with_capacity(memories.len() + channels.len() + 2);
     if let Some(revision) = primary {

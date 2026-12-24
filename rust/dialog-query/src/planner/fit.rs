@@ -233,9 +233,11 @@ pub(crate) enum Given<'a> {
 /// Tells which steps of a plan check what, step by step.
 #[derive(Debug)]
 pub(crate) enum Fit {
-    /// Every slot holds a value of its type: no step checks anything.
-    /// Holds whether the body leaves open that `this` is an entity.
-    Typed { open: bool },
+    /// Every slot holds a value of its type, unless the caller binds it to
+    /// another: `given` are the checks of what the caller binds, made once
+    /// before the first step. Holds whether the body leaves `open` that
+    /// `this` is an entity.
+    Typed { open: bool, given: Vec<Check> },
     /// The variables the steps so far, and the caller, are known to have
     /// bound to values of one type.
     Stepwise {
@@ -254,17 +256,17 @@ impl Fit {
             Given::Fitting => (&[][..], true),
         };
         let entity = |name: &str| subjects.contains(&name) && bound(name);
-        if let Some(slots) = typed
-            && slots.iter().all(|slot| {
-                let name = &slot.variable;
-                fitting || !bound(name) || (slot.needs == ValueType::Entity && entity(name))
-            })
-        {
+        if let Some(slots) = typed {
             let known = slots
                 .iter()
                 .any(|slot| &*slot.variable == "this" && slot.needs == ValueType::Entity);
+            let unsure = |slot: &&Check| {
+                let name = &slot.variable;
+                !fitting && bound(name) && !(slot.needs == ValueType::Entity && entity(name))
+            };
             return Fit::Typed {
                 open: !known && !entity("this"),
+                given: slots.iter().filter(unsure).cloned().collect(),
             };
         }
         Fit::Stepwise {
@@ -342,7 +344,8 @@ impl Fit {
     /// `concludes`, that includes the entity a rule concludes about.
     pub(crate) fn finish(self, concludes: bool) -> Option<Arc<PlanChecks>> {
         let (open, steps) = match self {
-            Fit::Typed { open } => (open, Vec::new()),
+            Fit::Typed { open, given } if given.is_empty() => (open, Vec::new()),
+            Fit::Typed { open, given } => (open, vec![given]),
             Fit::Stepwise { known, steps } => {
                 (known.get("this") != Some(&ValueType::Entity), steps)
             }
@@ -408,10 +411,10 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Check, Checks};
+    use super::{Check, Checks, Fit, Given};
     use crate::corpus::Type as ValueType;
     use crate::rule::DeduceDescriptor;
-    use crate::{DeductiveRule, Environment};
+    use crate::{DeductiveRule, Environment, Match, Term, Value};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
 
@@ -540,10 +543,98 @@ mod tests {
         Ok(())
     }
 
+    /// What a caller binds is checked once, before the first step, where the
+    /// body gives every slot its type. That refuses the rows that checking
+    /// step by step does, whatever each variable holds.
+    #[dialog_common::test]
+    fn it_refuses_at_the_start_what_the_steps_refuse() -> Result<()> {
+        let layered = |the: &str, of: &str, is: Json, layer: &str| {
+            let mut premise = read(the, of, is);
+            premise["where"]["in"] = var(layer);
+            premise
+        };
+        let mut caused = read("app/name", "next", var("out"));
+        caused["where"]["cause"] = var("last");
+        let bodies = [
+            vec![
+                declared("app/to", "this", var("next")),
+                declared("app/to", "next", var("last")),
+                read("app/name", "last", var("out")),
+            ],
+            vec![
+                declared("app/to", "this", var("next")),
+                layered("app/name", "next", var("out"), "last"),
+            ],
+            vec![declared("app/to", "this", var("next")), caused],
+        ];
+        let values = [
+            Value::Entity("id:a".parse()?),
+            Value::String("a".into()),
+            Value::Boolean(true),
+            Value::Bytes(vec![0; 32]),
+            Value::Bytes(vec![1]),
+        ];
+        let (mut refused, mut admitted) = (0, 0);
+        for when in bodies {
+            let rule: DeductiveRule = serde_json::from_value::<DeduceDescriptor>(json!({
+                "deduce": [{ "attribute": { "the": "app/out" }, "of": var("this"), "is": var("out") }],
+                "when": when
+            }))?
+            .compile()?;
+            let typed = rule.analysis().types.typed_slots();
+            assert!(typed.is_some(), "the body types every slot");
+            for scope in [
+                &["this"][..],
+                &["next"],
+                &["last"],
+                &["next", "last"],
+                &["this", "next", "last"],
+            ] {
+                let mut bound = Environment::new();
+                for name in scope {
+                    bound.add(*name);
+                }
+                let plan = rule.plan(&bound);
+                for given in [Given::Entities(&[]), Given::Entities(&["this"])] {
+                    let holds = |name: &str| bound.contains(name);
+                    let once = Fit::of(typed, holds, given).finish(false);
+                    let mut steps = Fit::of(&None, holds, given);
+                    for step in &plan.steps {
+                        steps.step(&step.as_premise(), |name| step.env().contains(name));
+                    }
+                    let steps = steps.finish(false);
+                    let admits = |checks: Option<Checks>, row: &Match| {
+                        checks
+                            .flatten()
+                            .is_none_or(|checks| checks.iter().all(|check| check.admits(row)))
+                    };
+                    for choice in 0..values.len().pow(scope.len() as u32) {
+                        let mut row = Match::new();
+                        let mut choice = choice;
+                        for name in scope {
+                            let value = values[choice % values.len()].clone();
+                            row.bind(&Term::var(*name), value)?;
+                            choice /= values.len();
+                        }
+                        let first = admits(once.as_deref().map(|checks| checks.step(0)), &row);
+                        let each = admits(steps.as_deref().map(|checks| checks.all()), &row);
+                        assert_eq!(first, each, "{scope:?} {given:?} {row:?}");
+                        if first {
+                            admitted += 1;
+                        } else {
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(refused > 0 && admitted > 0, "{refused} {admitted}");
+        Ok(())
+    }
+
     /// Bytes fit a cause where they are every claim's.
     #[dialog_common::test]
     fn it_admits_the_one_cause_alone() -> Result<()> {
-        use crate::{Match, Term, Value};
         let check = Check {
             variable: "cause".into(),
             needs: ValueType::Bytes,

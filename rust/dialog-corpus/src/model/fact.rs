@@ -236,6 +236,14 @@ enum Backing {
     },
 }
 
+/// `order` where a standing has the hash of a version: the greater count
+/// is the greater hash.
+pub fn order_bytes(order: u64) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&order.to_be_bytes());
+    bytes
+}
+
 impl From<Fact> for FactView {
     fn from(fact: Fact) -> Self {
         Self {
@@ -304,6 +312,19 @@ impl FactView {
             backing: Backing::Owned {
                 fact: Box::new(fact),
                 standing: Some((edition, [0; 32])),
+                layer: None,
+            },
+        }
+    }
+
+    /// [`pending`](Self::pending), standing past the other rows of
+    /// `edition` whose `order` is lower: a row of a session layer, which
+    /// no revision tagged, at the count of the commit that wrote it.
+    pub fn pending_in_order(fact: Fact, edition: Edition, order: u64) -> Self {
+        Self {
+            backing: Backing::Owned {
+                fact: Box::new(fact),
+                standing: Some((edition, order_bytes(order))),
                 layer: None,
             },
         }
