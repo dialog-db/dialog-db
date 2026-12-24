@@ -2046,9 +2046,9 @@ where
                 // key, its versions and its standing: the deepest version it
                 // carries, which is how a read orders it.
                 let mut priors: Vec<(Key, Vec<Version>, Value, Standing)> = Vec::new();
-                // The prior holding the written value, when the cell holds
-                // it: one more candidate the election may return.
-                let mut held: Option<usize> = None;
+                // The versions of the entry the write lands on, when the
+                // written value stands at its own key already.
+                let mut held_versions: Vec<Version> = Vec::new();
                 // The claims of the cell this replica cannot read yet, with their
                 // versions: they take no part in the election, and the
                 // write evicts them as it replaces the claim it elects.
@@ -2117,19 +2117,11 @@ where
                             if current.is.stratum() != fact.is.stratum() {
                                 continue;
                             }
-                            // The cell holds the written value when it
-                            // holds that number, in whatever type: the
-                            // integer 4 asserted over a stored 4.0 is
-                            // held, over a stored 4.3 it is not (#1145).
-                            // Several rows may hold it; its own is the
-                            // one the write lands on.
-                            if current.is.reads_as(&fact.is)
-                                && (held.is_none() || current.is == fact.is)
-                            {
-                                held = Some(priors.len());
-                            }
                             let versions: Vec<Version> =
                                 current_element.versions().copied().collect();
+                            if candidate.key.as_ref() == entity_key.as_ref() {
+                                held_versions.clone_from(&versions);
+                            }
                             let standing = Standing::new(
                                 versions
                                     .iter()
@@ -2154,17 +2146,19 @@ where
                 // A read returns the written value already: nothing to
                 // succeed, and a fresh record would fork the claim's
                 // lineage away from the version the standing datum carries.
+                // The elected claim alone is asked, and whether it is the same
+                // number, in whatever type: the integer 4 asserted over an
+                // elected 4.0 is held, over an elected 4.3 it is not (#1145).
                 if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
                     continue;
                 }
                 changed = true;
-                // The written value's claim, when the cell holds one the
-                // read does not return: the write folds the commit's
-                // version into it, as an assertion of a value that stands
-                // does, so it stands past the claim it succeeds.
-                let held_versions: Vec<Version> = held
-                    .map(|index| priors[index].1.clone())
-                    .unwrap_or_default();
+                // From here the written value's own claim, when the cell
+                // holds one, is not the elected one: the write folds the
+                // commit's version into it, as an assertion of a value that
+                // stands does, so it stands past the claim it succeeds. Only
+                // the claim at the written key: the versions of another
+                // number that reads as this one stay that number's own.
 
                 // The elected claim is retracted outright, as a retraction
                 // is, and its versions become the new claim's cause, as a

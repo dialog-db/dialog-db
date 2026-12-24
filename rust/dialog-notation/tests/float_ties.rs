@@ -203,6 +203,95 @@ async fn it_asserts_a_number_over_another_and_not_over_itself() -> Result<()> {
     Ok(())
 }
 
+/// A cell reads the number written to it last and no other (#1463): a whole
+/// number written over a fraction above it is written, each of the two is
+/// found by its value only while the cell reads it, and what `=` finds and
+/// what `unless` leaves out are each other's rest.
+#[dialog_common::test]
+async fn it_reads_the_number_written_last_and_no_other() -> Result<()> {
+    let pairs = [
+        ("1", "1.5"),
+        ("2", "2.5"),
+        ("0", "0.5"),
+        ("7", "7.25"),
+        ("-1", "-1.5"),
+        ("-2", "-2.5"),
+        ("3", "2.5"),
+    ];
+    for claim in ["any", "float"] {
+        for (whole, fraction) in pairs {
+            for (first, last) in [(whole, fraction), (fraction, whole)] {
+                let context = format!("{claim}: {first}, then {last}");
+                let mut notebook = Notebook::open().await?;
+                for line in [
+                    format!("(claim (:c/v {claim}) :xyz.c/v)"),
+                    format!("(assert (t:1 :c/v {first}))"),
+                    format!("(assert (t:1 :c/v {last}))"),
+                ] {
+                    let (_, said) = notebook.submit(&line).await?;
+                    assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+                }
+                let read = match claim == "float" && last == whole {
+                    true => format!("{last}.0"),
+                    false => last.to_string(),
+                };
+                let (rows, _) = notebook.submit("(select (?t :c/v ?v))").await?;
+                assert_eq!(rows, vec![format!("(t:1 :c/v {read})")], "{context}");
+                for number in [first, last] {
+                    let found = number == last;
+                    for (select, holds) in [
+                        (format!("(select (?t :c/v {number}))"), found),
+                        (format!("(select (?t :c/v ?v) (?v = {number}))"), found),
+                        (
+                            format!("(select (?t :c/v ?v) (unless (?v = {number})))"),
+                            !found,
+                        ),
+                    ] {
+                        let (rows, _) = notebook.submit(&select).await?;
+                        let expected = if holds { set(&["t:1"]) } else { set(&[]) };
+                        assert_eq!(subjects(&rows), expected, "{context}: {select}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule joins two numbers where they are one, not where they share a whole
+/// part (#1463).
+#[dialog_common::test]
+async fn it_joins_no_whole_number_with_a_fraction_above_it() -> Result<()> {
+    for (one, other, joins) in [
+        ("2", "2.5", false),
+        ("0", "0.5", false),
+        ("7", "7.25", false),
+        ("2", "2.0", true),
+        ("2.5", "2.5", true),
+    ] {
+        for body in [
+            "(?s :c/one ?a) (?t :c/two ?a)",
+            "(?t :c/two ?a) (?s :c/one ?a)",
+        ] {
+            let mut notebook = Notebook::open().await?;
+            for line in [
+                "(claim (:c/one any) :xyz.c/one)\n(claim (:c/two any) :xyz.c/two)\n\
+                 (claim (:out/v any) :xyz.out/v)"
+                    .to_string(),
+                format!("(assert (s:1 :c/one {one}))\n(assert (t:1 :c/two {other}))"),
+                format!("(deduce (?t :out/v ?a) {body})"),
+            ] {
+                let (_, said) = notebook.submit(&line).await?;
+                assert!(said.iter().all(|it| it.refusal.is_none()), "{said:?}");
+            }
+            let (rows, _) = notebook.submit("(select (?t :out/v ?v))").await?;
+            let expected = if joins { set(&["t:1"]) } else { set(&[]) };
+            assert_eq!(subjects(&rows), expected, "{one}, {other}: {body}");
+        }
+    }
+    Ok(())
+}
+
 /// Each join of a float read, an `any` read, an integer read and a
 /// natural read concludes the same pairs whichever premise comes first
 /// and whatever its variables are named, in a `deduce` and a `select`

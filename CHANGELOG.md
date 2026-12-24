@@ -692,7 +692,7 @@ stored rule hydrated, so its cost has to stay in proportion to the rule.
 
 ### Breaking: a number matches by its exact value, however a read spells or types it
 
-[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299 and #1320.
+[#1120](https://github.com/dialog-db/dialog-db/pull/1120), fixing #1145, #1226, #1299, #1320 and #1463.
 
 A number was matched by a different rule in each place that matched one. The natural `1` read a stored `1.5` as `1`, so `(select (?p :a/f 1))` answered the `1.5`, while `(?p :a/f 1.0)` did not. A rule's identity treats `1` and `1.0` as one body, so one rule answered either way, depending on which spelling a process read first. A join of two number types could answer differently by premise order, and `unless` could keep a row the same join also answered.
 
@@ -711,12 +711,12 @@ What this changes for you:
 - **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it is the `1` written in the read, and finds only the stored `1` (#1281).
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
-- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. That holds of whichever row a read of the cell returns, where several hold the number.
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer` (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
-- **A concept of fields of cardinality many asked for one number** merges the scans of its fields where about a hundredth of its entities or more hold the number, and looks the other fields up entity by entity below that. The share was a third, as it still is for any other value. What a number gains and pays:
-  - On a replica that holds none of the tree and fetches nothing ahead, a number that 500 of 10,000 entities hold is read in 8 round trips and 42 blocks where it took 212 and 217. Its estimate was often far too high, so some numbers that few entities hold were merged as well; one that 40 of 10,000 hold is looked up now, in as many round trips and half the blocks.
-  - With the tree at hand, a number merged now that was looked up before takes longer: about 13 ms for 5 where 500 of 10,000 hold it. One that is looked up now and was merged takes less than a millisecond for 15.
+- **A concept of fields of cardinality many asked for one number** merges the scans of its fields where about a twentieth of its entities or more hold the number, and looks the other fields up entity by entity below that. The share was a third, as it still is for any other value, but a number's estimate was often far too high, so some that few entities hold were merged as well. Of 10,000 entities on a replica that holds none of the tree and fetches nothing ahead:
+  - A number that 157 of them hold is looked up now, in the same 9 round trips. That fetches more blocks, 138 for 87, and with the tree at hand it takes about 1 ms for 24.
+  - One that 500 hold was looked up and still is, in 12 round trips for 212 (#1396).
 
   No answer changes.
 - **A concept on a cycle of rules** meets a number written for any of its fields by the number stored or concluded, as one off a cycle does.
@@ -1623,6 +1623,34 @@ Why: the notation is to resolve an attribute, and refuse an ambiguous
 one, from what the database declares (R54), and a dormant effect needs
 the attributes a branch holds; neither can read declarations held in one
 process's memory.
+
+### Writing the number a cell already answers with changes nothing, whatever other number stands beside it
+
+[#1426](https://github.com/dialog-db/dialog-db/issues/1426).
+
+A cardinality one cell can hold several claims at once, such as a `4` and a
+`4.3` two replicas wrote. A read answers with one of them, the elected claim,
+and writing the value it answers with is meant to do nothing. The write
+looked for any claim that reads as the written number instead. With `4`
+elected it could pick the `4.3`, which a reader of whole numbers sees as 4
+too. It then retired the `4`, wrote it again, and gave it the version of the
+`4.3`.
+
+What this changes for you:
+
+- Such a write commits nothing in the primary and in durable layers, as it
+  already did in session layers.
+- A write that does change the cell no longer copies the version of another
+  number that reads as the written one. Two values that share a version can
+  be taken for each other when replicas merge.
+
+Why: what a write replaces has to be the claim a read answers with.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form. A
+  number that was given another's version before keeps it until it is replaced
+  or retracted.
 
 ### A refusal of a stored rule names its variables as its author wrote them
 
@@ -10070,10 +10098,9 @@ What this changes for you:
 - The reads an effect makes as a transaction commits are fetched ahead as a
   query's are. They were not before, whatever the budget.
 - A read whose blocks are all at hand looks nothing up ahead: it starts to
-  once a remote was asked for a block. The first row is looked up alone. A
-  premise then holds 16, 64 and at most 256 rows ahead, growing with what its
-  reader has taken. A reader that stops after a few rows may have fetched some
-  blocks it did not use, and waits for no more round trips.
+  once a remote was asked for a block. A premise holds 16 rows ahead, and 256
+  once its reader has taken those. A reader that stops after a few rows may
+  have fetched some blocks it did not use, and waits for no more round trips.
 - `dialog_corpus::Likelihood` has a new variant, `Needed`. A new command,
   `Lookahead`, takes how many rows a premise is to hold (`Holding`) and
   answers what the environment makes of it (`Outlook`). An environment of your
