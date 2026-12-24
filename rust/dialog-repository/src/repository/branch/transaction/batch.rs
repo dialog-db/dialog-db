@@ -1822,7 +1822,9 @@ where
         env,
     ))
     .await?;
-    // Beside the rounds and the write, while they wait for a block.
+    // Beside everything the commit waits for from the first round to the
+    // write: what is read ahead may hold what a read of the commit waits for,
+    // so once begun it is run on or dropped, never left standing.
     let looked = deferred
         .is_some()
         .then(|| shared_metadata(from_ref(&view), &operator));
@@ -1874,23 +1876,26 @@ where
     .await?;
     if let Induction::Settled(start, without) = induction {
         aside.extend(without);
-        induction = Box::pin(induce(
-            &view,
-            Reads {
-                composite: &composite,
-                durables: stack.map_or(&[], |stack| &stack.durables),
-            },
-            &mut changes,
-            start,
-            Some(Held {
-                layers: &held,
-                creates: through_stack,
-                durable: &durable,
-            }),
-            written.declarations(),
-            None,
-            env,
-        ))
+        induction = beside(
+            induce(
+                &view,
+                Reads {
+                    composite: &composite,
+                    durables: stack.map_or(&[], |stack| &stack.durables),
+                },
+                &mut changes,
+                start,
+                Some(Held {
+                    layers: &held,
+                    creates: through_stack,
+                    durable: &durable,
+                }),
+                written.declarations(),
+                None,
+                env,
+            ),
+            &mut ahead,
+        )
         .await?;
     }
     let Induction::Ran(ran) = induction else {
@@ -1930,12 +1935,10 @@ where
     // entity a body is retracted from, once every write is in.
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {
-        Box::pin(withdraw::settle_retracted_rules(
-            &view.to_source(),
-            &retracted,
-            &mut changes,
-            env,
-        ))
+        beside(
+            withdraw::settle_retracted_rules(&view.to_source(), &retracted, &mut changes, env),
+            &mut ahead,
+        )
         .await?;
     }
     let machinery = machinery(&changes);
@@ -1998,17 +2001,20 @@ where
         .collect();
     let mut durables = match stack {
         Some(stack) => {
-            Box::pin(mint_durables(
-                &stack.state,
-                &stack.durables,
-                &mut ticks,
-                &mut pointers,
-                &mut aside,
-                staged,
-                asked.as_mut(),
-                &operator,
-                env,
-            ))
+            beside(
+                mint_durables(
+                    &stack.state,
+                    &stack.durables,
+                    &mut ticks,
+                    &mut pointers,
+                    &mut aside,
+                    staged,
+                    asked.as_mut(),
+                    &operator,
+                    env,
+                ),
+                &mut ahead,
+            )
             .await?
         }
         None => staged,
@@ -2019,7 +2025,7 @@ where
         ..
     } = machinery;
     let previous = view.revision().cloned();
-    let mut machinery = store_assets(&view, changes.take_assets(), env).await?;
+    let mut machinery = beside(store_assets(&view, changes.take_assets(), env), &mut ahead).await?;
     if !pointers.is_empty() {
         machinery.extend(pointers.into_instructions());
     }
@@ -2037,7 +2043,8 @@ where
         .collect();
     if !written.declarations().is_empty() {
         let declarations = written.declarations().clone();
-        machinery.extend(Box::pin(declarations.instructions(&view.to_source(), env)).await?);
+        let source = view.to_source();
+        machinery.extend(beside(declarations.instructions(&source, env), &mut ahead).await?);
     }
     // What the engine alone wrote of the link's changes (a rule
     // installed, a concept marked, a layer declared: see
@@ -2079,6 +2086,7 @@ where
         &mut ahead,
     )
     .await?;
+    drop(ahead);
     // What a rule derived and was set aside, and a rule a write was settled
     // without, is reported in `session:`,
     // `dialog.rule/set-aside` of the rule, why, replacing what an earlier

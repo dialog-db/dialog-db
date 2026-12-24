@@ -298,18 +298,32 @@ impl Deferred<'_> {
                 env,
             )
             .await?;
+        // What each cell settles to, over what the tree made of its other
+        // writes: a value it is settled to retract, which reads as the one
+        // written (4.3 as 4) or was kept in its place, and the value the tree
+        // did nothing for. A retraction the tree made already does nothing.
         let mut landing = Vec::new();
-        for fact in asked {
-            let Some(cell) = settlement.cells.get(&(fact.the.clone(), fact.of.clone())) else {
+        for Fact { the, of, .. } in &asked {
+            // Once a cell, in the order they were written.
+            let Some(cell) = settlement.cells.remove(&(the.clone(), of.clone())) else {
                 continue;
             };
-            let lands = cell
-                .clone()
-                .squashed()
-                .iter()
-                .any(|change| matches!(change, Change::Assert(value, _) if *value == fact.is));
-            if lands {
-                landing.push(Instruction::Assert(fact, dialog_corpus::Cardinality::Many));
+            for change in cell.squashed() {
+                let is = match &change {
+                    Change::Assert(value, _) | Change::Retract(value) => value.clone(),
+                };
+                let fact = Fact {
+                    the: the.clone(),
+                    of: of.clone(),
+                    is,
+                };
+                match change {
+                    Change::Retract(_) => landing.push(Instruction::Retract(fact)),
+                    Change::Assert(..) if asked.contains(&fact) => {
+                        landing.push(Instruction::Assert(fact, Cardinality::Many));
+                    }
+                    Change::Assert(..) => {}
+                }
             }
         }
         Ok((landing, settlement.aside))

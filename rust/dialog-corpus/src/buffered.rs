@@ -632,11 +632,33 @@ impl BufferedBatch {
     /// [`Application`](WriteScope::Application) scope. The batch counts as
     /// changed when either stream changed the indexes.
     pub async fn then_apply<S, I>(
+        self,
+        store: &S,
+        stamp: Stamp,
+        instructions: I,
+        scope: WriteScope,
+    ) -> Result<Self, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSync
+            + Clone,
+        I: Stream<Item = Instruction> + ConditionalSend,
+    {
+        self.then_apply_telling(store, stamp, instructions, scope, Told::default())
+            .await
+    }
+
+    /// [`then_apply`](Self::then_apply), handed what the earlier pass
+    /// [`recorded`](Told::recorded) where the two may write one cell.
+    pub async fn then_apply_telling<S, I>(
         mut self,
         store: &S,
         stamp: Stamp,
         instructions: I,
         scope: WriteScope,
+        told: Told<'_>,
     ) -> Result<Self, DialogCorpusError>
     where
         S: Provider<nodes::Read<CorpusNode>>
@@ -656,7 +678,7 @@ impl BufferedBatch {
             &self.manifest,
             instructions,
             scope,
-            Told::default(),
+            told,
         )
         .await?;
         Ok(Self {
@@ -880,6 +902,7 @@ mod tests {
 
     use futures_util::stream;
 
+    use super::Told;
     use super::{BufferedBatch, WriteScope, apply_buffered};
     use crate::history::{Edition, Origin, Version};
     use crate::key::FromKey as _;
@@ -984,7 +1007,7 @@ mod tests {
                 WriteScope::Application,
                 Told {
                     retracted: Some(&mut told),
-                    unchanged: None,
+                    ..Told::default()
                 },
             )
             .await?;
@@ -1006,6 +1029,100 @@ mod tests {
                 ]
             );
         }
+        Ok(())
+    }
+
+    /// A batch lands afterwards what it was told it did nothing for, and
+    /// seals the tree one pass over the same writes would: the versions its
+    /// first pass withdrew of the value stay cited. Nothing is read for that,
+    /// as the tree holds nothing under a version no commit has written yet.
+    #[dialog_common::test]
+    async fn it_lands_what_it_did_nothing_for_at_no_read() -> Result<()> {
+        use super::{SpineSlot, Stamp};
+        use crate::Cardinality;
+        use crate::helpers::CountingBlocks;
+
+        let store = CountingBlocks::new();
+        let version = |edition| Version::new(Origin::from([7u8; 32]), Edition::new(edition));
+        let count = |of: &str, is: Value| Fact {
+            the: "test/field".parse().unwrap(),
+            of: of.parse().unwrap(),
+            is,
+        };
+        let (four, near) = (Value::UnsignedInt(4), Value::Float(4.3));
+        let entities: Vec<String> = (0..600).map(|at| format!("user:{at}")).collect();
+        let mut tree = Corpus::empty_in(test_subject());
+        let mut delta = ArchiveDelta::zero();
+        for (edition, is) in [(1, &four), (2, &near)] {
+            let writes: Vec<_> = entities
+                .iter()
+                .map(|of| Instruction::Assert(count(of, is.clone()), Cardinality::Many))
+                .collect();
+            let writes = stream::iter(writes);
+            apply_buffered(
+                &mut tree,
+                &store,
+                &mut delta,
+                Some(version(edition)),
+                writes,
+                true,
+            )
+            .await?;
+            store.flush(&mut delta);
+        }
+
+        let of = "user:300";
+        let retract = |is: &Value| Instruction::Retract(count(of, is.clone()));
+        let assert = |cardinality| Instruction::Assert(count(of, four.clone()), cardinality);
+        let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+        // The newest claim, 4.3, reads as the 4 written.
+        let batch = BufferedBatch::apply_telling(
+            &SpineSlot::new(),
+            &tree,
+            &store,
+            Stamp::Fresh(version(3)),
+            stream::iter(vec![retract(&four), assert(Cardinality::One)]),
+            WriteScope::Application,
+            Told {
+                unchanged: Some(&mut unchanged),
+                recorded: Some(&mut recorded),
+                ..Told::default()
+            },
+        )
+        .await?;
+        assert_eq!(unchanged, [count(of, four.clone())]);
+        store.reset();
+        let batch = batch
+            .then_apply_telling(
+                &store,
+                Stamp::Fresh(version(3)),
+                stream::iter(vec![retract(&near), assert(Cardinality::Many)]),
+                WriteScope::Application,
+                Told {
+                    recorded: Some(&mut recorded),
+                    ..Told::default()
+                },
+            )
+            .await?;
+        assert_eq!(store.reads(), 0, "the cell is read already");
+        let landed = batch.seal(&store, &mut ArchiveDelta::zero(), true).await?;
+
+        let once = BufferedBatch::apply_reusing(
+            &SpineSlot::new(),
+            &tree,
+            &store,
+            Some(version(3)),
+            stream::iter(vec![
+                retract(&four),
+                retract(&near),
+                assert(Cardinality::Many),
+            ]),
+            WriteScope::Application,
+        )
+        .await?
+        .seal(&store, &mut ArchiveDelta::zero(), true)
+        .await?;
+        assert_eq!(landed.root(), once.root());
         Ok(())
     }
 

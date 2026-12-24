@@ -835,16 +835,18 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
-        let mut unchanged = Vec::new();
+        let (mut unchanged, mut recorded) = (Vec::new(), Vec::new());
+        // Whether the version stands in the tree already.
+        let stamp = match &self.amend {
+            Some(_) => Stamp::Amend(version),
+            None => Stamp::Fresh(version),
+        };
         let batch = match (self.told, &self.amend) {
-            (told, amend) if told.is_some() || self.deferred.is_some() => {
-                let stamp = match amend {
-                    Some(_) => Stamp::Amend(version),
-                    None => Stamp::Fresh(version),
-                };
+            (told, _) if told.is_some() || self.deferred.is_some() => {
                 let told = dialog_corpus::tree::Told {
                     retracted: told,
                     unchanged: self.deferred.is_some().then_some(&mut unchanged),
+                    recorded: self.deferred.is_some().then_some(&mut recorded),
                 };
                 dialog_corpus::BufferedBatch::apply_telling(
                     source.spine(),
@@ -890,11 +892,15 @@ where
                 match landing.is_empty() {
                     true => batch,
                     false => {
-                        Box::pin(batch.then_apply(
+                        Box::pin(batch.then_apply_telling(
                             &store,
-                            Stamp::Amend(version),
+                            stamp,
                             stream::iter(landing),
                             self.scope,
+                            dialog_corpus::tree::Told {
+                                recorded: Some(&mut recorded),
+                                ..Default::default()
+                            },
                         ))
                         .await?
                     }

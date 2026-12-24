@@ -42,6 +42,7 @@ use dialog_search_tree::{
 use futures_util::{Stream, StreamExt};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
@@ -1965,6 +1966,12 @@ pub struct Told<'a> {
     /// already, from a commit before this one: the batch wrote nothing for
     /// it.
     pub unchanged: Option<&'a mut Vec<Fact>>,
+    /// What the batch recorded of the cells of `unchanged`: each history key
+    /// with the versions superseded at it. A later pass of the batch is
+    /// handed it, and folds what it records into it, as
+    /// [`Stamp::Amend`] does into what the tree holds, without reading: the
+    /// tree holds nothing under a version the batch is the first to write.
+    pub recorded: Option<&'a mut Vec<(Key, Vec<Version>)>>,
 }
 
 /// [`write_instructions`], putting each fact it is told to retract in
@@ -2379,6 +2386,10 @@ where
     // the same folded lineage.
     if let Some(version) = &version {
         let mut entries = Vec::with_capacity(history_records.len() * 2);
+        // The records of an earlier pass, taken: what this one adds is noted
+        // in their place.
+        let mut recorded = told.recorded;
+        let earlier = recorded.as_deref_mut().map(take).unwrap_or_default();
         for (key, record) in history_records {
             // An amended version already has history recorded under it:
             // fold into the record at this key the way two writes of one
@@ -2389,8 +2400,21 @@ where
                     Some(State::Added(stored)) => fold_record(&stored.supersedes, record),
                     _ => record,
                 },
-                Stamp::Fresh(_) | Stamp::Unversioned => record,
+                Stamp::Fresh(_) | Stamp::Unversioned => {
+                    match earlier.iter().find(|(held, _)| *held == key) {
+                        Some((_, superseded)) => fold_record(superseded, record),
+                        None => record,
+                    }
+                }
             };
+            if let Some(recorded) = recorded.as_deref_mut()
+                && let Some(unchanged) = told.unchanged.as_deref()
+                && unchanged
+                    .iter()
+                    .any(|fact| fact.the == record.claim().the && fact.of == record.claim().of)
+            {
+                recorded.push((key.clone(), record.claim().cause.versions().to_vec()));
+            }
             if let Some(coverage) = record.coverage_entry(version) {
                 entries.push(coverage);
             }

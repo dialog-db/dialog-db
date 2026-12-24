@@ -457,6 +457,45 @@ async fn it_withdraws_the_claim_under_a_derived_one_on_the_filesystem() -> Resul
     withdraws_the_claim_under_a_derived_one(filesystem_session_with_peer(root.path()).await?).await
 }
 
+/// A number written over another that reads as it, under a newer one a rule
+/// concludes, replaces it: 4 over 4.3 leaves 4 alone.
+async fn replaces_a_number_that_reads_alike<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for (cell, stacked, _) in programs().filter(|(_, _, by_rule)| !by_rule) {
+        let context = format!("{cell:?}, stacked {stacked}");
+        let line = line(&peers, cell, stacked).await?;
+        let the = cell.relation()?.to_string();
+        let mut near = Changes::new();
+        AttributeStatement {
+            the: Relation::from(cell.relation()?),
+            of: entity("doc:1"),
+            is: Value::Float(4.3),
+            cardinality: Some(Cardinality::One),
+        }
+        .assert(&mut near);
+        line.commit(env, near).await?;
+        line.commit(env, count("doc/label", 9)?).await?;
+        line.commit(env, count(&the, 4)?).await?;
+        let stored = line.stored(env, cell).await?;
+        assert_eq!(stored, [Value::UnsignedInt(4)], "{context}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_replaces_a_number_that_reads_alike() -> Result<()> {
+    replaces_a_number_that_reads_alike(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_replaces_a_number_that_reads_alike_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    replaces_a_number_that_reads_alike(filesystem_session_with_peer(root.path()).await?).await
+}
+
 /// A rule's write into a layer that holds the value already, under a newer
 /// one, makes it the newest, as the commit's own write does.
 async fn writes_a_held_value_by_a_rule<S: PeerSpace>(
