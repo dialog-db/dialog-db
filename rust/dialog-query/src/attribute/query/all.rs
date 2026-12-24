@@ -775,8 +775,9 @@ impl AttributeQueryAll {
         let fact = match self.place(placement, base, fact)? {
             Placed::InPlace(row, standing, viewed) => {
                 let mut extension = base.clone();
-                self.merge_scanned(placement, &mut extension, row, standing, viewed, layer)?;
-                return Ok(Some(extension));
+                let merged =
+                    self.merge_scanned(placement, &mut extension, row, standing, viewed, layer);
+                return Ok(agreed(merged)?.then_some(extension));
             }
             Placed::Corrupt => return Ok(None),
             Placed::Eager(fact) => fact,
@@ -798,8 +799,8 @@ impl AttributeQueryAll {
             return Ok(None);
         };
         let mut extension = base.clone();
-        self.merge(&mut extension, fact, standing, layer)?;
-        Ok(Some(extension))
+        let merged = self.merge(&mut extension, fact, standing, layer);
+        Ok(agreed(merged)?.then_some(extension))
     }
 
     /// Execute this query, returning a stream of claims.
@@ -1093,6 +1094,17 @@ impl Display for AttributeQueryAll {
             write!(f, "in: {},", self.layer())?;
         }
         write!(f, "}}")
+    }
+}
+
+/// Whether a row merged: `false` where it binds a variable to a value other
+/// than the one held for it, as a read naming one variable twice does of a
+/// row whose terms differ. That is no match, not an error.
+pub(crate) fn agreed(merged: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
+    match merged {
+        Ok(()) => Ok(true),
+        Err(EvaluationError::Assignment { .. }) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
