@@ -912,6 +912,31 @@ fn no_pattern_takes_only_a_blank_or_only_one_variable() -> Result<()> {
     Ok(())
 }
 
+/// Part 4, "a pattern for a call and one for a tuple never take each
+/// other's forms": so of a tuple. The mark being a map, a struct
+/// pattern with a rest takes every call and binds the rest to the whole
+/// of it, which it builds again as the call. A struct pattern in an
+/// ordinary premise is open with no rest written. Under choice 1's
+/// other answer the same pattern takes every tuple.
+#[test]
+fn a_struct_pattern_with_a_rest_takes_every_call() -> Result<()> {
+    let made = |text: &str, layout| pattern(&form(text)?.0, layout, &mut Made::default());
+    let open = made("{... ?rest}", Layout::Proposed)?;
+    let mut found = Match::new();
+    assert!(open.unify(&valued("(f 1)")?, &mut found)?);
+    assert_eq!(open.build(&found), Some(valued("(f 1)")?));
+    assert!(open.unify(&valued("{:a 1}")?, &mut Match::new())?);
+    assert!(!open.unify(&valued("[f 1]")?, &mut Match::new())?);
+
+    let tuple = made("[... _]", Layout::Proposed)?;
+    assert!(!tuple.unify(&valued("(f 1)")?, &mut Match::new())?);
+
+    let other = made("{... _}", Layout::CallIsList)?;
+    let listed = plain(&form("[1 2]")?.0, Layout::CallIsList)?;
+    assert!(other.unify(&listed, &mut Match::new())?);
+    Ok(())
+}
+
 /// Part 4, "`{:a 1}` and `{"a" 1}` are one value": a struct that says
 /// the label and the text has a value today, of two keys. Its proposed
 /// value is a map that holds the key `"a"` twice, which is written and
