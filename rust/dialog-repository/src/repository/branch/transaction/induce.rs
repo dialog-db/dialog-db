@@ -1489,16 +1489,16 @@ impl<'a> Dispatch<'a> {
                 return Ok(Some(rule));
             }
         }
-        let lines = self.lines().map(|(_, line)| line).enumerate();
+        let lines = self.lines().map(|(_, line)| line);
         if named.is_empty() {
-            for (_, line) in lines {
+            for line in lines {
                 if let Some(rule) = own(line.committed_bodies(entity, env).await?) {
                     return Ok(Some(rule));
                 }
             }
             return Ok(None);
         }
-        let mut naming = lines.filter(|(at, _)| named.contains(at));
+        let mut naming = lines.enumerate().filter(|(at, _)| named.contains(at));
         if let Some((_, first)) = naming.next()
             && let Some(rule) = own(first.committed_bodies(entity, env).await?)
         {

@@ -2755,6 +2755,11 @@ What this changes for you:
 - A commit that withdraws the other body leaves the rule firing in that
   commit.
 - `(revoke …)` finds an effect by its own body, whatever stands beside it.
+- A commit looks for a rule's body only in the layers whose index names the
+  rule. A body alone, without the facts that name its rule, is what v0.5.0
+  leaves of a newer release's rule it withdraws, and no longer counts for a
+  layer that names the rule and holds no body of it. No release writes such a
+  layer.
 
 Why: a peer can write any bytes under any entity, and must not be able to
 turn off a rule by it.

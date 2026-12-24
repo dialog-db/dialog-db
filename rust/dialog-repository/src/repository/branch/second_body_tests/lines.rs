@@ -414,7 +414,7 @@ async fn it_leaves_a_rule_whole_where_an_upgrade_meets_a_withdrawal() -> Result<
         pull(&b, &a, &session).await?;
 
         let upgraded = a.upgrade_rules().perform(&session).await?;
-        assert_eq!(upgraded.rewritten, [entity.clone()], "{tested:?}");
+        assert_eq!(upgraded.rewritten, vec![entity.clone()], "{tested:?}");
         a.refresh(&session).await?;
         withdraw(&b, &session, tested).await?;
         for _ in 0..4 {
