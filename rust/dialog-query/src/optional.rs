@@ -268,9 +268,12 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&deduced_term)?;
                     // A rule an earlier premise bound is the rule asked
                     // for, which deduced nothing here: it stays bound.
-                    let by_term: Term<Any> = Term::<Any>::from(selector.query.by());
-                    if !fallback.contains(&by_term) {
-                        fallback.bind_absent(&by_term)?;
+                    // Only a read that asks has one to bind.
+                    if selector.query.by().name().is_some() {
+                        let by_term: Term<Any> = Term::<Any>::from(selector.query.by());
+                        if !fallback.contains(&by_term) {
+                            fallback.bind_absent(&by_term)?;
+                        }
                     }
                     yield fallback;
                 }

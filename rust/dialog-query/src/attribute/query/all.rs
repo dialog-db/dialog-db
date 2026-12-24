@@ -338,6 +338,10 @@ impl AttributeQueryAll {
     /// relation some rule deduces into answers it (see
     /// [`DynamicAttributeQuery`](super::DynamicAttributeQuery)).
     pub fn with_by(mut self, by: Term<Entity>) -> Self {
+        // A read that does not ask, told again not to, is as it was.
+        if boxed_layer::no_rule(&&by) && !self.asks_rule() {
+            return self;
+        }
         (self.extent, self.deduced) =
             boxed_layer::extent(self.layer().clone(), self.deduced().clone(), by);
         self

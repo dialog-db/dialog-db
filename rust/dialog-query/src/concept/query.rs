@@ -2060,13 +2060,12 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                // A read asking which rule each fact came through
-                // ([`BY`]) has every row a fold made say its rule.
-                let tells = self.terms.get(BY).is_some();
                 let mut reduced = fixpoint::Folded::none();
                 for rule in rules.reducing() {
                     let mut rows = reduce_rows(&rules, rule, &self.terms, env, &reading).await?;
-                    if tells {
+                    // A read asking which rule each fact came through
+                    // ([`BY`]) has every row a fold made say its rule.
+                    if self.terms.get(BY).is_some() {
                         let through = Value::Entity(rule.source());
                         rows = Arc::new(fixpoint::Folded::new(
                             rows.iter()
@@ -2929,26 +2928,30 @@ impl Through {
 /// of the rule here ([`Through`]).
 #[derive(Default)]
 struct Told {
+    /// The rules, each at its place. A relation has few, so one is found
+    /// by looking through them, and a read that asks nothing holds an
+    /// empty list and builds nothing.
     rules: Vec<Entity>,
-    places: HashMap<Entity, Through>,
 }
 
 impl Told {
     /// What a candidate `rule` deduced came through.
     fn through(&mut self, rule: &Entity) -> Through {
-        if let Some(through) = self.places.get(rule) {
-            return *through;
-        }
+        let place = match self.rules.iter().position(|known| known == rule) {
+            Some(place) => place,
+            None => {
+                self.rules.push(rule.clone());
+                self.rules.len() - 1
+            }
+        };
         // The first two say no rule. More rules than the rest count
         // cannot be held, so the last place is never passed.
-        let place = u32::try_from(self.rules.len())
-            .ok()
-            .and_then(|place| place.checked_add(2))
-            .unwrap_or(u32::MAX);
-        let through = Through(place);
-        self.rules.push(rule.clone());
-        self.places.insert(rule.clone(), through);
-        through
+        Through(
+            u32::try_from(place)
+                .ok()
+                .and_then(|place| place.checked_add(2))
+                .unwrap_or(u32::MAX),
+        )
     }
 
     /// The rule `through` says, where it says one.
