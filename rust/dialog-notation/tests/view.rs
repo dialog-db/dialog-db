@@ -2858,6 +2858,100 @@ async fn it_draws_a_row_once_whether_the_page_shows_a_thing_or_its_name() -> Res
     Ok(())
 }
 
+/// A row that the page leads to by two ways, with lists inside that go
+/// through one of them, each or none. It stands once, and never where the
+/// page does not lead to it: with a list on one way the other finds it, and
+/// with a list on each both do.
+#[dialog_common::test]
+async fn it_keeps_a_row_with_two_ways_to_the_page_whatever_stands_inside() -> Result<()> {
+    let mut facts = String::new();
+    for (of, relation, is) in [
+        ("page:1", "title", "\"Home\""),
+        ("page:1", "has*", "m:1"),
+        ("page:1", "has*", "m:2"),
+        ("page:1", "has*", "m:3"),
+        ("page:1", "block*", "k:1"),
+        ("page:1", "block*", "k:2"),
+        ("page:1", "block*", "k:3"),
+        ("m:1", "by", "who:ann"),
+        ("m:2", "by", "who:ann"),
+        ("m:3", "by", "who:bob"),
+        ("k:1", "by", "who:ann"),
+        ("k:2", "by", "who:ann"),
+        ("k:3", "by", "who:cat"),
+        ("far:1", "by", "who:eve"),
+        ("m:1", "tag*", "\"m1\""),
+        ("m:2", "tag*", "\"m2\""),
+        ("m:3", "tag*", "\"m3\""),
+        ("k:1", "tag*", "\"k1\""),
+        ("k:2", "tag*", "\"k2\""),
+        ("k:3", "tag*", "\"k3\""),
+        ("who:ann", "name", "\"Ann\""),
+        ("who:bob", "name", "\"Bob\""),
+        ("who:cat", "name", "\"Cat\""),
+        ("who:eve", "name", "\"Eve\""),
+        ("who:zoe", "name", "\"Zoe\""),
+    ] {
+        facts += &format!("(assert ({of} :s/{relation} {is}))");
+    }
+    let (m, k) = ("[:p ?m]", "[:p ?k]");
+    let (t, u) = ("[:p ?t]", "[:p ?u]");
+    let (ms, ks) = ("<p>m:1</p><p>m:2</p>", "<p>k:1</p><p>k:2</p>");
+    let (ts, us) = ("<p>m1</p><p>m2</p>", "<p>k1</p><p>k2</p>");
+    for (lists, drawn) in [
+        (vec![], vec![("ann", vec![])]),
+        (vec![m], vec![("ann", vec![ms]), ("cat", vec![""])]),
+        (vec![k], vec![("ann", vec![ks]), ("bob", vec![""])]),
+        (vec![t], vec![("ann", vec![ts]), ("cat", vec![""])]),
+        (vec![u], vec![("ann", vec![us]), ("bob", vec![""])]),
+        (vec![m, k], vec![("ann", vec![ms, ks])]),
+        (vec![m, u], vec![("ann", vec![ms, us])]),
+        (vec![t, k], vec![("ann", vec![ts, ks])]),
+        (vec![t, u], vec![("ann", vec![ts, us])]),
+    ] {
+        for named in [false, true] {
+            let row = if named { "?n" } else { "?a" };
+            let inside: String = lists
+                .iter()
+                .map(|list| format!(" [:div ... #{{{list}}}]"))
+                .collect();
+            let mut body = vec![
+                "(?p :s/title _)".to_string(),
+                "(?p :s/has* ?m)".to_string(),
+                "(?m :s/by ?a)".to_string(),
+                "(?p :s/block* ?k)".to_string(),
+                "(?k :s/by ?a)".to_string(),
+                format!("(?view = [:main [:div ... #{{[:p [:b {row}]{inside}]}}]])"),
+            ];
+            for (list, premise) in [(t, "(?m :s/tag* ?t)"), (u, "(?k :s/tag* ?u)")] {
+                if lists.contains(&list) {
+                    body.push(premise.into());
+                }
+            }
+            if named {
+                body.push("(?a :s/name ?n)".into());
+            }
+            let rows: String = drawn
+                .iter()
+                .map(|(who, lists)| {
+                    let row = match named {
+                        true => who[..1].to_uppercase() + &who[1..],
+                        false => format!("who:{who}"),
+                    };
+                    let lists: String = lists
+                        .iter()
+                        .map(|list| format!("<div>{list}</div>"))
+                        .collect();
+                    format!("<p><b>{row}</b>{lists}</p>")
+                })
+                .collect();
+            let body: Vec<&str> = body.iter().map(String::as_str).collect();
+            finds_in(&facts, &body, &format!("<main><div>{rows}</div></main>")).await?;
+        }
+    }
+    Ok(())
+}
+
 /// A list holds only what every premise on its way allows, where a keyed
 /// list beside it or inside it reads a variable on that way.
 #[dialog_common::test]

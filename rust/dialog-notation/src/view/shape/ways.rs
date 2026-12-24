@@ -287,8 +287,9 @@ impl<'a> Ways<'a> {
                 .map(|at| self.hung_on(parts, &inside, &given, at))
                 .collect();
             // What a row is reached without is not its own, so that it
-            // stands once, with what is inside it and with none too. All
-            // such at once: the names of variables decide nothing.
+            // stands once, with what is inside it and with none too. Each
+            // is asked for by itself: two ways, with a list on each, make
+            // neither the row's.
             let mut more = false;
             for (at, both) in both.iter().enumerate() {
                 let known = match parts[at].parent {
@@ -298,17 +299,15 @@ impl<'a> Ways<'a> {
                 let tells = &given[at].tells;
                 let settled = known.union(tells).cloned().collect();
                 let settled = determined(&settled, self.premises, self.functional);
-                let without = |names: &BTreeSet<String>| {
-                    let shut = names.union(&left[at]).cloned().collect();
-                    self.is_reached(&known, tells, &shut)
-                };
                 let spare: BTreeSet<String> = both
                     .iter()
                     .filter(|name| !settled.contains(*name) && !left[at].contains(*name))
-                    .filter(|name| without(&BTreeSet::from([name.to_string()])))
+                    .filter(|name| {
+                        self.is_reached(&known, tells, &BTreeSet::from([name.to_string()]))
+                    })
                     .cloned()
                     .collect();
-                if !spare.is_empty() && without(&spare) {
+                if !spare.is_empty() {
                     left[at].extend(spare);
                     more = true;
                 }
@@ -319,7 +318,8 @@ impl<'a> Ways<'a> {
             // What is left is one for the two of them: a row for each thing
             // that a list inside hangs on.
             for (at, both) in both.into_iter().enumerate() {
-                given[at].tells.extend(both);
+                let own = both.difference(&left[at]).cloned();
+                given[at].tells.extend(own);
             }
             return given;
         }
@@ -364,7 +364,8 @@ impl<'a> Ways<'a> {
     }
 
     /// Whether every end that `tells` is reached from `known` without going
-    /// through `shut`, where there is a way at all.
+    /// through `shut`, where there is a way at all. What a list shows is as
+    /// good a way as another here: the row asks for each it has.
     fn is_reached(
         &self,
         known: &BTreeSet<String>,
@@ -492,6 +493,25 @@ impl<'a> Ways<'a> {
                     shut.remove(other);
                 }
             }
+        }
+        // Where each way goes through one or another of them, all are open:
+        // the row is what every one of its ways leads to, and never what
+        // nothing ties to the rows above. They tell no rows apart for it.
+        let none = BTreeSet::new();
+        let closed: Vec<Stop<'a>> = leading
+            .iter()
+            .filter(|end| self.leads(**end, &begins, &open) && !self.leads(**end, &begins, &shut))
+            .copied()
+            .collect();
+        for end in closed {
+            let mut both = begins.clone();
+            both.insert(end);
+            let on = |name: &String| {
+                self.of
+                    .get_key_value(name.as_str())
+                    .is_some_and(|(name, _)| self.is_between(Stop::Name(name), &both, &none, &open))
+            };
+            shut.retain(|other| !on(other));
         }
         // So with the walls: one that is on every way to an end is open, and
         // each is where a way leads through one or another.

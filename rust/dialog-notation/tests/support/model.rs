@@ -21,6 +21,11 @@
 //! no row shows: a loop back to that row. The row stands once all the same,
 //! and with nothing inside too.
 //!
+//! What a spread shows may be led to by a second way, with a list of its
+//! own on it or none. A row asks for each way that no list inside it goes
+//! through, and for all of them where each is gone through. It stands once
+//! either way, and each list holds what all of its own way leads to.
+//!
 //! What the model does not say: what a row is where one value a subject is
 //! missing on the way to a repeat, so `:s/one` and `:s/by` are never
 //! retracted. Nor what a set holds that nothing above leads to, where a
@@ -81,6 +86,7 @@ impl Rng {
 #[derive(Default, Clone)]
 struct Facts {
     has: BTreeSet<(String, String)>,
+    to: BTreeSet<(String, String)>,
     log: BTreeMap<(String, String), String>,
     one: BTreeMap<String, String>,
     by: BTreeMap<String, String>,
@@ -102,7 +108,7 @@ enum Link {
 }
 
 /// What a row writes about itself.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Shows {
     entity: bool,
     name: bool,
@@ -110,7 +116,7 @@ struct Shows {
     key: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Spread {
     id: usize,
     link: Link,
@@ -127,6 +133,9 @@ struct Spread {
     /// Whether it holds only what has the author that the row above has: a
     /// loop back to that row, through what no row shows.
     tied: bool,
+    /// Whether a second way leads to what it shows, and a list of what that
+    /// goes through has, where there is one.
+    second: Option<Option<Box<Spread>>>,
 }
 
 /// A random view, and what it draws.
@@ -167,6 +176,25 @@ impl Spread {
         if show == 0 && !between && !key && (inside.is_empty() || link != Link::Keyed || hop) {
             show = 1 + rng.below(3);
         }
+        let through = hop && !inside.is_empty() && rng.below(4) == 0 && link != Link::Loose;
+        let tied = rng.below(3) == 0
+            && !matches!(link, Link::Beside | Link::Loose)
+            && (depth > 1 || !of_page);
+        // Several things a list starts at are one list where it is a set.
+        let sets = inside
+            .iter()
+            .all(|inner| matches!(inner.link, Link::Has | Link::Inside | Link::Log) && !inner.tied);
+        let second = (hop
+            && !tied
+            && matches!(link, Link::Has | Link::Inside | Link::Log)
+            && (sets || !through)
+            && rng.below(2) == 0)
+            .then(|| {
+                (rng.below(2) == 0).then(|| {
+                    *id += 1;
+                    Box::new(Spread::plain(*id))
+                })
+            });
         Spread {
             id: own,
             link,
@@ -177,14 +205,32 @@ impl Spread {
                 between,
                 key,
             },
-            through: hop && !inside.is_empty() && rng.below(4) == 0 && link != Link::Loose,
+            through,
             inside,
             shares: None,
             // The page has no author.
-            tied: rng.below(3) == 0
-                && !matches!(link, Link::Beside | Link::Loose)
-                && (depth > 1 || !of_page),
+            tied,
             of_page,
+            second,
+        }
+    }
+
+    /// A set of what something has.
+    fn plain(id: usize) -> Spread {
+        Spread {
+            id,
+            link: Link::Has,
+            hop: false,
+            shows: Shows {
+                entity: true,
+                ..Shows::default()
+            },
+            inside: Vec::new(),
+            through: false,
+            shares: None,
+            of_page: false,
+            tied: false,
+            second: None,
         }
     }
 
@@ -253,9 +299,17 @@ impl Spread {
         if self.shows.name {
             row += &format!(" [:b ?n{id}]");
         }
-        let from = if self.through { &found } else { &shown };
+        let through = if self.through { &found } else { &shown };
         for inner in &self.inside {
-            row += &format!(" [:div {}]", inner.write(from, body));
+            row += &format!(" [:div {}]", inner.write(through, body));
+        }
+        if let Some(list) = &self.second {
+            let second = format!("?z{id}");
+            body.push(format!("({from} :s/to* {second})"));
+            body.push(format!("({second} :s/by {shown})"));
+            if let Some(list) = list {
+                row += &format!(" [:div {}]", list.write(&second, body));
+            }
         }
         row += "]";
         match self.link {
@@ -264,9 +318,9 @@ impl Spread {
         }
     }
 
-    /// Its rows under `from`.
-    fn draw(&self, facts: &Facts, from: &str) -> String {
-        let mut found: Vec<(String, String)> = match self.link {
+    /// What it finds from `from`, each with the key it is at.
+    fn found(&self, facts: &Facts, from: &str) -> Vec<(String, String)> {
+        match self.link {
             Link::Has => facts
                 .has
                 .iter()
@@ -296,7 +350,16 @@ impl Spread {
                 .iter()
                 .map(|(_, is)| (String::new(), is.clone()))
                 .collect(),
-        };
+        }
+    }
+
+    /// Its rows under each of `from`, as one list.
+    fn draw(&self, facts: &Facts, from: &[&str]) -> String {
+        let mut found: Vec<(String, String)> = from
+            .iter()
+            .flat_map(|from| self.found(facts, from))
+            .collect();
+        let from = from.first().copied().unwrap_or_default();
         if self.tied {
             found.retain(|(_, found)| facts.by.get(found) == facts.by.get(from));
         }
@@ -304,6 +367,16 @@ impl Spread {
         found.sort();
         let mut seen = BTreeSet::new();
         found.retain(|(_, found)| seen.insert(found.clone()));
+        let all = found.clone();
+        let hangs = |inner: &Spread| inner.link != Link::Loose;
+        let through = self.through && self.inside.iter().any(hangs);
+        if through && !self.shows.between && self.second == Some(None) {
+            // A list is on the first way alone, so the second finds the rows.
+            let by_second = facts.to.iter().filter(|(of, _)| of == from);
+            found = by_second
+                .map(|(_, is)| (String::new(), is.clone()))
+                .collect();
+        }
         let tag = self.tag();
         let mut once = BTreeSet::new();
         let mut rows = Vec::new();
@@ -318,9 +391,24 @@ impl Spread {
             // What is only on the way to an item does not make it two, nor
             // what a spread inside starts at and does not find its rows by.
             // An entry's row is the entry's, whatever it shows of it.
-            let hangs = |inner: &Spread| inner.link != Link::Loose;
-            let through = self.through && self.inside.iter().any(hangs);
-            let kept = self.link == Link::Keyed || self.shows.between || through;
+            let kept =
+                self.link == Link::Keyed || self.shows.between || through && self.second.is_none();
+            // What a second way to it goes through.
+            let seconds: Vec<&str> = facts
+                .to
+                .iter()
+                .filter(|(of, second)| of == from && facts.by.get(second) == Some(&shown))
+                .map(|(_, second)| second.as_str())
+                .collect();
+            let asked = match &self.second {
+                None => false,
+                // A list is on it, and none on the first way.
+                Some(Some(_)) => through && !self.shows.between,
+                Some(None) => true,
+            };
+            if asked && seconds.is_empty() {
+                continue;
+            }
             if !kept && !once.insert(shown.clone()) {
                 continue;
             }
@@ -341,9 +429,20 @@ impl Spread {
                     None => continue,
                 }
             }
-            let from = if self.through { &found } else { &shown };
+            let along: Vec<&str> = match (self.through, kept) {
+                (false, _) => vec![&shown],
+                (true, true) => vec![&found],
+                (true, false) => all
+                    .iter()
+                    .filter(|(_, found)| facts.by.get(found) == Some(&shown))
+                    .map(|(_, found)| found.as_str())
+                    .collect(),
+            };
             for inner in &self.inside {
-                row += &format!("<div>{}</div>", inner.draw(facts, from));
+                row += &format!("<div>{}</div>", inner.draw(facts, &along));
+            }
+            if let Some(Some(list)) = &self.second {
+                row += &format!("<div>{}</div>", list.draw(facts, &seconds));
             }
             rows.push(format!("{row}</{tag}>"));
         }
@@ -366,6 +465,8 @@ fn share(rng: &mut Rng, spreads: &mut [Spread]) {
         second.link = first.link;
         second.of_page = first.of_page;
         second.tied = first.tied;
+        first.second = None;
+        second.second = None;
         second.shows.key &= second.link == Link::Keyed;
         if !second.shows.key && !second.shows.between {
             second.shows.entity |= !second.shows.name;
@@ -442,7 +543,7 @@ impl View {
         }
         for spread in &self.spreads {
             let from = if spread.of_page { "page:1" } else { one };
-            drawn += &format!("<div>{}</div>", spread.draw(facts, from));
+            drawn += &format!("<div>{}</div>", spread.draw(facts, &[from]));
         }
         drawn + "</main>"
     }
@@ -505,7 +606,18 @@ fn random_write(rng: &mut Rng, facts: &mut Facts) -> String {
         0 => "page:1".to_string(),
         _ => format!("e:{}", rng.below(6)),
     };
-    match rng.below(9) {
+    match rng.below(12) {
+        9 | 10 => {
+            let (of, is) = (holder(rng), entity(rng));
+            facts.to.insert((of.clone(), is.clone()));
+            format!("(assert ({of} :s/to* {is}))")
+        }
+        11 if !facts.to.is_empty() => {
+            let at = rng.below(facts.to.len());
+            let (of, is) = facts.to.iter().nth(at).expect("a fact").clone();
+            facts.to.remove(&(of.clone(), is.clone()));
+            format!("(retract ({of} :s/to* {is}))")
+        }
         0 | 1 => {
             let (of, is) = (holder(rng), entity(rng));
             facts.has.insert((of.clone(), is.clone()));
@@ -586,7 +698,7 @@ async fn seeded(rng: &mut Rng) -> Result<(Notebook, Facts)> {
         }
     }
     write(&mut notebook, &text).await?;
-    for _ in 0..14 {
+    for _ in 0..20 {
         let text = random_write(rng, &mut facts);
         write(&mut notebook, &text).await?;
     }

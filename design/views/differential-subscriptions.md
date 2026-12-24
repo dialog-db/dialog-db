@@ -205,6 +205,12 @@ of the premises nor how far one thing is from another plays a part.
    :m/by ?o) (?m :m/text ?x)`, in `... #{[:p ?r ... #{[:li ?x]}]}`, a room
    stands once, with the messages its owner wrote and with none too, though
    its way to `?o` could go through a message.
+   Where several ways lead to a row, it asks for each that no repeat inside
+   goes through. Where a repeat goes through each of them it asks for all,
+   and stands once: a row is never without a way to the page. So over `(?p
+   :p/has* ?m) (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)` an author with
+   the messages `?m` inside has pinned something, and may have written
+   nothing; with a second repeat of `?k` beside it, the author did both.
 5. A variable that the rows above determine (§3.1) and that several repeats
    inside go through is read once, above them; so is one that is no further
    from what the row above shows than from what a repeat inside does (so the
