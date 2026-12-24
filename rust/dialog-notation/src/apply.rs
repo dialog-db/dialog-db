@@ -192,7 +192,8 @@ impl DocumentReport {
     /// asserted, retracted, or put another value in the place of, is told
     /// by that form. A retraction from a session layer also takes what an
     /// earlier form asserted into the primary or a durable layer; of what one
-    /// took from there, it is told as it was before the document.
+    /// took from there, or hid from another session layer, it is told as it
+    /// was before the document.
     ///
     /// [`apply`] does this. A caller that stages a document itself has its
     /// transaction [tell](Transaction::tell), and calls this once it has

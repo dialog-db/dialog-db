@@ -850,6 +850,7 @@ impl Stack {
                 .collect(),
             session: None,
             unshared: Vec::new(),
+            without: None,
         }
     }
 

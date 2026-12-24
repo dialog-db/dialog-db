@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::induce;
+use super::induce::{Reads, induce};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -1840,7 +1840,10 @@ where
     }
     let (induced, rounds, ran, mut aside, asserted) = induce(
         &view,
-        &composite,
+        Reads {
+            composite: &composite,
+            durables: stack.map_or(&[], |stack| &stack.durables),
+        },
         &mut changes,
         transients,
         Some(Held {
