@@ -230,6 +230,8 @@ mod supplied_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
+mod second_body_tests;
+#[cfg(test)]
 mod undecodable_tests;
 #[cfg(test)]
 mod unlike_tests;
