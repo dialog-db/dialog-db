@@ -542,10 +542,10 @@ impl Landing {
             .chain(self.definitions.iter().map(|((name, _), _)| name.as_str()))
     }
 
-    /// Whether it gives a rule about syntax, which any document may use and
-    /// which may write a name no text does.
-    pub(crate) fn expands(&self) -> bool {
-        !self.syntax.is_empty()
+    /// The words its rules about syntax expand. A document that writes one
+    /// may come to write a name no text does.
+    pub(crate) fn words(&self) -> impl Iterator<Item = String> {
+        self.syntax.iter().filter_map(expanded_word)
     }
 
     /// This, keeping none of the rules `gone`.
@@ -592,6 +592,16 @@ impl Landing {
             && definitions.is_empty()
             && rules.is_empty()
     }
+}
+
+/// The word that `rule`, a rule about syntax, expands: what its premise
+/// `(expand (word …))` applies.
+fn expanded_word(rule: &Syntax) -> Option<String> {
+    let core = crate::phase::Core::read(rule).ok()??;
+    let mut premises = core.when.iter().map(|member| &member.form);
+    let pattern = premises.find(|premise| premise.applies() == Some("expand"))?;
+    let word = pattern.operand()?.items.first()?.applies()?;
+    Some(word.to_string())
 }
 
 /// What an [`Analyzer`] had in force at a moment, by a number no other
@@ -703,9 +713,9 @@ pub struct Analyzer {
     /// ([`landed`](Self::landed)), its forms set aside, with what was said
     /// of each.
     aside: Option<BTreeMap<usize, Vec<Diagnostic>>>,
-    /// Whether a macro of a host's or a document's is in force, beside the
-    /// prelude's.
-    expands: bool,
+    /// The words the macros of a host and the rules about syntax of the
+    /// documents expand, beside the prelude's.
+    words: std::collections::BTreeSet<String>,
     /// The rules the document being checked retracts by their entities,
     /// each with the form that does: empty but in a check's own copy.
     retracted: Vec<(usize, Entity)>,
@@ -749,7 +759,7 @@ impl Analyzer {
             served: std::collections::BTreeSet::new(),
             ruled: Vec::new(),
             aside: None,
-            expands: false,
+            words: std::collections::BTreeSet::new(),
             retracted: Vec::new(),
             edition: Edition::next(),
         })
@@ -837,8 +847,9 @@ impl Analyzer {
         mut self,
         expander: impl crate::phase::Macro + 'static,
     ) -> Result<Self, Error> {
+        let word = expander.word().to_string();
         self.state.agreed = self.state.agreed.clone().with_macro(expander)?;
-        self.expands = true;
+        self.words.insert(word);
         self.edition = Edition::next();
         Ok(self)
     }
@@ -1106,10 +1117,10 @@ impl Analyzer {
         self.state.relations.hide(hidden);
     }
 
-    /// Whether a macro beside the prelude's is in force.
+    /// The words macros beside the prelude's expand.
     #[cfg(feature = "repository")]
-    pub(crate) fn expands(&self) -> bool {
-        self.expands
+    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(String::as_str)
     }
 
     /// Whether a view keeps handlers that send the command stored under
@@ -1148,7 +1159,7 @@ impl Analyzer {
         if !landing.defines_nothing() {
             self.edition = Edition::next();
         }
-        self.expands |= !landing.syntax.is_empty();
+        self.words.extend(landing.words());
         // What was accepted at the check is no refusal here: a word is
         // refused by the prelude's words and the host's macros alone.
         self.state

@@ -109,60 +109,66 @@ pub async fn landed<E: Reader>(
     let before = analyzer.clone();
     let mut readings = Readings::new(&before, texts);
     let mut from = None;
-    let mut foreseen = false;
     loop {
         let settled = settle(&mut readings, &mut aside, &absent(&held), from.take());
         let kept = settled.documents.iter();
         let kept = kept.flat_map(|document| document.landing.kept());
-        ask(branch, kept.map(|(_, rule)| rule), &mut held, env).await?;
-        // The documents with a form that is not in force as it was read.
-        let (ways, waiting) = readings.amiss_ways(&settled, &anew, &held);
-        // One form may wait on what another defines, and that on a third.
-        // What the last comes to is known without the branch, so that it is
-        // asked for with the first, in one round.
-        let rules: BTreeSet<Entity> = match waiting && !ways.is_empty() && !foreseen {
-            true => {
-                foreseen = true;
-                readings.foresee(&settled, ways.clone(), &aside, &anew, &held)
-            }
-            false => rules_of(&ways).collect(),
-        };
-        ask(branch, rules.iter(), &mut held, env).await?;
+        let kept = kept.map(|(_, rule)| rule.clone());
+        ask(branch, kept, &mut held, env).await?;
+        // Each form that is not in force as it was read may be meant
+        // otherwise, and what reads one waits on it. So all are read at once,
+        // by what the others come to in some reading, and the branch is
+        // asked in one round for the rules of every reading.
+        let ways = readings.others(&settled, &anew, &held);
+        ask(branch, rules_of(&ways), &mut held, env).await?;
         let mut again = false;
+        let mut tied = Vec::new();
         for (at, ways) in ways {
             let now = readings.in_force(at, &settled.documents[at], &held);
             let mut meant = readings.meant(at, ways, &held, now.len());
-            if meant.len() > 1 {
-                // The branch holds what several come to. A rule may be held
-                // for another form that comes to it, and says nothing of
-                // this one: the one meant is that by which the documents
-                // account for all the others do, and more.
-                anew[at] += 1;
-                let mut accounted = Vec::new();
-                for (hidden, taken) in &meant {
-                    let mut aside = aside.clone();
+            match (meant.pop(), meant.is_empty()) {
+                (Some((hidden, taken)), true) => {
+                    anew[at] += 1;
                     aside[at].retain(|form, _| !taken.contains(form));
-                    let before = std::mem::replace(&mut readings.hidden[at], hidden.clone());
-                    let from = Some(settled.landings.clone());
-                    let tried = settle(&mut readings, &mut aside, &absent(&held), from);
-                    readings.hidden[at] = before;
-                    let kept = tried.documents.iter();
-                    let kept = kept.flat_map(|document| document.landing.kept());
-                    ask(branch, kept.map(|(_, rule)| rule), &mut held, env).await?;
-                    accounted.push(readings.accounted(&tried.documents, &held));
+                    readings.hidden[at] = hidden;
+                    again = true;
                 }
-                let most = accounted.iter().position(|one| {
-                    let others = accounted.iter().filter(|other| *other != one);
-                    others.clone().count() + 1 == accounted.len()
-                        && others.clone().all(|other| other.is_subset(one))
-                });
-                meant = most
-                    .map(|most| meant.swap_remove(most))
-                    .into_iter()
-                    .collect();
+                (Some(last), false) => {
+                    meant.push(last);
+                    tied.push((at, meant));
+                }
+                (None, _) => {}
             }
-            if let Some((hidden, taken)) = meant.pop() {
-                anew[at] += 1;
+        }
+        // The branch holds what several readings come to. A rule may be held
+        // for another form that comes to it, and says nothing of this one:
+        // the one meant is that by which the documents account for all the
+        // others do, and more. That is told once all else is in force.
+        if again {
+            tied.clear();
+        }
+        for (at, mut meant) in tied {
+            anew[at] += 1;
+            let mut accounted = Vec::new();
+            for (hidden, taken) in &meant {
+                let mut aside = aside.clone();
+                aside[at].retain(|form, _| !taken.contains(form));
+                let before = std::mem::replace(&mut readings.hidden[at], hidden.clone());
+                let from = Some(settled.landings.clone());
+                let tried = settle(&mut readings, &mut aside, &absent(&held), from);
+                readings.hidden[at] = before;
+                let kept = tried.documents.iter();
+                let kept = kept.flat_map(|document| document.landing.kept());
+                let kept = kept.map(|(_, rule)| rule.clone());
+                ask(branch, kept, &mut held, env).await?;
+                accounted.push(readings.accounted(&tried.documents, &held));
+            }
+            let most = accounted.iter().position(|one| {
+                let others = accounted.iter().filter(|other| *other != one);
+                others.clone().count() + 1 == accounted.len()
+                    && others.clone().all(|other| other.is_subset(one))
+            });
+            if let Some((hidden, taken)) = most.map(|most| meant.swap_remove(most)) {
                 aside[at].retain(|form, _| !taken.contains(form));
                 readings.hidden[at] = hidden;
                 again = true;
@@ -214,14 +220,11 @@ fn absent(held: &BTreeMap<Entity, bool>) -> BTreeSet<Entity> {
 /// Ask `branch` whether it holds each of `rules` that `held` does not say.
 async fn ask<E: Reader>(
     branch: &Branch,
-    rules: impl Iterator<Item = &Entity>,
+    rules: impl Iterator<Item = Entity>,
     held: &mut BTreeMap<Entity, bool>,
     env: &E,
 ) -> Result<(), EvaluationError> {
-    let unasked: BTreeSet<Entity> = rules
-        .filter(|rule| !held.contains_key(rule))
-        .cloned()
-        .collect();
+    let unasked: BTreeSet<Entity> = rules.filter(|rule| !held.contains_key(rule)).collect();
     held.extend(holding(branch, unasked, env).await?);
     Ok(())
 }
@@ -319,61 +322,76 @@ fn settle(
     let (before, texts) = (readings.before, readings.texts);
     let mut most = 0;
     loop {
-        let mut landings = from.take().unwrap_or_else(|| readings.claims(aside));
+        let landings = from.take().unwrap_or_else(|| readings.claims(aside));
+        let mut given = readings.given(landings);
+        let mut documents: Vec<Checked> = Vec::new();
         let mut rounds = 0;
         // The rounds since one put a form in force, and the forms that
         // changed in them.
         let mut quiet = 0;
         let mut changed: BTreeSet<(usize, usize)> = BTreeSet::new();
+        // Those to read in the next round: every one in the first, and then
+        // those that read what one gave otherwise in the last.
+        let mut next: BTreeSet<usize> = (0..texts.len()).collect();
         let settled = loop {
-            let documents = readings.round(&landings, aside);
             rounds += 1;
             most = most.max(rounds);
+            let read = readings.round(&next, &given, aside);
             let mut clashed = false;
-            for ((document, landing), aside) in
-                documents.iter().zip(&landings).zip(aside.iter_mut())
-            {
-                clashed |= clashing(document, landing, aside);
+            for (at, document) in &read {
+                clashed |= clashing(document, &given.landings[*at], &mut aside[*at]);
+            }
+            let mut otherwise: Vec<(usize, Landing)> = Vec::new();
+            for (at, document) in read {
+                let landing = document.landing.clone().without(gone);
+                if landing != given.landings[at] {
+                    otherwise.push((at, landing));
+                }
+                match documents.get_mut(at) {
+                    Some(known) => *known = document,
+                    // The first round reads them all, in order.
+                    None => documents.push(document),
+                }
             }
             if clashed {
                 break None;
             }
-            let given: Vec<Landing> = documents
-                .iter()
-                .map(|document| document.landing.clone().without(gone))
-                .collect();
-            if given == landings {
+            if otherwise.is_empty() {
                 break Some(documents);
             }
             let taken = |landing: &Landing| landing.forms - landing.refused.len();
-            if !given.iter().map(taken).eq(landings.iter().map(taken)) {
+            let mut pairs = otherwise.iter();
+            if pairs.any(|(at, landing)| taken(landing) != taken(&given.landings[*at])) {
                 quiet = 0;
                 changed.clear();
             }
             quiet += 1;
-            let restless: BTreeSet<(usize, usize)> = given
+            let restless: BTreeSet<(usize, usize)> = otherwise
                 .iter()
-                .zip(&landings)
-                .enumerate()
-                .flat_map(|(document, (given, landing))| {
-                    let restless = given.restless(landing);
-                    restless.into_iter().map(move |form| (document, form))
+                .flat_map(|(at, landing)| {
+                    let restless = landing.restless(&given.landings[*at]);
+                    restless.into_iter().map(|form| (*at, form))
                 })
                 .collect();
             changed.extend(&restless);
             if quiet > 2 * changed.len() + 2 {
                 // With no form left to set aside, what differs is of forms
                 // refused, which give nothing.
-                match unsettled(&restless, &given, texts, aside) {
+                let mut now = given.landings.clone();
+                for (at, landing) in otherwise {
+                    now[at] = landing;
+                }
+                match unsettled(&restless, &now, texts, aside) {
                     true => break None,
                     false => break Some(documents),
                 }
             }
-            landings = given;
+            next = readings.give(&mut given, otherwise);
         };
         if let Some(mut documents) = settled {
-            let given: Vec<_> = texts.iter().copied().zip(&landings).collect();
-            let analyzer = knowing(before, &given);
+            let landings = given.landings;
+            let known: Vec<_> = texts.iter().copied().zip(&landings).collect();
+            let analyzer = knowing(before, &known);
             // A document was read by those it names alone; what reads a
             // command it sends may be of any.
             for document in &mut documents {
@@ -401,6 +419,17 @@ fn knowing(before: &Analyzer, landings: &[(&str, &Landing)]) -> Analyzer {
     known
 }
 
+/// What each document gives, as of a round.
+struct Given {
+    landings: Vec<Landing>,
+    /// Which of the landings its document ever gave each is.
+    which: Vec<usize>,
+    /// The documents that give each name.
+    giving: BTreeMap<String, BTreeSet<usize>>,
+    /// The words macros in force expand, those of the documents among them.
+    words: BTreeSet<String>,
+}
+
 /// What a reading of a document rests on: the documents that give what it
 /// names, each by which of its landings, its forms set aside, and the claims
 /// it is read without.
@@ -415,6 +444,8 @@ struct Readings<'a> {
     texts: &'a [&'a str],
     /// The names each document writes.
     written: Vec<BTreeSet<String>>,
+    /// The documents that write each name.
+    writing: BTreeMap<String, BTreeSet<usize>>,
     /// The forms of each that only write facts or ask, which define nothing:
     /// what they wrote is on the branch, however they would read now.
     says: Vec<BTreeSet<usize>>,
@@ -428,6 +459,9 @@ struct Readings<'a> {
     last: Vec<Option<Rests>>,
     /// What the claims of each document give, by the forms left out.
     claimed: Vec<BTreeMap<BTreeSet<usize>, Landing>>,
+    /// Where forms are read in the first way they are taken: how often each
+    /// document was so far, and the rules the branch is known to hold.
+    guesses: Option<(Vec<usize>, BTreeMap<Entity, bool>)>,
     /// Whether every document is read by all of them.
     #[cfg(test)]
     whole: bool,
@@ -435,16 +469,25 @@ struct Readings<'a> {
 
 impl<'a> Readings<'a> {
     fn new(before: &'a Analyzer, texts: &'a [&'a str]) -> Self {
+        let written: Vec<_> = texts.iter().map(|text| written(text)).collect();
+        let mut writing: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (at, names) in written.iter().enumerate() {
+            for name in names {
+                writing.entry(name.clone()).or_default().insert(at);
+            }
+        }
         Readings {
             before,
             texts,
-            written: texts.iter().map(|text| written(text)).collect(),
+            written,
+            writing,
             says: texts.iter().map(|text| says(text)).collect(),
             hidden: vec![Hidden::new(); texts.len()],
             landings: vec![Vec::new(); texts.len()],
             made: vec![BTreeMap::new(); texts.len()],
             last: vec![None; texts.len()],
             claimed: vec![BTreeMap::new(); texts.len()],
+            guesses: None,
             #[cfg(test)]
             whole: false,
         }
@@ -476,68 +519,154 @@ impl<'a> Readings<'a> {
             .collect()
     }
 
-    /// Read each document by what `landings` give, its forms `aside` set
-    /// aside.
-    fn round(&mut self, landings: &[Landing], aside: &[Aside]) -> Vec<Checked> {
-        let which = self.which(landings);
-        let giving = giving(landings);
-        (0..self.texts.len())
+    /// `landings`, with what tells which document gives a name.
+    fn given(&mut self, landings: Vec<Landing>) -> Given {
+        let which = landings.iter().enumerate();
+        let which = which.map(|(at, landing)| self.which(at, landing)).collect();
+        let mut giving: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (at, landing) in landings.iter().enumerate() {
+            for name in landing.names() {
+                giving.entry(bare(name).to_string()).or_default().insert(at);
+            }
+        }
+        let words = self.words(&landings);
+        Given {
+            landings,
+            which,
+            giving,
+            words,
+        }
+    }
+
+    /// Put what documents give `otherwise` than they did into `given`, and
+    /// say which documents are [read by](Self::reads_by) one of them, before
+    /// or after. The others would read as they did.
+    fn give(&mut self, given: &mut Given, otherwise: Vec<(usize, Landing)>) -> BTreeSet<usize> {
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let mut next: BTreeSet<usize> = BTreeSet::new();
+        let mut words = false;
+        for (at, landing) in otherwise {
+            // One read in another way than it was is read so once more.
+            if self.guesses.is_some() {
+                next.insert(at);
+            }
+            for name in given.landings[at].names().map(bare) {
+                names.insert(name.to_string());
+                if let Some(by) = given.giving.get_mut(name) {
+                    by.remove(&at);
+                }
+            }
+            for name in landing.names().map(bare) {
+                names.insert(name.to_string());
+                let by = given.giving.entry(name.to_string()).or_default();
+                by.insert(at);
+            }
+            words |= given.landings[at].words().chain(landing.words()).count() > 0;
+            given.which[at] = self.which(at, &landing);
+            given.landings[at] = landing;
+        }
+        given.giving.retain(|_, by| !by.is_empty());
+        // What writes a word that a macro expands is read by all, and so is
+        // what reads such a document.
+        names.extend(given.words.iter().cloned());
+        if words {
+            given.words = self.words(&given.landings);
+            names.extend(given.words.iter().cloned());
+        }
+        #[cfg(test)]
+        if self.whole {
+            return (0..self.texts.len()).collect();
+        }
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut reading: Vec<String> = names.into_iter().collect();
+        while let Some(name) = reading.pop() {
+            for at in self.writing.get(&name).into_iter().flatten() {
+                if seen.insert(*at) {
+                    let gives = given.landings[*at].names().map(bare);
+                    reading.extend(gives.map(str::to_string));
+                }
+            }
+        }
+        next.extend(seen);
+        next
+    }
+
+    /// Read each document of `next` by what the others have `given`, its
+    /// forms `aside` set aside.
+    fn round(
+        &mut self,
+        next: &BTreeSet<usize>,
+        given: &Given,
+        aside: &[Aside],
+    ) -> Vec<(usize, Checked)> {
+        next.iter()
             .map(|at| {
-                let by = self.reads_by(at, landings, &giving);
-                let rests = (
-                    by.iter().map(|by| (*by, which[*by])).collect(),
-                    aside[at].keys().copied().collect(),
-                    self.hidden[at].clone(),
-                );
-                if let Some(made) = self.made[at].get(&rests) {
-                    let made = made.clone();
-                    self.last[at] = Some(rests);
-                    return made;
-                }
-                if let Some(made) = self.unchanged(at, &rests, &giving, landings) {
-                    self.made[at].insert(rests.clone(), made.clone());
-                    self.last[at] = Some(rests);
-                    return made;
-                }
-                let mut known = self.knowing(&by, landings);
-                known.hide(&self.hidden[at]);
-                let made = check_landed(&known.landed(aside[at].clone()), self.texts[at]);
-                self.made[at].insert(rests.clone(), made.clone());
-                self.last[at] = Some(rests);
-                made
+                let made = self.read(*at, given, &aside[*at]);
+                (*at, self.guess(*at, given, made))
             })
             .collect()
     }
 
-    /// Whether a rule about syntax is in force with `landings`: it may write
-    /// names its use does not.
-    fn whole(&self, landings: &[Landing]) -> bool {
+    /// Read the document at `at` by what the others have `given`, its forms
+    /// `aside` set aside.
+    fn read(&mut self, at: usize, given: &Given, aside: &Aside) -> Checked {
+        let Given {
+            landings, which, ..
+        } = given;
+        let by = self.reads_by(at, given);
+        let rests = (
+            by.iter().map(|by| (*by, which[*by])).collect(),
+            aside.keys().copied().collect(),
+            self.hidden[at].clone(),
+        );
+        if let Some(made) = self.made[at].get(&rests) {
+            let made = made.clone();
+            self.last[at] = Some(rests);
+            return made;
+        }
+        let made = self.unchanged(at, &rests, given).unwrap_or_else(|| {
+            let mut known = self.knowing(&by, landings);
+            known.hide(&self.hidden[at]);
+            check_landed(&known.landed(aside.clone()), self.texts[at])
+        });
+        self.made[at].insert(rests.clone(), made.clone());
+        self.last[at] = Some(rests);
+        made
+    }
+
+    /// The words macros expand, as those in force before do and those that
+    /// `landings` give.
+    fn words(&self, landings: &[Landing]) -> BTreeSet<String> {
+        let before = self.before.words().map(str::to_string);
+        let words = before.chain(landings.iter().flat_map(Landing::words));
+        words.map(|word| bare(&word).to_string()).collect()
+    }
+
+    /// Whether the document at `at`, or one of those it is read `by`, writes
+    /// a word a macro expands: the macro may write names its use does not.
+    fn whole(&self, at: usize, by: &BTreeSet<usize>, given: &Given) -> bool {
         #[cfg(test)]
         if self.whole {
             return true;
         }
-        landings.iter().any(Landing::expands) || self.before.expands()
+        let mut read = by.iter().chain([&at]);
+        !given.words.is_empty() && read.any(|at| !self.written[*at].is_disjoint(&given.words))
     }
 
     /// The document at `at` as it was last read, where reading it by `rests`
     /// says the same: every form of it was refused for a name nothing
-    /// declared, and nothing is `giving` any of those yet.
-    fn unchanged(
-        &self,
-        at: usize,
-        rests: &Rests,
-        giving: &BTreeMap<String, BTreeSet<usize>>,
-        landings: &[Landing],
-    ) -> Option<Checked> {
+    /// declared, and nothing has `given` any of those yet.
+    fn unchanged(&self, at: usize, rests: &Rests, given: &Given) -> Option<Checked> {
         let last = self.last[at].as_ref()?;
-        if self.whole(landings) || (&last.1, &last.2) != (&rests.1, &rests.2) {
+        let by = self.given_to(at, &given.giving);
+        if self.whole(at, &by, given) || (&last.1, &last.2) != (&rests.1, &rests.2) {
             return None;
         }
         let made = self.made[at].get(last)?;
         let mut waiting = made.landing.refused.clone();
         for said in made.refusals() {
             if let Some(Error::Undeclared(name)) = &said.refusal
-                && !giving.contains_key(bare(name))
+                && !given.giving.contains_key(bare(name))
                 && let Some(Segment::Item(form)) = said.path.first()
             {
                 waiting.remove(form);
@@ -547,134 +676,95 @@ impl<'a> Readings<'a> {
         (every && waiting.is_empty()).then(|| made.clone())
     }
 
-    /// Of the forms `amiss`, by document, those that write a name only
-    /// others of them declare, `known` having none: no way to read them puts
-    /// them in force before that is.
-    fn waiting(&self, amiss: &[BTreeSet<usize>], known: &Analyzer) -> BTreeSet<(usize, usize)> {
-        let mut forms: Vec<((usize, usize), Option<String>, BTreeSet<String>)> = Vec::new();
-        for (at, amiss) in amiss
-            .iter()
-            .enumerate()
-            .filter(|(_, amiss)| !amiss.is_empty())
-        {
-            let trees = parse_document(self.texts[at]).trees;
-            for form in amiss {
-                if let Some(tree) = trees.get(*form) {
-                    let own = declares(tree).map(|name| bare(name).to_string());
-                    forms.push(((at, *form), own, written(&tree.to_string())));
-                }
-            }
-        }
-        let known: BTreeSet<&str> = known
-            .relations()
-            .told_apart()
-            .map(|(name, _)| bare(name))
-            .collect();
-        let missing: BTreeSet<String> = forms
-            .iter()
-            .filter_map(|(_, own, _)| own.clone())
-            .filter(|own| !known.contains(own.as_str()))
-            .collect();
-        forms
-            .into_iter()
-            .filter(|(_, own, written)| {
-                written
-                    .intersection(&missing)
-                    .any(|name| Some(name) != own.as_ref())
-            })
-            .map(|(at, _, _)| at)
-            .collect()
-    }
-
-    /// Which of the landings each document gave `landings` are.
-    fn which(&mut self, landings: &[Landing]) -> Vec<usize> {
-        landings
-            .iter()
-            .zip(&mut self.landings)
-            .map(|(landing, known)| {
-                known
-                    .iter()
-                    .position(|known| known == landing)
-                    .unwrap_or_else(|| {
-                        known.push(landing.clone());
-                        known.len() - 1
-                    })
-            })
-            .collect()
+    /// Which of the landings the document at `at` ever gave `landing` is.
+    fn which(&mut self, at: usize, landing: &Landing) -> usize {
+        let known = &mut self.landings[at];
+        let place = known.iter().position(|known| known == landing);
+        place.unwrap_or_else(|| {
+            known.push(landing.clone());
+            known.len() - 1
+        })
     }
 
     /// The documents of `settled` with a form that is not in force, each with
     /// the [`ways`](Self::ways) to read it otherwise, but those read anew too
-    /// often already, and those that only [wait](Self::waiting); and whether
-    /// a form waits.
-    fn amiss_ways(
-        &mut self,
-        settled: &Settled,
-        anew: &[usize],
-        held: &BTreeMap<Entity, bool>,
-    ) -> (Ways, bool) {
+    /// often already.
+    ///
+    /// They are read by what the documents give when every such form is read
+    /// in the first way it is taken ([`guess`](Self::guess)). Which way that
+    /// is makes no difference to what reads it: a rule is of its own text and
+    /// of written claims, and the claims are the same in all.
+    fn others(&mut self, settled: &Settled, anew: &[usize], held: &BTreeMap<Entity, bool>) -> Ways {
         let documents = settled.documents.iter().enumerate();
-        let amiss: Vec<BTreeSet<usize>> = documents
+        let mut amiss: Vec<BTreeSet<usize>> = documents
             .map(|(at, document)| self.amiss(at, document, held))
             .collect();
-        let waiting = self.waiting(&amiss, &settled.analyzer);
-        let which = self.which(&settled.landings);
-        let mut ways = Vec::new();
-        for (at, amiss) in amiss.into_iter().enumerate() {
-            if anew[at] < ANEW && amiss.iter().any(|form| !waiting.contains(&(at, *form))) {
-                ways.push((at, self.ways(at, &settled.landings, &which, &amiss)));
+        for (amiss, anew) in amiss.iter_mut().zip(anew) {
+            if *anew >= ANEW {
+                amiss.clear();
             }
         }
-        (ways, !waiting.is_empty())
+        if amiss.iter().all(BTreeSet::is_empty) {
+            return Ways::new();
+        }
+        let hidden = self.hidden.clone();
+        self.guesses = Some((vec![0; self.texts.len()], held.clone()));
+        let mut aside = vec![Aside::new(); self.texts.len()];
+        let from = Some(settled.landings.clone());
+        let guessed = settle(self, &mut aside, &absent(held), from);
+        self.guesses = None;
+        self.hidden = hidden;
+        let given = self.given(guessed.landings);
+        let mut ways = Vec::new();
+        for (at, mut amiss) in amiss.into_iter().enumerate() {
+            // One that reads what nothing gives in any reading is not told
+            // more by reading it otherwise.
+            let missing = undeclared(&guessed.documents[at]);
+            amiss.retain(|form| !missing.contains(form));
+            if !amiss.is_empty() {
+                ways.push((at, self.ways(at, &given, &amiss)));
+            }
+        }
+        ways
     }
 
-    /// The rules the documents of `settled` come to in any of `ways`, and
-    /// those that wait on them, on those, and so on. Which way each is read
-    /// makes no difference to what reads it, as a rule is of its own text
-    /// and of written claims: one is taken, as if the branch held it.
-    fn foresee(
-        &mut self,
-        settled: &Settled,
-        mut ways: Ways,
-        aside: &[Aside],
-        anew: &[usize],
-        held: &BTreeMap<Entity, bool>,
-    ) -> BTreeSet<Entity> {
-        let hidden = self.hidden.clone();
-        let (mut aside, mut anew) = (aside.to_vec(), anew.to_vec());
-        let mut rules = BTreeSet::new();
-        let mut now: Vec<usize> = settled
-            .documents
-            .iter()
-            .enumerate()
-            .map(|(at, document)| self.in_force(at, document, held).len())
-            .collect();
-        let mut from = settled.landings.clone();
-        loop {
-            rules.extend(rules_of(&ways));
-            let mut again = false;
-            for (at, ways) in ways {
-                let meant = self.meant(at, ways, held, now[at]);
-                if let Some((hidden, taken)) = meant.into_iter().next() {
-                    anew[at] += 1;
-                    aside[at].retain(|form, _| !taken.contains(form));
-                    self.hidden[at] = hidden;
-                    again = true;
-                }
-            }
-            if !again {
-                break;
-            }
-            let settled = settle(self, &mut aside, &absent(held), Some(from));
-            for (at, document) in settled.documents.iter().enumerate() {
-                rules.extend(document.landing.kept().map(|(_, rule)| rule.clone()));
-                now[at] = self.in_force(at, document, held).len();
-            }
-            (ways, _) = self.amiss_ways(&settled, &anew, held);
-            from = settled.landings;
+    /// The document at `at`, read as `made` by what the others gave, read in
+    /// the first way that puts the most of its forms in force, where one is
+    /// not for another reason than a name nothing gives yet.
+    fn guess(&mut self, at: usize, given: &Given, made: Checked) -> Checked {
+        let Some((guesses, held)) = &self.guesses else {
+            return made;
+        };
+        if guesses[at] >= ANEW {
+            return made;
         }
-        self.hidden = hidden;
-        rules
+        let missing = undeclared(&made);
+        let mut amiss = self.amiss(at, &made, held);
+        amiss.retain(|form| !missing.contains(form));
+        if amiss.is_empty() {
+            return made;
+        }
+        let ways = self.ways(at, given, &amiss);
+        let Some((guesses, held)) = &mut self.guesses else {
+            return made;
+        };
+        guesses[at] += 1;
+        let held = held.clone();
+        let now = self.in_force(at, &made, &held).len();
+        let mut best = (now, None);
+        for (hidden, read) in ways {
+            let taken = self.in_force(at, &read, &held).len();
+            if taken > best.0 {
+                best = (taken, Some((hidden, read)));
+            }
+        }
+        match best.1 {
+            Some((hidden, read)) => {
+                self.hidden[at] = hidden;
+                read
+            }
+            None => made,
+        }
     }
 
     /// What is in force with what the documents `by` give in `landings`.
@@ -686,20 +776,14 @@ impl<'a> Readings<'a> {
         knowing(self.before, &given)
     }
 
-    /// The documents the one at `at` is read by, of what each name is given
-    /// by, `giving`. Not by itself: it gives what it gave again, and a
-    /// concept that reads itself would be typed from its own type, a level
-    /// deeper every round.
-    fn reads_by(
-        &self,
-        at: usize,
-        landings: &[Landing],
-        giving: &BTreeMap<String, BTreeSet<usize>>,
-    ) -> BTreeSet<usize> {
-        let mut by = match self.whole(landings) {
-            true => (0..self.texts.len()).collect(),
-            false => self.given_to(at, giving),
-        };
+    /// The documents the one at `at` is read by, of what each has `given`.
+    /// Not by itself: it gives what it gave again, and a concept that reads
+    /// itself would be typed from its own type, a level deeper every round.
+    fn reads_by(&self, at: usize, given: &Given) -> BTreeSet<usize> {
+        let mut by = self.given_to(at, &given.giving);
+        if self.whole(at, &by, given) {
+            by = (0..self.texts.len()).collect();
+        }
         by.remove(&at);
         by
     }
@@ -744,21 +828,34 @@ impl<'a> Readings<'a> {
     fn ways(
         &mut self,
         at: usize,
-        landings: &[Landing],
-        which: &[usize],
+        given: &Given,
         amiss: &BTreeSet<usize>,
     ) -> Vec<(Hidden, Checked)> {
         let trees = parse_document(self.texts[at]).trees;
+        // The names their heads write, which one of them may have been the
+        // first to define.
+        let headed: BTreeSet<String> = amiss
+            .iter()
+            .filter_map(|form| trees.get(*form)?.operand()?.items.first())
+            .flat_map(|head| written(&head.to_string()))
+            .collect();
         let named: BTreeSet<String> = amiss
             .iter()
             .filter_map(|form| trees.get(*form))
             .flat_map(|form| written(&form.to_string()))
             .collect();
-        let by = self.reads_by(at, landings, &giving(landings));
-        let known = self.knowing(&by, landings);
-        let by: Vec<_> = by.iter().map(|by| (*by, which[*by])).collect();
+        let by = self.reads_by(at, given);
+        let known = self.knowing(&by, &given.landings);
+        let by: Vec<_> = by.iter().map(|by| (*by, given.which[*by])).collect();
         // The ways each name is read, by what each leaves out.
-        let mut ways: Vec<Hidden> = vec![Hidden::new()];
+        let mut ways: Vec<Hidden> = vec![
+            // What another form of it was found to be read without stays.
+            self.hidden[at]
+                .iter()
+                .filter(|(name, _)| !named.contains(bare(name)))
+                .cloned()
+                .collect(),
+        ];
         for (name, claims) in known.relations().told_apart() {
             if !named.contains(bare(name)) {
                 continue;
@@ -771,9 +868,14 @@ impl<'a> Readings<'a> {
             for shown in &claims {
                 of_name.push(without(&|claim| claim != shown));
             }
-            of_name.push(without(&|_| true));
-            for hidden in &claims {
-                of_name.push(without(&|claim| claim == hidden));
+            // Of a name the forms only read, some claim was known.
+            if headed.contains(bare(name)) {
+                of_name.push(without(&|_| true));
+            }
+            if claims.len() > 2 {
+                for hidden in &claims {
+                    of_name.push(without(&|claim| claim == hidden));
+                }
             }
             let mut each = Vec::new();
             for hidden in of_name {
@@ -867,15 +969,20 @@ impl<'a> Readings<'a> {
     }
 }
 
-/// The documents that give each name, of what `landings` give.
-fn giving(landings: &[Landing]) -> BTreeMap<String, BTreeSet<usize>> {
-    let mut giving: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for (at, landing) in landings.iter().enumerate() {
-        for name in landing.names() {
-            giving.entry(bare(name).to_string()).or_default().insert(at);
+/// The forms of `document` refused for a name nothing declares, and for no
+/// other reason.
+fn undeclared(document: &Checked) -> BTreeSet<usize> {
+    let mut missing = BTreeSet::new();
+    let mut other = BTreeSet::new();
+    for said in document.refusals() {
+        if let Some(Segment::Item(form)) = said.path.first() {
+            match &said.refusal {
+                Some(Error::Undeclared(_) | Error::Unfounded(..)) => missing.insert(*form),
+                _ => other.insert(*form),
+            };
         }
     }
-    giving
+    missing.difference(&other).copied().collect()
 }
 
 /// The forms of `text` that only write facts, take them back or ask.
@@ -1104,6 +1211,32 @@ mod tests {
         Ok(())
     }
 
+    /// A rule about syntax changes nothing of how often a chain that does not
+    /// use its word is read: each link when it is told, when what it reads
+    /// comes to be in force, and no more.
+    #[dialog_common::test]
+    fn it_reads_a_document_again_only_for_what_it_reads() -> Result<(), Error> {
+        let mut texts = vec![
+            "(claim (:x/c0 text) :app.x/c0)".to_string(),
+            "(claim (:x/said text) :app.x/said)".to_string(),
+            r#"(deduce {:when #{(expand (app/say ?t))}
+                :assert #{(syntax (assert (?t :x/said "it")))}})"#
+                .to_string(),
+        ];
+        for at in 1..30 {
+            texts.push(format!("(concept (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
+        }
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let before = Analyzer::new()?;
+        let mut readings = Readings::new(&before, &texts);
+        let mut aside = vec![Aside::new(); texts.len()];
+        settle(&mut readings, &mut aside, &BTreeSet::new(), None);
+        for (text, made) in texts.iter().zip(&readings.made).skip(3) {
+            assert!(made.len() <= 2, "{text}: read {} times", made.len());
+        }
+        Ok(())
+    }
+
     /// A concept that one document defines by reading it within a record and
     /// another by a plain value comes to rest, and every form is in force.
     #[dialog_common::test]
@@ -1304,7 +1437,8 @@ mod tests {
             let (all, all_said) = told(&texts, true)?;
             assert_eq!(said, all_said, "{texts:#?}");
             assert_eq!(known.relations(), all.relations(), "{texts:#?}");
-            expanded += usize::from(known.expands() && known.relations() != plain.relations());
+            expanded +=
+                usize::from(known.words().count() > 0 && known.relations() != plain.relations());
             refused += said.iter().filter(|(_, said)| !said.is_empty()).count();
             taken += said.iter().filter(|(_, said)| said.is_empty()).count();
             // The order decides one thing: of two rules about syntax for

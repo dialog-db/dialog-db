@@ -743,9 +743,9 @@ async fn it_reads_an_authors_random_documents_as_they_were_written() -> Result<(
 }
 
 /// Each link of a chain reads a name its author claimed again later, so
-/// each is read by both claims, one after the other. All are in force, and
-/// a replica with nothing cached is asked for no more blocks than hold what
-/// says the rules stand: fewer than there are links.
+/// each is read by both claims. All are in force, and a replica with nothing
+/// cached is asked for the rules of every reading of every link at once: a
+/// link does not wait for the one it reads.
 #[dialog_common::test]
 async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     const LENGTH: usize = 20;
@@ -772,7 +772,10 @@ async fn it_reads_a_chain_each_link_of_which_fits_two_claims() -> Result<()> {
     for document in landed(&mut analyzer, &branch, &texts, &counting).await? {
         taken(document)?;
     }
+    let rules = 2 * (LENGTH - 1);
+    let together = counting.peak_block_reads_in_flight();
+    assert!(together >= rules, "{together} at once, of {rules} rules");
     let reads = counting.block_reads();
-    assert!(reads < LENGTH as u64, "{reads} blocks");
+    assert!(reads <= 2 * rules as u64, "{reads} blocks for {rules} rules");
     Ok(())
 }
