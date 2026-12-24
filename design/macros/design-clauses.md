@@ -1103,6 +1103,12 @@ A set pattern, `#{?first ... ?rest}`, not allowed after all (2026-12-24). After 
 - What follows, the session's, to confirm: that a set is not empty is said by a premise over the run's variable, and the port's three patterns `#{?first ... ?assert}` change to it. The rejection's message says so.
 - The meaning of a set pattern, whole, none of it built: runs part the set; the more specific run takes a member, from the left; equal specificity that can fit one member is rejected, between two runs, two parts, or a part and a run; a set pattern is closed, `...` alone or `... ?other` lets others through; a part without dots is exactly one member. `collection/apart` is not taken.
 
+A set pattern, closed or open, his second thought (2026-12-24), open. His words: "On the closed sets I wonder if instead default should be open and if you want closed you could instead write `#{ ... (assert ?a) ... {} }`"
+- Earlier the same day he expected it closed ("set would need to have all members having operator or not match at all"). A wondering, not a reversal; the specification still says closed.
+- Read in `rust/dialog-query/src/pattern.rs:18-22`: "A map pattern with no rest is the map of exactly its entries" and "A list pattern with no run is the list of exactly its items". So a pattern of a list and of a map is closed unless a rest is written, and a set that is open unless marked would be the one that differs.
+- His spelling of closed meets his decision "Without each": the form after `...` describes every member left, so `... {}` already says that every other member is an empty map.
+- The session's recommendation: stay closed, `...` alone to open.
+
 `...` with nothing after it (#1408), borne out by his own spelling (2026-12-24). He wrote `#{... (assert ?a) ... (?op ?x) ...}` for a set pattern that lets other members through, beside `... ?other`. That is the call taken on 2026-12-23, a `...` with nothing after it is `... _`. Not asked of him as a question; the other three calls of #1408 stand as taken, to confirm.
 
 Set aside by it, to confirm with him: the bound on what one form reaches and the comparison of two rules at the ends of their expansions (specification 001, invariants 2 to 4 and 7), which belong to rewriting; and the orderings sketched in that sitting. Kept: the spelling of a rule (#1234), the backtick, a variable the expansion alone names, and the conflict of 2026-12-22, which becomes a rule that concludes an error.
