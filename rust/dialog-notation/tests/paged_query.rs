@@ -307,7 +307,8 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} was refused: {refused:?}");
         }
-        let (transaction, _) = stage(stack.transaction(), &checked, &notebook.operator).await?;
+        let (transaction, _) =
+            stage(stack.transaction(), &analyzer, &checked, &notebook.operator).await?;
         analyzer.applied(&checked);
         transaction
             .commit()

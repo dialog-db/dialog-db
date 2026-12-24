@@ -140,8 +140,7 @@ async fn submit<E: Writer>(
     text: &str,
 ) -> Result<(Vec<String>, Vec<Vec<Did>>), ApplyError> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {

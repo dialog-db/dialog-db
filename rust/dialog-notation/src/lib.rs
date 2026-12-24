@@ -54,9 +54,8 @@
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
 //! );
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
-//! // The branch holds the document: later ones may use what it defines.
-//! analyzer.applied(&checked);
+//! // From here on, documents may use what this one defines.
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let Ok(rows) = &applied.answers.forms[0].answered else {
 //!     panic!("{:?}", applied.answers.forms[0].answered);
 //! };
@@ -175,9 +174,10 @@
 //!
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
-//! # let checked = check(&Analyzer::new()?, document);
+//! # let mut analyzer = Analyzer::new()?;
+//! # let checked = check(&analyzer, document);
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
-//! let applied = apply(&branch, &checked, &operator).await?;
+//! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
 //! for form in applied.answers.forms {
 //!     answers.extend(form.answered?.iter().map(ToString::to_string));

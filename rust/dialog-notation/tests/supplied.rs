@@ -73,8 +73,7 @@ impl Notebook {
 
     async fn apply(&mut self, text: &str) -> Result<Applied, ApplyError> {
         let checked = check(&self.analyzer, text);
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
-        self.analyzer.applied(&checked);
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
         Ok(applied)
     }
 

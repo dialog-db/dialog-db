@@ -378,8 +378,7 @@ async fn answers<E: Writer>(
     text: &str,
 ) -> Result<Vec<String>> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         let answered = form.answered?;
@@ -401,7 +400,7 @@ async fn staged<E: Writer>(
     if let Some(refused) = checked.refusals().next() {
         bail!("{text} was refused: {refused:?}");
     }
-    let (transaction, _) = stage(stack.transaction(), &checked, operator).await?;
+    let (transaction, _) = stage(stack.transaction(), analyzer, &checked, operator).await?;
     analyzer.applied(&checked);
     transaction.commit().publish().perform(operator).await?;
     branch.refresh(operator).await?;

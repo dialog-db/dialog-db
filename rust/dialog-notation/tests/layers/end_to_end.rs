@@ -48,8 +48,8 @@ impl<'a, E: Writer> Layered<'a, E> {
     /// it after.
     async fn open(branch: &'a Branch, operator: &'a E, more: &str) -> Result<Self> {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = checked(&mut analyzer, &format!("{LAYERS}\n{more}"))?;
-        dialog_notation::apply(branch, &checked, operator).await?;
+        let checked = checked(&analyzer, &format!("{LAYERS}\n{more}"))?;
+        dialog_notation::apply(&mut analyzer, branch, &checked, operator).await?;
         let stack = branch.stack().perform(operator).await?;
         Ok(Layered {
             branch,
@@ -62,9 +62,18 @@ impl<'a, E: Writer> Layered<'a, E> {
     /// `text` staged through the stack and committed, or why the commit
     /// was refused.
     async fn try_write(&mut self, text: &str) -> Result<Result<(), CommitError>> {
-        let checked = checked(&mut self.analyzer, text)?;
-        let (transaction, _) = stage(self.stack.transaction(), &checked, self.operator).await?;
+        let checked = checked(&self.analyzer, text)?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            self.operator,
+        )
+        .await?;
         let committed = transaction.commit().publish().perform(self.operator).await;
+        if committed.is_ok() {
+            self.analyzer.applied(&checked);
+        }
         self.branch.refresh(self.operator).await?;
         Ok(committed.map(|_| ()))
     }
@@ -78,7 +87,7 @@ impl<'a, E: Writer> Layered<'a, E> {
 
     /// Every row the selects of `text` answer through `stack`, sorted.
     async fn rows_through(&mut self, stack: &Stack, text: &str) -> Result<Vec<String>> {
-        let checked = checked(&mut self.analyzer, text)?;
+        let checked = checked(&self.analyzer, text)?;
         rows(answer(stack, &checked, self.operator).await)
     }
 
@@ -90,13 +99,13 @@ impl<'a, E: Writer> Layered<'a, E> {
 
     /// Every row the selects of `text` answer on the bare branch, sorted.
     async fn rows_of_branch(&mut self, text: &str) -> Result<Vec<String>> {
-        let checked = checked(&mut self.analyzer, text)?;
+        let checked = checked(&self.analyzer, text)?;
         rows(answer(self.branch, &checked, self.operator).await)
     }
 
     /// The one select `text` holds, kept standing on the stack.
     fn kept(&mut self, text: &str) -> Result<Standing> {
-        let checked = checked(&mut self.analyzer, text)?;
+        let checked = checked(&self.analyzer, text)?;
         let query = checked
             .steps()
             .iter()
@@ -110,7 +119,7 @@ impl<'a, E: Writer> Layered<'a, E> {
 
     /// The one view `text` selects, as the subscription of its shape.
     fn subscription(&mut self, text: &str) -> Result<Subscription> {
-        let checked = checked(&mut self.analyzer, text)?;
+        let checked = checked(&self.analyzer, text)?;
         checked
             .steps()
             .iter()
@@ -128,9 +137,8 @@ impl<'a, E: Writer> Layered<'a, E> {
 }
 
 /// `text` checked, nothing of it refused.
-fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
+fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
-    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("{text} was refused: {}", refused.message);
     }
@@ -393,8 +401,8 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     operator: &E,
 ) -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let notebook = checked(&mut analyzer, include_str!("../fixtures/layered-todo.clj"))?;
-    dialog_notation::apply(branch, &notebook, operator).await?;
+    let notebook = checked(&analyzer, include_str!("../fixtures/layered-todo.clj"))?;
+    dialog_notation::apply(&mut analyzer, branch, &notebook, operator).await?;
     let stack = branch.stack().perform(operator).await?;
     let mut app = Layered {
         branch,
@@ -403,7 +411,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
         analyzer,
     };
     let titles = "(select (?todo :todo/visible-title {:title ?title}))";
-    let query = checked(&mut app.analyzer, titles)?
+    let query = checked(&app.analyzer, titles)?
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -904,11 +912,8 @@ async fn names_no_stack_layer_on_the_bare_branch<E: Writer>(
         "the bare branch reads nothing of the stack's session:a"
     );
     let before = branch.revision();
-    let checked = checked(
-        &mut layered.analyzer,
-        &text_into("session:a", "n:2", "there"),
-    )?;
-    let applied = dialog_notation::apply(branch, &checked, operator).await;
+    let checked = checked(&layered.analyzer, &text_into("session:a", "n:2", "there"))?;
+    let applied = dialog_notation::apply(&mut layered.analyzer, branch, &checked, operator).await;
     assert!(
         matches!(
             &applied,

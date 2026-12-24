@@ -52,8 +52,7 @@ async fn submit<E: Writer>(
     text: &str,
 ) -> Result<Vec<String>, ApplyError> {
     let checked = check(analyzer, text);
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(analyzer, branch, &checked, operator).await?;
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
@@ -175,8 +174,7 @@ async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> 
     );
 
     let checked = check(&analyzer, &format!("(retract {rule})"));
-    let applied = apply(branch, &checked, operator).await?;
-    analyzer.applied(&checked);
+    let applied = apply(&mut analyzer, branch, &checked, operator).await?;
     let entity: Entity = rule.parse()?;
     assert!(
         applied.report.forms.iter().any(|form| form
@@ -638,8 +636,7 @@ async fn takes_nothing_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E
         let entity: Entity = gone.parse()?;
         let before = branch.revision();
         let checked = check(&analyzer, &format!("(retract {gone})"));
-        let applied = apply(branch, &checked, operator).await?;
-        analyzer.applied(&checked);
+        let applied = apply(&mut analyzer, branch, &checked, operator).await?;
         assert!(
             matches!(applied.report.forms.as_slice(), [form]
                 if matches!(form.did.as_slice(), [Did::NoRule(named)] if *named == entity)),

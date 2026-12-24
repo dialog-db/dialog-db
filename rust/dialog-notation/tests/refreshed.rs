@@ -80,8 +80,7 @@ async fn it_gives_what_it_applied_where_the_branch_is_not_read_again() -> Result
            (assert (todo:1 :todo/title "Buy milk"))
            (select (?t :todo/title ?x))"#,
     );
-    let applied = apply(&branch, &checked, &env).await?;
-    analyzer.applied(&checked);
+    let applied = apply(&mut analyzer, &branch, &checked, &env).await?;
     assert!(
         matches!(applied.refreshed, Err(CommitError::Resolve(_))),
         "{:?}",
@@ -100,7 +99,7 @@ async fn it_gives_what_it_applied_where_the_branch_is_not_read_again() -> Result
     let elsewhere = repo.branch("main").open().perform(&operator).await?;
     assert_eq!(elsewhere.revision(), applied.revision);
     let select = check(&analyzer, "(select (todo:1 :todo/title ?x))");
-    let read = apply(&elsewhere, &select, &operator).await?;
+    let read = apply(&mut analyzer, &elsewhere, &select, &operator).await?;
     assert!(read.refreshed.is_ok(), "{:?}", read.refreshed);
     assert!(
         matches!(&read.answers.forms[0].answered, Ok(rows) if rows.len() == 1),

@@ -11,7 +11,7 @@ use dialog_notation::apply::Writer;
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{
     Analyzer, ApplyError, Checked, Error, Step, answer, apply, check, check_forms, check_trees,
-    parse,
+    parse, stage,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, CommitError};
@@ -20,6 +20,10 @@ use dialog_repository::{Branch, CommitError};
 #[allow(dead_code)]
 mod host;
 use host::Host;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/filesystem.rs"]
+mod filesystem;
 
 const CLAIMS: &str = "(claim (:task/name text) :app.task/name)
 (claim (:task/done boolean) :app.task/done)
@@ -118,10 +122,9 @@ impl<'a, E: Writer> Kept<'a, E> {
         Ok(checked)
     }
 
-    /// Apply `checked`, and say so once it landed.
+    /// Apply `checked`, which is in force once it landed.
     async fn land(&mut self, checked: &Checked) -> Result<(), ApplyError> {
-        apply(&self.branch, checked, self.env).await?;
-        self.analyzer.applied(checked);
+        apply(&mut self.analyzer, &self.branch, checked, self.env).await?;
         Ok(())
     }
 
@@ -192,7 +195,7 @@ async fn it_refuses_a_use_of_what_never_landed() -> Result<()> {
                 let refused = checked(&kept.analyzer, used)?;
                 assert!(undeclared(&refusals(&refused)), "{case}");
                 assert!(refused.steps().is_empty(), "{case}");
-                let applied = apply(&kept.branch, &refused, &env).await;
+                let applied = apply(&mut kept.analyzer, &kept.branch, &refused, &env).await;
                 assert!(
                     way == "form by form" || matches!(applied, Err(ApplyError::Refused(_))),
                     "{case}"
@@ -249,9 +252,9 @@ async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
     Ok(())
 }
 
-/// Documents checked apart, neither knowing the other, are both in force
-/// once both land, and a later document is told the same of them in
-/// either order. A concept both define has both definitions, as the
+/// Documents two hosts of one branch land, each checked by an analyzer that
+/// does not know the other, are both in force in one told of both, and a
+/// later document is told the same of them in either order. A concept both define has both definitions, as the
 /// branch holds both rules; a relation both claim, each for an attribute
 /// of its own, is refused as ambiguous where a use fits both.
 #[dialog_common::test]
@@ -287,8 +290,11 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
             taken(check(&kept.analyzer, &first))?,
             taken(check(&kept.analyzer, second))?,
         ];
+        let each = [kept.analyzer.clone(), kept.analyzer.clone()];
         for at in order {
-            kept.land(&apart[at]).await?;
+            let mut host = each[at].clone();
+            apply(&mut host, &kept.branch, &apart[at], &env).await?;
+            kept.analyzer.applied(&apart[at]);
         }
         assert_eq!(
             kept.rows("(select (?t :task/open ?n))").await?,
@@ -447,6 +453,96 @@ fn it_puts_a_document_only_warned_of_in_force() -> Result<()> {
         let mut landed = analyzer.clone();
         landed.applied(&checked);
         assert_eq!(check(&landed, used).refusals().count(), 0);
+    }
+    Ok(())
+}
+
+/// A task's view, kept as a shape.
+const VIEW: &str = "(deduce (?t :task/view {:name ?n :subs [... #{{:name ?l}}]})
+  (?t :task/name ?n) (?s :sub/task ?t) (?s :sub/name ?l))";
+
+/// A rule that reads the view as stored.
+const BUSY: &str = "(deduce (?t :task/busy true) (?t :task/view ?v))";
+
+/// [`VIEW`] and [`BUSY`] checked before either landed are each accepted.
+/// The one applied second is refused as out of date, whichever it is: by
+/// `apply`, and by `stage` on the branch and through a stack. Nothing is
+/// written and nothing is put in force. Checked again it is refused for the
+/// clash itself. A document checked before facts alone landed is applied.
+async fn refuses_what_was_checked_before_another_landed<E: Writer>(
+    branch: Branch,
+    env: &E,
+    first: &str,
+    second: &str,
+) -> Result<()> {
+    let mut kept = Kept::open(branch, env, &[CLAIMS]).await?;
+    let landing = taken(check(&kept.analyzer, first))?;
+    let waiting = taken(check(&kept.analyzer, second))?;
+    kept.write(TASK).await?;
+    kept.land(&landing).await?;
+
+    let before = kept.branch.revision();
+    let current = check(&kept.analyzer, OPEN);
+    let applied = kept.land(&waiting).await;
+    assert!(matches!(applied, Err(ApplyError::Stale)), "{applied:?}");
+    assert!(
+        ApplyError::Stale.to_string().contains("check it again"),
+        "{}",
+        ApplyError::Stale
+    );
+    let staged = stage(kept.branch.transaction(), &kept.analyzer, &waiting, env).await;
+    assert!(matches!(staged.err(), Some(ApplyError::Stale)));
+    let stack = kept.branch.stack().perform(env).await?;
+    let staged = stage(stack.transaction(), &kept.analyzer, &waiting, env).await;
+    assert!(matches!(staged.err(), Some(ApplyError::Stale)));
+    kept.branch.refresh(env).await?;
+    assert_eq!(kept.branch.revision(), before, "nothing is written");
+    assert!(kept.analyzer.is_current(&current), "nothing is in force");
+
+    let again = check(&kept.analyzer, second);
+    assert!(
+        matches!(
+            refusals(&again).as_slice(),
+            [Error::Unsupported(_)] | [Error::Shape(ShapeError::Stored { .. })]
+        ),
+        "{:?}",
+        refusals(&again)
+    );
+    let applied = kept.land(&again).await;
+    assert!(
+        matches!(applied, Err(ApplyError::Refused(_))),
+        "{applied:?}"
+    );
+    kept.land(&current).await?;
+    assert_eq!(
+        kept.rows("(select (?t :task/open ?n))").await?,
+        [r#"(t:1 :task/open "a")"#]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_apply_what_was_checked_before_another_landed() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    for (name, first, second) in [("one", VIEW, BUSY), ("other", BUSY, VIEW)] {
+        let branch = repo.branch(name).open().perform(&env).await?;
+        refuses_what_was_checked_before_another_landed(branch, &env, first, second).await?;
+    }
+    Ok(())
+}
+
+/// The same on the filesystem provider, which the browser does not have:
+/// [`it_refuses_to_apply_what_was_checked_before_another_landed`] covers it
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_to_apply_what_was_checked_before_another_landed_on_a_filesystem_branch()
+-> Result<()> {
+    for (first, second) in [(VIEW, BUSY), (BUSY, VIEW)] {
+        let root = tempfile::tempdir()?;
+        let (env, branch) = filesystem::branch(root.path()).await?;
+        refuses_what_was_checked_before_another_landed(branch, &env, first, second).await?;
     }
     Ok(())
 }

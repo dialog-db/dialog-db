@@ -58,8 +58,7 @@ async fn answers(program: &[String], select: &str) -> Result<Vec<String>> {
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} was refused: {}", refused.message);
         }
-        let applied = apply(&branch, &checked, &operator).await?;
-        analyzer.applied(&checked);
+        let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
         anyhow::ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
         rows.clear();
         for form in applied.answers.forms {

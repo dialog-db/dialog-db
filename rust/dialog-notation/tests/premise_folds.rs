@@ -53,8 +53,7 @@ impl<E: Writer> Replica<E> {
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
-        self.analyzer.applied(&checked);
+        let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
         let mut forms = Vec::new();
         for form in applied.answers.forms {
             let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
@@ -66,12 +65,12 @@ impl<E: Writer> Replica<E> {
 
     /// The rows `select` answers, sorted; nothing of it is kept.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let analyzer = self.analyzer.clone();
+        let mut analyzer = self.analyzer.clone();
         let checked = check(&analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
-        let applied = apply(&self.branch, &checked, &self.operator).await?;
+        let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             rows.extend(form.answered?.iter().map(ToString::to_string));
@@ -505,7 +504,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     here.write(tally).await?;
     let retract = format!("(retract {rule})");
     let checked = check(&here.analyzer, &retract);
-    let refused = apply(&here.branch, &checked, &here.operator).await;
+    let refused = apply(&mut here.analyzer, &here.branch, &checked, &here.operator).await;
     assert!(
         matches!(&refused, Err(ApplyError::Generated(entity)) if *entity == rule),
         "{refused:?}"

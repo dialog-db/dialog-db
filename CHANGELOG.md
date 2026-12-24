@@ -6870,17 +6870,27 @@ Now a check changes nothing, and the host says when a document has landed.
 
 What this changes for you:
 
-- After the commit of a document, tell the analyzer:
+- `apply` takes the analyzer that checked the document, and puts what the
+  document defines in force once it has committed:
 
   ```rust
   let checked = check(&analyzer, text);
-  apply(&branch, &checked, &env).await?;
-  analyzer.applied(&checked); // new
+  apply(&mut analyzer, &branch, &checked, &env).await?;
   ```
 
-  The same after `stage` and a commit of your own. A host that forgets is
-  refused where a later document uses the definition,
+- `stage` takes the analyzer too. After a commit of your own, call
+  `analyzer.applied(&checked)`, in the order the documents landed. A host that
+  forgets is refused where a later document uses the definition,
   `Error::Undeclared`, and never answered wrong.
+- `apply` and `stage` refuse a document checked before another that defines or
+  retracts something landed, the new `ApplyError::Stale`, and write nothing:
+  check it again. Each of two documents checked by the same definitions is
+  accepted, and one may be what the other is refused with: a view kept as a
+  shape, and a rule reading it as stored, which would answer nothing. A
+  document that only writes facts and asks makes no other out of date.
+  `analyzer.is_current(&checked)` tells before applying.
+- `apply` holds the analyzer until it is done. To answer several selects at
+  once, use `answer`, which does not take it.
 - Opening a branch that already holds a document, check the document and
   call `applied` without applying it. The analyzer does not read the branch:
   what it is told is there must be.
@@ -6888,24 +6898,17 @@ What this changes for you:
   analyzer by shared reference. A clone made to preview a document can go.
   To define something from trees, call `check_trees` and then `applied`;
   `analyze` no longer keeps what it reads.
-- Where another document may land between the check and the commit, ask
-  `analyzer.is_current(&checked)` before applying, and check again where it is
-  false. Each of two documents checked by the same definitions is accepted, and
-  one may be what the other is refused with: a view kept as a shape, and a rule
-  reading it as stored, which would answer nothing. A document that only writes
-  facts and asks puts no other out of date. Checking and committing under one
-  exclusive borrow of the analyzer needs no such question.
-- Call `applied` in the order the documents landed.
 - `apply` no longer fails once the document has committed. Where the branch
   cannot be read again after it, `Applied::refreshed` holds the error, and an
   `Err` always means nothing was applied.
-- Documents checked apart are both in force once both have landed. A concept both define has both definitions. A relation both claim
-  for attributes of their own is refused as ambiguous (`Error::Several`) where
-  a use fits both; claim the attribute meant under another name to use it. Of
-  a word of the notation or a view's shape both define, the one landed last
-  stands, as before. Rules about syntax in conflict are to become an error
-  where a form uses them
-  ([#1234](https://github.com/dialog-db/dialog-db/issues/1234)).
+- Documents two hosts of one branch land, each checked without the other,
+  are both in force in an analyzer told of both, in either order. A concept
+  both define has both definitions. A relation both claim for attributes of
+  their own is refused as ambiguous (`Error::Several`) where a use fits both;
+  claim the attribute meant under another name to use it. Of a word of the
+  notation or a view's shape both define, the one landed last stands, as
+  before. Rules about syntax in conflict are to become an error where a form
+  uses them ([#1234](https://github.com/dialog-db/dialog-db/issues/1234)).
 
 Why: what a check accepts must run. A definition the branch does not hold
 made it accept documents that could not.

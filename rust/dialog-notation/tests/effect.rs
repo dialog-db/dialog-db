@@ -373,11 +373,11 @@ where
     /// `text` applied: what each form did, and the rows it answered.
     async fn apply(&mut self, text: &str) -> Result<(Vec<Did>, Vec<String>)> {
         let checked = check(&self.analyzer, text);
-        self.analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {
             anyhow::bail!("{text} is refused: {}", refused.message);
         }
-        let applied = match apply(&self.branch, &checked, &self.operator).await {
+        let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
+        {
             Ok(applied) => applied,
             Err(ApplyError::Refused(refused)) => anyhow::bail!("{}", refused.message),
             Err(error) => return Err(error.into()),

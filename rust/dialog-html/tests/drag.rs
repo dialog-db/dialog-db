@@ -66,7 +66,7 @@ impl Notebook {
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(&refused.message));
         }
-        dialog_notation::apply(&branch, &checked, &operator)
+        dialog_notation::apply(&mut analyzer, &branch, &checked, &operator)
             .await
             .map_err(failed)?;
         let subscription: Subscription = checked
@@ -80,7 +80,6 @@ impl Notebook {
         let places =
             Places::shaped(&subscription.shaped, &dialog_html::policies()).map_err(failed)?;
         let stack = branch.stack().perform(&operator).await.map_err(failed)?;
-        analyzer.applied(&checked);
         let leveled = Live::over(stack.clone())
             .watch(&subscription)
             .map_err(failed)?;
@@ -124,9 +123,14 @@ impl Notebook {
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(format!("{text}: {}", refused.message)));
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator)
-            .await
-            .map_err(failed)?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await
+        .map_err(failed)?;
         transaction
             .commit()
             .publish()

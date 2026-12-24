@@ -315,10 +315,11 @@ impl Host {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let checked = checked(&analyzer, document)?;
         if install {
-            dialog_notation::apply(&branch, &checked, env).await?;
+            dialog_notation::apply(&mut analyzer, &branch, &checked, env).await?;
+        } else {
+            // The branch holds the document already.
+            analyzer.applied(&checked);
         }
-        // The branch holds the document now, or held it already.
-        analyzer.applied(&checked);
         let stack = branch.stack().perform(env).await?;
         // The select of this host's display: a view whose value holds its
         // markup under `:html`, as `view/html` writes it. A select of
@@ -549,7 +550,8 @@ impl Host {
     /// is started again, and where it cannot be started either, the error
     /// is [`HostError::Unkept`], which says the write stands.
     async fn commit<E: Writer>(&mut self, checked: &Checked, env: &E) -> Result<Vec<WireOp>> {
-        let (transaction, _) = stage(self.stack.transaction(), checked, env).await?;
+        let (transaction, _) =
+            stage(self.stack.transaction(), &self.analyzer, checked, env).await?;
         transaction
             .commit()
             .publish()

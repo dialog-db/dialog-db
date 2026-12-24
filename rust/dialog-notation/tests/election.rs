@@ -83,7 +83,13 @@ impl Replica {
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
         self.analyzer.applied(&checked);
         transaction
             .commit()

@@ -125,16 +125,14 @@ const READ: &str = "(claim (:test/p boolean) :xyz.test/p)\n(select (?x :test/p ?
 #[dialog_common::test]
 async fn it_answers_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        READ,
-    );
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, READ);
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
         checked.diagnostics()
     );
-    let applied = apply(&branch, &checked, &session).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
     let [asked] = applied.answers.forms.as_slice() else {
         anyhow::bail!("one select answers: {:?}", applied.answers.forms);
     };
@@ -155,11 +153,9 @@ async fn it_answers_what_its_read_gave_and_reports_the_rule_left_out() -> Result
 #[dialog_common::test]
 async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        READ,
-    );
-    let applied = apply(&branch, &checked, &session).await?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, READ);
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
     let warnings: Vec<_> = applied
         .answers
         .diagnostics
@@ -219,11 +215,9 @@ async fn it_says_the_layer_of_a_rule_left_out_as_its_author_wrote_it() -> Result
     dialog_repository::arrive(&branch, &session, changes).await?;
     branch.refresh(&session).await?;
 
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        READ,
-    );
-    let applied = apply(&branch, &checked, &session).await?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, READ);
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
     let warnings: Vec<_> = applied
         .answers
         .diagnostics
@@ -252,15 +246,13 @@ async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Res
     let text = format!(
         "{READ}\n(claim (:out/seen boolean) :xyz.out/seen)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
     );
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        &text,
-    );
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &text);
     assert!(
         checked.refusals().next().is_some(),
         "the last form is refused"
     );
-    let applied = apply(&branch, &checked, &session).await;
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await;
     assert!(
         matches!(applied, Err(ApplyError::Refused(_))),
         "{applied:?}"
@@ -331,10 +323,8 @@ const SHAPED: &str = "(claim (:test/base boolean) :xyz.test/base)
 /// rule left out reports nothing.
 async fn reports_what_a_subscription_left_out<E: Writer>(branch: Branch, session: E) -> Result<()> {
     let rule = seed(&branch, &session).await?;
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        SHAPED,
-    );
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, SHAPED);
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -348,7 +338,7 @@ async fn reports_what_a_subscription_left_out<E: Writer>(branch: Branch, session
         "its subscription answers the select: {:?}",
         checked.steps()
     );
-    let applied = apply(&branch, &checked, &session).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
     let [unreached, asked] = applied.answers.forms.as_slice() else {
         anyhow::bail!("each select answers: {:?}", applied.answers.forms);
     };
@@ -411,16 +401,14 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
     let rule = seeded_rule(&branch, &session).await?;
     let entity = rule.this();
     let document = format!("{SHAPED}\n(select (?x :test/p ?p))");
-    let checked = check(
-        &Analyzer::new()?.with_policies(dialog_html::policies()),
-        &document,
-    );
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, &document);
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
         checked.diagnostics()
     );
-    apply(&branch, &checked, &session).await?;
+    apply(&mut analyzer, &branch, &checked, &session).await?;
     let live: dialog_notation::live::Live = (&branch).into();
     let mut watched = Vec::new();
     let mut standing = None;

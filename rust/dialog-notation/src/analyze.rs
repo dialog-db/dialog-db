@@ -527,8 +527,8 @@ impl Analyzer {
     /// Whether `checked` was checked by what is in force now: nothing that
     /// defines or retracts has landed since ([`applied`](Self::applied)).
     ///
-    /// Ask it right before applying a document, and check the document
-    /// again where it is false. What landed meanwhile may be what the
+    /// Where it is false, `apply` and `stage` refuse the document as
+    /// `ApplyError::Stale`, and it has to be checked again. What landed meanwhile may be what the
     /// document is refused with: two documents checked by the same
     /// definitions are each accepted, and where one keeps a relation as a
     /// shape that a rule of the other reads as stored, the one applied
@@ -767,7 +767,7 @@ impl Analyzer {
     /// until a host says a document landed, a later one that uses what it
     /// defines is refused, as it would fail on the branch.
     ///
-    /// Call it after the commit that applied the document succeeded, and,
+    /// `apply` calls it. Call it after committing what `stage` staged, and,
     /// opening a branch that holds a document already, after checking that
     /// document: nothing here reads the branch, so what is said to be on
     /// it must be. A document with a refusal in it, checked whole, defines
@@ -780,29 +780,25 @@ impl Analyzer {
     ///
     /// It cannot fail, and adds to what is in force, whatever has landed
     /// since the check: the document is on the branch, so it is too late to
-    /// refuse it. Ask [`is_current`](Self::is_current) before applying it.
-    /// Documents checked apart, neither knowing the other, are both in
-    /// force once both land. Where
-    /// both define one name: both definitions of a concept stand, as both
+    /// refuse it, which `apply` and `stage` do before.
+    /// Documents checked apart, by two hosts of one branch, are both in
+    /// force once it is told of both. Where both define one name: both definitions of a concept stand, as both
     /// rules do on the branch, and a use of the name both claims fit is
     /// refused as ambiguous; of a word of the notation, or a relation's
     /// shape, the one landed last stands, as a document checked after
     /// another replaces them.
     ///
     /// ```no_run
-    /// # use dialog_notation::{Analyzer, ApplyError, apply, check};
+    /// # use dialog_notation::{Analyzer, ApplyError, check, stage};
     /// # async fn submit<E: dialog_notation::apply::Writer>(
     /// #     analyzer: &mut Analyzer,
     /// #     branch: &dialog_repository::Branch,
     /// #     env: &E,
     /// #     document: &str,
     /// # ) -> Result<(), ApplyError> {
-    /// let mut checked = check(analyzer, document);
-    /// // Where another document may have landed since the check:
-    /// if !analyzer.is_current(&checked) {
-    ///     checked = check(analyzer, document);
-    /// }
-    /// apply(branch, &checked, env).await?;
+    /// let checked = check(analyzer, document);
+    /// let (transaction, _) = stage(branch.transaction(), analyzer, &checked, env).await?;
+    /// transaction.commit().publish().perform(env).await?;
     /// analyzer.applied(&checked);
     /// # Ok(())
     /// # }
