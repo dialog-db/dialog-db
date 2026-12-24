@@ -27,7 +27,6 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
-use futures_util::future::{Either, select};
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
 use futures_util::{Stream, StreamExt as _, stream};
@@ -836,73 +835,50 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
-        let applying = async {
-            let mut unchanged = Vec::new();
-            let batch = match (self.told, &self.amend) {
-                (told, amend) if told.is_some() || self.deferred.is_some() => {
-                    let stamp = match amend {
-                        Some(_) => Stamp::Amend(version),
-                        None => Stamp::Fresh(version),
-                    };
-                    let told = dialog_corpus::tree::Told {
-                        retracted: told,
-                        unchanged: self.deferred.is_some().then_some(&mut unchanged),
-                    };
-                    dialog_corpus::BufferedBatch::apply_telling(
-                        source.spine(),
-                        &tree,
-                        &store,
-                        stamp,
-                        changes,
-                        self.scope,
-                        told,
-                    )
-                    .await
-                }
-                (_, Some(_)) => {
-                    dialog_corpus::BufferedBatch::amend_reusing(
-                        source.spine(),
-                        &tree,
-                        &store,
-                        version,
-                        changes,
-                        self.scope,
-                    )
-                    .await
-                }
-                (_, None) => {
-                    dialog_corpus::BufferedBatch::apply_reusing(
-                        source.spine(),
-                        &tree,
-                        &store,
-                        Some(version),
-                        changes,
-                        self.scope,
-                    )
-                    .await
-                }
-            };
-            batch.map(|batch| (batch, unchanged))
-        };
-        // Whether a rule concludes a relation is asked beside the reads the
-        // batch makes, so a write the tree does nothing for waits for no round
-        // trip more to learn it, and one that changes something waits for
-        // neither.
-        let (batch, unchanged) = match self.deferred.as_ref() {
-            Some((deferred, _)) => {
-                let asking = Box::pin(deferred.ask());
-                match select(Box::pin(applying), asking).await {
-                    Either::Left((applied, asking)) => {
-                        let (batch, unchanged) = applied?;
-                        if !unchanged.is_empty() {
-                            asking.await;
-                        }
-                        (batch, unchanged)
-                    }
-                    Either::Right(((), applying)) => applying.await?,
-                }
+        let mut unchanged = Vec::new();
+        let batch = match (self.told, &self.amend) {
+            (told, amend) if told.is_some() || self.deferred.is_some() => {
+                let stamp = match amend {
+                    Some(_) => Stamp::Amend(version),
+                    None => Stamp::Fresh(version),
+                };
+                let told = dialog_corpus::tree::Told {
+                    retracted: told,
+                    unchanged: self.deferred.is_some().then_some(&mut unchanged),
+                };
+                dialog_corpus::BufferedBatch::apply_telling(
+                    source.spine(),
+                    &tree,
+                    &store,
+                    stamp,
+                    changes,
+                    self.scope,
+                    told,
+                )
+                .await?
             }
-            None => applying.await?,
+            (_, Some(_)) => {
+                dialog_corpus::BufferedBatch::amend_reusing(
+                    source.spine(),
+                    &tree,
+                    &store,
+                    version,
+                    changes,
+                    self.scope,
+                )
+                .await?
+            }
+            (_, None) => {
+                dialog_corpus::BufferedBatch::apply_reusing(
+                    source.spine(),
+                    &tree,
+                    &store,
+                    Some(version),
+                    changes,
+                    self.scope,
+                )
+                .await?
+            }
         };
         // What the tree did nothing for is a change after all where a rule
         // concludes another value over the one stored: it lands in this

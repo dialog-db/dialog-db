@@ -77,7 +77,8 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::StreamExt as _;
+use futures_util::future::{Either, FusedFuture, select};
+use futures_util::{FutureExt as _, StreamExt as _};
 use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
@@ -1821,6 +1822,18 @@ where
         env,
     ))
     .await?;
+    // Beside the rounds and the write, while they wait for a block.
+    let looked = deferred
+        .is_some()
+        .then(|| shared_metadata(from_ref(&view), &operator));
+    let mut ahead = Box::pin(
+        async {
+            if let Some(overlay) = looked {
+                succession::look_ahead(composite.clone(), overlay, &written, env).await;
+            }
+        }
+        .fuse(),
+    );
     // A rule the link retracts does not fire in it.
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {
@@ -1838,22 +1851,25 @@ where
     for (layer, share) in &shares {
         changes.merge(share.clone().into_layer(layer.clone()));
     }
-    let mut induction = induce(
-        &view,
-        Reads {
-            composite: &composite,
-            durables: stack.map_or(&[], |stack| &stack.durables),
-        },
-        &mut changes,
-        transients,
-        Some(Held {
-            layers: &held,
-            creates: through_stack,
-            durable: &durable,
-        }),
-        written.declarations(),
-        deferred.as_mut(),
-        env,
+    let mut induction = beside(
+        induce(
+            &view,
+            Reads {
+                composite: &composite,
+                durables: stack.map_or(&[], |stack| &stack.durables),
+            },
+            &mut changes,
+            transients,
+            Some(Held {
+                layers: &held,
+                creates: through_stack,
+                durable: &durable,
+            }),
+            written.declarations(),
+            deferred.as_mut(),
+            env,
+        ),
+        &mut ahead,
     )
     .await?;
     if let Induction::Settled(start, without) = induction {
@@ -2042,23 +2058,26 @@ where
     let rule_cache = view.rule_cache();
     let overlay = view.to_source();
     let mut told = Vec::new();
-    let outcome = Mint {
-        view,
-        changes: changes.into_stream(),
-        entries: Vec::new(),
-        machinery,
-        scope,
-        allow_empty,
-        canonicalize,
-        amend,
-        told: asked.is_some().then_some(&mut told),
-        deferred: deferred
-            .as_ref()
-            .filter(|deferred| deferred.is_open())
-            .map(|deferred| (deferred, &mut aside)),
-        rebuild: None,
-    }
-    .perform(env, line)
+    let outcome = beside(
+        Mint {
+            view,
+            changes: changes.into_stream(),
+            entries: Vec::new(),
+            machinery,
+            scope,
+            allow_empty,
+            canonicalize,
+            amend,
+            told: asked.is_some().then_some(&mut told),
+            deferred: deferred
+                .as_ref()
+                .filter(|deferred| deferred.is_open())
+                .map(|deferred| (deferred, &mut aside)),
+            rebuild: None,
+        }
+        .perform(env, line),
+        &mut ahead,
+    )
     .await?;
     // What a rule derived and was set aside, and a rule a write was settled
     // without, is reported in `session:`,
@@ -2796,6 +2815,17 @@ async fn retracts_beside(
         }
     }
     Ok(())
+}
+
+/// What `work` answers, with `ahead` run while it waits.
+async fn beside<T>(
+    work: impl Future<Output = T>,
+    ahead: &mut (impl FusedFuture<Output = ()> + Unpin),
+) -> T {
+    match select(Box::pin(work), ahead).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(((), work)) => work.await,
+    }
 }
 
 #[cfg(test)]

@@ -53,8 +53,8 @@ use dialog_query::{
     Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
     Match, Parameters, Standing, Term,
 };
-use futures_util::TryStreamExt;
-use futures_util::future::{join_all, try_join};
+use futures_util::future::{Either, select, try_join};
+use futures_util::{StreamExt as _, TryStreamExt, stream};
 #[cfg(test)]
 use std::cell;
 use std::collections::{HashMap, HashSet};
@@ -173,6 +173,47 @@ pub(crate) struct Deferred<'a> {
     open: bool,
 }
 
+/// How many cells [`look_ahead`] reads at once.
+const AHEAD: usize = 16;
+
+/// Read what a commit of `staged` that leaves its writes to the tree is going
+/// to need: the cell of each write under one, whether a rule concludes its
+/// relation, and what one does where the write says what is stored already.
+///
+/// The commit asks for these one after another, each only once it is known to
+/// matter. This runs beside it, so that over a remote they arrive while it
+/// waits for something else. It answers nothing: what it reads is held for
+/// the commit, and what fails here fails there, if the commit asks for it.
+pub(crate) async fn look_ahead(
+    composite: Composite,
+    overlay: Ephemeral,
+    staged: &Staged,
+    env: &Erased,
+) {
+    let line = QueryEnv::over(composite, overlay, env);
+    let edition = line.pending_edition();
+    let primary = memory_layer();
+    let layer = staged.layer().unwrap_or(&primary);
+    let line = &line;
+    stream::iter(staged.log().iter().filter(|(_, _, change)| change.elects()))
+        .for_each_concurrent(AHEAD, |(the, of, change)| async move {
+            let _ = async {
+                let (claims, concluded) = try_join(
+                    claims_in(line, the, of, Some(layer)),
+                    rules_derive(line, the),
+                )
+                .await?;
+                if concluded && Cell::over(claims).asks(change, edition) {
+                    let derived = Derives::default().at(line, the).await?;
+                    derived_candidates(line, the, of, derived, &mut HashMap::new()).await?;
+                }
+                Ok::<_, CommitError>(())
+            }
+            .await;
+        })
+        .await;
+}
+
 impl Deferred<'_> {
     pub(crate) fn is_open(&self) -> bool {
         self.open
@@ -198,20 +239,6 @@ impl Deferred<'_> {
             }
         }
         Ok(None)
-    }
-
-    /// Ask of each relation written under one whether a rule concludes it, for
-    /// the line to keep the answers [`judge`](Self::judge) needs. What fails
-    /// here fails there, where the answer is needed, and nowhere else.
-    pub(crate) async fn ask(&self) {
-        let line = QueryEnv::over(self.composite.clone(), self.overlay.clone(), self.env);
-        let mut asked: Vec<&CorpusRelation> = Vec::new();
-        for (the, _, change) in self.staged.log() {
-            if change.elects() && !asked.contains(&the) {
-                asked.push(the);
-            }
-        }
-        let _ = join_all(asked.into_iter().map(|the| rules_derive(&line, the))).await;
     }
 
     /// Of `unchanged`, the writes the tree did nothing for, those to land
@@ -815,12 +842,13 @@ impl Derives {
 /// the relation's bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
     let keys = Keys::of(the);
-    let (own, entries) = try_join(
-        rules_under(view, &keys.own),
-        rules_under(view, &keys.entries),
-    )
-    .await?;
-    Ok(own || entries)
+    let own = Box::pin(rules_under(view, &keys.own));
+    let entries = Box::pin(rules_under(view, &keys.entries));
+    // One yes is enough, and an answer held already comes first: the other
+    // is not fetched then.
+    match select(own, entries).await {
+        Either::Left((known, other)) | Either::Right((known, other)) => Ok(known? || other.await?),
+    }
 }
 
 /// Whether some rule `view` knows is filed under the `derives` key `on`.
