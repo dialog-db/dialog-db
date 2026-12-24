@@ -401,21 +401,22 @@ pub(crate) type Answers = Arc<Mutex<HashMap<Entity, Arc<AtomicUsize>>>>;
 
 /// Refuses a head held in `cell` that this release cannot read
 /// ([`Revision::readable`]): a newer release wrote it, and its tree is not
-/// read here. Called wherever the cell is resolved, before the head is
-/// used; nothing is read or written for a refused head.
+/// read here. Nothing is read or written for a refused head.
 pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
-    match cell.content() {
-        Some(head) => head.readable().map_err(unreadable),
-        None => Ok(()),
-    }
+    cell.inspect(readable_head).unwrap_or(Ok(()))
+}
+
+/// Refuses `head` when this release cannot read it.
+pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
+    head.readable().map_err(unreadable)
 }
 
 /// Resolve the head `cell` holds, refusing one this release cannot read
-/// ([`readable`]) without taking it: on a refusal the cell is put back to
-/// what it held before, so a handle that was refused still holds the head
-/// it had, and a read or commit through it later is refused again rather
-/// than reading the newer tree. Every resolve into a branch handle's head
-/// cell goes through here.
+/// ([`Revision::readable`]) without taking it: the head is checked before
+/// it enters the cell, so no handle ever holds a refused head, and a read
+/// or commit through one later is refused again rather than reading the
+/// newer tree. Every resolve into a branch handle's head cell goes through
+/// here.
 pub(crate) async fn resolve_readable<Env>(
     cell: &Cell<Revision>,
     env: &Env,
@@ -423,13 +424,7 @@ pub(crate) async fn resolve_readable<Env>(
 where
     Env: Provider<memory::Resolve>,
 {
-    let held = cell.edition();
-    cell.resolve().perform(env).await?;
-    if let Err(refused) = readable(cell) {
-        cell.restore(held);
-        return Err(refused);
-    }
-    Ok(())
+    cell.resolve().perform_checked(env, readable_head).await
 }
 
 /// The error a head this release does not read is refused with.

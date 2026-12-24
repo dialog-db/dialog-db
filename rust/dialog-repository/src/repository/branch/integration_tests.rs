@@ -5519,7 +5519,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
 
     let (expected_blocks, expected_blobs) = drain(
         repo_a
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_a),
     )
@@ -5559,7 +5559,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // itself is absent, and everything under it is unreachable.
     let (local_blocks, local_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .sparse()
             .perform(&operator_b),
@@ -5582,7 +5582,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
         .await?;
     let (downloaded_blocks, downloaded_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .download(upstream)
             .perform(&operator_b),
@@ -5598,7 +5598,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // And the fetched content was cached locally on the way through, so a
     // plain export now succeeds where it found nothing before.
     let (cached_blocks, cached_blobs) =
-        drain(repo_b.snapshot(revision).export().perform(&operator_b)).await?;
+        drain(repo_b.snapshot(revision)?.export().perform(&operator_b)).await?;
     assert_eq!(
         (cached_blocks, cached_blobs),
         (expected_blocks, expected_blobs),
@@ -5761,7 +5761,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
     // only surface at the destination, at read time.
     let refused = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_b),
     )
@@ -5780,7 +5780,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
         .perform(&operator_b)
         .await?;
     let items = repo_b
-        .snapshot(revision)
+        .snapshot(revision)?
         .export()
         .download(upstream)
         .perform(&operator_b);
@@ -7597,7 +7597,7 @@ async fn it_hydrates_a_spill_a_legacy_remote_holds_as_a_block(s3: S3Address) -> 
         .perform(&operator_a)
         .await?;
     let items = repo_a
-        .snapshot(revision.clone())
+        .snapshot(revision.clone())?
         .export()
         .perform(&operator_a);
     futures_util::pin_mut!(items);

@@ -17,7 +17,10 @@ use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::stream;
 
 use crate::helpers::test_repo;
-use crate::{Branch, CommitError, Download, PullError, PushError, ResolveError, Revision};
+use crate::{
+    Branch, CommitError, Download, DownloadError, PullError, PushError, ResolveError, Revision,
+    Snapshot,
+};
 use dialog_peer::{Peer, PeerSpace, Session};
 
 /// A level past what this release reads.
@@ -380,5 +383,105 @@ async fn it_refuses_to_run_a_transaction_again_over_a_head_at_a_newer_format() -
     let cell = repo.branch("main").revision();
     cell.resolve().perform(&operator).await?;
     assert_eq!(cell.content(), Some(head), "the head is left as it was");
+    Ok(())
+}
+
+/// A revision at a newer format is refused where a view of it would be
+/// made, whichever way the caller came by it, and where its blocks would
+/// be downloaded: a pull refuses it, and a fetch hands it out, so it could
+/// be read past the pull's refusal otherwise.
+#[dialog_common::test]
+async fn it_refuses_a_snapshot_or_a_download_of_a_revision_at_a_newer_format() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let theirs = repo.branch("theirs").open().perform(&operator).await?;
+    let readable = commit(&theirs, "post:1", &operator).await?;
+    let past = at_level(&theirs, PAST, &operator).await?;
+    let ours = repo.branch("ours").open().perform(&operator).await?;
+
+    let refused = |error: &ResolveError| matches!(error, ResolveError::NewerFormat { level, .. } if *level == PAST);
+    for (made, view) in [
+        ("snapshot", repo.snapshot(past.clone())),
+        ("snapshot_in", repo.snapshot_in(&operator, past.clone())),
+        ("new", Snapshot::new(repo.subject(), past.clone())),
+    ] {
+        assert!(
+            matches!(&view, Err(error) if refused(error)),
+            "{made}: {view:?}"
+        );
+    }
+    for extent in [
+        Download::Everything,
+        Download::Operational,
+        Download::QueriedRanges,
+        Download::MinimalRanges,
+    ] {
+        let downloaded = ours
+            .download(extent.clone())
+            .of(past.clone())
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(&downloaded, Err(DownloadError::Resolve(error)) if refused(error)),
+            "{extent:?}: {downloaded:?}"
+        );
+    }
+    assert_eq!(ours.revision(), None, "nothing is adopted");
+
+    repo.snapshot(readable.clone())?;
+    repo.snapshot_in(&operator, readable.clone())?;
+    ours.download(Download::Everything)
+        .of(readable)
+        .perform(&operator)
+        .await?;
+    Ok(())
+}
+
+/// A head refused at a refresh is never seen through another handle of
+/// the branch, whose cell every clone shares: not even while the refresh
+/// looks at it. In a browser a worker runs one thread and the refresh does
+/// not wait between reading the head and refusing it, so nothing could
+/// look then; that the handle keeps its head there is
+/// `it_refuses_a_local_head_at_a_newer_format_on_a_volatile_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_shows_a_refused_head_to_no_other_handle() -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let held = commit(&branch, "post:1", &operator).await?;
+    let stale = repo.branch("main").open().perform(&operator).await?;
+    at_level(&branch, PAST, &operator).await?;
+
+    let done = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (stale, held, done) = (stale.clone(), held.clone(), done.clone());
+        thread::spawn(move || {
+            let (mut reads, mut others) = (0u64, 0u64);
+            while !done.load(Ordering::Relaxed) {
+                reads += 1;
+                if stale.revision().as_ref() != Some(&held) {
+                    others += 1;
+                }
+            }
+            (reads, others)
+        })
+    };
+    for _ in 0..2_000 {
+        let refreshed = stale.refresh(&operator).await;
+        assert!(
+            matches!(&refreshed, Err(ResolveError::NewerFormat { level, .. }) if *level == PAST),
+            "{refreshed:?}"
+        );
+    }
+    done.store(true, Ordering::Relaxed);
+    let (reads, others) = reader.join().expect("the reader ends");
+    assert!(reads > 0, "the reader read");
+    assert_eq!(others, 0, "of {reads} reads");
+    assert_eq!(stale.revision(), Some(held));
     Ok(())
 }

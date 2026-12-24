@@ -27,10 +27,12 @@ code the reader does not know, is refused wherever a head is taken: a
 pull (adopting, fast-forwarding or merging), observing a remote,
 creating a branch at a revision or resetting one to it, a push onto a remote (whose head is
 verified first), opening or refreshing a branch, a commit's base, a
-race merge's re-read, and a transaction run again after a lost race. A head refused for its level is never taken into
-a branch handle: the handle keeps the head it held, so a read or commit
-through it afterwards is refused again rather than reading the newer
-tree. A head is never minted over one this release does not read.
+race merge's re-read, a transaction run again after a lost race, a
+snapshot of a revision, and a download of one. A fetch still hands the
+revision out. A head refused for its level never enters a branch handle,
+not for a moment: every handle keeps the head it held, so a read or
+commit through one afterwards is refused again rather than reading the
+newer tree. A head is never minted over one this release does not read.
 The level lives in the head, which a branch's revision cell holds, and
 nowhere in the tree: a revision's in-tree record is what it was. A stack
 layer has no cell of its own and is found only through its pointer in
@@ -52,13 +54,17 @@ What this changes for you:
 - Changed: `Revision::advance` and `Revision::merge` return
   `Result<Revision, HistoryError>`, refusing to mint over a head this
   release does not read.
+- Changed: `Repository::snapshot`, `Repository::snapshot_in` and
+  `Snapshot::new` return `Result<Snapshot, ResolveError>`, refusing a
+  revision this release does not read.
 - New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
   `HistoryError::UnknownField { code }`, carried as the
   `DialogCorpusError` variants of the same names; `ResolveError::NewerFormat`,
   `ResolveError::UnknownField` and `ResolveError::MalformedHead` for a
   local head (`Branch::open`, `Branch::refresh`, a commit). Creating a
   branch at such a revision is refused with `BranchError::Refused`.
-  Resetting a branch to one is refused with `Rejection::Unsupported`.
+  Resetting a branch to one is refused with `Rejection::Unsupported`, and
+  downloading one with `DownloadError::Resolve`.
   Matching these enums exhaustively needs the new arms.
 
 Why: a release that writes what an older one would misread needs a way

@@ -1449,6 +1449,10 @@ pub enum DownloadError {
     /// download.
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
+
+    /// The revision to download is one this release does not read.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
 }
 
 /// Errors from snapshot export and import.
