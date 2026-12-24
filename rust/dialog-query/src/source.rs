@@ -29,10 +29,10 @@ impl Command for SelectRules {
 /// domain its name's shape is in); a domain half, the entries of a
 /// collection, by a rule concluding entries of it.
 ///
-/// An environment answers from what it keeps beside its rules: the
-/// relations and collections its rules derive, gathered when its rule
-/// set is and kept as long as that set stands, so asking touches no
-/// storage while the rules are unchanged. `true` sends the read to
+/// An environment looks up the keys the reach is filed under, and no
+/// other, so what an answer costs does not grow with the rules it holds;
+/// it keeps the answer, yes or no, while its rules are unchanged, so
+/// asking again touches no storage. `true` sends the read to
 /// [`SelectRules`], which may still find no rule (one that does not
 /// compile, say).
 pub struct DerivesRelation;
@@ -179,6 +179,8 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        /// Whether what it reads is held locally, as it says it is.
+        at_hand: bool,
     }
 
     /// What evaluation keeps between queries is the operator's to hold.
@@ -208,7 +210,14 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                at_hand: true,
             }
+        }
+
+        /// This env, saying that nothing it reads is held locally.
+        pub fn holding_nothing(mut self) -> Self {
+            self.at_hand = false;
+            self
         }
 
         /// How many facts the selects made through this env have streamed
@@ -319,11 +328,12 @@ pub(crate) mod test {
         }
     }
 
-    /// A test environment has no remote: all it reads is at hand.
+    /// A test environment has no remote: all it reads is at hand, unless it
+    /// is told to say otherwise.
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
         async fn execute(&self, _: Selector<Constrained>) -> bool {
-            true
+            self.at_hand
         }
     }
 

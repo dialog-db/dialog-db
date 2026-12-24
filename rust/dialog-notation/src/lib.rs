@@ -385,9 +385,9 @@ impl Error {
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
-            Error::Unlike(a, b, c) => Error::Unlike(a, b, c),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
+            Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
@@ -619,8 +619,9 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
         true => format!(
             "{claim} would take the place of the claim a concept of {earlier} gave it: what \
              reads {earlier} would stop reading what that concept derived or what was written \
-             under its claim; give the claim another name, or, for a concept written anew, \
-             declare the claim first and write the concept over it"
+             under its claim; give the claim another name, or retract the concept's rules and \
+             write the claim and then the concept, in one text or in two, and any rule that \
+             reads {earlier} after them"
         ),
         false => format!(
             "{claim} would take the place of {earlier}, which names another attribute: what \
@@ -1061,15 +1062,6 @@ pub enum Error {
     /// the second given.
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
-    /// Two definitions of a concept that infers its claim whose heads
-    /// give different members, or one member two types, in one document
-    /// or the second in a later one: the first head (or the claim the
-    /// earlier document inferred), the second, and the concept's name.
-    #[error(
-        "{0} and {1} define {2} with different members: every definition of a concept gives the \
-         record of its head the same members, each of one type"
-    )]
-    Unlike(String, String, String),
     /// A member of a concept, or a variable, that its premises read by
     /// listings with no case in common, so that it can hold no value: the
     /// head as written, or a read of the variable, the member or the
@@ -1090,6 +1082,16 @@ pub enum Error {
     /// from what was written or derived under the other attribute.
     #[error("{}", supplants(.0, .1, *.2))]
     Supplants(String, String, bool),
+    /// A retraction, by its entity, of one of several rules a form before
+    /// it in the same text stands for, as a macro's that concludes two
+    /// concepts: the rule and the relation it derives. A form of a text is
+    /// read whole or not at all, so what uses the rules left could not be
+    /// told from what uses the one retracted.
+    #[error(
+        "{0}, which derives {1}, is one of several rules one form of this text stands for, and \
+         the text retracts it without the rest: retract it in a text of its own, after this one"
+    )]
+    RetractedPart(String, String),
     /// A retract of a name alone, `(retract :todo/open)`: the name, and the
     /// entities of the rules known here that define it, sorted. A rule is
     /// retracted by its entity: a name may be defined by several, some of

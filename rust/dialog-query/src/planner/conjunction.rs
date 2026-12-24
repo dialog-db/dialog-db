@@ -1137,10 +1137,14 @@ mod tests {
         Ok(())
     }
 
-    /// A number or a text that an eighth of the entities hold: with all it
-    /// reads at hand the loop is the faster, whatever the cardinality.
+    /// What a few entities hold is looped over where all the loop looks up is
+    /// at hand. Where it has to be fetched, a number that an eighth of them
+    /// hold is merged, which reads fewer leaves. Under cardinality one it is
+    /// not: its scan checks each fact against its cell, and so reads the
+    /// leaves of the look-ups anyway. Nor is a number that one entity holds,
+    /// of which there are fewer than a leaf's facts.
     #[dialog_common::test]
-    async fn it_folds_a_number_few_hold_where_all_is_at_hand() -> anyhow::Result<()> {
+    async fn it_merges_a_number_few_hold_where_its_look_ups_are_fetched() -> anyhow::Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1158,7 +1162,8 @@ mod tests {
                         .of(entity.clone())
                         .is(format!("role-{}", i % 8)),
                 )
-                .assert(the!("thing/rank").of(entity).is((i % 8) as u128));
+                .assert(the!("thing/rank").of(entity.clone()).is((i % 8) as u128))
+                .assert(the!("thing/place").of(entity).is(i as u128));
         }
         tx.commit().publish().perform(&operator).await?;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1166,10 +1171,12 @@ mod tests {
 
         let role = Value::String("role-1".to_string());
         let rank = Value::UnsignedInt(1);
-        for (cardinality, pinned_by, value) in [
-            (Cardinality::Many, the!("thing/rank"), &rank),
-            (Cardinality::One, the!("thing/rank"), &rank),
-            (Cardinality::Many, the!("thing/role"), &role),
+        let cold = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
+        for (cardinality, pinned_by, value, merges) in [
+            (Cardinality::Many, the!("thing/rank"), &rank, true),
+            (Cardinality::Many, the!("thing/place"), &rank, false),
+            (Cardinality::One, the!("thing/rank"), &rank, false),
+            (Cardinality::Many, the!("thing/role"), &role, false),
         ] {
             let scan = |the, value: &str, cause: &str| {
                 Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(
@@ -1189,7 +1196,12 @@ mod tests {
             pinned.bind(&Term::<Any>::var("pinned"), value.clone())?;
             assert!(
                 !plan.scans_balanced_for(&pinned, &env).await,
-                "{cardinality:?} {value:?}"
+                "at hand: {cardinality:?} {pinned_by} {value:?}"
+            );
+            assert_eq!(
+                plan.scans_balanced_for(&pinned, &cold).await,
+                merges,
+                "to fetch: {cardinality:?} {pinned_by} {value:?}"
             );
         }
         Ok(())

@@ -92,7 +92,7 @@ fn held_by_few() -> Result<Changes> {
     Ok(facts.into_iter().collect())
 }
 
-/// The number an eighth holds takes 6 trips under cardinality many, where
+/// The number an eighth holds takes 5 trips under cardinality many, where
 /// looking each entity up one after another takes 13. Under cardinality one
 /// each number is checked against its cell and the reads of a leaf overlap
 /// as chance has it: up to 14.
@@ -215,6 +215,24 @@ where
                 .await?;
             let took = env.round_trips();
             let trips = if cardinality == "one" { one } else { many };
+            let fetched = env.count("hydrate::Hydrate");
+            // The same read again finds what the first one read, whichever
+            // plan either takes.
+            env.reset();
+            let again: Vec<_> = branch
+                .query()
+                .select(query(the, declared, cardinality, fields)?)
+                .perform(&env)
+                .try_collect()
+                .await?;
+            if again.len() != rows || env.count("hydrate::Hydrate") != 0 {
+                wrong.push(format!(
+                    "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}: \
+                     {} of {rows} rows again, for {} blocks more than {fetched}",
+                    again.len(),
+                    env.count("hydrate::Hydrate")
+                ));
+            }
             if found.len() != rows || !(1..=trips).contains(&took) {
                 wrong.push(format!(
                     "{the} {declared} {cardinality}, {fields} fields, ahead {ahead}: \
