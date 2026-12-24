@@ -7,8 +7,12 @@ use dialog_common::Blake3Hash;
 use futures_util::TryStreamExt as _;
 use std::collections::BTreeMap;
 
+use super::{follow, reroute_moved_seam};
 use crate::helpers::{Blocks, test_subject};
-use crate::{Delta, HitchhikerTree, Manifest, PersistentNode, PersistentTree, TransientTree};
+use crate::{
+    Delta, Entry, HitchhikerTree, Manifest, Node, Novelty, NoveltyEntry, NoveltyOp, PersistentNode,
+    PersistentTree, TransientIndex, TransientNode, TransientSegment, TransientTree,
+};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -167,8 +171,9 @@ async fn it_reads_a_write_buffered_below_an_edge_moved_in_place() -> Result<()> 
     store(&mut delta, &storage);
 
     let mut edit = HitchhikerTree::open(&tree).with_op_buf_size(1);
-    for at in [10, 126] {
-        edit = edit.insert(key(at), vec![2], &storage).await?;
+    // The second write of 126 stays above the first.
+    for (at, value) in [(10, vec![2]), (126, vec![2]), (126, vec![3; 40])] {
+        edit = edit.insert(key(at), value, &storage).await?;
     }
     let mut delta = Delta::zero();
     let tree = Tree::at(test_subject(), edit.persist(&mut delta)?);
@@ -181,7 +186,48 @@ async fn it_reads_a_write_buffered_below_an_edge_moved_in_place() -> Result<()> 
         .await?
         .persist(&mut delta)?;
     store(&mut delta, &storage);
-    assert_eq!(tree.get(&key(126), &storage).await?, Some(vec![2]));
+    assert_eq!(tree.get(&key(126), &storage).await?, Some(vec![3; 40]));
+    Ok(())
+}
+
+/// Two nodes below a moved edge hold a write of one key each. Both move up,
+/// and a read finds the one that was higher, the newer. Set up by hand, as
+/// programs drawn at random come to this too rarely: 1 in 6,000.
+#[dialog_common::test]
+fn it_keeps_the_newer_of_two_writes_lifted_from_below_an_edge() -> Result<()> {
+    let leaf = |at: u32| {
+        let entry = Entry::new(key(at), vec![1]);
+        let separator = key(at).to_vec();
+        TransientNode::Segment(TransientSegment::new(vec![entry.into()], separator))
+    };
+    let index = |child: TransientNode<TreeKey, Vec<u8>>, buffered: Option<u8>| -> Result<_> {
+        let mut novelty = Novelty::new();
+        let writes = buffered.map(|value| NoveltyEntry {
+            key: key(15).to_vec(),
+            op: NoveltyOp::Assert(vec![value]),
+        });
+        novelty.route::<TreeKey>(&[], Vec::from_iter(writes))?;
+        Ok(TransientNode::Index(TransientIndex {
+            children: vec![Node::Transient(child)],
+            novelty,
+        }))
+    };
+    // The edge of the right branch was at 10 and is now at 20.
+    let right = index(index(leaf(20), Some(2))?, Some(3))?;
+    let left = index(index(leaf(1), None)?, None)?;
+    let mut root = TransientNode::Index(TransientIndex {
+        children: vec![Node::Transient(left), Node::Transient(right)],
+        novelty: Novelty::new(),
+    });
+
+    reroute_moved_seam(&mut root, &[1, 0, 0])?;
+
+    let held = root.as_index()?.novelty.resolve::<TreeKey>(0, &key(15))?;
+    assert_eq!(held, Some(NoveltyOp::Assert(vec![3])));
+    for path in [&[1][..], &[1, 0]] {
+        let below = follow(&mut root, path)?.as_index()?;
+        assert!(below.novelty.is_empty(), "nothing is left at {path:?}");
+    }
     Ok(())
 }
 

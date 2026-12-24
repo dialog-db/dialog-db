@@ -185,3 +185,53 @@ async fn it_elects_over_layers_in_a_head() -> Result<()> {
     }
     Ok(())
 }
+
+/// Taking the election away and keeping the rest, as the refusal says,
+/// reads the layer the pick named.
+#[dialog_common::test]
+async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result<()> {
+    let mut ours = Notebook::open().await?;
+    ours.submit(CLAIMS).await?;
+    ours.submit("(assert (p:1 :k/r 9))").await?;
+    ours.submit("(assert (p:1 :k/r 2 :in :session))").await?;
+    let (rows, _) = ours.submit("(select (?x :k/r ?v :in :session))").await?;
+    assert_eq!(rows, ["(p:1 :k/r 2)"]);
+    Ok(())
+}
+
+/// The `unless` of a rule takes no concept's record: a `deduce` of the
+/// concept stands between the two.
+#[dialog_common::test]
+fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result<()> {
+    let pick = "(concept (?x :k/top {:v (max ?v)}) (?x :k/r ?v :in ?layer))";
+    let (errors, _) = checked(&format!(
+        "{pick} (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/top {{:v ?v}})))"
+    ))?;
+    assert!(
+        matches!(errors.as_slice(), [Error::Refused(_)]),
+        "{errors:?}"
+    );
+    let (errors, kept) = checked(&format!(
+        "{pick} (claim (:k/most* integer) :mx.k/most)
+         (deduce (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
+         (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
+    ))?;
+    assert!(errors.is_empty() && kept, "{errors:?}");
+    Ok(())
+}
+
+/// A pick read in the channel is told a name that can be claimed: the `!`
+/// is written where a relation is read and never where it is claimed.
+#[dialog_common::test]
+fn it_names_a_claim_that_can_be_written_for_a_pick_in_the_channel() -> Result<()> {
+    let (errors, _) = checked("(select (?x :k/r! (max ?v)))")?;
+    let [error @ Error::ElectsOne(..)] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    let said = error.to_string();
+    assert!(said.contains("claim the relation as `:k/r*`"), "{said}");
+    assert!(!said.contains("!*"), "{said}");
+    let (errors, kept) = checked("(select (?x :k/s*! (max ?v)))")?;
+    assert!(errors.is_empty() && kept, "{errors:?}");
+    Ok(())
+}
