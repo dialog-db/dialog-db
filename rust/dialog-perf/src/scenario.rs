@@ -397,6 +397,14 @@ pub fn catalog() -> Vec<Spec> {
             prepare: |size| Box::pin(window::joined(size)),
         },
         Spec {
+            name: "window-log",
+            size: 10000,
+            about: "a window of 50 rows over a keyed list, each joined with its message and author, moved on: a commit of the window's keys, then the subscription's poll",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(window::logged(size)),
+        },
+        Spec {
             name: "subscribe-levels",
             size: 512,
             about: "a commit tagging one card of a notebook, then the poll of a level subscription to the notebook and its cards: one card changed, one folded again",

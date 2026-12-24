@@ -208,7 +208,8 @@ pub async fn constant(size: usize) -> Result<Box<dyn Prepared>> {
 struct Joined {
     env: Env,
     subscription: Subscription<ConceptQuery>,
-    size: usize,
+    /// The facts of the window where the measured phase moves it.
+    moved: [dialog_corpus::Fact; 2],
 }
 
 impl Prepared for Joined {
@@ -220,10 +221,7 @@ impl Prepared for Joined {
         Box::pin(async move {
             let before = read(&self.subscription)?;
             self.env
-                .commit(assert_all(
-                    bounds(start(self.size) + WIDTH),
-                    Cardinality::One,
-                ))
+                .commit(assert_all(self.moved.clone(), Cardinality::One))
                 .await?;
             let delta = self.subscription.poll(&self.env.operator).await?;
             let (asserted, retracted) = delta
@@ -255,6 +253,128 @@ pub async fn joined(size: usize) -> Result<Box<dyn Prepared>> {
     Ok(Box::new(Joined {
         env,
         subscription,
-        size,
+        moved: bounds(start(size) + WIDTH),
+    }))
+}
+
+/// How many people wrote the messages of [`logged`].
+const PEOPLE: usize = 40;
+
+/// The key of the message at `position`, padded so that keys order as the
+/// positions do.
+fn key(position: usize) -> String {
+    format!("n{position:07}")
+}
+
+/// The facts of a window over a keyed list, at the keys of
+/// `[lower, lower + WIDTH)`.
+fn keys(lower: usize) -> [dialog_corpus::Fact; 2] {
+    [
+        fact(&window(), "window/lower", text(key(lower))),
+        fact(&window(), "window/upper", text(key(lower + WIDTH))),
+    ]
+}
+
+/// The rule of the rows a window shows of a keyed list, each joined with
+/// its message and the message's author, and the query of its rows.
+fn read_log(list: &dialog_query::Entity) -> (DeductiveRule, ConceptQuery) {
+    let head = serde_json::json!({ "with": {
+        "at": { "the": "window.log/at", "as": "text:" },
+        "body": { "the": "window.log/body", "as": "text:" },
+        "name": { "the": "window.log/name", "as": "text:" }
+    }});
+    let rule = rule(serde_json::json!({
+        "deduce": head,
+        "when": [
+            {
+                "assert": { "with": {
+                    "lower": { "the": "window/lower", "as": "text:" },
+                    "upper": { "the": "window/upper", "as": "text:" }
+                }},
+                "where": {
+                    "this": { "entity:": window().to_string() },
+                    "lower": var("lower"),
+                    "upper": var("upper")
+                }
+            },
+            {
+                "assert": {
+                    "the": { "domain": "room.log", "keyed": "dictionary" },
+                    "cardinality": "many"
+                },
+                "where": {
+                    "of": { "entity:": list.to_string() },
+                    "is": var("this"),
+                    "key": var("at")
+                }
+            },
+            { "assert": ">=", "where": { "of": var("at"), "with": var("lower") } },
+            { "assert": "<", "where": { "of": var("at"), "with": var("upper") } },
+            {
+                "assert": { "with": {
+                    "body": { "the": "message/body", "as": "text:" },
+                    "author": { "the": "message/author", "as": "entity:" }
+                }},
+                "where": { "this": var("this"), "body": var("body"), "author": var("author") }
+            },
+            {
+                "assert": { "with": { "name": { "the": "person/name", "as": "text:" } } },
+                "where": { "this": var("author"), "name": var("name") }
+            }
+        ]
+    }));
+    let head = concept(head);
+    let query = query(&head, &["at", "body", "name"], None);
+    (rule, query)
+}
+
+/// `window-log`: a keyed list of `size` messages, each with an author, a
+/// window entity whose facts hold two keys, and the rule of the rows the
+/// window shows, joined with each message and its author's name. The
+/// subscription is polled in setup; the measured phase scrolls: it moves
+/// the window one width on, by a commit of its keys, and polls once.
+pub async fn logged(size: usize) -> Result<Box<dyn Prepared>> {
+    let mut env = Env::open().await?;
+    let list = entity("room", 0);
+    let people = (0..PEOPLE).map(|index| {
+        fact(
+            &entity("person", index),
+            "person/name",
+            text(format!("person {index}")),
+        )
+    });
+    let messages = (0..size).flat_map(|index| {
+        let this = entity("message", index);
+        [
+            fact(&this, "message/body", text(format!("message {index}"))),
+            fact(
+                &this,
+                "message/author",
+                Value::Entity(entity("person", index % PEOPLE)),
+            ),
+            fact(
+                &list,
+                &format!("room.log/{}", key(index)),
+                Value::Entity(this),
+            ),
+        ]
+    });
+    env.commit(assert_all(people.chain(messages), Cardinality::One))
+        .await?;
+    env.reopen().await?;
+    let (shown, query) = read_log(&list);
+    env.install(&[shown]).await?;
+    env.commit(assert_all(keys(start(size)), Cardinality::One))
+        .await?;
+    let mut subscription = env.branch.subscribe(query).counting();
+    let initial = subscription.poll(&env.operator).await?;
+    anyhow::ensure!(
+        initial.is_some_and(|delta| delta.asserted.len() == WIDTH),
+        "the window answers its {WIDTH} rows"
+    );
+    Ok(Box::new(Joined {
+        env,
+        subscription,
+        moved: keys(start(size) + WIDTH),
     }))
 }
