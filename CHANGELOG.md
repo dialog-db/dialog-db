@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A formula takes a member out of a collection and gives what is left
+
+`collection/apart` (`dialog-query`, `formula::collection::Apart`) gives one
+row for each place of a list, or each member of a set: the list of two, the
+member there and the collection without it. `collection/member` gives a
+member and says nothing of the others, so a rule could not name two different
+members of one collection, nor one member and every other.
+
+What this changes for you:
+
+- New formula `collection/apart`, with one input `of` and its value `is`, in
+  the engine's registry and among the formulas a rule of the notation may
+  name: `(?tags collection/apart [?first ?others])`. Asked again of
+  `?others` it gives a second member, different from the first.
+- A list keeps its order without the member; a value a list holds twice is
+  taken from each place, as two rows only where what is left differs. A
+  value that is neither a list nor a set gives no row.
+
+Why: a pattern takes a list apart from its ends and a map by its keys;
+"some member, and the rest" had no form. A syntax rule that names several
+members of one set needs it, and so does any rule over pairs of members.
+
 ### A list pattern says what each item of a list is
 
 A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
