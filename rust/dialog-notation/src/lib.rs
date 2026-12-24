@@ -1190,7 +1190,8 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
     )]
     Untriggered(String),
-    /// An effect's `:on` or `:name` that names no relation: the key and
+    /// An effect's `:on` or `:name` that names no relation, or a `:name` of
+    /// any other rule that is no keyword: the key and
     /// the value, as written. An effect fires on a relation and is called
     /// by a relation's name, `domain/name`.
     #[error(
@@ -1198,15 +1199,16 @@ pub enum Error {
          relation's name, `:app.todo/flip`"
     )]
     Unnamed(String, String),
-    /// Attributes written on a form that writes once, beside its facts,
-    /// that nothing reads there, `(assert (todo:1 :todo/title "milk") :in
-    /// :session)`: their names, `:in`, in order. A rule is called by its
-    /// `:name` and fires on its `:on`; a write is neither, and a fact's
-    /// layer is part of the fact.
+    /// Attributes written on a form, beside its facts, that nothing reads
+    /// there, `(assert (todo:1 :todo/title "milk") :in :session)` or
+    /// `(induce {:when … :assert … :in :session})`: their names, `:in`, in
+    /// order. A rule that writes is called by its `:name` and fires on its
+    /// `:on`; a write is neither, and a fact's layer is part of the fact.
     #[error(
-        "{attributes} is written beside the facts of a form that writes once, where nothing \
-         reads it: a layer is written inside the fact, `(assert (todo:1 :todo/title \"milk\" \
-         :in :session))`, and anything else said of it is another fact",
+        "{attributes} is written on a form, beside its facts, where nothing reads it: a layer \
+         is written inside the fact, `(assert (todo:1 :todo/title \"milk\" :in :session))`, \
+         and what a form itself takes is a `:description` that is text and, where it is a \
+         rule that writes, a `:name` and an `:on`",
         attributes = .0.join(" and ")
     )]
     Unread(Vec<String>),
