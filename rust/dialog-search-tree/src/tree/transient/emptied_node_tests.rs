@@ -94,65 +94,54 @@ async fn it_keeps_buffered_writes_when_a_delete_empties_the_tree() -> Result<()>
     Ok(())
 }
 
-/// A tree of several levels with writes of the odd keys buffered in its index
-/// nodes. The stored keys, the even ones, are deleted a run at a time, so that
-/// leaves, indexes and in the end the tree run out of them. After each run the
-/// tree holds what is left of the stored keys, and every buffered write.
+/// Trees whose greatest stored keys go one after the other while writes of
+/// other keys are buffered over them. An index in the middle of a tree that
+/// runs out of entries joins the one to its right, which takes its buffer
+/// along. At the right end there is none, and in some of these trees an index
+/// there empties with writes in its buffer.
 #[dialog_common::test]
-async fn it_keeps_buffered_writes_when_deletes_empty_an_index() -> Result<()> {
+async fn it_keeps_buffered_writes_when_deletes_empty_the_last_index() -> Result<()> {
     let mut wrong = Vec::new();
-    for seed in 0..48u64 {
+    for seed in 0..200u64 {
         let storage = Blocks::new();
         let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
         let manifest = Manifest {
-            max_segment: [64, 256][(seed % 2) as usize],
+            max_segment: 256,
             ..Manifest::default()
         };
-        let keys: Vec<u32> = (0..300).map(|key| key * 2).collect();
+        // The size varies, so that the last leaf is often a short one.
+        let size = 60 + (xorshift(&mut rng) % 200) as u32;
+        let keys: Vec<u32> = (0..size).map(|key| key * 2).collect();
         let base = stored(&keys, manifest, &storage).await?;
         let mut expected = entries(&base, &storage).await?;
-        let mut edit =
-            HitchhikerTree::open(&base).with_op_buf_size([4, 16][(seed / 4 % 2) as usize]);
-        for _ in 0..60 {
-            let key = ((xorshift(&mut rng) % 300) as u32 * 2 + 1).to_be_bytes();
+        let mut edit = HitchhikerTree::open(&base).with_op_buf_size(4);
+        for _ in 0..40 {
+            let key = size - 12 + (xorshift(&mut rng) % 14) as u32;
+            let key = (key * 2 + 1).to_be_bytes();
             edit = edit.insert(key, vec![9; 12], &storage).await?;
             expected.insert(key, vec![9; 12]);
         }
         let mut delta = Delta::zero();
         let root = edit.persist(&mut delta)?;
         store(&mut delta, &storage);
-        let mut tree = Tree::at(test_subject(), root);
 
-        let mut runs: Vec<&[u32]> = keys.chunks(25).collect();
-        while !runs.is_empty() {
-            // From the right end in half the trees: nothing stands to the
-            // right of what empties there to take its place.
-            let at = if seed % 4 < 2 {
-                runs.len() - 1
-            } else {
-                (xorshift(&mut rng) % runs.len() as u64) as usize
-            };
-            let run = runs.remove(at);
-            let mut edit = tree.edit();
-            for key in run {
-                edit = edit.delete(&key.to_be_bytes(), &storage).await?;
-                expected.remove(&key.to_be_bytes());
-            }
-            let mut delta = Delta::zero();
-            tree = edit.persist(&mut delta)?;
-            store(&mut delta, &storage);
-            let held = entries(&tree, &storage).await?;
-            if held != expected {
-                let left = runs.len();
-                let (held, expected) = (held.len(), expected.len());
-                wrong.push(format!(
-                    "seed {seed}, {left} runs left: {held} entries, and should hold {expected}"
-                ));
-                break;
-            }
+        let mut edit = Tree::at(test_subject(), root).edit();
+        for key in keys[keys.len() - 12..].iter().rev() {
+            edit = edit.delete(&key.to_be_bytes(), &storage).await?;
+            expected.remove(&key.to_be_bytes());
+        }
+        let mut delta = Delta::zero();
+        let left = edit.persist(&mut delta)?;
+        store(&mut delta, &storage);
+        let held = entries(&left, &storage).await?;
+        if held != expected {
+            let (held, expected) = (held.len(), expected.len());
+            wrong.push(format!(
+                "seed {seed}: {held} entries, and should hold {expected}"
+            ));
         }
     }
-    assert!(wrong.is_empty(), "{} of 48 wrong: {wrong:#?}", wrong.len());
+    assert!(wrong.is_empty(), "{} of 200 wrong: {wrong:#?}", wrong.len());
     Ok(())
 }
 
