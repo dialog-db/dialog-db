@@ -3281,6 +3281,40 @@ log, never the whole log (maintainer, 2026-11-26: "the whole point of
 what chris does is to be able to load fraction of huge list on demand
 not scan the whole state").
 
+### Breaking: a record a rule writes has the members its claim declares
+
+[#1559](https://github.com/dialog-db/dialog-db/pull/1559), for [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
+
+A rule that writes a record it read whole, `(deduce (?t :out/r* ?v) (?t :k/r* ?v))`,
+is refused at the check, `Error::Mistyped`, unless what it reads says that
+every such record is one the claim written into describes. Before, it was
+taken, and stored or concluded a record of other members, or a value that was
+no record.
+
+What this changes for you:
+
+- The record has every member the claim requires and no member the claim does
+  not name, each of a type the claim's holds. What several premises read is
+  what each of them says, so one that shows the fit is enough. What a pattern
+  leaves, `{:a ?a ... ?v}`, is a record of the members it does not name, and
+  what a `coalesce` gives is its source or its fallback, so both have to fit.
+- A member claimed `any` goes into any type but a listing, `[:todo :done]`,
+  as it does written by name.
+- A record read whole through a concept with no written claim is refused, as
+  nothing says which members it has.
+- A required member given by a variable read under `option` alone is refused,
+  written by its members too, `(?t :out/r* {:a ?a :b ?b})`. It concluded a
+  record without the member.
+- A retraction of a record read by another claim is refused as well. Read it
+  through the claim it is retracted from, which also takes back a record
+  stored before that does not fit.
+- The message says how to write the rule instead.
+- `Mistyped` has a new field, `whole`.
+- Rules already stored are not checked again and keep their identity.
+
+Why: what a check accepts has to mean what it says. A reader of the member
+`{:a ?v}` found nothing in what such a rule wrote, and nothing said so.
+
 ### Breaking: dialog-html makes SVG elements in the SVG namespace
 
 The milestone "Macros as data", delivery (f), the driver half: the
@@ -3341,40 +3375,6 @@ elements made where a page draws them.
   version; a host and the `applier.js` its pages load are deployed
   together. A version 5 applier reads an element with no `namespace` as
   HTML's.
-
-### Breaking: a record a rule writes has the members its claim declares
-
-[#1559](https://github.com/dialog-db/dialog-db/pull/1559), for [#1280](https://github.com/dialog-db/dialog-db/issues/1280).
-
-A rule that writes a record it read whole, `(deduce (?t :out/r* ?v) (?t :k/r* ?v))`,
-is refused at the check, `Error::Mistyped`, unless what it reads says that
-every such record is one the claim written into describes. Before, it was
-taken, and stored or concluded a record of other members, or a value that was
-no record.
-
-What this changes for you:
-
-- The record has every member the claim requires and no member the claim does
-  not name, each of a type the claim's holds. What several premises read is
-  what each of them says, so one that shows the fit is enough. What a pattern
-  leaves, `{:a ?a ... ?v}`, is a record of the members it does not name, and
-  what a `coalesce` gives is its source or its fallback, so both have to fit.
-- A member claimed `any` goes into any type but a listing, `[:todo :done]`,
-  as it does written by name.
-- A record read whole through a concept with no written claim is refused, as
-  nothing says which members it has.
-- A required member given by a variable read under `option` alone is refused,
-  written by its members too, `(?t :out/r* {:a ?a :b ?b})`. It concluded a
-  record without the member.
-- A retraction of a record read by another claim is refused as well. Read it
-  through the claim it is retracted from, which also takes back a record
-  stored before that does not fit.
-- The message says how to write the rule instead.
-- `Mistyped` has a new field, `whole`.
-- Rules already stored are not checked again and keep their identity.
-
-Why: what a check accepts has to mean what it says. A reader of the member
-`{:a ?v}` found nothing in what such a rule wrote, and nothing said so.
 
 ### Breaking: a rule about syntax that would burn past a bound of fuel is refused at the check
 
