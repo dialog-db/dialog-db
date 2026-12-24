@@ -380,7 +380,7 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false, Descent::default())
+        self.read(env, selection, false, false, Descent::default())
     }
 
     /// [`evaluate`](Self::evaluate), the read of a relation some rule
@@ -395,7 +395,25 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.read(env, selection, false, descent)
+        self.read(env, selection, false, false, descent)
+    }
+
+    /// [`evaluate_within`](Self::evaluate_within), as an input of a merge
+    /// on the variable [`sort_order`](Self::sort_order) names: the rows
+    /// leave in the order a scan of the relation gives them, where a rule
+    /// derives the relation too. Only a merge owes its inputs an order,
+    /// so only a merge asks for it: any other read of a derived relation
+    /// takes its rows as the rules made them, and sorts nothing.
+    pub(crate) fn evaluate_merged_within<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.read(env, selection, false, true, descent)
     }
 
     /// [`evaluate`](Self::evaluate), naming the entity and the value
@@ -403,11 +421,15 @@ impl DynamicAttributeQuery {
     /// (`name_blanks`): what a query of the attribute does, which spells
     /// each row's claim from its bindings. A premise reads with its
     /// blanks as they are: a name would join premises that share it.
+    /// `merged` is whether the rows are an input of a merge
+    /// ([`evaluate_merged_within`](Self::evaluate_merged_within)); the
+    /// scan is in its order either way.
     fn read<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
         name_blanks: bool,
+        merged: bool,
         descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
@@ -432,7 +454,7 @@ impl DynamicAttributeQuery {
                 let read = if name_blanks { self.with_blanks_named() } else { self };
                 // Boxed so the derived path's two-step lookup state does
                 // not bloat the stream allocated for every non-derived scan.
-                Box::pin(read.derived(env, selection, descent)).await?
+                Box::pin(read.derived(env, selection, merged, descent)).await?
             } else {
                 self.scan(env, selection)
             };
@@ -490,6 +512,7 @@ impl DynamicAttributeQuery {
         self,
         env: &'a Env,
         selection: M,
+        merged: bool,
         descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
@@ -509,6 +532,7 @@ impl DynamicAttributeQuery {
                     selection,
                     env,
                     exact.clone(),
+                    merged,
                     descent,
                 ));
             }
@@ -520,7 +544,8 @@ impl DynamicAttributeQuery {
         if let Some((read, ranking, attribute)) = self.collection_read() {
             let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
             if !rules.installed().is_empty() {
-                let rows = read.read_relation(rules, ranking, selection, env, exact, descent);
+                let rows =
+                    read.read_relation(rules, ranking, selection, env, exact, merged, descent);
                 return Ok(match attribute {
                     Some((attribute, collection)) => entries(rows, attribute, collection),
                     None => rows,
@@ -929,7 +954,7 @@ impl Application for DynamicAttributeQuery {
         Self: Sized,
     {
         realized(self, env, |query, env| {
-            query.read(env, Match::new().seed(), true, Descent::default())
+            query.read(env, Match::new().seed(), true, false, Descent::default())
         })
     }
 
