@@ -969,8 +969,8 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     );
     assert!(
         matches!(&ambiguous, Err((_, Error::Several(_, heads, _))) if heads == &[
-            "(:grocery/size text)".to_string(),
             "(:grocery/size natural)".to_string(),
+            "(:grocery/size text)".to_string(),
         ]),
         "{ambiguous:?}"
     );

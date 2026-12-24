@@ -1428,9 +1428,8 @@ pub struct Relations {
     /// The claim each `!` name is shorthand for: of every claim `:x/y`
     /// declared in no layer, the same claim kept in the channel, under
     /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
-    /// from [`claims`](Self::claims) whenever it changes; a claim
-    /// declared under the `!` name itself, `(claim (:x/y! …) …)`, comes
-    /// first.
+    /// from [`claims`](Self::claims) whenever it changes. No
+    /// claim or concept is declared under a `!` name itself.
     channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold
@@ -1564,7 +1563,7 @@ impl Relations {
     /// the name for ([`admit`](Self::admit)).
     pub(crate) fn supplanted(&self, claim: &Claim) -> Option<&Claim> {
         let claims = self.claims.get(&claim.name)?;
-        let mut claims = claims.iter().filter(|known| self.answers_to(known));
+        let claims = claims.iter().filter(|known| self.answers_to(known));
         let same = |known: &Claim| match (known.concept, claim.concept) {
             (false, _) => known.same_signature(claim),
             (true, concept) => concept,
@@ -1572,16 +1571,19 @@ impl Relations {
         let again = claims
             .clone()
             .any(|known| same(known) && known.the == claim.the);
-        claims.find(|known| match (known.concept, claim.concept) {
-            (true, false) => {
-                let concept = (known.name.clone(), known.the.clone());
-                match self.defined.get(&concept) {
-                    Some(held) => held.iter().any(|held| meets(&held.value, &claim.value)),
-                    None => meets(&known.value, &claim.value),
+        claims
+            .filter(|known| match (known.concept, claim.concept) {
+                (true, false) => {
+                    let concept = (known.name.clone(), known.the.clone());
+                    match self.defined.get(&concept) {
+                        Some(held) => held.iter().any(|held| meets(&held.value, &claim.value)),
+                        None => meets(&known.value, &claim.value),
+                    }
                 }
-            }
-            _ => !again && same(known),
-        })
+                _ => !again && same(known),
+            })
+            // Of several, the same whichever was told first.
+            .min_by_key(|known| known.form.to_string())
     }
 
     /// The refusal of `claim`, written as `form`, where it would take the
@@ -1715,8 +1717,8 @@ impl Relations {
 
     /// The claims declared under `name` itself, a concept's among them,
     /// with no `!` shorthand ([`channels`](Self::channels)): what a concept
-    /// of the name derives into. A concept named `:x/y!` takes the name
-    /// whatever was declared before it, so `(:x/y! …)` reads the concept in
+    /// of the name derives into. No concept is named `:x/y!`
+    /// ([`Error::Concluded`]), so `(:x/y! …)` is the claim in the channel in
     /// either order the two were declared.
     pub(crate) fn declared(&self, name: &str) -> &[Claim] {
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
@@ -2237,6 +2239,13 @@ impl Relations {
         }
         let written = format!("({subject} :{name} {value})");
         let misfit = |claim: &Claim| claim.value.misfit(value);
+        // Claims are held in the order they were told, which is no part of
+        // what is said of them: they are listed sorted.
+        let listed = |claims: &[&Claim], say: &dyn Fn(&Claim) -> String| {
+            let mut listed: Vec<String> = claims.iter().map(|claim| say(claim)).collect();
+            listed.sort();
+            listed
+        };
         let fits: Vec<&Claim> = claims
             .iter()
             .copied()
@@ -2251,10 +2260,7 @@ impl Relations {
             }
             ([], several) => Err((
                 None,
-                Error::Unfitting(
-                    written,
-                    several.iter().map(|claim| claim.signature()).collect(),
-                ),
+                Error::Unfitting(written, listed(several, &Claim::signature)),
             )),
             (several, _) => {
                 // A type written is the claim's of exactly that type:
@@ -2277,7 +2283,7 @@ impl Relations {
                         None,
                         Error::Several(
                             written,
-                            meant.iter().map(|claim| claim.form.to_string()).collect(),
+                            listed(meant, &|claim| claim.form.to_string()),
                             "claim the attribute meant under a name of its own, and use that name"
                                 .into(),
                         ),
@@ -2287,7 +2293,7 @@ impl Relations {
                     None,
                     Error::Several(
                         written,
-                        several.iter().map(|claim| claim.signature()).collect(),
+                        listed(several, &Claim::signature),
                         "type its value, `(text ?x)`, or write a constant of one type".into(),
                     ),
                 ))

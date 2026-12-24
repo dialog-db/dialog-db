@@ -449,16 +449,6 @@ async fn it_reads_a_concept_by_the_definitions_left_in_whatever_order_they_land(
 async fn it_keeps_a_definition_checked_beside_one_retracted_since() -> Result<()> {
     let mut base = analyzer()?;
     base.applied(&taken(check(&base, CLAIMS))?);
-    // The claims a refusal lists are in the order they were told, so its
-    // words are compared in none.
-    let words = |said: &str| {
-        let words = said.split_whitespace();
-        let mut words: Vec<_> = words
-            .map(|word| word.trim_matches([',', ':']).to_string())
-            .collect();
-        words.sort();
-        words
-    };
     let says = |analyzer: &Analyzer, name: &str, value: &str| -> Vec<String> {
         [
             format!("(select (?t :{name} {value}))"),
@@ -471,7 +461,7 @@ async fn it_keeps_a_definition_checked_beside_one_retracted_since() -> Result<()
         .map(|text| {
             let checked = check(analyzer, &text);
             let said = checked.diagnostics().iter();
-            let said: Vec<_> = said.map(|said| words(&said.message)).collect();
+            let said: Vec<_> = said.map(|said| &said.message).collect();
             format!("{text}: {said:?} {:?}", checked.analyzed())
         })
         .collect()
