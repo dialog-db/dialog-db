@@ -23,8 +23,10 @@ const CLAIMED: &str = "
     (claim (:z/log {text entity}) :app.z.log)
     (claim (:z/n integer) :app.z/n)
     (claim (:z/on entity) :app.z/on)
-    (claim (:z/total integer) :app.z/total)
-    (claim (:z/view {:html any}) :app.z/view)";
+    (claim (:z/entries natural) :app.z/entries)
+    (claim (:z/view {:html any}) :app.z/view)
+    (deduce (?p :z/entries (count ?m)) (?p :z/log {?k ?m}))
+    (concept (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
 const VIEWS: [&str; 5] = [
@@ -35,7 +37,7 @@ const VIEWS: [&str; 5] = [
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... #{[:li {:of ?m}]}])",
     // What each entry says.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n)
-     (?v = [:main [:p (sum ?n)] [:i (max ?n)] [:ul ... #{[:li ?n]}]])",
+     (?v = [:ul ... #{[:li ?n]}])",
     // A list in each row of a list.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/log {?j ?o})
      (?v = [:ul ... #{[:li {:of ?m} ... #{[:b {:of ?o}]}]}])",
@@ -44,11 +46,10 @@ const VIEWS: [&str; 5] = [
 ];
 
 /// Selects of the same read: its rows, and folds of them.
-const SELECTS: [&str; 5] = [
+const SELECTS: [&str; 4] = [
     "(select (?p :z/on ?m) (?p :z/log {?k ?m}))",
-    "(select (?p :z/total (count ?m)) (?p :z/log {?k ?m}))",
-    "(select (?p :z/total (sum ?n)) (?p :z/log {?k ?m}) (?m :z/n ?n))",
-    "(select (?p :z/total (max ?n)) (?p :z/log {?k ?m}) (?m :z/n ?n))",
+    "(select (?p :z/entries ?n))",
+    "(select (?p :z/top {:n ?n}))",
     "(select (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
 ];
 
