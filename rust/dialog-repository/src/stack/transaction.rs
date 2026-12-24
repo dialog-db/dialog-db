@@ -26,8 +26,9 @@ use dialog_query::query::Application;
 use super::effect::is_lifecycle;
 use super::invoke::InvocationReport;
 use crate::{
-    Branch, CommitError, Line, QueryLayer, Retractions, Revision, SelectQuery, SnapshotClaims,
-    Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit, TransactionQuery,
+    Branch, CommitError, Line, QueryLayer, Report, Retractions, Revision, SelectQuery,
+    SnapshotClaims, Stack, StackEnv, Transaction, TransactionBatch, TransactionCommit,
+    TransactionQuery,
 };
 
 /// A transaction through a [`Stack`], opened by [`Stack::transaction`],
@@ -137,6 +138,13 @@ impl Stack {
 }
 
 impl<L: Line> StackTransaction<L> {
+    /// Report into `report` what the commit could not check: see
+    /// [`Transaction::reporting`].
+    pub fn reporting(mut self, report: &Report) -> Self {
+        self.transaction = self.transaction.reporting(report);
+        self
+    }
+
     /// Assert a claim into this transaction, into the layer it names
     /// (with [`Statement::at`]), the primary with none named.
     pub fn assert<C: Statement>(mut self, claim: C) -> Self {

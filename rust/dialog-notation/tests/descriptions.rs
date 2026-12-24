@@ -24,7 +24,7 @@ fn checked(comment: &str) -> Checked {
             .collect::<String>(),
     );
     let checked = check(
-        &mut Analyzer::new()
+        &Analyzer::new()
             .expect("the prelude")
             .with_policies(dialog_html::policies()),
         &text,
@@ -133,7 +133,7 @@ fn it_takes_off_one_space_after_the_marker_and_no_more() {
 fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
     let text = "(claim (:todo/title text) :xyz.todo/title)\n; Something to do,\n; on a list.\n(concept (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
     let checked = check(
-        &mut Analyzer::new()
+        &Analyzer::new()
             .expect("the prelude")
             .with_policies(dialog_html::policies()),
         text,
@@ -200,9 +200,9 @@ fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
         ("test/count", 5),
     ];
     for (checked, from_trees) in [
-        (check(&mut Analyzer::new()?, &text), false),
-        (check_forms(&mut Analyzer::new()?, &text), false),
-        (check_trees(&mut Analyzer::new()?, trees.clone()), true),
+        (check(&Analyzer::new()?, &text), false),
+        (check_forms(&Analyzer::new()?, &text), false),
+        (check_trees(&Analyzer::new()?, trees.clone()), true),
     ] {
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
         let mut actual = Vec::new();
