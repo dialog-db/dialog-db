@@ -56,8 +56,11 @@ enum Why {
     Lacks(String),
     /// This member is a value of another type than the claim's.
     Other(String, String),
-    /// This member is not known to be a case of the claim's listing.
-    Unlisted(String, String),
+    /// This member is not known to be of the claim's type, as one read as
+    /// `any` is not: a member written by name is narrowed to the claim's type
+    /// when the rule runs, and one inside a record is not. Or it is not known
+    /// to be a case of the claim's listing.
+    Open(String, String),
     /// It is no record.
     No(String),
     /// No value is of every type it is read as.
@@ -137,8 +140,10 @@ impl Write<'_> {
         }
         match bound {
             Some(bound) => self.other(name, bound, read),
-            // Read through a claim of `any`, it goes into any type.
-            None => self.unknown(name, read.through(name)?, read),
+            None => match read.through(name) {
+                Some(concept) => self.unknown(name, concept, read),
+                None => self.anything(name, read),
+            },
         }
     }
 
@@ -149,7 +154,16 @@ impl Write<'_> {
             "no claim says which members the concept it is read through gives it".to_string();
         if !self.retracted {
             let known = read.concluded(concept);
-            let way = read.by_name(name, self.declared, known.as_deref());
+            // What the definitions known here conclude is not what the check
+            // of a member read by name goes by, so it is read as any there.
+            let named: Option<Vec<(String, Field)>> = known.as_ref().map(|known| {
+                let any = |(name, field): &(String, Field)| {
+                    let (kind, optional) = (Type::Any, field.optional);
+                    (name.clone(), Field { kind, optional })
+                };
+                known.iter().map(any).collect()
+            });
+            let way = read.by_name(name, self.declared, named.as_deref());
             let claim = known
                 .filter(|known| unfitted(self.declared, &[record_of(known)], read).is_none())
                 .and_then(|known| written_claim(concept, &known, read))
@@ -158,6 +172,18 @@ impl Write<'_> {
             if !ways.is_empty() {
                 why = format!("{why}; {}", ways.join(", or "));
             }
+        }
+        Some(self.refused(name, None, self.said(name, &why)))
+    }
+
+    /// The refusal of `?name`, a value read through a claim of `any`, which
+    /// need not be a record.
+    fn anything(&self, name: &str, read: &Read) -> Option<Mistyped> {
+        let mut why = "it is read as any value".to_string();
+        if !self.retracted
+            && let Some(way) = read.by_name(name, self.declared, None)
+        {
+            why = format!("{why}; {way}");
         }
         Some(self.refused(name, None, self.said(name, &why)))
     }
@@ -268,7 +294,7 @@ fn unfitted(declared: &Members, records: &[Record], read: &Read) -> Option<Why> 
     if named.iter().any(|name| must(name) && !has(name)) {
         return Some(Why::Never);
     }
-    let (mut lacks, mut other, mut unlisted, mut may) = (None, None, None, None);
+    let (mut lacks, mut other, mut open, mut may) = (None, None, None, None);
     for (name, field) in declared {
         if !has(name) {
             if !field.optional {
@@ -301,8 +327,8 @@ fn unfitted(declared: &Members, records: &[Record], read: &Read) -> Option<Why> 
                 .or(why),
         };
         match why {
-            Some(why @ Why::Unlisted(..)) => {
-                unlisted.get_or_insert(why);
+            Some(why @ Why::Open(..)) => {
+                open.get_or_insert(why);
             }
             Some(why) => {
                 other.get_or_insert(why);
@@ -314,7 +340,7 @@ fn unfitted(declared: &Members, records: &[Record], read: &Read) -> Option<Why> 
         .into_iter()
         .find(|name| has(name) && !declared.iter().any(|(known, _)| known == *name))
         .map(|name| Why::Unnamed(name.clone()));
-    lacks.or(other).or(unlisted).or(may).or(unnamed)
+    lacks.or(other).or(open).or(may).or(unnamed)
 }
 
 /// Why the member `name`, a value `held` describes, need not be of the type
@@ -334,14 +360,16 @@ fn other_value(
         };
         return Some(Why::Other(name.to_string(), bound));
     }
-    let Type::Enum(listing) = kind else {
-        return None;
+    let known = match kind {
+        Type::Any => true,
+        Type::Enum(listing) => held.is_some_and(|held| cases(listing, held)) || tied(listing),
+        _ => !matches!(held, None | Some(Bound::Typed(Type::Any))),
     };
-    if held.is_some_and(|held| cases(listing, held)) || tied(listing) {
+    if known {
         return None;
     }
     let bound = held.map_or_else(|| "any".to_string(), Bound::said);
-    Some(Why::Unlisted(name.to_string(), bound))
+    Some(Why::Open(name.to_string(), bound))
 }
 
 /// Whether every value `held` describes is a case of `listing`.
@@ -378,7 +406,7 @@ impl Why {
             Why::Lacks(name) => {
                 format!("a record read so has no member `:{name}`, which the claim requires")
             }
-            Why::Other(name, held) | Why::Unlisted(name, held) => format!(
+            Why::Other(name, held) | Why::Open(name, held) => format!(
                 "the member `:{name}` of a record read so is {held}, and the claim's is {}",
                 takes(name)
             ),
@@ -402,7 +430,7 @@ impl Why {
             Why::Lacks(member) | Why::Other(member, _) => return bind(member),
             Why::No(_) => return "; write a record, by its members".to_string(),
             Why::Never => return String::new(),
-            Why::May(_) | Why::Unnamed(_) | Why::Unlisted(..) => {}
+            Why::May(_) | Why::Unnamed(_) | Why::Open(..) => {}
         }
         // What every premise says it may have.
         let known: Vec<(String, Field)> = declared

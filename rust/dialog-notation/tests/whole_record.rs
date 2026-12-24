@@ -23,6 +23,7 @@ const CLAIMS: &str = "(claim (:out/r* {:a text}) :xyz.out/r)
     (claim (:in/any* {:a any}) :xyz.in/any)
     (claim (:out/both* {:a text :b natural}) :xyz.out/both)
     (claim (:out/l* {:a [:x :y]}) :xyz.out/l)
+    (claim (:in/list* {:a [:x :y]}) :xyz.in/list)
     (claim (:in/t text) :xyz.in/t)
     (claim (:in/n natural) :xyz.in/n)
     (claim (:do/clean {:on entity}) :xyz.do/clean)";
@@ -122,7 +123,8 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
         .submit(
             "(assert (c:1 :in/t \"t\")) (assert (c:1 :in/n 1)) (assert (c:2 :in/t \"u\"))
              (assert (c:1 :in/more* {:a \"m\" :b 2})) (assert (c:1 :in/any* {:a :x}))
-             (assert (c:2 :in/any* {:a :z})) (assert (c:1 :in/may* {:a \"o\"}))",
+             (assert (c:2 :in/any* {:a :z})) (assert (c:1 :in/may* {:a \"o\"}))
+             (assert (c:1 :in/list* {:a :y}))",
         )
         .await?;
     Ok(notebook
@@ -198,6 +200,13 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             vec!["(c:1 :out/l* {:a :x})"],
         ),
         (
+            "(concept (?x :k/w* ?r) (?x :in/list* ?r))",
+            "(?x :k/w* ?v)",
+            "out/l*",
+            true,
+            vec!["(c:1 :out/l* {:a :y})"],
+        ),
+        (
             nested,
             "(?x :k/w* {:r ?v})",
             "out/r*",
@@ -233,6 +242,48 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             assert_eq!(whole, expected, "{said}");
         }
     }
+    Ok(())
+}
+
+/// A member read as `any` is narrowed to the claim's type where it is written
+/// by name, and not inside a record written whole, so such a record goes into
+/// a claim of `any` for the member alone; and a value of `any` into no claim
+/// of a record. What the refusal says to write concludes what fits alone.
+#[dialog_common::test]
+async fn it_refuses_a_whole_record_of_what_is_read_as_any() -> Result<()> {
+    let facts = "(claim (:in/w* any) :xyz.in/w) (claim (:out/any* {:a any}) :xyz.out/any)
+         (assert (c:3 :in/any* {:a 1})) (assert (c:3 :in/any* {:a \"t\"}))
+         (assert (c:3 :in/w* 5)) (assert (c:3 :in/w* {:b 1})) (assert (c:3 :in/w* {:a \"w\"}))";
+    for (read, expected) in [
+        ("(?x :in/any* ?v)", Some("(c:3 :out/r* {:a \"t\"})")),
+        ("(?x :in/w* ?v)", Some("(c:3 :out/r* {:a \"w\"})")),
+        ("(?x :in/any* {:a ?q}) (?v = {:a ?q})", None),
+        ("(?x :in/w* ?w) (?v = ?w)", None),
+        (
+            "(?x :in/w* (option ?u)) ({:source ?u :fallback {:a \"f\"}} coalesce ?v)",
+            None,
+        ),
+    ] {
+        let program = format!("{facts} (deduce (?x :out/r* ?v) {read})");
+        let whole = misfit(&program).await?.whole.expect("a record is written");
+        let Some(expected) = expected else {
+            continue;
+        };
+        let quoted = quoted(&whole);
+        let [of, as_written] = quoted[quoted.len() - 2..] else {
+            panic!("{whole}");
+        };
+        let followed = format!(
+            "{facts} (deduce (?x :out/r* {as_written}) {})",
+            read.replace("?v", of)
+        );
+        assert_eq!(concluded(&followed, "out/r*").await?, [expected], "{whole}");
+    }
+    let into_any = format!("{facts} (deduce (?x :out/any* ?v) (?x :in/any* ?v))");
+    assert_eq!(concluded(&into_any, "out/any*").await?.len(), 4);
+    // Shown to fit by another premise, it is taken.
+    let shown = format!("{facts} (deduce (?x :out/r* ?v) (?x :in/any* ?v) (_ :in/same* ?v))");
+    assert!(concluded(&shown, "out/r*").await?.is_empty());
     Ok(())
 }
 
@@ -426,7 +477,7 @@ fn is(value: &str, word: &str) -> bool {
 
 /// Whether every record that each of `sources` describes is one `target`
 /// does, by looking at each record there is: the oracle the check is held
-/// against. A member read as `any` alone goes into any type but a listing.
+/// against. A member read as `any` alone goes into `any` alone.
 /// `None` where there is no such record, and the rule concludes nothing, or
 /// where no value is of both types two claims give a member: the check may
 /// refuse either.
@@ -462,15 +513,7 @@ fn fits(sources: &[[Written; 2]], target: &[Written; 2]) -> Option<bool> {
             }
             any = true;
             for at in 0..2 {
-                let open = sources
-                    .iter()
-                    .all(|kinds| matches!(kinds[at], Some(("any", _))));
-                let taken = match target[at] {
-                    Some((word, _)) if open && !word.starts_with('[') => {
-                        record[at].is_some() || of(None, &target[at])
-                    }
-                    kind => of(record[at], &kind),
-                };
+                let taken = of(record[at], &target[at]);
                 if !taken {
                     return Some(false);
                 }
@@ -557,15 +600,13 @@ fn it_takes_a_whole_record_exactly_where_every_one_fits() -> Result<()> {
 }
 
 /// A record every value of which the claim takes is written whole: of the same
-/// members, with a required one the claim makes optional, and with one
-/// claimed `any`.
+/// members, and with a required one the claim makes optional.
 #[dialog_common::test]
 async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
     for (into, source, record) in [
         ("out/r*", "in/same*", "{:a \"x\"}"),
         ("out/may*", "in/same*", "{:a \"x\"}"),
         ("out/may*", "in/more*", "{:a \"x\" :b 1}"),
-        ("out/r*", "in/any*", "{:a \"x\"}"),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
@@ -624,10 +665,6 @@ fn it_keeps_the_identity_of_a_rule_it_takes() -> Result<()> {
         (
             "(deduce (?t :out/may* ?v) (?t :in/more* ?v))",
             "rule:52sEQe5ER1dUxU5KDVh9KoNecJpx11Xq3ScTR2B74Nbn",
-        ),
-        (
-            "(deduce (?t :out/r* ?v) (?t :in/any* ?v))",
-            "rule:FZTtwQw78S51opwFJFoeejMDR4Ax9jLXhnXkhdLWt71t",
         ),
         (
             "(induce {:when #{(?t :in/same* ?v)} :assert #{(?t :out/r* ?v)}})",
