@@ -3839,6 +3839,53 @@ What this changes for you:
 
 Why: an answer an author cannot write back is a second spelling of the same fact, and a client that copies an answer into a document wrote something the notation does not read as the fact it saw.
 
+### Breaking: a rule reading a relation a variable names answers, and one that can look nothing up is refused
+
+[#1416](https://github.com/dialog-db/dialog-db/pull/1416), which fixes
+[#1256](https://github.com/dialog-db/dialog-db/issues/1256).
+
+A premise whose relation is a variable or a blank, such as `?r(this) = v`
+beside `x/n(this) = n`, is read once another premise binds its entity, its
+value or its relation, in every order the premises are written in.
+Beside a concept premise, one that also names a constant layer, as with
+`:in memory:`, still reads that whole layer first
+([#1366](https://github.com/dialog-db/dialog-db/issues/1366)).
+
+What this changes for you:
+
+- A rule with such a premise answers. Every read of what it concludes, and
+  of what other rules derive from that, failed with `Empty selector`, also
+  where another rule or a stored fact answers it.
+- A `cause` is nothing to look up by, nor is a layer: a read by the primary
+  alone reads every fact of the database. A rule whose read is constrained
+  by its `cause` alone, or by a layer and a `cause`, is refused where it is
+  compiled and committed, `TypeError::RequiredBindings`.
+- A premise whose relation, entity and value are all blank, positive or
+  under `unless`, is refused there too, `TypeError::UnconstrainedRead`.
+  The variant is new: a `match` that lists every variant of `TypeError`
+  needs an arm for it.
+
+Why: scans of one entity were merged, each run on its own, and one under a
+variable relation then had nothing to look up by. The refused kinds passed
+the check, and either failed every read that reached them or, by a layer,
+read the whole database; planning one could overflow, a panic in a debug
+build.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A stored or
+  synced rule of the refused kinds is set aside and reported under
+  `dialog.rule/invalid`, and other rules and facts of what it concludes
+  answer. An older release reads what this one writes, and still fails
+  reads of a rule with a variable relation.
+- One of the refused kinds did answer before: a rule whose read names a
+  layer and a `cause` and nothing else, which only the JSON or the Rust
+  API can write. It read the whole layer, since a `cause` is not looked up
+  by. It is now set aside and reported as above. Write it again with a
+  relation, an entity or a value the read is looked up by: name the
+  relation, or bind one of the three by another premise. A query, which is
+  no rule, still reads everything in a constant layer.
+
 ### Breaking: a deduction says nowhere its conclusion goes
 
 [#1025](https://github.com/dialog-db/dialog-db/pull/1025). The maintainer: "Who may say where a write goes: inductive rules may; a UI handler may not; a concept may not, since a deduced fact is in no layer".
