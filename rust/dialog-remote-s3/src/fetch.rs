@@ -260,9 +260,9 @@ mod browser {
     /// The answer to the request `send` sends, once its head is here. The
     /// request is not sent before this is polled, nor, where there is no
     /// room, before its reader waits.
-    pub async fn open<Send>(send: Send) -> Result<Opened, S3Error>
+    pub async fn open<Request>(send: Request) -> Result<Opened, S3Error>
     where
-        Send: Future<Output = Result<Response, S3Error>> + 'static,
+        Request: Future<Output = Result<Response, S3Error>> + 'static,
     {
         let head = Rc::new(Desk::default());
         let body = Rc::new(Desk::default());
