@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Land one approved pull request on feat/notation-integration, as a squash.
+#
+#   scripts/land.sh <pull request> <full head hash> <file with the message body>
+#
+# It refuses when the head is not the one that was approved, when a check is
+# not green, and when it does not merge cleanly. It does not read the review:
+# do that first (`.claude/rules/workstream.md`, "Review and merge"). The body
+# is at most three lines (`.claude/rules/commit-messages.md`).
+set -euo pipefail
+
+[[ $# -eq 3 ]] || { sed -n '2,9p' "$0" >&2; exit 2; }
+repo=repos/dialog-db/dialog-db
+base=feat/notation-integration
+number=$1 head=$2 message=$3
+
+fail() { echo "not landed: $*" >&2; exit 1; }
+
+[[ -s "$message" ]] || fail "$message is empty"
+[[ "$(gh api "$repo/pulls/$number" --jq .head.sha)" == "$head" ]] || fail "the head has moved"
+[[ "$(gh api "$repo/pulls/$number" --jq .base.ref)" == "$base" ]] || fail "it does not go into $base"
+
+# `Deploy Site` runs on main only; every other check has to have succeeded.
+runs=$(gh api "$repo/commits/$head/check-runs?per_page=100" --jq '.check_runs|length')
+bad=$(gh api "$repo/commits/$head/check-runs?per_page=100" --jq \
+  '[.check_runs[]|select(.conclusion!="success" and (.name=="Deploy Site" and .conclusion=="skipped"|not))]|length')
+[[ "$bad" == 0 && "$runs" -ge 12 ]] || fail "$bad of $runs checks are not green"
+
+git fetch -q origin "$base" "$head"
+tried=$(git merge-tree --write-tree "origin/$base" "$head") || fail "it conflicts with $base"
+
+if [[ "$(gh api "$repo/pulls/$number" --jq .draft)" == true ]]; then
+  gh api -X POST "$repo/pulls/$number/ccr/ready_for_review" >/dev/null
+fi
+title="$(gh api "$repo/pulls/$number" --jq .title) (#$number)"
+gh api -X PUT "$repo/pulls/$number/merge" -f merge_method=squash -f sha="$head" \
+  -f commit_title="$title" -F commit_message=@"$message" --jq '"merged \(.merged) \(.sha)"'
+
+git fetch -q origin "$base"
+git log -1 --format='%h %s%n%b' "origin/$base"
+if [[ "$(git rev-parse "origin/$base^{tree}")" == "$tried" ]]; then
+  echo "landed as tried"
+else
+  echo "landed, but on a newer base than was tried: run the suites on $base" >&2
+fi

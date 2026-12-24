@@ -45,7 +45,7 @@ body:
     id: pr
     attributes:
       label: Pull request
-      description: "#N, once the draft is open."
+      description: "#N, once the draft is open; before that, the branch. The verdict of its review is a comment on the pull request that starts with `Review:`."
   - type: textarea
     id: next
     attributes:
