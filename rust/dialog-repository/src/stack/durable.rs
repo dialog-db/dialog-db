@@ -1736,12 +1736,13 @@ impl DurableLayer {
     /// tree, persisted, with the revision that records it in it. Nothing
     /// is published: the layer has no head, and the revision is named by
     /// the primary's commit that carries its pointer. `None` when the
-    /// changes leave the tree as it was.
+    /// changes leave the tree as it was. `told` is [`Mint::told`].
     pub(crate) async fn mint<Env: MintEnv>(
         &self,
         base: Option<&Revision>,
         changes: Changes,
         lineage: &Entity,
+        told: Option<&mut Vec<(Fact, bool)>>,
         env: &Env,
     ) -> Result<Option<Revision>, CommitError> {
         let lineage = lineage.clone();
@@ -1768,6 +1769,7 @@ impl DurableLayer {
             allow_empty: false,
             canonicalize: false,
             amend: None,
+            told,
             rebuild: None,
         }
         .perform(env, |_, issuer| {

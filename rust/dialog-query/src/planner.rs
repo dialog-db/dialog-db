@@ -289,6 +289,11 @@ impl Planner {
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
+                // A negated premise takes no type from the rule. A listing
+                // is its own term's, and says which values it asks about.
+                Premise::Unless(Negation(Proposition::Concept(query))) if query.lists() => {
+                    query.narrowing()
+                }
                 _ => None,
             };
             fit.step(&premise, |name| step_env.contains(name));

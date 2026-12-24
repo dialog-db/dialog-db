@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
@@ -197,6 +198,14 @@ pub trait Application: Clone + ConditionalSend + 'static {
     /// decide whether per-entity restriction is sound (every rule
     /// entity-local, no recursion).
     fn concept(&self) -> Option<&ConceptDescriptor> {
+        None
+    }
+
+    /// The terms this query applies [`concept`](Self::concept) with, which
+    /// say the layer it is read in where a field takes it from one. The
+    /// default, for a query whose concept names every layer it reads, is
+    /// `None`.
+    fn terms(&self) -> Option<&Parameters> {
         None
     }
 

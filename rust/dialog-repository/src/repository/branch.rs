@@ -130,6 +130,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
 mod cold_merge_tests;
 #[cfg(test)]
 mod concept_layer_tests;
@@ -146,6 +148,8 @@ mod effect_label_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
+mod first_fact_tests;
+#[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
@@ -161,6 +165,8 @@ mod keys_tests;
 mod laid_conclusion_tests;
 #[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod long_recursion_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]

@@ -17,7 +17,7 @@ use dialog_corpus::history::{
 };
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{Stamp, WriteScope};
-use dialog_corpus::{Datum, DialogCorpusError, Entity, Instruction, Key, NUMBER_BAND, State};
+use dialog_corpus::{Datum, DialogCorpusError, Entity, Fact, Instruction, Key, NUMBER_BAND, State};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt};
@@ -431,6 +431,7 @@ where
             allow_empty: self.allow_empty,
             canonicalize: self.canonicalize,
             amend: None,
+            told: None,
             rebuild: self.rebuild,
         }
         .perform(env, |profile, issuer| {
@@ -555,6 +556,7 @@ where
             allow_empty: self.allow_empty,
             canonicalize: self.canonicalize,
             amend: None,
+            told: None,
             rebuild: self.rebuild,
         }
         .perform(env, |_, issuer| {
@@ -681,6 +683,10 @@ pub(crate) struct Mint<'a, Changes> {
     /// is a staged revision nobody has seen, and this is what it recorded.
     /// See [`TransactionCommit::amend`](crate::TransactionCommit::amend).
     pub(crate) amend: Option<Amended>,
+    /// Where to put each fact the stream retracts, with whether the tree
+    /// held it: what a transaction asked with
+    /// [`Transaction::tell`](crate::Transaction::tell) is answered from.
+    pub(crate) told: Option<&'a mut Vec<(Fact, bool)>>,
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
@@ -843,8 +849,24 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
-        let batch = match self.amend {
-            Some(_) => {
+        let batch = match (self.told, &self.amend) {
+            (Some(told), amend) => {
+                let stamp = match amend {
+                    Some(_) => Stamp::Amend(version),
+                    None => Stamp::Fresh(version),
+                };
+                dialog_corpus::BufferedBatch::apply_telling(
+                    source.spine(),
+                    &tree,
+                    &store,
+                    stamp,
+                    changes,
+                    self.scope,
+                    told,
+                )
+                .await?
+            }
+            (None, Some(_)) => {
                 dialog_corpus::BufferedBatch::amend_reusing(
                     source.spine(),
                     &tree,
@@ -855,7 +877,7 @@ where
                 )
                 .await?
             }
-            None => {
+            (None, None) => {
                 dialog_corpus::BufferedBatch::apply_reusing(
                     source.spine(),
                     &tree,
