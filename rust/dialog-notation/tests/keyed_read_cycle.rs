@@ -300,3 +300,82 @@ async fn a_recursion_through_a_named_relation_reaches_its_fixpoint() -> Result<(
     );
     Ok(())
 }
+
+/// The rules `notebook` stores, the ones it answers an error of, and the
+/// ones it answers as quarantined, each by the identity it says.
+async fn identities(notebook: &mut Notebook) -> Result<[Vec<String>; 3]> {
+    let mut listed: [Vec<String>; 3] = Default::default();
+    for (at, (name, kind)) in [
+        ("source", "bytes"),
+        ("error", "text"),
+        ("quarantined", "entity"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rows = answers(
+            notebook,
+            &format!(
+                "(claim (:rule/{name} {kind}) :dialog.rule/{name})
+                 (select (?r :rule/{name} _))"
+            ),
+        )
+        .await?;
+        for row in rows {
+            let rule = row.trim_start_matches('(').split(' ').next();
+            listed[at].push(rule.unwrap_or_default().to_string());
+        }
+    }
+    Ok(listed)
+}
+
+/// What is set aside is reported under the identity it is stored by,
+/// where the read rewrote the rule to read a collection's entries, and
+/// where it did not.
+#[dialog_common::test]
+async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
+    const CLAIMS: &str = r#"
+(claim (:doc/tags* {text text}) :xyz.doc.tags)
+(claim (:doc/label text) :xyz.doc/label)
+(claim (:doc/key text) :xyz.doc/key)
+(claim (:doc/seen* text) {:the :xyz.doc/seen :cardinality :many})
+"#;
+    const A: &str = r#"
+(deduce (?d :doc/tags* {?key ?label})
+  (?d :doc/label ?label)
+  (?d :doc/key ?key)
+  (unless (?d :doc/seen* ?label)))
+"#;
+    const B: &str = r#"
+(deduce (?d :doc/seen* ?tag)
+  (?d :doc/tags* {"a" ?tag}))
+"#;
+    for [first, last] in [[A, B], [B, A]] {
+        let (mut mine, mut peer) = Notebook::open_two().await?;
+        submitted(&mut mine, CLAIMS).await?;
+        submitted(&mut mine, first).await?;
+        let [older, ..] = identities(&mut mine).await?;
+        pull(&mut peer, &mine).await?;
+        submitted(&mut peer, CLAIMS).await?;
+        submitted(&mut peer, last).await?;
+        pull(&mut mine, &peer).await?;
+        let mut left_out = Vec::new();
+        for select in [
+            "(select (?d :doc/seen* ?s))",
+            "(select (?d :doc/tags* {?k ?l}))",
+        ] {
+            let (_, left) = read(&mut mine, select).await?;
+            left_out.push(left.iter().map(ToString::to_string).collect::<Vec<_>>());
+        }
+        let [stored, errors, quarantined] = identities(&mut mine).await?;
+        assert_eq!(stored.len(), 2, "{stored:?}");
+        let newer: Vec<_> = stored
+            .into_iter()
+            .filter(|rule| !older.contains(rule))
+            .collect();
+        assert_eq!(left_out, [newer.clone(), newer.clone()]);
+        assert_eq!(quarantined, newer);
+        assert_eq!(errors, newer);
+    }
+    Ok(())
+}

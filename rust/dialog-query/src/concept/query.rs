@@ -765,6 +765,13 @@ impl ConceptQuery {
         self.listed().next().is_some()
     }
 
+    /// Whether a term of this read is a variable whose name `asked` holds of.
+    pub(crate) fn reads_any(&self, asked: impl Fn(&str) -> bool) -> bool {
+        self.terms
+            .iter()
+            .any(|(_, term)| term.name().is_some_and(&asked))
+    }
+
     /// Each parameter whose variable is typed by a listing of entities
     /// ([`Kind::lists`]), with its type.
     fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
