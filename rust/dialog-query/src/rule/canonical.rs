@@ -58,6 +58,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -297,7 +298,7 @@ pub(crate) fn canonicalize(
     // slots only their variables tell apart, which most rules have not.
     let mut classes: Vec<Option<Rename>> = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
-        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        let (premise, named) = self::unnamed(&unsaid(premise)?, &holes)?;
         unnamed.push(premise);
         if let Some(named) = tied(named) {
             classes.resize(at, None);
@@ -305,7 +306,7 @@ pub(crate) fn canonicalize(
         }
     }
     let premises = unnamed.as_slice();
-    let plain = conclusion.without_descriptions();
+    let plain = unsaid_concept(conclusion)?;
     let conclusion = &plain;
 
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
@@ -570,7 +571,7 @@ fn respell(
     // slots only their variables tell apart.
     let mut classes: Vec<Option<Rename>> = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
-        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        let (premise, named) = self::unnamed(&unsaid(premise)?, &holes)?;
         unnamed.push(premise);
         if let Some(named) = tied(named) {
             classes.resize(at, None);
@@ -2198,8 +2199,7 @@ fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
         return Ok(false);
     }
     let plain = Rename::new();
-    Ok(unnamed(&without_descriptions(one), &plain)?.0
-        == unnamed(&without_descriptions(other), &plain)?.0)
+    Ok(unnamed(&unsaid(one)?, &plain)?.0 == unnamed(&unsaid(other)?, &plain)?.0)
 }
 
 /// A digest two premises [`same_premise`] finds one always share: the
@@ -2893,21 +2893,64 @@ fn tied(classes: Rename) -> Option<Rename> {
     (distinct.len() < classes.len()).then_some(classes)
 }
 
-/// A premise with its concepts' descriptions dropped.
-fn without_descriptions(premise: &Premise) -> Premise {
-    let strip = |query: &ConceptQuery| ConceptQuery {
-        predicate: query.predicate.without_descriptions(),
-        terms: query.terms.clone(),
+/// A premise with what is no part of any identity dropped from its
+/// concepts: descriptions, and the names of the concepts their fields
+/// conform to (see [`unsaid_concept`]).
+fn unsaid(premise: &Premise) -> Result<Premise, TypeError> {
+    let strip = |query: &ConceptQuery| -> Result<ConceptQuery, TypeError> {
+        Ok(ConceptQuery {
+            predicate: unsaid_concept(&query.predicate)?,
+            terms: query.terms.clone(),
+        })
     };
-    match premise {
+    Ok(match premise {
         Premise::Assert(Proposition::Concept(query)) => {
-            Premise::Assert(Proposition::Concept(strip(query)))
+            Premise::Assert(Proposition::Concept(strip(query)?))
         }
         Premise::Unless(Negation(Proposition::Concept(query))) => {
-            Premise::Unless(Negation(Proposition::Concept(strip(query))))
+            Premise::Unless(Negation(Proposition::Concept(strip(query)?)))
         }
         other => other.clone(),
+    })
+}
+
+/// `concept` without descriptions, each concept a field of it conforms to
+/// spelled by what it reads.
+///
+/// Such a concept is read by its entity alone, so nothing outside it names
+/// its fields or the slots of its variable layers, and what it calls them
+/// says nothing. Left in, the names would reach the labelling, which reads
+/// a premise's encoding, and number the variables of one rule two ways.
+fn unsaid_concept(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+    fn spelled(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+        if concept
+            .with()
+            .iter()
+            .all(|(_, field)| field.conforms().is_none())
+        {
+            return Ok(concept.clone());
+        }
+        let fields = concept
+            .with()
+            .iter()
+            .map(|(name, field)| {
+                let field = match field.conforms() {
+                    None => field.clone(),
+                    Some(target) => {
+                        let read = ConceptQuery {
+                            predicate: spelled(target)?,
+                            terms: Parameters::new(),
+                        };
+                        let (read, _) = rekey(&read, &Term::clone, &Rename::new())?;
+                        field.conforming_as(read.predicate)
+                    }
+                };
+                Ok((name.to_string(), field))
+            })
+            .collect::<Result<Vec<_>, TypeError>>()?;
+        ConceptDescriptor::try_from(fields)
     }
+    spelled(&concept.without_descriptions())
 }
 
 /// A premise's encoding: its polarity, then its proposition. `None`
