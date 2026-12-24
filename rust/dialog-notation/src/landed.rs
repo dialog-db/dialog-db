@@ -37,9 +37,7 @@ type Aside = BTreeMap<usize, Vec<Diagnostic>>;
 /// was meant: it is set aside, reported and never guessed, and the rest of
 /// its document is in force. So is a form that reads what no document
 /// given defines, or what a form set aside does, which names the form it
-/// began with ([`Error::Unfounded`]), and one of several that define one concept by reading it
-/// within a record, each typed by the others a level deeper without end
-/// ([`Error::Unsupported`]). A rule the branch holds answers whether or not
+/// began with ([`Error::Unfounded`]). A rule the branch holds answers whether or not
 /// the form it came of is set aside: what is lost is what the form defines
 /// for documents to come.
 ///
@@ -176,6 +174,11 @@ struct Settled {
 /// branch, and set aside in `aside` each form that clashes with what the
 /// others define.
 ///
+/// The claims the documents write are in force from the start: they rest on
+/// nothing, and a concept read before the claim written for it is known
+/// would declare one of its own for a round, which a form beside the claim
+/// would be refused for and set aside.
+///
 /// It goes in rounds. Each reads every document, form by form, by what all
 /// the others defined in the round before, and none sees another of its own
 /// round, so the order they are given in tells nothing. A form that reads
@@ -185,13 +188,11 @@ struct Settled {
 /// on what it defined. Were it read again, two forms could take turns at
 /// being in force for ever.
 ///
-/// Once a round puts no new form in force, what is left to find is the
-/// types of those there are, and a type goes from form to form along what
-/// reads what, a new form changing every round. Where the same few go on
-/// changing they do not come to rest: two documents that each define one
-/// concept by reading it within a record type it by each other's, a level
-/// deeper every round. Those forms are set aside and said, and the rounds
-/// start again.
+/// Once a round puts no new form in force the next finds the same, as a
+/// form is typed by its own text and written claims and by no definition it
+/// reads. Should some go on changing all the same, they are set aside and
+/// said ([`unsettled`]), so that no document a peer wrote keeps a branch
+/// from opening.
 ///
 /// So the rounds end. Each puts one more form in force, or changes one more
 /// form, or is one of the few that go beyond; and each start sets one more
@@ -200,7 +201,7 @@ fn settle(mut readings: Readings<'_>, aside: &mut [Aside], gone: &BTreeSet<Entit
     let (before, texts) = (readings.before, readings.texts);
     let mut most = 0;
     loop {
-        let mut landings = vec![Landing::default(); texts.len()];
+        let mut landings = readings.claims(aside);
         let mut rounds = 0;
         // The rounds since one put a form in force, and the forms that
         // changed in them.
@@ -297,6 +298,8 @@ struct Readings<'a> {
     /// Every landing each document gave, once.
     landings: Vec<Vec<Landing>>,
     made: Vec<BTreeMap<Rests, Checked>>,
+    /// What the claims of each document give, by the forms left out.
+    claimed: Vec<BTreeMap<BTreeSet<usize>, Landing>>,
     /// Whether every document is read by all of them.
     #[cfg(test)]
     whole: bool,
@@ -310,9 +313,36 @@ impl<'a> Readings<'a> {
             written: texts.iter().map(|text| written(text)).collect(),
             landings: vec![Vec::new(); texts.len()],
             made: vec![BTreeMap::new(); texts.len()],
+            claimed: vec![BTreeMap::new(); texts.len()],
             #[cfg(test)]
             whole: false,
         }
+    }
+
+    /// What the claims alone of each document give, but those `aside`: every
+    /// other form is as one refused, in force not yet.
+    fn claims(&mut self, aside: &[Aside]) -> Vec<Landing> {
+        let known = self.before;
+        (0..self.texts.len())
+            .map(|at| {
+                let mut waiting = aside[at].clone();
+                for (form, tree) in parse_document(self.texts[at]).trees.iter().enumerate() {
+                    if tree.applies() != Some("claim") {
+                        waiting.entry(form).or_default();
+                    }
+                }
+                let forms: BTreeSet<usize> = waiting.keys().copied().collect();
+                self.claimed[at]
+                    .entry(forms.clone())
+                    .or_insert_with(|| {
+                        let read = check_landed(&known.landed(waiting), self.texts[at]);
+                        let mut landing = read.landing;
+                        landing.refused.extend(forms);
+                        landing
+                    })
+                    .clone()
+            })
+            .collect()
     }
 
     /// Read each document by what `landings` give, its forms `aside` set
@@ -588,7 +618,8 @@ mod tests {
 
     /// A chain of documents each reading the one before, told backwards,
     /// is the most rounds valid documents take: each puts one more in
-    /// force, and one more finds that nothing changed.
+    /// force, the claim it begins with being so from the start, and one more
+    /// finds that nothing changed.
     #[dialog_common::test]
     fn it_takes_a_round_for_each_link_of_a_chain() -> Result<(), Error> {
         for length in [1, 2, 10, 30] {
@@ -597,53 +628,57 @@ mod tests {
                 chain.push(format!("(concept (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
             }
             chain.reverse();
-            assert_eq!(rounds(&chain)?, (length + 1, 0), "{length} documents");
+            assert_eq!(rounds(&chain)?, (length, 0), "{length} documents");
         }
         Ok(())
     }
 
-    /// Two documents that each define one concept by reading it within a
-    /// record type it by each other's, a level deeper every round. Those two
-    /// forms are set aside and said, soon, and all else is in force,
-    /// what only reads the concept with it.
+    /// A concept that one document defines by reading it within a record and
+    /// another by a plain value comes to rest, and every form is in force.
+    #[dialog_common::test]
+    fn it_comes_to_rest_where_a_concept_reads_itself_in_a_record() -> Result<(), Error> {
+        let nested = "(concept (?t :x/a {:left ?n}) (?t :x/a ?n))";
+        let texts = [
+            nested,
+            "(concept (?t :x/b ?n) (?t :x/a ?n))\n(concept (?t :x/a {:left ?n}) (?t :x/b ?n))",
+            "(concept (?t :x/a ?n) (?t :x/z ?n))",
+            "(claim (:x/z integer) :app.x/z)",
+        ];
+        let (rounds, refused) = rounds(&texts.map(String::from))?;
+        assert_eq!(refused, 0);
+        assert!(rounds < 6, "{rounds}");
+        Ok(())
+    }
+
+    /// Of the forms that go on changing, those that the others read are set
+    /// aside and said, and one that only reads them is left.
     #[dialog_common::test]
     fn it_sets_aside_what_does_not_come_to_rest() -> Result<(), Error> {
-        let nested = "(concept (?t :x/a {:left ?n}) (?t :x/a ?n))";
-        let mut texts = vec![
-            format!("{nested}\n(concept (?t :x/a ?n) (?t :x/z ?n))"),
-            format!(
-                "(concept (?t :x/b ?n) (?t :x/a ?n))\n{nested}\n(concept (?t :x/a ?n) (?t :x/z ?n))"
-            ),
-            "(claim (:x/z integer) :app.x/z)".to_string(),
-            "(concept (?t :x/c {:left ?n}) (?t :x/a ?n))".to_string(),
-        ];
-        texts.extend((0..20).map(|at| format!("(claim (:y/c{at} text) :app.y/c{at})")));
-        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let before = Analyzer::new()?;
+        let one = "(concept (?t :x/a ?n) (?t :x/b ?n))";
+        let other = "(concept (?t :x/b ?n) (?t :x/a ?n))";
+        let texts = [one, other, "(concept (?t :x/c ?n) (?t :x/a ?n))"];
         let mut aside = vec![Aside::new(); texts.len()];
-        let settled = settle(Readings::new(&before, &texts), &mut aside, &BTreeSet::new());
-        let said: Vec<Vec<&Error>> = settled
-            .documents
-            .iter()
-            .map(|document| {
-                let refused = document.refusals();
-                refused.filter_map(|said| said.refusal.as_ref()).collect()
-            })
-            .collect();
-        for said in &said[..2] {
+        let before = Analyzer::new()?;
+        let mut claimed = before.clone();
+        claimed.applied(&crate::check(
+            &before,
+            "(claim (:x/a text) :app.x/a) (claim (:x/b text) :app.x/b)",
+        ));
+        let given = texts.map(|text| crate::check(&claimed, text).landing);
+        let restless = (0..texts.len()).map(|at| (at, 0)).collect();
+        assert!(unsettled(&restless, &given, &texts, &mut aside));
+        for (text, aside) in [one, other].iter().zip(&aside) {
             assert!(
-                matches!(said[..], [Error::Unsupported(why)] if why.starts_with(nested)),
-                "{said:?}"
+                matches!(&aside[&0][0].refusal, Some(Error::Unsupported(why)) if why.starts_with(text)),
+                "{aside:?}"
             );
         }
-        assert!(said[2..].iter().all(Vec::is_empty), "{said:?}");
-        assert!(settled.rounds < 20, "{}", settled.rounds);
-        for name in ["x/a", "x/b", "x/c", "y/c19"] {
-            assert!(
-                !settled.analyzer.relations().claims(name).is_empty(),
-                "{name}"
-            );
-        }
+        assert!(aside[2].is_empty(), "{:?}", aside[2]);
+        assert!(!unsettled(&restless, &given, &texts[..], &mut {
+            let mut every = aside.clone();
+            every[2].insert(0, Vec::new());
+            every
+        }));
         Ok(())
     }
 
@@ -695,19 +730,27 @@ mod tests {
         Ok(())
     }
 
-    /// Documents that would take turns: the second reads a name the first
-    /// claims, and the third, reading the second, gives that name a second
-    /// claim. One form is set aside, once, and the rounds end.
+    /// A concept that another replica defines for a name one claims derives
+    /// into that claim, whoever wrote either, and the forms beside the claim
+    /// that read it are in force: none is refused for what the concept would
+    /// have declared had the claim not been there.
     #[dialog_common::test]
-    fn it_ends_where_forms_would_take_turns() -> Result<(), Error> {
+    fn it_reads_a_concept_beside_the_claim_written_for_it() -> Result<(), Error> {
         let texts = [
-            "(claim (:x/n text) :app.x/n)",
+            "(claim (:x/n text) :app.x/n)
+             (claim (:x/z text) :app.x/z)
+             (claim (:x/out text) :app.x/out)
+             (deduce (?t :x/out ?v) (?t :x/n ?v))",
             "(concept (?t :x/c ?v) (?t :x/n ?v))",
+            "(concept (?t :x/n ?v) (?t :x/z ?v))",
             "(concept (?t :x/n ?v) (?t :x/c ?v))",
-        ]
-        .map(String::from);
-        let (rounds, refused) = rounds(&texts)?;
-        assert_eq!((rounds, refused), (3, 1));
+        ];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
+            let texts = order.map(|at| texts[at]);
+            let (analyzer, said) = told(&texts, false)?;
+            assert!(said.iter().all(|(_, said)| said.is_empty()), "{said:?}");
+            assert_eq!(analyzer.relations().claims("x/n").len(), 1);
+        }
         Ok(())
     }
 
