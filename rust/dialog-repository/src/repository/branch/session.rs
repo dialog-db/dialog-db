@@ -2,7 +2,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
@@ -4398,22 +4398,45 @@ impl<'a> QueryEnv<'a> {
                     .any(|(rule, _)| ProgramAnalysis::reads_relations(rule));
                 let derivations = match reads {
                     false => None,
-                    true => Some(self.derivations().await?),
+                    true => {
+                        let manifest = &self.format().await?.manifest;
+                        Some((self.derivations().await?, manifest))
+                    }
                 };
                 let collected = derivations
                     .as_ref()
-                    .filter(|derivations| derivations.contains(COLLECTED));
-                for (rule, installed) in rules {
-                    for head in self.head_for(&rule, &on)?.iter() {
-                        let read = match collected {
-                            Some(derivations) => head
-                                .reading_collections(&|the: &The| derives(derivations, the))
-                                .map_err(|error| EvaluationError::Store(error.to_string()))?,
-                            None => None,
-                        };
-                        let head = read.unwrap_or_else(|| head.clone());
-                        note(&head);
-                        bundle.install_at(head, installed.clone());
+                    .filter(|(derivations, _)| derivations.contains(COLLECTED));
+                // The entries read through their collection only while no
+                // rule derives them themselves: the first rule that does
+                // changes how they are read, so its key is rule demand.
+                let entries = {
+                    let entries: RefCell<BTreeSet<Entity>> = RefCell::default();
+                    let derived = |derivations: &HashSet<String>, the: &The| {
+                        let derived = derives(derivations, the);
+                        let reach = Reach::of(the);
+                        if !derived && derives_entries(derivations, &reach) {
+                            entries.borrow_mut().extend(reach.on_entity());
+                        }
+                        derived
+                    };
+                    for (rule, installed) in rules {
+                        for head in self.head_for(&rule, &on)?.iter() {
+                            let read = match collected {
+                                Some((derivations, _)) => head
+                                    .reading_collections(&|the: &The| derived(derivations, the))
+                                    .map_err(|error| EvaluationError::Store(error.to_string()))?,
+                                None => None,
+                            };
+                            let head = read.unwrap_or_else(|| head.clone());
+                            note(&head);
+                            bundle.install_at(head, installed.clone());
+                        }
+                    }
+                    entries.into_inner()
+                };
+                if let Some((_, manifest)) = collected {
+                    for on in entries {
+                        self.read_rules(&Index::Deriving.selector(&on), manifest);
                     }
                 }
             }
