@@ -1049,12 +1049,45 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
 
 /// [`check_forms`], of a document read as if its forms `passed` were not
 /// written.
-fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usize>) -> Checked {
+///
+/// A form refused for what is said of it defines nothing for the others
+/// either: they are read again without it, until a read refuses none so.
+fn check_forms_without(
+    analyzer: &mut Analyzer,
+    text: &str,
+    mut passed: BTreeSet<usize>,
+) -> Checked {
+    let mut unsaid: Vec<Vec<(usize, Diagnostic)>> = Vec::new();
+    loop {
+        match read_forms(analyzer, text, &passed) {
+            Ok(mut checked) => {
+                for (at, mut diagnostic) in unsaid.into_iter().rev().flatten() {
+                    diagnostic.span = diagnostic.place(&checked.written);
+                    checked.say(diagnostic, at);
+                }
+                return checked;
+            }
+            Err(refused) => {
+                passed.extend(refused.iter().map(|(at, _)| *at));
+                unsaid.push(refused);
+            }
+        }
+    }
+}
+
+/// One read of the forms of `text` but `passed`: what they come to, or,
+/// with `analyzer` as it was, the refusals of what is said of some of
+/// them, each with its form.
+fn read_forms(
+    analyzer: &mut Analyzer,
+    text: &str,
+    passed: &BTreeSet<usize>,
+) -> Result<Checked, Vec<(usize, Diagnostic)>> {
     let (mut checked, trees, mut relations) = Checked::of(parse_document(text));
     relations.retain(|at, _| !passed.contains(at));
     checked.whole = false;
     let before = (!relations.is_empty()).then(|| analyzer.clone());
-    analyzer.retract_first(&trees, &passed);
+    analyzer.retract_first(&trees, passed);
     analyzer.pass_over(passed.clone());
     let analysis = analyzer.analyze_forms(&trees);
     checked
@@ -1076,7 +1109,7 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
                 _ => None,
             }),
     );
-    let failed = checked.declare(&trees, analyzer, &refused.union(&passed).copied().collect());
+    let failed = checked.declare(&trees, analyzer, &refused.union(passed).copied().collect());
     refused.extend(failed);
     let mut compiled: Vec<(usize, Syntax, Vec<Step>)> = Vec::new();
     let described_trees: Vec<(Syntax, usize)> = analysis
@@ -1121,23 +1154,20 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
         }
         let defined = checked.defined(rules, &analysis.repeats);
         let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
-        // A form refused for what is said of it defines nothing for the
-        // others either: they are read again without it.
         if let (false, Some(before)) = (diagnostics.is_empty(), before) {
-            let of = |said: &Diagnostic| match said.path.first() {
-                Some(Segment::Item(at)) => Some(*at),
-                _ => None,
-            };
             *analyzer = before;
-            let without = diagnostics.iter().filter_map(of).chain(passed).collect();
-            let mut rest = check_forms_without(analyzer, text, without);
-            for mut diagnostic in diagnostics {
-                diagnostic.span = diagnostic.place(&rest.written);
-                spell(&mut diagnostic, &names(&analysis.analyzed));
-                let at = of(&diagnostic).unwrap_or_default();
-                rest.say(diagnostic, at);
-            }
-            return rest;
+            let names = names(&analysis.analyzed);
+            return Err(diagnostics
+                .into_iter()
+                .map(|mut diagnostic| {
+                    spell(&mut diagnostic, &names);
+                    let at = match diagnostic.path.first() {
+                        Some(Segment::Item(at)) => *at,
+                        _ => 0,
+                    };
+                    (at, diagnostic)
+                })
+                .collect());
         }
         facts = said;
     }
@@ -1280,7 +1310,7 @@ fn check_forms_without(analyzer: &mut Analyzer, text: &str, passed: BTreeSet<usi
         spell(diagnostic, &names(&analysis.analyzed));
     }
     unread(&mut checked, &trees, analyzer, &refused);
-    checked
+    Ok(checked)
 }
 
 /// `diagnostic` as a person reads it: a derived attribute it names is
