@@ -1560,6 +1560,7 @@ mod tests {
             Error::Read(_) => "read",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
+            Error::Modified(_) => "modified",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
             Error::Concluded(_) => "concluded",

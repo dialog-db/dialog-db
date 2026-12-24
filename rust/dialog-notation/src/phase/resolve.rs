@@ -315,6 +315,9 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         .iter()
         .map(|fact| resolved_negated.by_ref().take(fact.len()).collect())
         .collect();
+    for (members, premises) in core.unless.iter().zip(&primitive.unless) {
+        held_together(members, premises)?;
+    }
     if let Some(on) = trigger(core, &primitive.when)? {
         for (key, value) in &mut primitive.keys {
             if key == "on" {
@@ -3176,6 +3179,79 @@ fn typed_reads(written: &[Member], relations: &Relations) -> Vec<(String, String
         known.extend(bound.into_iter().map(|(name, word)| (name, word, optional)));
     }
     known
+}
+
+/// Whether `premises`, one premise of `unless` each of `members` is a
+/// part of, may be one fact that must not hold: reads of one entity,
+/// none gathering its claims, and none that rules another out. Two values
+/// of a relation that holds one never hold together, so such an `unless`
+/// would leave nothing out, and is refused as one that can never match is
+/// (#1171).
+pub(crate) fn held_together(members: &[Member], premises: &[Premise]) -> Result<(), Refusal> {
+    let [_, _, ..] = premises else {
+        return Ok(());
+    };
+    let mut facts: Vec<&Fact> = Vec::new();
+    for (member, premise) in members.iter().zip(premises) {
+        let fact = match premise {
+            Premise::Fact(fact)
+                if super::wrapped(&fact.is, "distinct").is_none()
+                    && facts.first().is_none_or(|first| first.of == fact.of) =>
+            {
+                fact
+            }
+            _ => {
+                return Err((
+                    member.written(&[]),
+                    Error::Unsupported(format!(
+                        "{} beside another relation in one premise of `unless`: what must not \
+                         hold together is one fact of several relations, `(unless (?t :todo/done \
+                         true :todo/hidden true))`, each read with a value of its own. Conclude \
+                         what holds together by a rule of its own, and write that under `unless`",
+                        member.form
+                    )),
+                ));
+            }
+        };
+        let apart = facts.iter().find(|other| {
+            other.the == fact.the
+                && other.layer == fact.layer
+                && fact.selector == Selector::One
+                && matches!((&other.is, &fact.is), (Syntax::Constant(one), Syntax::Constant(two))
+                    if !same_value(one, two))
+        });
+        if let Some(other) = apart {
+            // The two are named in one order, whichever is written first.
+            let mut values = [other.is.to_string(), fact.is.to_string()];
+            values.sort();
+            let [one, two] = values;
+            return Err((
+                member.written(&[]),
+                Error::Refused(format!(
+                    "{one} and {two} are both read of one relation in one premise of `unless`, and it \
+                     holds one value a subject: they never hold together, so the `unless` leaves \
+                     nothing out. Two premises, `(unless A B)`, leave out where either holds"
+                )),
+            ));
+        }
+        facts.push(fact);
+    }
+    Ok(())
+}
+
+/// Whether `one` and `two` are one value, a number whatever type it is
+/// written in.
+fn same_value(one: &Value, two: &Value) -> bool {
+    let number = |value: &Value| match value {
+        Value::UnsignedInt(number) => Some(*number as f64),
+        Value::SignedInt(number) => Some(*number as f64),
+        Value::Float(number) => Some(*number),
+        _ => None,
+    };
+    match (number(one), number(two)) {
+        (Some(one), Some(two)) => one == two,
+        _ => one == two,
+    }
 }
 
 /// The first positive `=` tying a variable, directly or through other

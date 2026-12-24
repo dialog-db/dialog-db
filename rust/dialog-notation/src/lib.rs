@@ -305,6 +305,7 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
+            Error::Modified(a) => Error::Modified(a),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -757,6 +758,16 @@ pub enum Error {
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
+    /// `:in` or `:deduced`, the one given, where a relation is read: it
+    /// stands after the one relation of a fact, and a fact of several
+    /// takes none.
+    #[error(
+        "{0} says which claims of one relation a fact reads, `(?t :todo/done true {0} …)`, and a \
+         fact of several relations takes none: write a fact for each relation. Under `unless` each \
+         fact is one more that must not hold: for what must not hold together, conclude it by a \
+         rule of its own and write that under `unless`"
+    )]
+    Modified(String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.

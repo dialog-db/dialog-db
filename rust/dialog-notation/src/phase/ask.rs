@@ -551,6 +551,23 @@ impl Asking<'_> {
                 // together.
                 let mut inner = Vec::new();
                 for index in 0..operand.items.len() {
+                    let item = &operand.items[index];
+                    if is_fact(item) {
+                        let members =
+                            super::read::split(item, &super::joined(&at, [Segment::Item(index)]))?;
+                        let premises = members
+                            .iter()
+                            .map(|member| {
+                                super::resolve::premise(
+                                    member,
+                                    self.relations,
+                                    super::resolve::Unmarked::Memory,
+                                )
+                                .map(|(premise, _)| premise)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        super::resolve::held_together(&members, &premises)?;
+                    }
                     let premise = self.premises(&operand.items[..=index], index, &at)?;
                     inner
                         .push(super::compile::one_read(premise).map_err(|error| {
