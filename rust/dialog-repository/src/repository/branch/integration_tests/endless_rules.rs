@@ -1,7 +1,7 @@
 //! What judging a recursion fetches on a replica that holds only a part.
 
 use super::*;
-use dialog_corpus::Cardinality;
+use dialog_corpus::{Cardinality, Statement as _};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term};
@@ -34,14 +34,15 @@ fn counts(when: Json) -> Result<DeductiveRule> {
 }
 
 fn asking(the: &str) -> Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    for name in ["this", "n"] {
+        terms.insert(name.to_string(), Term::var(name));
+    }
     Ok(ConceptQuery {
         predicate: serde_json::from_value(json!({
             "with": { "n": { "the": the, "cardinality": "many" } }
         }))?,
-        terms: Parameters::from([
-            ("this".to_string(), Term::var("this")),
-            ("n".to_string(), Term::var("n")),
-        ]),
+        terms,
     })
 }
 
@@ -49,7 +50,6 @@ fn asking(the: &str) -> Result<ConceptQuery> {
 /// then again, and then `n/count` after a commit that it does not read:
 /// blocks, and those one after another.
 async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usize); 3]> {
-    use crate::Statement as _;
     let (operator, profile) = test_session_with_peer().await;
     let name = format!("endless-{endless}-{}", the.replace('/', "-"));
     let (alice_repo, alice) = setup_repo_with_s3_remote(&operator, &profile, s3, &name).await?;
@@ -84,6 +84,7 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
         .transaction()
         .assert(held)
         .commit()
+        .publish()
         .perform(&operator)
         .await?;
     alice.push().perform(&operator).await?;
@@ -114,12 +115,17 @@ async fn fetched(s3: &S3Address, endless: bool, the: &str) -> Result<[(u64, usiz
                 Cardinality::Many,
             );
             let commit = bob.transaction().assert(typed);
-            commit.commit().perform(&env).await?;
+            commit.commit().publish().perform(&env).await?;
         }
         env.reset();
-        let rows = bob.query().select(asking(the)?).perform(&env).try_vec();
-        assert!(rows.await?.len() >= THINGS);
-        *found = (env.count("fork::Fork"), env.longest_serial_fetch_run());
+        let rows = bob
+            .query()
+            .select(asking(the)?)
+            .perform(&env)
+            .try_vec()
+            .await?;
+        assert!(rows.len() >= THINGS);
+        *found = (env.count("Hydrate"), env.longest_serial_fetch_run());
     }
     let judged = bob.rule_cache().times_judged();
     if the != "n/count" {
@@ -144,7 +150,11 @@ async fn it_fetches_for_judging_what_the_recursion_reads(s3: S3Address) -> Resul
     let ending = fetched(&s3, false, "n/count").await?;
     println!("FETCHED aside {aside:?} {beside_ending:?} judged {judged:?} {ending:?}");
     for found in [aside, beside_ending, judged, ending] {
-        assert_eq!(found[1], (0, 0));
+        assert!(found[0].0 > 0, "a part is fetched");
+        assert_eq!(found[1], (0, 0), "asked again");
+        assert_eq!(found[2], (0, 0), "after a commit of something else");
     }
+    assert_eq!(aside[0].1, beside_ending[0].1, "rounds of a read aside");
+    assert_eq!(judged[0].1, ending[0].1, "rounds of judging");
     Ok(())
 }
