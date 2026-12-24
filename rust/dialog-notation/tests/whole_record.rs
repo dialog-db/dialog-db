@@ -116,6 +116,35 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
     Ok(())
 }
 
+/// A relation with no written claim takes whatever its definitions conclude:
+/// a value that is no record, a record whole, and one of other members than
+/// another definition of it has.
+#[dialog_common::test]
+async fn it_judges_no_write_into_a_relation_with_no_written_claim() -> Result<()> {
+    for (definitions, expected) in [
+        ("(concept (?x :k/w* ?v) (?x :in/t ?v))", 1),
+        ("(concept (?x :k/w* ?v) (?x :in/r* ?v))", 1),
+        (
+            "(concept (?x :k/w* {:a ?v}) (?x :in/t ?v)) (concept (?x :k/w* ?v) (?x :in/r* ?v))",
+            2,
+        ),
+        (
+            "(concept (?x :k/w* ?v) (?x :in/r* ?v)) (concept (?x :k/w* {:a ?v}) (?x :in/t ?v))",
+            2,
+        ),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(definitions).await?;
+        notebook
+            .submit("(assert (c:1 :in/t \"t\")) (assert (c:1 :in/r* {:b 1}))")
+            .await?;
+        let (rows, _) = notebook.submit("(select (?t :k/w* ?v))").await?;
+        assert_eq!(rows.len(), expected, "{definitions}: {rows:?}");
+    }
+    Ok(())
+}
+
 /// A rule that writes a record whole and is taken compiles to the rule it
 /// was, so one a replica holds is the one its document writes again: the
 /// identities are those of integration before the check.

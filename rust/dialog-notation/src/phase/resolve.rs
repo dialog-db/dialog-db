@@ -595,7 +595,7 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
             continue;
         };
         let mut found = Vec::new();
-        whole_records(&value, &claim.value, &mut found);
+        whole_records(&value, claim.written(), &mut found);
         for (name, declared) in found {
             let bound = types.get(name);
             let whole = match bound {
