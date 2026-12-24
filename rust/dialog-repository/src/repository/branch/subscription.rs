@@ -1190,7 +1190,7 @@ where
         let demand = Demand::new().counting_on(&self.demand);
         // A full evaluation says afresh what it leaves out.
         self.report = Report::default();
-        let results = self.evaluate(env, &demand, &self.query).await?;
+        let results = self.evaluate(env, &demand, &self.query, false).await?;
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
@@ -1594,6 +1594,7 @@ where
             //
             // The discovery evaluates against the demand-recording
             // environment, so the reads it depends on join the cover.
+            let mut held = false;
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {
                 let operator = Identify
                     .perform(env)
@@ -1650,20 +1651,31 @@ where
                 let (asserted, retracted) =
                     widened(&query_env, asserted, retracted, &elected).await?;
                 let (asserted, retracted) = (asserted.as_slice(), retracted.as_slice());
-                if rules.recursion().is_some() {
+                if let Some(analysis) = rules.recursion() {
                     // Fixpoint continuation: deletions retract via DRed,
-                    // additions extend semi-naively — rebuilding into
-                    // the retained table when either phase declines.
-                    drop(query_env);
-                    let results = self
-                        .evaluate_with_continuation(
-                            env,
-                            Arc::new(asserted.to_vec()),
-                            Arc::new(retracted.to_vec()),
-                        )
+                    // additions extend semi-naively, and the entities whose
+                    // rows changed are re-derived from the table below.
+                    let (asserted, retracted) =
+                        (Arc::new(asserted.to_vec()), Arc::new(retracted.to_vec()));
+                    let carried = Continuation::new(self.fixpoint.clone())
+                        .with_changes(asserted.clone(), retracted.clone())
+                        .carry(concept, analysis, &query_env)
                         .await?;
-                    return Ok(Some(self.results.replace(results)));
-                }
+                    match carried {
+                        Some(entities) => {
+                            held = true;
+                            entities
+                        }
+                        // The table is built anew, and every row read.
+                        None => {
+                            drop(query_env);
+                            let results = self
+                                .evaluate_with_continuation(env, asserted, retracted)
+                                .await?;
+                            return Ok(Some(self.results.replace(results)));
+                        }
+                    }
+                } else {
                 // The state the changes were applied to: the pinned
                 // revision under the session overlay as it stood at
                 // the pinned sequence. A derivation a retracted fact
@@ -1689,6 +1701,7 @@ where
                 {
                     Some(entities) => entities,
                     None => return Ok(None),
+                }
                 }
             } else if let Some(body) = self.query.body() {
                 // A body asked with no rule (a premise query): its heads
@@ -1758,7 +1771,7 @@ where
             let this = &*self;
             let mut evaluations = Vec::with_capacity(scoped.len());
             for (_, query) in &scoped {
-                evaluations.push(this.evaluate(env, &demand, query));
+                evaluations.push(this.evaluate(env, &demand, query, held));
             }
             let derived: Vec<Vec<Q::Conclusion>> = stream::iter(evaluations)
                 .buffered(self.window)
@@ -1783,6 +1796,9 @@ where
                 self.results
                     .rederive(entity, after, &mut asserted, &mut retracted);
             }
+            if held {
+                Continuation::new(self.fixpoint.clone()).settle();
+            }
             Ok(Some(Delta {
                 asserted,
                 retracted,
@@ -1799,6 +1815,7 @@ where
         env: &'a Env,
         demand: &'a Demand,
         query: &'a Q,
+        held: bool,
     ) -> EvaluationFuture<'a, Vec<Q::Conclusion>>
     where
         Env: Provider<BlobRead>
@@ -1837,8 +1854,11 @@ where
             // across polls: a recompute rebuilds into the retained
             // table so a later additions-only poll can extend it.
             if let Some(concept) = query.concept() {
-                query_env = query_env
-                    .with_fixpoint(concept.this(), Continuation::new(self.fixpoint.clone()));
+                let mut continuation = Continuation::new(self.fixpoint.clone());
+                if held {
+                    continuation = continuation.held();
+                }
+                query_env = query_env.with_fixpoint(concept.this(), continuation);
             }
             // The evaluation's own stream drives the env's preload
             // queue, so a standing query's cold poll overlaps
