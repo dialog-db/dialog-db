@@ -71,6 +71,28 @@ mod native {
         }
         say("a post, window still", length, &posts);
         chat.scroll(length / 2, length / 2 + 64).await?;
+        {
+            let (mut query, mut posts) = (Vec::new(), Vec::new());
+            for n in 0..1_000 {
+                let from = 100 + (n * 7) % (length - 200);
+                query.push(chat.scroll(from, from + 64).await?.query);
+                if n % 10 == 9 {
+                    posts.push(chat.post().await?.query);
+                }
+            }
+            let middle = |took: &[f64]| {
+                let mut took = took.to_vec();
+                took.sort_by(f64::total_cmp);
+                took[took.len() / 2]
+            };
+            println!(
+                "long scroll: query of moves 1-100 {:.2}, 901-1000 {:.2}; of posts 1-20 {:.2}, 81-100 {:.2}",
+                middle(&query[..100]),
+                middle(&query[900..]),
+                middle(&posts[..20]),
+                middle(&posts[80..])
+            );
+        }
         let before = chat.counts();
         let took = chat.scroll(length / 2 + 25, length / 2 + 89).await?;
         println!(

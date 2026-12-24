@@ -46,7 +46,7 @@
     });
   } else {
     const wasm = await import("/pkg/steady_chat.js");
-    await wasm.default();
+    const made = await wasm.default(); window.heap = () => made.memory.buffer.byteLength;
     ask = async (request) => dialogChat(JSON.stringify(request));
   }
   const root = document.getElementById("app");
@@ -66,7 +66,8 @@
     if (ops) applier.apply(ops);
     const applied = performance.now();
     const shown = await painted();
-    steps.push({ ...took, ops: ops?.length, wait: asked - at, ask: answered - asked, apply: applied - answered, whole: shown - at });
+    performance.measure('step', { start: asked, end: shown, detail: steps.length });
+    steps.push({ ...took, begun: asked, kind: Object.keys(request)[0], tall: window.list?.scrollHeight, heap: window.heap?.(), ops: ops?.length, wait: asked - at, ask: answered - asked, apply: applied - answered, whole: shown - at });
     return took;
   }).catch((error) => { (window.failures ??= []).push(String(error)); }));
   const applier = mount(root, (fired) => send({ fired }));

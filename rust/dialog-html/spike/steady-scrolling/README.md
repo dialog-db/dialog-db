@@ -28,3 +28,21 @@ Natively the same example times the steps alone, and any select given to it;
 ```sh
 cargo run --release -p dialog-html --example steady_chat --features wire -- 10000
 ```
+
+## Where the time of a step goes
+
+Written while measuring, not kept in order. Each serves the page itself and
+needs the chat built into `target/steady-chat` as above, and `playwright`
+where Node finds it.
+
+- `node p95.mjs [rows] [name]`: the parts of the slowest steps.
+- `node prof.mjs`: a CPU profile of 200 steps, by crate and function.
+- `node gc.mjs`: garbage collection and wasm events in a trace of 100 steps.
+- `node control.mjs`: one fixed loop with no Dialog in it, for the noise of
+  the machine.
+- `BUILDS=<dir> PKG=<repository>/target/steady-chat node frames.mjs`: late
+  frames at 60 and 150 pixels a frame, for the builds `<dir>/v-s` and
+  `<dir>/v-o3-wopt`, on the page's thread and in a worker. `PKG` is
+  replaced by a link to each build.
+- `BUILDS=… PKG=… node variant.mjs <rounds> <name>…`: a step by its parts for
+  each build named, `<name>+w` in a worker.
