@@ -175,7 +175,13 @@ enum Keep {
 /// and the equalities tying it to the number, so each read of it reads
 /// the variable and the `=` compares the number by its value (#1078),
 /// where a number written into a read would match through its own type's
-/// lens (#1145).
+/// lens (#1145). Whatever `keep` says, a class with a variable a type is
+/// written on, `(text ?v) (?v = "t")`, is kept so too: the type chooses
+/// among the candidates and the `=` compares the one elected, where a
+/// constant written into the read would only be compared. A type written
+/// only within `unless` says nothing of the reads outside it: they take
+/// the constant, and the `unless` that types the variable keeps it, bound
+/// by its `=`.
 fn closed_keeping(
     head: &Syntax,
     body: &[Syntax],
@@ -213,14 +219,30 @@ fn closed_keeping(
     }
     let (mut classes, mut consumed) = tie(body, optional)?;
     held_by_itself(body, &mut classes, &consumed)?;
+    let mut types = types_asserted(body);
+    types_written(head, &mut types);
+    // The variables each `unless` types.
+    let within: Vec<Vec<String>> = body
+        .iter()
+        .map(|premise| {
+            let mut found = Vec::new();
+            if premise.applies() == Some("unless") {
+                types_written(premise, &mut found);
+            }
+            found.into_iter().map(|(name, _)| name).collect()
+        })
+        .collect();
+    let tied = classes.members(&order);
+    fits(&tied, &classes, body)?;
     // What each tied variable becomes.
     let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
-    for (root, members) in classes.members(&order) {
-        if let Some(constant) = classes.constant(&root) {
-            for member in &members {
-                fits(member, constant, body)?;
-            }
-        }
+    // The variable each stands for in a premise that keeps it where the
+    // reads outside `unless` take the constant.
+    let mut keeps: BTreeMap<String, Syntax> = BTreeMap::new();
+    // The equalities kept for a type, which are read alike whichever side
+    // the constant is on. One to a number is kept as written, as before.
+    let mut turned: BTreeSet<usize> = BTreeSet::new();
+    for (root, members) in tied {
         let heads: Vec<&String> = members
             .iter()
             .filter(|name| in_head.contains(*name))
@@ -230,11 +252,16 @@ fn closed_keeping(
         // a comparison or formula it is compared as written.
         let read = keep != Keep::ReadNumbers
             || members.iter().any(|member| read_by_a_read.contains(member));
+        let typed = types.iter().any(|(name, _)| members.contains(name));
         let constant = classes
             .constant(&root)
-            .filter(|constant| !(keep_numbers && read && number(constant)));
-        if keep_numbers && constant.is_none() && classes.constant(&root).is_some() {
-            // The equalities tying the class to its number are kept.
+            .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
+        let typed_within = within
+            .iter()
+            .flatten()
+            .any(|variable| members.contains(variable));
+        if classes.constant(&root).is_some() && (constant.is_none() || typed_within) {
+            // The equalities tying the class to its constant are kept.
             for (at, premise) in body.iter().enumerate() {
                 if consumed[at]
                     && equated(premise).is_some_and(|(this, is)| {
@@ -245,8 +272,15 @@ fn closed_keeping(
                     })
                 {
                     consumed[at] = false;
+                    if !classes.constant(&root).is_some_and(number) {
+                        turned.insert(at);
+                    }
                 }
             }
+        }
+        if constant.is_some() && typed_within {
+            let kept = Syntax::Variable(members[0].clone());
+            keeps.extend(members.iter().map(|member| (member.clone(), kept.clone())));
         }
         let into = match constant {
             Some(constant) => constant.clone(),
@@ -286,9 +320,34 @@ fn closed_keeping(
     let head = crate::pattern::replaced(head, &becomes);
     let body = body
         .iter()
-        .zip(&consumed)
-        .filter(|(_, consumed)| !**consumed)
-        .map(|(premise, _)| crate::pattern::replaced(premise, &becomes))
+        .zip(&within)
+        .enumerate()
+        .filter(|(at, _)| !consumed[*at])
+        .map(|(at, (premise, types))| {
+            // The class whose constant this `=` gives, or whose variable
+            // this `unless` types, keeps its variable here.
+            let kept = |name: &String| match keeps.get(name) {
+                Some(kept) => {
+                    equated(premise).is_some()
+                        || types.iter().any(|typed| keeps.get(typed) == Some(kept))
+                }
+                None => false,
+            };
+            let becomes = becomes
+                .iter()
+                .map(|(name, into)| match kept(name) {
+                    true => (name.clone(), keeps[name].clone()),
+                    false => (name.clone(), into.clone()),
+                })
+                .collect();
+            let premise = crate::pattern::replaced(premise, &becomes);
+            match equated(&premise) {
+                Some((constant @ Syntax::Constant(_), variable)) if turned.contains(&at) => {
+                    equality(variable, constant)
+                }
+                _ => premise,
+            }
+        })
         .collect();
     Ok((head, body))
 }
@@ -598,6 +657,22 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Error> {
     held_by_itself(body, &mut classes, &consumed)
 }
 
+/// Refuses premises, `body`, that tie a variable to a constant the type
+/// written on it does not hold ([`fits`]): the refusal a definition's
+/// closure makes ([`closed`]), made of an effect's, which is not closed.
+/// Premises whose equalities tie a variable to two constants are left to
+/// what refuses them.
+pub(crate) fn mistyped(body: &[Syntax]) -> Result<(), Error> {
+    if types_asserted(body).is_empty() {
+        return Ok(());
+    }
+    let Ok((mut classes, _)) = tie(body, &BTreeSet::new()) else {
+        return Ok(());
+    };
+    let tied = classes.members(&[]);
+    fits(&tied, &classes, body)
+}
+
 /// What a value is, as far as a constant tied to a typed variable can
 /// be told apart from it: numbers are one kind, as the engine compares
 /// them by their value.
@@ -609,6 +684,7 @@ fn kind_of_type(word: &str) -> Option<&'static str> {
         "natural" | "integer" | "float" => Some("a number"),
         "boolean" => Some("a boolean"),
         "entity" => Some("an entity"),
+        "keyword" => Some("a keyword"),
         _ => None,
     }
 }
@@ -628,50 +704,107 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
     }
 }
 
-/// Refuses `constant` tied to `variable` where a premise of `body` types
-/// the variable as another kind of value: a read's `(:type ?v)`.
-fn fits(variable: &str, constant: &Syntax, body: &[Syntax]) -> Result<(), Error> {
-    let Some(given) = kind_of_value(constant) else {
-        return Ok(());
-    };
-    let mut declared: Vec<String> = Vec::new();
-    for premise in body {
-        typed(premise, variable, &mut declared);
-    }
-    for word in declared {
-        if let Some(kind) = kind_of_type(&word)
-            && kind != given
-        {
-            return Err(Error::Refused(format!(
-                "?{variable} is {kind}, as {word} says, and is tied to {constant}, which is \
-                 {given}: the definition would hold of nothing"
-            )));
+/// Refuses a constant a class of `tied` is tied to where a type `body`
+/// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
+/// does not hold it. One written within `unless` refuses nothing: the
+/// premise finds nothing there, and the definition holds. Of several, the
+/// refusal is the first by its own words, so it is one whatever order the
+/// premises are in.
+fn fits(tied: &[(String, Vec<String>)], classes: &Classes, body: &[Syntax]) -> Result<(), Error> {
+    let types = types_asserted(body);
+    let mut refused = Vec::new();
+    for (root, members) in tied {
+        let Some(constant) = classes.constant(root) else {
+            continue;
+        };
+        for (variable, written) in &types {
+            if members.contains(variable)
+                && let Some(why) = misfit(variable, written, constant)
+            {
+                refused.push(why);
+            }
         }
     }
-    Ok(())
+    match refused.into_iter().min() {
+        Some(why) => Err(Error::Refused(why)),
+        None => Ok(()),
+    }
 }
 
-/// The type words `tree` gives `variable`, into `declared`.
-fn typed(tree: &Syntax, variable: &str, declared: &mut Vec<String>) {
-    let Syntax::Application(operator, operand) = tree else {
-        return;
+/// Why `constant` is no value of `variable` as `written` types it.
+fn misfit(variable: &str, written: &Syntax, constant: &Syntax) -> Option<String> {
+    let given = kind_of_value(constant)?;
+    if let Some((cases, _)) = crate::phase::listing(written) {
+        let listed = cases
+            .iter()
+            .any(|case| crate::phase::keyword(case) == *constant);
+        return (!listed).then(|| {
+            format!(
+                "?{variable} is one of the cases {written} lists, and is tied to {constant}, \
+                 which it does not list: the definition would hold of nothing"
+            )
+        });
+    }
+    let word = type_word(written)?;
+    let kind = kind_of_type(&word)?;
+    let held = match kind {
+        "a keyword" => given == "an entity",
+        kind => kind == given,
     };
-    let is_variable = |term: &Syntax| matches!(term, Syntax::Variable(name) if name == variable);
-    // A read's value wrapped in its type: `(:type ?v)` or `(type ?v)`.
-    if let (word @ Syntax::Constant(_), [only]) = (&**operator, operand.items.as_slice())
-        && is_variable(only)
-        && kind_of_type(&word.to_string()).is_some()
-    {
-        declared.push(word.to_string());
+    (!held).then(|| {
+        format!(
+            "?{variable} is {kind}, as {word} says, and is tied to {constant}, which is \
+             {given}: the definition would hold of nothing"
+        )
+    })
+}
+
+/// The word of the type `tree` writes on a term, `(:type ?v)` or
+/// `(type ?v)`.
+fn type_word(tree: &Syntax) -> Option<String> {
+    let Syntax::Application(operator, _) = tree else {
+        return None;
+    };
+    match &**operator {
+        Syntax::Reference(word) => Some(word.clone()),
+        word @ Syntax::Constant(_) => Some(word.to_string()),
+        _ => None,
     }
-    if let (Syntax::Reference(word), [only]) = (&**operator, operand.items.as_slice())
-        && is_variable(only)
-        && kind_of_type(word).is_some()
-    {
-        declared.push(word.clone());
+}
+
+/// Each variable a premise of `body` outside `unless` types, with the type.
+fn types_asserted(body: &[Syntax]) -> Vec<(String, &Syntax)> {
+    let mut found = Vec::new();
+    for premise in body {
+        if premise.applies() != Some("unless") {
+            types_written(premise, &mut found);
+        }
     }
-    for part in operand.items.iter().chain(operand.terms.values()) {
-        typed(part, variable, declared);
+    found
+}
+
+/// Into `found`, each variable `tree` types, `(text ?v)`, `(any ?v)` or
+/// `([:done :todo] ?v)`, with the type as it is written.
+fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            if let [Syntax::Variable(name)] = operand.items.as_slice()
+                && operand.terms.is_empty()
+                && (crate::phase::written_type(tree).is_some()
+                    || matches!(&**operator, Syntax::Constant(_))
+                        && type_word(tree).is_some_and(|word| kind_of_type(&word).is_some()))
+            {
+                found.push((name.clone(), tree));
+            }
+            for part in operand.items.iter().chain(operand.terms.values()) {
+                types_written(part, found);
+            }
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, value)| types_written(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| types_written(item, found)),
+        _ => {}
     }
 }
 
@@ -683,6 +816,13 @@ fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
     };
     let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
     (simple(this) && simple(is)).then_some((this, is))
+}
+
+/// `(this = is)`, as [`equated`] reads it.
+fn equality(this: &Syntax, is: &Syntax) -> Syntax {
+    let items = vec![Syntax::Reference("=".into()), is.clone()];
+    let terms = Default::default();
+    Syntax::Application(Box::new(this.clone()), Parameters { items, terms })
 }
 
 /// Variables tied into classes, each class with at most one constant.

@@ -129,6 +129,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
 mod cold_merge_tests;
 #[cfg(test)]
 mod concept_layer_tests;
@@ -160,6 +162,8 @@ mod keys_tests;
 mod laid_conclusion_tests;
 #[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod long_recursion_tests;
 #[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
@@ -251,6 +255,8 @@ mod unfit_value_tests;
 mod unlike_tests;
 #[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod variable_relation_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
