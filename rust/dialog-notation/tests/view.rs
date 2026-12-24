@@ -2315,6 +2315,7 @@ const FOUND: &str = r#"
     (assert (e:0 :s/has* e:2))
     (assert (e:0 :s/log {"a" e:1}))
     (assert (e:0 :s/log {"b" e:2}))
+    (assert (e:0 :s/block* e:1))
     (assert (e:1 :s/name "n1"))
     (assert (e:2 :s/name "n2"))
     (assert (e:1 :s/tag* "r"))
@@ -2490,6 +2491,40 @@ async fn it_keeps_a_condition_on_what_no_row_shows_with_the_way_to_it() -> Resul
         .await?;
     }
     Ok(())
+}
+
+/// A condition that names what no row shows, and what the page determines,
+/// is read where the rest of it is: by the list inside one of two, though
+/// only the other goes through that.
+#[dialog_common::test]
+async fn it_reads_a_condition_of_what_the_page_determines_in_a_list() -> Result<()> {
+    finds(
+        &[
+            "(?p :s/title _)",
+            "(?p :s/one ?c)",
+            "(?i :s/inside ?m)",
+            "(?m :s/by ?a)",
+            "(?c :s/has* ?q)",
+            "(unless (?c :s/block* ?m))",
+            "(?view = [:main [:div ... #{[:p {:of ?q}]}] [:div ... #{[:p {:of ?i}]}]])",
+        ],
+        r#"<main><div><p of="e:1"></p><p of="e:2"></p></div><div></div></main>"#,
+    )
+    .await?;
+    finds(
+        &[
+            "(?p :s/title _)",
+            "(?p :s/one ?c)",
+            "(?p :s/has* ?m)",
+            "(?m :s/by ?a)",
+            "(?c :s/has* ?q)",
+            "(unless (?c :s/block* ?a))",
+            "(?view = [:main [:div ... #{[:p {:of ?q}]}] \
+              [:div ... #{[:p {:of ?m} ... #{[:p {:of ?a}]}]}]])",
+        ],
+        r#"<main><div><p of="e:1"></p><p of="e:2"></p></div><div><p of="e:1"><p of="e:3"></p></p><p of="e:2"><p of="e:3"></p></p></div></main>"#,
+    )
+    .await
 }
 
 /// Things under their tags, which nothing above leads to; a row of an entry
@@ -2725,7 +2760,13 @@ async fn it_refuses_a_premise_between_two_lists_that_nothing_leads_to() -> Resul
         "{refused:?}"
     );
     finds(
-        &["(?p :s/has* ?m)", "(?m :s/by ?a)", "(?a :s/name ?n)", view],
+        &[
+            "(?p :s/title _)",
+            "(?p :s/has* ?m)",
+            "(?m :s/by ?a)",
+            "(?a :s/name ?n)",
+            view,
+        ],
         r#"<main><div><p of="e:1"></p><p of="e:2"></p></div><div><p of="e:3">n3</p></div></main>"#,
     )
     .await

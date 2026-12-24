@@ -246,7 +246,10 @@ impl<'a> Ways<'a> {
         let mut once: Vec<BTreeSet<String>> = vec![BTreeSet::new(); parts.len()];
         loop {
             let given = self.give_with(parts, shown, subject, &once);
-            let Some((at, name)) = self.shared(parts, shown, subject, &given) else {
+            let missing = self
+                .shared(parts, shown, subject, &given)
+                .or_else(|| self.unnamed(parts, shown, subject, &given));
+            let Some((at, name)) = missing else {
                 return given;
             };
             once[at].insert(name);
@@ -472,6 +475,57 @@ impl<'a> Ways<'a> {
         self.way(from, ends, None, shut).is_some()
     }
 
+    /// A variable that no part has where a condition needs it, no row shows
+    /// and the rows above determine, `?c` of `(unless (?c :c/hides* ?m))`
+    /// beside `(?p :p/one ?c)`: it is had by the outermost part that has
+    /// all else the condition names. The part, and the variable.
+    fn unnamed(
+        &self,
+        parts: &[Part],
+        shown: &[BTreeSet<String>],
+        subject: &[String],
+        given: &[Reads],
+    ) -> Option<(usize, String)> {
+        for (premise, names) in self.read.iter().enumerate() {
+            if self.binds[premise] || given.iter().any(|reads| reads.premises.contains(&premise)) {
+                continue;
+            }
+            // A part stands after those above it.
+            for (at, reads) in given.iter().enumerate() {
+                let known = self.line(parts, subject, given, at);
+                let settled = determined(&known, self.premises, self.functional);
+                let mut missing = names
+                    .iter()
+                    .filter(|name| {
+                        self.of.contains_key(name.as_str()) && !reads.has.contains(*name)
+                    })
+                    .peekable();
+                let hidden = |name: &&String| !shown.iter().any(|shown| shown.contains(*name));
+                if let Some(first) = missing.peek().copied()
+                    && missing.all(|name| hidden(&name) && settled.contains(name))
+                {
+                    return Some((at, first.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// What tells the rows of `at` and of the parts above it apart.
+    fn line(
+        &self,
+        parts: &[Part],
+        subject: &[String],
+        given: &[Reads],
+        at: usize,
+    ) -> BTreeSet<String> {
+        (0..parts.len())
+            .filter(|part| above(parts, *part, at))
+            .flat_map(|part| given[part].tells.iter().cloned())
+            .chain(subject.iter().cloned())
+            .collect()
+    }
+
     /// A variable that parts inside one go through, that no row shows, and
     /// that the part determines: with several of them, or where it is no
     /// further from what the part shows than from what they show, it is the
@@ -507,11 +561,7 @@ impl<'a> Ways<'a> {
                 if owners.contains(&at) || !owners.iter().all(|owner| above(parts, at, *owner)) {
                     continue;
                 }
-                let known: BTreeSet<String> = (0..parts.len())
-                    .filter(|part| above(parts, *part, at))
-                    .flat_map(|part| given[part].tells.iter().cloned())
-                    .chain(subject.iter().cloned())
-                    .collect();
+                let known = self.line(parts, subject, given, at);
                 if !determined(&known, self.premises, self.functional).contains(name) {
                     continue;
                 }
