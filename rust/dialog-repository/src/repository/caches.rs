@@ -1154,7 +1154,7 @@ mod tests {
         let (main, _) = commit(&repository, &operator).await?;
         let revision = main.revision().expect("the commit set a head");
 
-        let snapshot = repository.snapshot_in(&operator, revision.clone());
+        let snapshot = repository.snapshot_in(&operator, revision.clone())?;
         let held = snapshot.caches();
         assert_eq!(held.records.capacity(), 2);
         assert_eq!(held.rewrites.capacity(), 2);
@@ -1167,7 +1167,7 @@ mod tests {
             "what is keyed by version starts cold"
         );
 
-        let unbudgeted = repository.snapshot(revision);
+        let unbudgeted = repository.snapshot(revision)?;
         assert_eq!(unbudgeted.caches().records.capacity(), CACHE_CAPACITY);
         assert_eq!(unbudgeted.caches().spills.budget(), SPILL_CACHE_BUDGET);
         Ok(())

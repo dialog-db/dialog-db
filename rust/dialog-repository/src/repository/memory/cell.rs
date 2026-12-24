@@ -178,11 +178,24 @@ where
         &self,
         edition: Option<memory::Edition<Vec<u8>>>,
     ) -> Result<(), ResolveError> {
+        self.apply_checked(edition, |_| Ok(())).await
+    }
+
+    /// [`apply`](Self::apply) an edition whose content `check` accepts.
+    /// What it refuses never enters the cache, which every clone of the
+    /// cell shares: the cache keeps what it held.
+    pub(crate) async fn apply_checked(
+        &self,
+        edition: Option<memory::Edition<Vec<u8>>>,
+        check: fn(&T) -> Result<(), ResolveError>,
+    ) -> Result<(), ResolveError> {
         match edition {
             None => self.clear(),
             Some(raw) => {
+                let content = self.decode(&raw.content).await?;
+                check(&content)?;
                 self.update(memory::Edition {
-                    content: self.decode(&raw.content).await?,
+                    content,
                     version: raw.version,
                 });
             }
@@ -293,6 +306,16 @@ where
     /// backend. Used to restore cache state across sessions.
     pub fn reset(&self, edition: Edition<T>) {
         self.cache.update(edition);
+    }
+
+    /// Ask `check` about the cached content in place, without cloning it.
+    /// `None` if the cell has not been resolved or published yet.
+    pub(crate) fn inspect<R>(&self, check: impl FnOnce(&T) -> R) -> Option<R> {
+        self.cache
+            .state
+            .read()
+            .as_ref()
+            .map(|observed| check(&observed.edition.content))
     }
 
     /// Capture this cell's current version as a [`Checkpoint`] to publish
