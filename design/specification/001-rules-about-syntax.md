@@ -636,7 +636,10 @@ confirm). A set pattern is closed: a member that fits no part means no match,
 and `...` alone or `... ?other` lets the others through. More specific is decided from the left,
 his words of the same day: two patterns are compared part by part as written
 and the first part that differs decides, so `(assert ?a)` is more specific than
-`(?op :b)`. Open: a part that takes one member.
+`(?op :b)`. He reopened both the same day for two map patterns where neither
+holds the other, which have no left: whether a member is then in both runs, or
+the rule is refused where it is defined. Open with it: a part that takes one
+member.
 
 Two rules of one form are told apart by their entities and never by their
 names, decided on 2026-12-24 and not built: as built, each rule writes its
