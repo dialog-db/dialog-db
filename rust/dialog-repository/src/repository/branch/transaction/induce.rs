@@ -1346,6 +1346,9 @@ fn unprobed_for(why: &Unread) -> CommitError {
 /// the claims naming it. A read this replica's own storage fails to answer,
 /// or answers with bytes that are not the block, fails.
 ///
+/// No tree's read depends on another's, so they are read together, and what
+/// each found is applied in the order of the lines.
+///
 /// For a sync, which merges the claims of a layer and leaves out one whose
 /// triggers do not read: it cannot know which of them a later commit will
 /// look up. A commit looks up the ones it touches
@@ -1355,25 +1358,28 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
     lines: &[DurableLayer],
     env: &Env,
 ) -> Result<bool, CommitError> {
-    let mut faulted = false;
-    for durable in lines {
-        let Some(revision) = &durable.revision else {
-            continue;
-        };
+    let unread = lines.iter().filter_map(|durable| {
+        let revision = durable.revision.as_ref()?;
         let view = durable.view_at(Some(revision));
-        let cache = view.rule_cache();
-        let tree = *revision.tree.hash();
-        if cache.probed(&tree) {
-            continue;
-        }
-        let Err(error) = read_triggers(&view, env).await else {
-            cache.record_probed(tree);
-            continue;
+        let probed = view.rule_cache().probed(revision.tree.hash());
+        (!probed).then_some((revision, view))
+    });
+    let read = join_all(unread.map(|(revision, view)| async move {
+        let reads = match read_triggers(&view, env).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let local = Local(erased(env));
+                let locally = async { Ok(read_triggers(&view, &local).await?) };
+                judge(error.into(), locally).await?
+            }
         };
-        let local = Local(erased(env));
-        let locally = async { Ok(read_triggers(&view, &local).await?) };
-        match judge(error.into(), locally).await? {
-            Ok(()) => cache.record_probed(tree),
+        Ok::<_, CommitError>((revision, view, reads))
+    }));
+    let mut faulted = false;
+    for read in read.await {
+        let (revision, view, reads) = read?;
+        match reads {
+            Ok(()) => view.rule_cache().record_probed(*revision.tree.hash()),
             Err(why) => {
                 state.fault(&revision.tree, why);
                 faulted = true;
@@ -1383,12 +1389,13 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
     Ok(faulted)
 }
 
-/// Read both rule trigger indexes of the committed tree at `view`, whole.
+/// Read both rule trigger indexes of the committed tree at `view`, whole and
+/// at once.
 async fn read_triggers<Env: TreeEnv>(view: &View<'_>, env: &Env) -> Result<(), DialogCorpusError> {
-    for trigger in [Watch::On, Watch::Reads] {
-        read_committed(view, Selector::new().the(trigger.attribute()), env).await?;
-    }
-    Ok(())
+    let whole =
+        |trigger: Watch| read_committed(view, Selector::new().the(trigger.attribute()), env);
+    let (on, reads) = join!(whole(Watch::On), whole(Watch::Reads));
+    on.and(reads).map(|_| ())
 }
 
 /// The trigger-index attributes, built once.
