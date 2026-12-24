@@ -247,11 +247,9 @@ mod tests {
         let env = Listening::to(Some(Likelihood::Needed));
         let mut read = Box::pin(pipelined(rows(1000), &env, probe));
         let mut held = Vec::new();
-        for taken in 1..=3 {
+        for _ in 1..=3 {
             read.next().await.expect("a row")?;
-            if matches!(taken, 1 | 2 | 3) {
-                held.push(env.hinted.lock().expect("no panic").len());
-            }
+            held.push(env.hinted.lock().expect("no panic").len());
         }
         assert_eq!(
             held,
@@ -279,7 +277,7 @@ mod tests {
         let mut hinted = Vec::new();
         for taken in 1..=18 {
             read.next().await.expect("a row")?;
-            if matches!(taken, 16 | 17 | 18) {
+            if matches!(taken, 16..=18) {
                 hinted.push(env.hinted.lock().expect("no panic").len());
             }
         }
