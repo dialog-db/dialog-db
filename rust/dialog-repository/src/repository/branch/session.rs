@@ -10,7 +10,7 @@ use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::{CorpusNode, selector_range};
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
     Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
@@ -37,7 +37,7 @@ use dialog_query::source::{
 };
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
-use dialog_search_tree::Manifest;
+use dialog_search_tree::{KeyRanges, Manifest};
 use futures_util::future::try_join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
@@ -65,18 +65,18 @@ use crate::rules::error::{Hydrated, Laid, RuleError, judge, laid, stored_as};
 use crate::rules::is_rule_attribute;
 use crate::rules::source;
 use crate::rules::{
-    Derivations, FactsKey, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver,
-    Selecting, Without, assemble, builtin, builtin_derived, builtin_derives, builtin_deriving,
-    conclusion_attr, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
-    error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities, source_attr,
-    source_bytes, source_selector,
+    Derivations, FactsKey, Kept, Learned, LeftOut, RULE_FACTS, RuleDemand, RuleKey, RuleRead, Said,
+    SaidOver, Selecting, Without, assemble, builtin, builtin_derived, builtin_derives,
+    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    derives_selector, dormant_attr, error_attr, head_onto, invalid_attr, quarantined_attr,
+    rule_entities, source_attr, source_bytes, source_selector, transient_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
 };
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
-use crate::{Branch, Ephemeral, Moment, RemoteSite, Row, Snapshot, Staged};
+use crate::{Branch, Ephemeral, Index as CorpusIndex, Moment, RemoteSite, Row, Snapshot, Staged};
 use dialog_query::notation::{NAMESPACE, is_laid_only};
 use dialog_query::rule::source::{
     SourceMap, SourceMapError, body_variables, invalid_attr as source_invalid_attr,
@@ -2979,6 +2979,22 @@ impl Provider<LeaveOut> for QueryEnv<'_> {
     }
 }
 
+/// Whether `relation` is one of dialog's own, which may be answered from what
+/// this process knows, as `dialog.rule/quarantined` is, and not from facts
+/// whose change can be seen. Those the notation names for a rule are not.
+fn is_answered_by_dialog(relation: &CorpusRelation) -> bool {
+    let relation = relation.to_string();
+    relation.starts_with("dialog.") && !relation.starts_with(NAMESPACE)
+}
+
+/// What selects every fact of each of `relations`.
+fn reading(
+    relations: &BTreeSet<CorpusRelation>,
+) -> impl Iterator<Item = Selector<Constrained>> + '_ {
+    let relations = relations.iter().cloned();
+    relations.map(|relation| Selector::new().the(relation))
+}
+
 #[dialog_capability::provider]
 impl Provider<Settled> for QueryEnv<'_> {
     async fn execute(&self, input: Settled) -> Result<Verdict, EvaluationError> {
@@ -2991,17 +3007,36 @@ impl Provider<Settled> for QueryEnv<'_> {
                 rounds: 0,
             });
         }
-        Ok(match (self.facts_key(), self.sources.first()) {
-            (Some(facts), Some(source)) => {
-                let cache = source.as_view().rule_cache();
-                let mut found = cache.settled(facts, &input.component);
-                // A query whose reads are recorded has to make every one a
-                // rule left out makes too: a change of what it reads may let
-                // it end.
-                found.rules = found.rules.filter(|_| self.demand.is_none());
-                found
+        let (Some(facts), Some(source)) = (self.facts_key(), self.sources.first()) else {
+            return Ok(Verdict::default());
+        };
+        let cache = source.as_view().rule_cache();
+        let (over, mut kept, before) = cache.settled(&facts, &input.component);
+        if let Some((at, last)) = before
+            && Box::pin(self.stands(&at, &facts, &last)).await
+        {
+            cache.settle(&facts, over, input.component, last.clone());
+            kept = Some(last);
+        }
+        // A query whose reads are recorded takes a verdict with all that may
+        // change it, which only what the rules left out read may be.
+        if let (Some(last), Some(demand)) = (&kept, &self.demand) {
+            match &last.reads {
+                Some(reads) => {
+                    let format = self.format().await;
+                    let manifest = &format
+                        .map_err(|e| EvaluationError::Store(format!("the lines' format: {e:?}")))?
+                        .manifest;
+                    for selector in reading(reads) {
+                        demand.record(&selector, manifest);
+                    }
+                }
+                None => kept = None,
             }
-            _ => Verdict::default(),
+        }
+        Ok(Verdict {
+            over: Some(over),
+            rules: kept.map(|kept| kept.rules.clone()),
         })
     }
 }
@@ -3016,12 +3051,25 @@ impl Provider<Unsettled> for QueryEnv<'_> {
             component,
             rules,
             over,
+            reads,
         } = input;
         if let (Some(over), Some(facts)) = (over, self.facts_key())
             && let Some(source) = self.sources.first()
         {
             let cache = source.as_view().rule_cache();
-            cache.settle(facts, over, component.clone(), rules.clone());
+            let rules = rules.clone();
+            let reads = reads.filter(|reads| !reads.iter().any(is_answered_by_dialog));
+            let plain = reads.as_ref().is_some_and(|reads| self.lays_nothing(reads));
+            let kept = Arc::new(Kept {
+                rules,
+                reads,
+                plain,
+            });
+            let _new = cache.settle(&facts, over, component.clone(), kept);
+            #[cfg(test)]
+            if _new {
+                cache.note_judged();
+            }
         }
         let skipped = LeftOut::of(
             rules
@@ -3521,10 +3569,80 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// Whether this query's own overlay, the branch's metadata and what the
+    /// caller laid over it, holds no fact of `relations` and hides none.
+    fn lays_nothing(&self, relations: &BTreeSet<CorpusRelation>) -> bool {
+        let mut selectors = reading(relations);
+        self.overlay.hides_nothing()
+            && selectors.all(|selector| self.overlay.scan(&selector).is_empty())
+    }
+
+    /// Whether what was found over the facts of `before` holds over those of
+    /// `now`, the ones this query reads: whether no rule changed, and no fact of
+    /// a relation it rests on ([`Kept::reads`]). `false` also where that cannot be told.
+    async fn stands(&self, before: &FactsKey, now: &FactsKey, kept: &Kept) -> bool {
+        let Some(reads) = &kept.reads else {
+            return false;
+        };
+        if before.lines.len() != now.lines.len() || before.overlays.len() != now.overlays.len() {
+            return false;
+        }
+        let lines = (0..self.sources.len()).map(|index| self.line_overlay(index));
+        if !(kept.plain && self.lays_nothing(reads))
+            || lines
+                .zip(&before.overlays)
+                .any(|(overlay, before)| overlay.touched_since(before, reads))
+        {
+            return false;
+        }
+        let Ok(format) = self.format().await else {
+            return false;
+        };
+        for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
+            let (from, to) = (&before.lines[index], &now.lines[index]);
+            if from == to {
+                continue;
+            }
+            // A line that a commit moved may be known to hold the rules it
+            // did. One that a pull moved is not, so its rules are compared.
+            let same = before.rules.lines[index] == now.rules.lines[index];
+            let rules = [
+                Selector::new().the_starting_with(RULE_FACTS),
+                Selector::new().the(transient_attr()),
+            ];
+            let rules = rules.into_iter().filter(|_| !same);
+            let mut cover = KeyRanges::default();
+            for selector in reading(reads).chain(rules) {
+                cover.insert(selector_range(&selector, &line.manifest));
+            }
+            let cover = [&cover];
+            let at = |root: &Option<[u8; 32]>| match root {
+                Some(root) => CorpusIndex::at(source.as_view().subject(), Blake3Hash::from(*root)),
+                None => CorpusIndex::empty_in(source.as_view().subject()),
+            };
+            let (from, to) = (at(from), at(to));
+            let changes = from.differentiate_covered(&to, &cover, &self.env, &self.env);
+            let mut changes = Box::pin(changes);
+            if !matches!(changes.try_next().await, Ok(None)) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// All that this query reads, rules and facts, where that can be named in
     /// full. Not for a query through a stack's layers, or beside staged writes.
     fn facts_key(&self) -> Option<FactsKey> {
-        let plain = self.layered.is_none() && self.layers.is_empty();
+        // A subscription names its one line as no layer.
+        let beside = self.layered.as_deref().is_some_and(|layered| {
+            !layered.memories.is_empty()
+                || layered.names.iter().any(Option::is_some)
+                || !layered.channels.is_empty()
+                || layered.session.is_some()
+                || !layered.unshared.is_empty()
+                || layered.without.is_some()
+        });
+        let plain = !beside && self.layers.is_empty();
         plain.then(|| FactsKey {
             rules: self.rule_key(),
             lines: self

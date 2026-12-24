@@ -74,7 +74,6 @@ use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
 use dialog_query::session::Quarantine;
-use dialog_query::source::Verdict;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
 use dialog_query::{
@@ -97,6 +96,9 @@ pub(crate) use dialog_query::rule::statement::{
     quarantined_attr, reads_attr, source_attr,
 };
 
+/// What every `dialog.rule/*` attribute starts with.
+pub(crate) const RULE_FACTS: &str = "dialog.rule/";
+
 /// Whether facts of `the` are rule facts: every `dialog.rule/*` attribute
 /// and the `dialog.concept/transient` marker. Rule resolution reads
 /// nothing else, so a layer's rule facts name every rule set assembled
@@ -104,7 +106,7 @@ pub(crate) use dialog_query::rule::statement::{
 /// they were.
 pub(crate) fn is_rule_attribute(the: &Relation) -> bool {
     let name = the.as_str();
-    name.starts_with("dialog.rule/") || name == "dialog.concept/transient"
+    name.starts_with(RULE_FACTS) || name == "dialog.concept/transient"
 }
 
 /// The `dialog.concept/transient` marker attribute. A concept carrying it
@@ -555,6 +557,16 @@ pub(crate) struct RuleKey {
     pub(crate) without: Without,
 }
 
+impl RuleKey {
+    /// Whether the overlays and staged writes hold the rule facts those of
+    /// `other` do. The lines may hold others.
+    fn lays_what(&self, other: &Self) -> bool {
+        self.overlays == other.overlays
+            && self.staged == other.staged
+            && self.without == other.without
+    }
+}
+
 /// All that a query of lines alone reads: their rules, the root of each
 /// line's tree, and what each overlay holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -562,6 +574,18 @@ pub(crate) struct FactsKey {
     pub(crate) rules: RuleKey,
     pub(crate) lines: Vec<Root>,
     pub(crate) overlays: Vec<EphemeralRevision>,
+}
+
+/// The rules a recursion is evaluated without, kept.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    pub(crate) rules: Vec<Quarantine>,
+    /// The relations whose facts alone decide it, where some rule is left
+    /// out and they can be named.
+    pub(crate) reads: Option<BTreeSet<Relation>>,
+    /// Whether the query it was found by laid nothing over the branch that
+    /// `reads` names: then it is the branch's, for any such query.
+    pub(crate) plain: bool,
 }
 
 /// The rules each recursion is evaluated without, by its concepts.
@@ -649,9 +673,10 @@ struct RuleCacheInner {
     unsettled: Vec<(RuleKey, Verdicts)>,
     /// The same, by all the rules and facts read, so a query over them again
     /// need not judge again. Any commit, pull or write to an overlay gives
-    /// another key. The newest few keys are kept, each under a number that
-    /// names it.
-    settled: VecDeque<(FactsKey, u64, Verdicts)>,
+    /// another key, under which a verdict is kept on while no fact its
+    /// recursion reads changed. The newest few keys are kept, each under a
+    /// number that names it.
+    settled: VecDeque<(FactsKey, u64, BTreeMap<Vec<Entity>, Arc<Kept>>)>,
     /// The number of the next key of `settled`.
     settled_next: u64,
     /// How many times a recursion was judged, for a test to tell a verdict
@@ -1061,51 +1086,68 @@ impl RuleCache {
         inner.failing.iter().any(|node| component.contains(node))
     }
 
-    /// What was found of the recursion through `component` over `facts`, and
-    /// the number that names them.
-    pub(crate) fn settled(&self, facts: FactsKey, component: &[Entity]) -> Verdict {
+    /// What was found of the recursion through `component` over `facts`, with
+    /// the number that names them. Where nothing was, what was last found over
+    /// other lines under the same rules laid over them, with what those were:
+    /// it holds here too if no rule and none of its [`Kept::reads`] changed
+    /// since.
+    pub(crate) fn settled(
+        &self,
+        facts: &FactsKey,
+        component: &[Entity],
+    ) -> (u64, Option<Arc<Kept>>, Option<(FactsKey, Arc<Kept>)>) {
         let mut inner = self.inner.write();
-        if let Some((_, over, verdicts)) = inner.settled.iter().find(|(at, ..)| *at == facts) {
-            return Verdict {
-                over: Some(*over),
-                rules: verdicts.get(component).cloned(),
-            };
-        }
-        let over = inner.settled_next;
-        inner.settled_next += 1;
-        if inner.settled.len() == SPELLINGS {
-            inner.settled.pop_front();
-        }
-        inner.settled.push_back((facts, over, BTreeMap::new()));
-        Verdict {
-            over: Some(over),
-            rules: None,
+        let found = inner.settled.iter().find(|(at, ..)| at == facts);
+        let (over, kept) = match found {
+            Some((_, over, verdicts)) => (Some(*over), verdicts.get(component).cloned()),
+            None => (None, None),
+        };
+        let before = kept.is_none().then(|| {
+            let mut newest = inner.settled.iter().rev();
+            newest.find_map(|(at, _, verdicts)| {
+                let kept = verdicts.get(component)?;
+                (at.rules.lays_what(&facts.rules) && kept.reads.is_some())
+                    .then(|| (at.clone(), kept.clone()))
+            })
+        });
+        let over = over.unwrap_or_else(|| {
+            let over = inner.settled_next;
+            inner.settled_next += 1;
+            if inner.settled.len() == SPELLINGS {
+                inner.settled.pop_front();
+            }
+            let new = (facts.clone(), over, BTreeMap::new());
+            inner.settled.push_back(new);
+            over
+        });
+        (over, kept, before.flatten())
+    }
+
+    /// Keeps what was found of the recursion through `component` over `facts`,
+    /// if those are still the ones `over` named when the evaluation began.
+    /// `true` where nothing was kept of it there yet.
+    pub(crate) fn settle(
+        &self,
+        facts: &FactsKey,
+        over: u64,
+        component: Vec<Entity>,
+        kept: Arc<Kept>,
+    ) -> bool {
+        let mut inner = self.inner.write();
+        let mut keys = inner.settled.iter_mut();
+        match keys.find(|(at, named, _)| *named == over && at == facts) {
+            Some((_, _, verdicts)) if !verdicts.contains_key(&component) => {
+                verdicts.insert(component, kept);
+                true
+            }
+            _ => false,
         }
     }
 
-    /// Keeps that the recursion through `component` is evaluated without
-    /// `rules` over `facts`, if those are still the ones `over` named when the
-    /// evaluation began.
-    pub(crate) fn settle(
-        &self,
-        facts: FactsKey,
-        over: u64,
-        component: Vec<Entity>,
-        rules: Vec<Quarantine>,
-    ) {
-        let mut inner = self.inner.write();
-        let kept = inner.settled.iter_mut();
-        for (at, named, verdicts) in kept {
-            if *named == over && *at == facts {
-                let known = verdicts.insert(component, rules).is_some();
-                #[cfg(test)]
-                {
-                    inner.times_judged += usize::from(!known);
-                }
-                let _ = known;
-                return;
-            }
-        }
+    /// Counts that a recursion was judged.
+    #[cfg(test)]
+    pub(crate) fn note_judged(&self) {
+        self.inner.write().times_judged += 1;
     }
 
     /// How many times a recursion was judged.

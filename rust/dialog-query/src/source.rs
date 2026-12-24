@@ -5,6 +5,7 @@ use dialog_capability::Command;
 
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
+use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::rule::statement::Reach;
 use crate::session::Quarantine;
@@ -94,11 +95,15 @@ pub struct Unsettled {
     /// What the environment answered to [`Settled`] before the evaluation
     /// began: over which facts it was.
     pub over: Option<u64>,
+    /// The relations the recursion and all it rests on read, where rules
+    /// were left out and that can be named in full. While no fact of one
+    /// changes, the same rules are left out.
+    pub reads: Option<BTreeSet<CorpusRelation>>,
 }
 
 /// Command asking the environment which rules it was last told a recursion
-/// is evaluated without ([`Unsettled`]), over the very rules and facts read
-/// now. Which they are follows from those alone, so an evaluation need not
+/// is evaluated without ([`Unsettled`]), where the rules and facts it reads are
+/// still those. Which they are follows from those alone, so an evaluation need not
 /// find out again. An environment that keeps nothing, or that has to know all
 /// that a rule reads, answers the default. One that fails ends the evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
