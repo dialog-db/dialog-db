@@ -22,9 +22,13 @@ fail() { echo "not landed: $*" >&2; exit 1; }
 [[ "$(gh api "$repo/pulls/$number" --jq .base.ref)" == "$base" ]] || fail "it does not go into $base"
 
 # `Deploy Site` runs on main only; every other check has to have succeeded.
-runs=$(gh api "$repo/commits/$head/check-runs?per_page=100" --jq '.check_runs|length')
-bad=$(gh api "$repo/commits/$head/check-runs?per_page=100" --jq \
-  '[.check_runs[]|select(.conclusion!="success" and (.name=="Deploy Site" and .conclusion=="skipped"|not))]|length')
+# Of several runs of one check on this head the newest counts: a label starts
+# `Baseline guard` again and cancels the run before it.
+newest='[.check_runs|group_by(.name)[]|max_by(.id)]'
+checks="$repo/commits/$head/check-runs?per_page=100"
+runs=$(gh api "$checks" --jq "$newest|length")
+bad=$(gh api "$checks" --jq \
+  "$newest"'|map(select(.conclusion!="success" and (.name=="Deploy Site" and .conclusion=="skipped"|not)))|length')
 [[ "$bad" == 0 && "$runs" -ge 12 ]] || fail "$bad of $runs checks are not green"
 
 git fetch -q origin "$base" "$head"
