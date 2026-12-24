@@ -1,0 +1,12 @@
+diff --git a/rust/dialog-remote-fs/src/fs/simulation.rs b/rust/dialog-remote-fs/src/fs/simulation.rs
+index 0507b7ef7..7e385de0a 100644
+--- a/rust/dialog-remote-fs/src/fs/simulation.rs
++++ b/rust/dialog-remote-fs/src/fs/simulation.rs
+@@ -213,6 +213,7 @@ static GET_LEDGER: std::sync::Mutex<Option<std::collections::HashMap<String, Get
+ /// Record one `archive.get` outcome: `bytes` is `Some(len)` when the
+ /// remote returned the block and `None` when it did not hold it.
+ pub(crate) fn record_get(key: String, bytes: Option<usize>) {
++    if std::env::var("SHOW").is_ok() { println!("CLOCK {:?} GET {} {:?} bytes", tokio::time::Instant::now(), &key[..8.min(key.len())], bytes); }
+     let mut ledger = GET_LEDGER.lock().expect("get ledger lock poisoned");
+     let record = ledger.get_or_insert_default().entry(key).or_default();
+     record.requests += 1;
