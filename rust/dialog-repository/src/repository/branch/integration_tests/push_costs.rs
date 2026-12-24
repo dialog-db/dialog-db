@@ -143,3 +143,94 @@ async fn it_counts_a_push_after_a_fast_forward_pull(s3: S3Address) -> Result<()>
     );
     Ok(())
 }
+
+/// A replica pushed its merge, then a pull took another replica's merge of
+/// the same writes in its place (#1490). Its next push lands with one read of
+/// the remote's head and one write of it, and asks the remote nothing, as
+/// the push of a write does.
+#[dialog_common::test]
+async fn it_counts_a_push_after_our_merge_was_dropped(s3: S3Address) -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, _) = setup_repo_with_s3_remote(&operator, &profile, &s3, "cost-dropped").await?;
+    let remote = connect("shared", s3_site_address(&s3), repo.did(), &operator)
+        .await?
+        .branch("main")
+        .open()
+        .perform(&operator)
+        .await?;
+    let mut replicas = Vec::new();
+    for at in ["one", "two"] {
+        let session = profile
+            .session(at.as_bytes())
+            .space(profile.state())
+            .allow(Subject::any())
+            .await?;
+        let branch = repo.branch(at).open().perform(&session).await?;
+        branch
+            .commit(stream::iter(vec![named(&format!("user:{at}"), at)]))
+            .perform(&session)
+            .await?;
+        let written = branch.revision().expect("a write");
+        replicas.push((branch, session, written));
+    }
+    // Each merges what the other wrote, at the same moment.
+    for (at, from) in [(0, 1), (1, 0)] {
+        let theirs = repo
+            .branch(format!("written-{from}"))
+            .open()
+            .perform(&operator)
+            .await?;
+        theirs
+            .reset(replicas[from].2.clone())
+            .perform(&operator)
+            .await?;
+        let (branch, session, _) = &replicas[at];
+        branch
+            .pull(crate::Download::MinimalRanges)
+            .from(&theirs)
+            .perform(session)
+            .await?;
+    }
+    replicas.sort_by_key(|(branch, ..)| branch.revision().expect("a merge").version());
+    let [(lesser, session, _), (greater, ..)] = &replicas[..] else {
+        unreachable!("two replicas");
+    };
+    let env = Counting::new(session.clone());
+    lesser.push().to(&remote).perform(&env).await?;
+    lesser
+        .pull(crate::Download::MinimalRanges)
+        .from(greater)
+        .perform(&env)
+        .await?;
+    assert_eq!(
+        lesser.revision(),
+        greater.revision(),
+        "our merge is dropped"
+    );
+
+    let heads = |env: &Counting<_>| {
+        let of = |kind: &str| -> u64 {
+            env.snapshot()
+                .iter()
+                .filter(|(name, _)| name.contains("Fork<") && name.contains(kind))
+                .map(|(_, count)| count)
+                .sum()
+        };
+        (of("memory::Resolve"), of("memory::Publish"))
+    };
+    env.reset();
+    lesser.push().to(&remote).perform(&env).await?;
+    assert_eq!(tally("after our merge was dropped", &env), (0, 0));
+    let dropped = heads(&env);
+
+    lesser
+        .commit(stream::iter(vec![named("user:three", "three")]))
+        .perform(&env)
+        .await?;
+    env.reset();
+    lesser.push().to(&remote).perform(&env).await?;
+    assert_eq!(tally("of a write", &env), (0, 0));
+    assert_eq!(dropped, heads(&env), "as the push of a write");
+    assert_eq!(dropped, (1, 1), "one read of the head, one write");
+    Ok(())
+}
