@@ -1,20 +1,23 @@
 //! The rules about syntax of a text, compiled, and the rounds that
 //! expand forms by them. See the [module](super).
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 
 use base58::ToBase58 as _;
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Changes, Entity, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
-use dialog_query::{AttributeDescriptor, ConceptQuery, DeductiveRule};
-use dialog_repository::{Ephemeral, QueryLayer};
+use dialog_query::{AttributeDescriptor, ConceptQuery};
+use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
 use serde_json::json;
 
-use super::lower::{
-    self, CLAIMS, Conclusion, FRESH, KEY_ATTRIBUTE, Lowered, OPERATOR_ATTRIBUTE, VALUE_ATTRIBUTE,
-};
+use super::fit;
+use super::lower::{self, CLAIMS, Conclusion, FRESH, Head, Lowered, Pattern, Reads, Takes};
 use crate::live::Reader;
-use crate::phase::expand::{DEEPEST, GROWTH, SPARE, STEPS, several};
+use crate::pattern::every::{GaveUp, MOST, every};
+use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
+use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
 use crate::phase::{self, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, tagged};
@@ -31,26 +34,83 @@ pub struct Rules {
     /// The words the rules' patterns apply: a form of another word is
     /// none of theirs.
     words: BTreeSet<String>,
-    /// Every lowered rule, compiled.
-    rules: Vec<DeductiveRule>,
     /// The notation's own rules, which bring a form a document writes
     /// to its core forms.
     prelude: phase::Rules,
     /// For each relation a rule concludes about a form: the query of
-    /// it over every form, and the rules laid over that query alone.
-    asks: Vec<(Conclusion, ConceptQuery, Vec<DeductiveRule>)>,
-    operator: AttributeDescriptor,
-    value: AttributeDescriptor,
-    key: AttributeDescriptor,
+    /// it over every form, and the rules laid over it, every lowered
+    /// rule and the ones of that query alone, as the facts a query
+    /// layer holds them as. They are the same for every round, so they
+    /// are written once here and not once a query.
+    asks: Vec<(Conclusion, ConceptQuery, Changes)>,
+    /// The rule sets the queries assemble, kept from one round to the
+    /// next and from one text of forms to the next: the rules change
+    /// when a text of rules is read again, which makes another of
+    /// these, and never between two rounds.
+    kept: KeptRules,
+    /// Each pattern the rules read a form by, once, with the attributes
+    /// the forms that fit it are kept under.
+    patterns: Vec<Read>,
+    /// The patterns of each word, by their place in `patterns`.
+    by_word: BTreeMap<String, Vec<usize>>,
+    /// The place of each pattern in `patterns`, by its name.
+    by_name: HashMap<String, usize>,
+    /// The template of each conclusion a rule fills, by its key.
+    heads: HashMap<String, Head>,
+}
+
+/// A pattern the rules read a form by, and the attributes of its facts.
+#[derive(Debug)]
+struct Read {
+    said: Pattern,
+    /// That a form fits.
+    fits: AttributeDescriptor,
+    /// Each way a form fits, an entity.
+    way: AttributeDescriptor,
+    /// What each kept variable took.
+    parts: Vec<AttributeDescriptor>,
+    /// Whether a template is filled with a part it took: the ways a
+    /// form fits it are held until the round is concluded.
+    carried: bool,
+    /// The rules that read a form by it, for a refusal to name.
+    rules: Vec<String>,
 }
 
 /// The forms of a round as the facts they are kept as.
 #[derive(Debug)]
 pub struct Held {
-    /// The entity of each form, in the order given.
-    entities: Vec<Entity>,
     /// The facts of each form, a form given twice once.
     facts: Vec<ConceptStatement>,
+    /// What is held of the forms beside their facts.
+    forms: Forms,
+}
+
+/// The forms of a round as the driver holds them while the engine is
+/// asked about their facts.
+#[derive(Debug, Default)]
+pub struct Forms {
+    /// The entity of each form, in the order given.
+    entities: Vec<Entity>,
+    /// For each form, the first form given that is the same tree.
+    first: Vec<usize>,
+    /// Why a form is refused before anything is asked about it: a
+    /// pattern of its word gave up matching it.
+    refused: HashMap<usize, Error>,
+    /// Each way a form fits a pattern a template is filled from, by the
+    /// form and the pattern.
+    ways: HashMap<(usize, usize), Vec<Bindings>>,
+}
+
+impl Forms {
+    /// How many forms are held.
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
+    /// Whether no form is held.
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
 }
 
 /// What the engine answered a round: each conclusion about a form, with
@@ -161,6 +221,57 @@ impl Rules {
             Ok(())
         };
         submit(CLAIMS, "a claim of the rules about syntax")?;
+        // Each pattern once, and the claims of what is kept of the forms
+        // that fit it.
+        let attribute = |relation: &str| -> Result<AttributeDescriptor, Error> {
+            serde_json::from_value(
+                json!({ "the": Pattern::attribute(relation), "cardinality": "many" }),
+            )
+            .map_err(|error| refused("the attribute a form is kept under", error))
+        };
+        let mut patterns: Vec<Read> = Vec::new();
+        let mut by_word: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut by_name: HashMap<String, usize> = HashMap::new();
+        let mut heads: HashMap<String, Head> = HashMap::new();
+        for rule in &lowered {
+            for said in &rule.patterns {
+                if by_name.contains_key(&said.id) {
+                    continue;
+                }
+                for claim in said.claims() {
+                    submit(&claim, "a claim of the rules about syntax")?;
+                }
+                by_name.insert(said.id.clone(), patterns.len());
+                by_word
+                    .entry(said.word.clone())
+                    .or_default()
+                    .push(patterns.len());
+                patterns.push(Read {
+                    fits: attribute(&said.fits())?,
+                    way: attribute(&said.way())?,
+                    parts: (0..said.kept.len())
+                        .map(|at| attribute(&said.part(at)))
+                        .collect::<Result<_, _>>()?,
+                    said: said.clone(),
+                    carried: false,
+                    rules: Vec::new(),
+                });
+            }
+            for said in &rule.patterns {
+                let read = &mut patterns[by_name[&said.id]];
+                if !read.rules.contains(&rule.name) {
+                    read.rules.push(rule.name.clone());
+                }
+            }
+            for head in &rule.heads {
+                let mut head = head.clone();
+                head.template = as_read_back(&head.template);
+                for (_, pattern) in &head.carried {
+                    patterns[by_name[pattern]].carried = true;
+                }
+                heads.insert(head.key.clone(), head);
+            }
+        }
         for claim in &claims {
             submit(claim, claim)?;
         }
@@ -200,9 +311,11 @@ impl Rules {
             }
             for step in checked.steps() {
                 if let Step::Query(query) = step {
-                    let mut laid = query.laid.clone();
-                    laid.extend(query.rule.clone());
-                    asks.push((conclusion, query.select.clone(), laid));
+                    let mut layer = QueryLayer::new();
+                    for rule in rules.iter().chain(&query.laid).chain(&query.rule) {
+                        layer = layer.with(rule.clone());
+                    }
+                    asks.push((conclusion, query.select.clone(), layer.changes().clone()));
                 }
             }
         }
@@ -211,20 +324,16 @@ impl Rules {
             .iter()
             .flat_map(|rule| rule.words.iter().cloned())
             .collect();
-        let attribute = |the: &str, kind: &str, many: bool| -> Result<AttributeDescriptor, Error> {
-            let cardinality = if many { "many" } else { "one" };
-            serde_json::from_value(json!({ "the": the, "as": kind, "cardinality": cardinality }))
-                .map_err(|error| refused("the attribute a form is kept under", error))
-        };
         Ok(Rules {
             lowered,
             words,
-            rules,
             prelude,
             asks,
-            operator: attribute(OPERATOR_ATTRIBUTE, "text:", false)?,
-            value: attribute(VALUE_ATTRIBUTE, "composite:map", false)?,
-            key: attribute(KEY_ATTRIBUTE, "text:", true)?,
+            kept: KeptRules::new(),
+            patterns,
+            by_word,
+            by_name,
+            heads,
         })
     }
 
@@ -238,54 +347,141 @@ impl Rules {
         self.words.contains(word)
     }
 
-    /// `forms` as the facts they are kept as: for each, its entity, the
-    /// word it applies, the value its tree is and the name of each of
-    /// its named parts.
+    /// `forms` as the facts they are kept as. Each form is read once by
+    /// every pattern of its word, by the notation's matcher asked for
+    /// every way the form fits ([`every`]), and what is kept of it is
+    /// what the rules read: that it fits a pattern, each way it does
+    /// where a rule tells them apart, and the part each variable took
+    /// that the rest of a rule reads. A part only a template names is
+    /// not kept as a value: the way the form fits is held as the matcher
+    /// gave it, and the template is filled from that.
+    ///
+    /// A form is named by its place among `forms`, a form given twice
+    /// by its first, and nothing of it is written as a value but the
+    /// parts kept.
+    ///
+    /// The patterns of a form's word match it within the budget one
+    /// form may spend ([`FORM_WORK`]), and a pattern gives no more than
+    /// [`MOST`] ways. A form a pattern gives up on is refused, that
+    /// form alone ([`Outcome::Refused`]): nothing is kept of it, and the
+    /// other forms stand.
     pub fn held(&self, forms: &[&Syntax]) -> Result<Held, Error> {
-        let mut entities = Vec::with_capacity(forms.len());
-        let mut facts = Vec::with_capacity(forms.len());
-        let mut seen: BTreeSet<Entity> = BTreeSet::new();
-        for form in forms {
-            let value = form.value()?;
-            let entity: Entity = format!("form:{}", value.reference().as_bytes().to_base58())
-                .parse()
-                .map_err(|error| refused("the entity of a form", error))?;
-            entities.push(entity.clone());
-            if !seen.insert(entity.clone()) {
+        let mut held = Held {
+            facts: Vec::with_capacity(forms.len()),
+            forms: Forms::default(),
+        };
+        let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
+        let entity = |name: String| -> Result<Entity, Error> {
+            name.parse()
+                .map_err(|error| refused("the entity of a form", error))
+        };
+        let resolved = |attribute: &AttributeDescriptor, value: Value| {
+            attribute
+                .resolve(value)
+                .map_err(|error| refused("a fact of a form", error))
+        };
+        for (at, form) in forms.iter().enumerate() {
+            let same = seen.entry(hashed(form)).or_default();
+            if let Some(before) = same.iter().find(|before| forms[**before] == *form) {
+                held.forms
+                    .entities
+                    .push(held.forms.entities[*before].clone());
+                held.forms.first.push(*before);
                 continue;
             }
-            let word = form.applies().unwrap_or_default().to_string();
-            let resolved = |attribute: &AttributeDescriptor, value: Value| {
-                attribute
-                    .resolve(value)
-                    .map_err(|error| refused("a fact of a form", error))
-            };
-            let mut with = vec![
-                resolved(&self.operator, Value::String(word))?,
-                resolved(&self.value, value)?,
-            ];
-            for key in form
-                .operand()
-                .into_iter()
-                .flat_map(|operand| operand.terms.keys())
-            {
-                with.push(resolved(&self.key, Value::String(key.clone()))?);
+            same.push(at);
+            held.forms.first.push(at);
+            // A tree that is kept as no value is refused as it was when
+            // every form was written as one.
+            if !fit::valid(form) {
+                form.value()?;
             }
-            facts.push(ConceptStatement { this: entity, with });
+            let this = entity(format!("form:{at}"))?;
+            held.forms.entities.push(this.clone());
+            let word = form.applies().unwrap_or_default();
+            let Some(indices) = self.by_word.get(word) else {
+                continue;
+            };
+            // Every pattern of the word, within what one form may spend.
+            let (_, own) = grant(form);
+            let (matched, _) = bounded_with(FORM_WORK, 0, own, || {
+                let mut matched = Vec::with_capacity(indices.len());
+                for index in indices {
+                    let read = &self.patterns[*index];
+                    match every(form, &read.said.read, Order::Written) {
+                        Ok(ways) => matched.push((*index, ways)),
+                        Err(gave_up) => return Err((read, gave_up)),
+                    }
+                }
+                Ok(matched)
+            });
+            let matched = match matched {
+                Ok(matched) => matched,
+                Err((read, gave_up)) => {
+                    held.forms
+                        .refused
+                        .insert(at, gave_up_on(form, read, gave_up));
+                    continue;
+                }
+            };
+            let mut with = Vec::new();
+            let mut each = Vec::new();
+            for (index, ways) in matched {
+                let read = &self.patterns[index];
+                if ways.is_empty() {
+                    continue;
+                }
+                if !read.said.each && read.said.kept.is_empty() {
+                    with.push(resolved(&read.fits, Value::Boolean(true))?);
+                } else {
+                    for (number, way) in ways.iter().enumerate() {
+                        let mut parts = Vec::with_capacity(read.parts.len());
+                        for ((attribute, name), takes) in
+                            read.parts.iter().zip(&read.said.kept).zip(&read.said.takes)
+                        {
+                            // A variable under a key the form leaves out
+                            // took nothing: no fact says its part.
+                            if let Some(part) = kept(way, name, *takes)? {
+                                parts.push(resolved(attribute, part)?);
+                            }
+                        }
+                        match read.said.each {
+                            true => {
+                                let way = entity(format!("way:{at}-{index}-{number}"))?;
+                                with.push(resolved(&read.way, Value::Entity(way.clone()))?);
+                                if !parts.is_empty() {
+                                    each.push(ConceptStatement {
+                                        this: way,
+                                        with: parts,
+                                    });
+                                }
+                            }
+                            false => with.append(&mut parts),
+                        }
+                    }
+                }
+                if read.carried {
+                    held.forms.ways.insert((at, index), ways);
+                }
+            }
+            held.facts.append(&mut each);
+            if !with.is_empty() {
+                held.facts.push(ConceptStatement { this, with });
+            }
         }
-        Ok(Held { entities, facts })
+        Ok(held)
     }
 
     /// The facts of `held` in a store in memory: nothing is committed,
     /// and no branch holds it.
-    pub fn stored(&self, held: Held) -> Result<(Ephemeral, Vec<Entity>), Error> {
+    pub fn stored(&self, held: Held) -> Result<(Ephemeral, Forms), Error> {
         let memory = Ephemeral::new();
         for fact in held.facts {
             memory
                 .assert(fact)
                 .map_err(|error| refused("holding a form in memory", error))?;
         }
-        Ok((memory, held.entities))
+        Ok((memory, held.forms))
     }
 
     /// What the rules conclude about the forms `memory` holds: one
@@ -293,11 +489,9 @@ impl Rules {
     pub async fn asked<E: Reader>(&self, memory: &Ephemeral, env: &E) -> Result<Answers, Error> {
         let mut rows = Vec::new();
         for (conclusion, select, laid) in &self.asks {
-            let mut layer = QueryLayer::from(memory);
-            for rule in self.rules.iter().chain(laid) {
-                layer = layer.with(rule.clone());
-            }
-            let (answered, report) = layer
+            let (answered, report) = QueryLayer::from(memory)
+                .with(laid.clone())
+                .keeping(&self.kept)
                 .select(select.clone())
                 .perform(env)
                 .try_report()
@@ -338,13 +532,14 @@ impl Rules {
         Ok(Answers { rows })
     }
 
-    /// What `answers` say about each of `forms`, whose entities are
-    /// `entities`: the values read back into forms, and the rules that
-    /// disagree about a form refused.
+    /// What `answers` say about each of `forms`, held as `held`: each
+    /// template filled with what its rule concluded and with the parts
+    /// its patterns took, the rules that disagree about a form refused,
+    /// and a form its patterns gave up on refused.
     pub fn concluded(
         &self,
         forms: &[&Syntax],
-        entities: &[Entity],
+        held: &Forms,
         answers: Answers,
     ) -> Vec<(Outcome, Vec<String>)> {
         let mut by_form: HashMap<Entity, Vec<(Conclusion, Value)>> = HashMap::new();
@@ -353,10 +548,16 @@ impl Rules {
         }
         forms
             .iter()
-            .zip(entities)
-            .map(|(form, entity)| match by_form.get(entity) {
-                None => (Outcome::Nothing, Vec::new()),
-                Some(said) => outcome(form, said),
+            .zip(&held.entities)
+            .zip(&held.first)
+            .map(|((form, entity), first)| {
+                if let Some(error) = held.refused.get(first) {
+                    return (Outcome::Refused(error.clone()), Vec::new());
+                }
+                match by_form.get(entity) {
+                    None => (Outcome::Nothing, Vec::new()),
+                    Some(said) => self.outcome(form, (*first, held), said),
+                }
             })
             .collect()
     }
@@ -367,9 +568,9 @@ impl Rules {
         forms: &[&Syntax],
         env: &E,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
-        let (memory, entities) = self.stored(self.held(forms)?)?;
+        let (memory, held) = self.stored(self.held(forms)?)?;
         let answers = self.asked(&memory, env).await?;
-        Ok(self.concluded(forms, &entities, answers))
+        Ok(self.concluded(forms, &held, answers))
     }
 
     /// What each of `forms` comes to: the forms it stands for, or why
@@ -742,6 +943,395 @@ impl Rules {
             _ => self.sites(node, path, found),
         }
     }
+
+    /// What the conclusions `said` about `form` come to, and the warnings
+    /// among them.
+    fn outcome(
+        &self,
+        form: &Syntax,
+        held: (usize, &Forms),
+        said: &[(Conclusion, Value)],
+    ) -> (Outcome, Vec<String>) {
+        // Each value concluded, by the relation and then by the rule.
+        let mut by: BTreeMap<Conclusion, BTreeMap<String, Vec<&Value>>> = BTreeMap::new();
+        for (conclusion, value) in said {
+            let Ok(Some(record)) = data::entries(value) else {
+                return (
+                    Outcome::Refused(Error::Read(format!(
+                        "what a rule concluded about {form} by :{} names no rule",
+                        conclusion.written()
+                    ))),
+                    Vec::new(),
+                );
+            };
+            let (Some(Value::String(rule)), Some(_)) = (record.get("rule"), record.get("is"))
+            else {
+                return (
+                    Outcome::Refused(Error::Read(format!(
+                        "what a rule concluded about {form} by :{} names no rule",
+                        conclusion.written()
+                    ))),
+                    Vec::new(),
+                );
+            };
+            by.entry(*conclusion)
+                .or_default()
+                .entry(rule.clone())
+                .or_default()
+                .push(value);
+        }
+        let texts = |conclusion: Conclusion| -> Vec<String> {
+            let mut texts: Vec<String> = by
+                .get(&conclusion)
+                .into_iter()
+                .flat_map(|rules| rules.values().flatten())
+                .filter_map(|value| data::entries(value).ok().flatten())
+                .filter_map(|record| match record.get("is") {
+                    Some(Value::String(text)) => Some(text.clone()),
+                    Some(other) => Some(match self.made(form, held, &record) {
+                        Ok(form) => form.to_string(),
+                        Err(_) => format!("{other:?}"),
+                    }),
+                    None => None,
+                })
+                .collect();
+            texts.sort();
+            texts.dedup();
+            texts
+        };
+        let warnings = texts(Conclusion::Warning);
+        let errors = texts(Conclusion::Error);
+        if !errors.is_empty() {
+            return (
+                Outcome::Refused(Error::Refused(format!("{form}: {}", errors.join("; ")))),
+                warnings,
+            );
+        }
+
+        // The forms each rule concluded by `conclusion`, each with the
+        // entity that names it: two values that say one form are one.
+        //
+        // The name tells a form from another concluded by the same
+        // relation, and one form alone has no other to be told from: it
+        // is not written as a value, and is refused all the same where it
+        // is a tree that is no form (a key or a member written twice, a
+        // name too long).
+        let forms_of =
+            |conclusion: Conclusion| -> Result<BTreeMap<String, BTreeMap<String, Syntax>>, Error> {
+                let mut concluded: BTreeMap<String, BTreeMap<String, Syntax>> = BTreeMap::new();
+                let alone = by
+                    .get(&conclusion)
+                    .is_some_and(|rules| rules.values().map(Vec::len).sum::<usize>() == 1);
+                for (rule, values) in by.get(&conclusion).into_iter().flatten() {
+                    for value in values {
+                        let record = data::entries(value)?.expect("read as a record above");
+                        let made = self.made(form, held, &record)?;
+                        let named = match alone {
+                            true => {
+                                if !fit::valid(&made) {
+                                    made.value()?;
+                                }
+                                String::new()
+                            }
+                            false => Syntax::entity_of(&made.value()?)?.to_string(),
+                        };
+                        concluded
+                            .entry(rule.clone())
+                            .or_default()
+                            .insert(named, made);
+                    }
+                }
+                Ok(concluded)
+            };
+        let settle = || -> Result<Outcome, Error> {
+            let expansions = forms_of(Conclusion::Expansion)?;
+            let mut results = Vec::new();
+            let mut concluding: Vec<String> = Vec::new();
+            for conclusion in [
+                Conclusion::Claim,
+                Conclusion::Induction,
+                Conclusion::Deduction,
+            ] {
+                let concluded = forms_of(conclusion)?;
+                // Every rule that concludes by this relation concludes the
+                // same forms, or they disagree.
+                let mut rules = concluded.iter();
+                if let Some((_, first)) = rules.next()
+                    && rules.any(|(_, other)| !other.keys().eq(first.keys()))
+                {
+                    return Err(Error::Several(
+                        form.to_string(),
+                        concluded.keys().map(|rule| format!("`{rule}`")).collect(),
+                        format!(
+                            "the rules conclude different forms by :{}: {ADVICE}",
+                            conclusion.written()
+                        ),
+                    ));
+                }
+                concluding.extend(concluded.keys().cloned());
+                let mut forms: Vec<Syntax> = concluded
+                    .into_values()
+                    .next()
+                    .map(|forms| forms.into_values().collect())
+                    .unwrap_or_default();
+                forms.sort_by_key(|form| form.to_string());
+                results.extend(forms);
+            }
+            let distinct: BTreeMap<&String, &Syntax> = expansions.values().flatten().collect();
+            match (distinct.len(), results.is_empty()) {
+                (0, true) => Ok(Outcome::Nothing),
+                (0, false) => Ok(Outcome::Results(results)),
+                (_, false) => Err(Error::Refused(format!(
+                    "{form} is given an expansion by {} and a result by {}: a form is expanded \
+                     to another form or stands for its results, not both",
+                    named(expansions.keys()),
+                    named(concluding.iter()),
+                ))),
+                (1, true) => {
+                    let rule = expansions.keys().next().expect("an expansion").clone();
+                    let form = distinct.into_values().next().expect("an expansion").clone();
+                    Ok(Outcome::Expansion { form, rule })
+                }
+                (count, true) if expansions.len() == 1 => Err(Error::Refused(format!(
+                    "{form} is given {count} expansions by the rule {}: a form has one expansion, \
+                     and several forms it stands for are concluded as results, `:syntax/induction*`",
+                    named(expansions.keys()),
+                ))),
+                (_, true) => Err(Error::Several(
+                    form.to_string(),
+                    expansions.keys().map(|rule| format!("`{rule}`")).collect(),
+                    format!("the rules conclude different expansions: {ADVICE}"),
+                )),
+            }
+        };
+        match settle() {
+            Ok(outcome) => (outcome, warnings),
+            Err(error) => (Outcome::Refused(error), warnings),
+        }
+    }
+
+    /// The form a rule concluded, `record` what it concluded about
+    /// `form`, held as `held`: the tree of the value under `is`, or,
+    /// where the rule concluded what fills a template (`by`), the
+    /// template filled by the notation's own filling ([`fill_in`]) with
+    /// what the rule concluded and with the parts its patterns took of
+    /// `form`, as the matcher bound them.
+    fn made(
+        &self,
+        form: &Syntax,
+        (first, held): (usize, &Forms),
+        record: &data::Entries,
+    ) -> Result<Syntax, Error> {
+        let unread = |what: &str| Error::Read(format!("what a rule concluded has no {what}"));
+        let is = record.get("is").ok_or_else(|| unread("value"))?;
+        let Some(Value::String(key)) = record.get("by") else {
+            return tree(is);
+        };
+        let head = self.heads.get(key).ok_or_else(|| unread("template"))?;
+        let values = data::items(is)?.ok_or_else(|| unread("list of values"))?;
+        let ways = match record.get("of") {
+            Some(ways) => data::items(ways)?.ok_or_else(|| unread("list of ways"))?,
+            None => Vec::new(),
+        };
+        if values.len() != head.concluded.len() || ways.len() != head.ways.len() {
+            return Err(unread("value for each variable of its template"));
+        }
+        let mut bindings = Bindings::new();
+        let mut taken: Vec<(&str, &Bindings)> = Vec::new();
+        for (name, pattern) in &head.carried {
+            let way = match taken.iter().find(|(held, _)| held == pattern) {
+                Some((_, way)) => *way,
+                None => {
+                    let index = *self.by_name.get(pattern).ok_or_else(|| unread("pattern"))?;
+                    let number = match head.ways.iter().position(|way| way == pattern) {
+                        None => 0,
+                        Some(at) => match &ways[at] {
+                            Value::Entity(way) => way
+                                .to_string()
+                                .rsplit('-')
+                                .next()
+                                .and_then(|number| number.parse::<usize>().ok())
+                                .ok_or_else(|| unread("way its form fits"))?,
+                            _ => return Err(unread("way its form fits")),
+                        },
+                    };
+                    let way = held
+                        .ways
+                        .get(&(first, index))
+                        .and_then(|ways| ways.get(number))
+                        .ok_or_else(|| unread("way its form fits"))?;
+                    taken.push((pattern, way));
+                    way
+                }
+            };
+            // A variable the form's way left unbound is given nothing,
+            // and stands as the template's own.
+            for key in [name.clone(), row_key(name)] {
+                if let Some(binding) = way.get(&key) {
+                    bindings.insert(key, binding.clone());
+                }
+            }
+        }
+        // A set the engine gave for a variable no premise says gathers
+        // is written as a set where the variable stands as one form.
+        let mut sets: Vec<&str> = Vec::new();
+        for ((name, reads), value) in head.concluded.iter().zip(&head.reads).zip(&values) {
+            let trees = |value: &Value, what: &str| -> Result<Vec<Syntax>, Error> {
+                data::items(value)?
+                    .ok_or_else(|| unread(what))?
+                    .iter()
+                    .map(tree)
+                    .collect()
+            };
+            let row = |value: &Value| -> Result<BTreeMap<String, Syntax>, Error> {
+                data::entries(value)?
+                    .ok_or_else(|| unread("named parts"))?
+                    .iter()
+                    .map(|(label, term)| Ok((label.to_string(), tree(term)?)))
+                    .collect()
+            };
+            match reads {
+                Reads::Part(Takes::One) => {
+                    bindings.insert(name.clone(), Binding::One(tree(value)?));
+                }
+                Reads::Part(Takes::Many) => {
+                    bindings.insert(name.clone(), Binding::Many(trees(value, "list of parts")?));
+                }
+                Reads::Part(Takes::Row) => {
+                    bindings.insert(row_key(name), Binding::Row(row(value)?));
+                }
+                Reads::Part(Takes::ManyRow) => {
+                    let both = data::entries(value)?.ok_or_else(|| unread("parts of a call"))?;
+                    let (Some(items), Some(terms)) = (both.get(ITEMS), both.get(TERMS)) else {
+                        return Err(unread("parts of a call"));
+                    };
+                    bindings.insert(name.clone(), Binding::Many(trees(items, "list of parts")?));
+                    bindings.insert(row_key(name), Binding::Row(row(terms)?));
+                }
+                Reads::Gathered => {
+                    let mut members = trees(value, "set of members")?;
+                    members.retain(|member| *member != Syntax::Blank);
+                    bindings.insert(name.clone(), Binding::Many(members));
+                }
+                Reads::Other => match value {
+                    Value::Composite(composite) if composite.is_set() => {
+                        let mut members = trees(value, "set of members")?;
+                        members.retain(|member| *member != Syntax::Blank);
+                        bindings.insert(name.clone(), Binding::Many(members));
+                        sets.push(name);
+                    }
+                    Value::Composite(composite) if composite.is_list() => {
+                        bindings
+                            .insert(name.clone(), Binding::Many(trees(value, "list of parts")?));
+                    }
+                    Value::Composite(_) if head.rows.contains(name) => {
+                        bindings.insert(row_key(name), Binding::Row(row(value)?));
+                    }
+                    _ => {
+                        bindings.insert(name.clone(), Binding::One(tree(value)?));
+                    }
+                },
+            }
+        }
+        let written;
+        let template = match sets.is_empty() {
+            true => &head.template,
+            false => {
+                written = lower::as_sets(&head.template, &|name| sets.contains(&name));
+                &written
+            }
+        };
+        // Filling spends what one form may, as matching does.
+        let (_, own) = grant(form);
+        let (filled, ran_out) = bounded_with(FORM_WORK, 0, own, || {
+            fill_in(template, &bindings, "", Order::Written)
+        });
+        match (filled, ran_out) {
+            (Ok(filled), _) => Ok(filled),
+            (Err(_), true) => Err(spent(form, &[])),
+            (Err(error), false) => Err(error),
+        }
+    }
+}
+
+/// The field a call's parts with no name are kept under, where a
+/// variable took them and its named parts ([`Takes::ManyRow`]).
+const ITEMS: &str = "items";
+
+/// The field a call's named parts are kept under beside [`ITEMS`].
+const TERMS: &str = "terms";
+
+/// The value the part `name` took in `way` is kept as, by what it
+/// `takes`: a form the value of its tree ([`Syntax::value`]), several a
+/// list of theirs, and named parts a record of theirs. `None` where the
+/// way bound nothing for it.
+fn kept(way: &Bindings, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
+    let list = |trees: &[Syntax]| -> Result<Value, Error> {
+        data::list(
+            trees
+                .iter()
+                .map(Syntax::value)
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+    };
+    let record = |row: &BTreeMap<String, Syntax>| -> Result<Value, Error> {
+        data::map(
+            row.iter()
+                .map(|(label, term)| Ok((label.clone(), term.value()?)))
+                .collect::<Result<Vec<_>, Error>>()?,
+        )
+    };
+    let many = match way.get(name) {
+        Some(Binding::Many(trees)) => Some(trees),
+        _ => None,
+    };
+    let row = match way.get(&row_key(name)) {
+        Some(Binding::Row(row)) => Some(row),
+        _ => None,
+    };
+    Ok(match takes {
+        Takes::One => match way.get(name) {
+            Some(Binding::One(tree)) => Some(tree.value()?),
+            _ => None,
+        },
+        Takes::Many => many.map(|trees| list(trees)).transpose()?,
+        Takes::Row => row.map(record).transpose()?,
+        Takes::ManyRow => match (many, row) {
+            (Some(trees), Some(row)) => {
+                Some(data::map([(ITEMS, list(trees)?), (TERMS, record(row)?)])?)
+            }
+            _ => None,
+        },
+    })
+}
+
+/// The refusal of `form`, which the pattern `read` gave up matching.
+fn gave_up_on(form: &Syntax, read: &Read, gave_up: GaveUp) -> Error {
+    match gave_up {
+        GaveUp::Ways => Error::Refused(format!(
+            "{form}: the pattern {} of {} matches it in more than {MOST} ways. Each way is a \
+             fact the rule reads, so the form is refused rather than given some of them: name \
+             fewer members of a set in one pattern, or one member in each of several rules",
+            read.said.tree,
+            named(read.rules.iter()),
+        )),
+        GaveUp::Budget => spent(form, &read.rules),
+    }
+}
+
+/// The refusal of `form`, whose patterns or whose template ran out of
+/// the budget one form may spend.
+fn spent(form: &Syntax, through: &[String]) -> Error {
+    endless(
+        form,
+        format!(
+            "the {FORM_WORK} units of budget the rules about syntax may spend on one form, \
+             trying a set's members, comparing a map's keys and filling templates (a set \
+             pattern that names the members it wants before members of any shape tries far \
+             less)"
+        ),
+        through.to_vec(),
+    )
 }
 
 /// A written form on its way.
@@ -960,155 +1550,24 @@ fn part_mut<'a>(tree: &'a mut Syntax, path: &[Segment]) -> Option<&'a mut Syntax
     part_mut(next, rest)
 }
 
-/// What the conclusions `said` about `form` come to, and the warnings
-/// among them.
-fn outcome(form: &Syntax, said: &[(Conclusion, Value)]) -> (Outcome, Vec<String>) {
-    // Each value concluded, by the relation and then by the rule.
-    let mut by: BTreeMap<Conclusion, BTreeMap<String, Vec<&Value>>> = BTreeMap::new();
-    for (conclusion, value) in said {
-        let Ok(Some(record)) = data::entries(value) else {
-            return (
-                Outcome::Refused(Error::Read(format!(
-                    "what a rule concluded about {form} by :{} names no rule",
-                    conclusion.written()
-                ))),
-                Vec::new(),
-            );
-        };
-        let (Some(Value::String(rule)), Some(_)) = (record.get("rule"), record.get("is")) else {
-            return (
-                Outcome::Refused(Error::Read(format!(
-                    "what a rule concluded about {form} by :{} names no rule",
-                    conclusion.written()
-                ))),
-                Vec::new(),
-            );
-        };
-        by.entry(*conclusion)
-            .or_default()
-            .entry(rule.clone())
-            .or_default()
-            .push(value);
-    }
-    let texts = |conclusion: Conclusion| -> Vec<String> {
-        let mut texts: Vec<String> = by
-            .get(&conclusion)
-            .into_iter()
-            .flat_map(|rules| rules.values().flatten())
-            .filter_map(|value| data::entries(value).ok().flatten())
-            .filter_map(|record| match record.get("is") {
-                Some(Value::String(text)) => Some(text.clone()),
-                Some(other) => Some(match tree(other) {
-                    Ok(form) => form.to_string(),
-                    Err(_) => format!("{other:?}"),
-                }),
-                None => None,
-            })
-            .collect();
-        texts.sort();
-        texts.dedup();
-        texts
-    };
-    let warnings = texts(Conclusion::Warning);
-    let errors = texts(Conclusion::Error);
-    if !errors.is_empty() {
-        return (
-            Outcome::Refused(Error::Refused(format!("{form}: {}", errors.join("; ")))),
-            warnings,
-        );
-    }
-
-    // The forms each rule concluded by `conclusion`, each with the
-    // entity that names it: two values that say one form are one.
-    let forms_of =
-        |conclusion: Conclusion| -> Result<BTreeMap<String, BTreeMap<String, Syntax>>, Error> {
-            let mut concluded: BTreeMap<String, BTreeMap<String, Syntax>> = BTreeMap::new();
-            for (rule, values) in by.get(&conclusion).into_iter().flatten() {
-                for value in values {
-                    let record = data::entries(value)?.expect("read as a record above");
-                    let made = tree(record.get("is").expect("read above"))?;
-                    let named = made.entity()?.to_string();
-                    concluded
-                        .entry(rule.clone())
-                        .or_default()
-                        .insert(named, made);
-                }
-            }
-            Ok(concluded)
-        };
-    let settle = || -> Result<Outcome, Error> {
-        let expansions = forms_of(Conclusion::Expansion)?;
-        let mut results = Vec::new();
-        let mut concluding: Vec<String> = Vec::new();
-        for conclusion in [
-            Conclusion::Claim,
-            Conclusion::Induction,
-            Conclusion::Deduction,
-        ] {
-            let concluded = forms_of(conclusion)?;
-            // Every rule that concludes by this relation concludes the
-            // same forms, or they disagree.
-            let mut rules = concluded.iter();
-            if let Some((_, first)) = rules.next()
-                && rules.any(|(_, other)| !other.keys().eq(first.keys()))
-            {
-                return Err(Error::Several(
-                    form.to_string(),
-                    concluded.keys().map(|rule| format!("`{rule}`")).collect(),
-                    format!(
-                        "the rules conclude different forms by :{}: {ADVICE}",
-                        conclusion.written()
-                    ),
-                ));
-            }
-            concluding.extend(concluded.keys().cloned());
-            let mut forms: Vec<Syntax> = concluded
-                .into_values()
-                .next()
-                .map(|forms| forms.into_values().collect())
-                .unwrap_or_default();
-            forms.sort_by_key(|form| form.to_string());
-            results.extend(forms);
-        }
-        let distinct: BTreeMap<&String, &Syntax> = expansions.values().flatten().collect();
-        match (distinct.len(), results.is_empty()) {
-            (0, true) => Ok(Outcome::Nothing),
-            (0, false) => Ok(Outcome::Results(results)),
-            (_, false) => Err(Error::Refused(format!(
-                "{form} is given an expansion by {} and a result by {}: a form is expanded \
-                 to another form or stands for its results, not both",
-                named(expansions.keys()),
-                named(concluding.iter()),
-            ))),
-            (1, true) => {
-                let rule = expansions.keys().next().expect("an expansion").clone();
-                let form = distinct.into_values().next().expect("an expansion").clone();
-                Ok(Outcome::Expansion { form, rule })
-            }
-            (count, true) if expansions.len() == 1 => Err(Error::Refused(format!(
-                "{form} is given {count} expansions by the rule {}: a form has one expansion, \
-                 and several forms it stands for are concluded as results, `:syntax/induction*`",
-                named(expansions.keys()),
-            ))),
-            (_, true) => Err(Error::Several(
-                form.to_string(),
-                expansions.keys().map(|rule| format!("`{rule}`")).collect(),
-                format!("the rules conclude different expansions: {ADVICE}"),
-            )),
-        }
-    };
-    match settle() {
-        Ok(outcome) => (outcome, warnings),
-        Err(error) => (Outcome::Refused(error), warnings),
-    }
-}
-
 /// Rules by name, as a refusal lists them.
 fn named<'a>(rules: impl Iterator<Item = &'a String>) -> String {
     let mut names: Vec<String> = rules.map(|rule| format!("`{rule}`")).collect();
     names.sort();
     names.dedup();
     names.join(" and ")
+}
+
+/// The set of `members`, each once: a blank is no member of a set that
+/// has another, and the set of none is the empty set.
+fn set(members: Vec<Syntax>) -> Syntax {
+    let mut kept: Vec<Syntax> = Vec::with_capacity(members.len());
+    for member in members {
+        if member != Syntax::Blank && !kept.contains(&member) {
+            kept.push(member);
+        }
+    }
+    phase::set(kept)
 }
 
 /// The tree a value a rule built keeps.
@@ -1209,14 +1668,74 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
     }
 }
 
-/// The set of `members`, each once: a blank is no member of a set that
-/// has another, and the set of none is the empty set.
-fn set(members: Vec<Syntax>) -> Syntax {
-    let mut kept: Vec<Syntax> = Vec::with_capacity(members.len());
-    for member in members {
-        if member != Syntax::Blank && !kept.contains(&member) {
-            kept.push(member);
+/// A template with each part of it that says one tree as that tree is
+/// read back from the value it is kept as: a set's members in the order
+/// the value keeps them. Such a part is a constant of the lowered rule,
+/// and stands in what the rule concludes as it reads back. A part that
+/// is kept as no value stands as written, for the form filled to be
+/// refused by.
+fn as_read_back(template: &Syntax) -> Syntax {
+    if lower::fixed(template, true) {
+        return template
+            .value()
+            .and_then(|value| tree(&value))
+            .unwrap_or_else(|_| template.clone());
+    }
+    match template {
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(as_read_back(operator)),
+            Parameters {
+                items: operand.items.iter().map(as_read_back).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (label.clone(), as_read_back(term)))
+                    .collect(),
+            },
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (as_read_back(key), as_read_back(value)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(as_read_back).collect()),
+        other => other.clone(),
+    }
+}
+
+/// A number two trees that are the same have the same: what a form
+/// given twice is found by.
+fn hashed(form: &Syntax) -> u64 {
+    fn walk(node: &Syntax, state: &mut DefaultHasher) {
+        std::mem::discriminant(node).hash(state);
+        match node {
+            Syntax::Application(operator, operand) => {
+                walk(operator, state);
+                operand.items.len().hash(state);
+                operand.items.iter().for_each(|item| walk(item, state));
+                for (label, term) in &operand.terms {
+                    label.hash(state);
+                    walk(term, state);
+                }
+            }
+            Syntax::Variable(name) | Syntax::Reference(name) => name.hash(state),
+            Syntax::Blank => {}
+            Syntax::Constant(value) => value.hash(state),
+            Syntax::Map(entries) => {
+                entries.len().hash(state);
+                for (key, value) in entries {
+                    walk(key, state);
+                    walk(value, state);
+                }
+            }
+            Syntax::Tuple(items) => {
+                items.len().hash(state);
+                items.iter().for_each(|item| walk(item, state));
+            }
         }
     }
-    phase::set(kept)
+    let mut state = DefaultHasher::new();
+    walk(form, &mut state);
+    state.finish()
 }

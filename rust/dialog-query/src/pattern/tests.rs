@@ -2594,3 +2594,95 @@ fn it_refuses_a_read_that_may_be_missing_beside_a_member_of_another_number_type(
     let env = TypeEnv::infer(&[required, member()]).expect("two reads that must hold meet");
     assert_eq!(env.get("y"), Some(&natural));
 }
+
+/// A pattern of maps and lists nested in one another, with a rest and
+/// a run, builds the value its parts built one at a time and held in
+/// one another make: the same composite, a root of its own, whose
+/// bytes are the canonical ones. And it builds no value while a
+/// variable anywhere in it has none, or where its rest holds a key it
+/// names.
+#[dialog_common::test]
+fn it_builds_a_nested_pattern_as_the_value_its_parts_make() {
+    let constant = |value: Value| Pattern::Term(Term::Constant(value));
+    let list = |items: &[Value]| Composite::list(items.iter().cloned()).expect("a list");
+    let pattern = Pattern::Map(
+        shape(&[
+            ("kind", constant(text("call"))),
+            (
+                "operand",
+                Pattern::Map(shape(&[
+                    (
+                        "items",
+                        Pattern::List(
+                            ListPattern::new([var("first")]).with_run(Term::var("others")),
+                        ),
+                    ),
+                    ("terms", var("terms")),
+                ])),
+            ),
+        ])
+        .with_rest(Term::var("rest")),
+    );
+    let inner = map(&[("when", Value::Composite(list(&[text("a"), text("b")])))]);
+    let others = Value::Composite(list(&[inner.clone(), Value::UnsignedInt(7)]));
+    let rest = map(&[("note", text("kept")), ("deep", inner.clone())]);
+    let bind = |names: &[(&str, &Value)]| {
+        let mut row = Match::new();
+        for (name, value) in names {
+            row.bind(&Term::<Any>::var(*name), (*value).clone())
+                .expect("binds");
+        }
+        row
+    };
+    let all = [
+        ("first", &inner),
+        ("others", &others),
+        ("terms", &inner),
+        ("rest", &rest),
+    ];
+
+    let built = pattern.build(&bind(&all)).expect("builds");
+    let items = Value::Composite(list(&[inner.clone(), inner.clone(), Value::UnsignedInt(7)]));
+    let operand = map(&[("items", items), ("terms", inner.clone())]);
+    let expected = map(&[
+        ("kind", text("call")),
+        ("operand", operand),
+        ("note", text("kept")),
+        ("deep", inner.clone()),
+    ]);
+    assert_eq!(built, expected);
+    let (Value::Composite(built), Value::Composite(expected)) = (&built, &expected) else {
+        panic!("composites");
+    };
+    assert!(built.is_root(), "written as a composite of its own");
+    assert_eq!(built.to_bytes(), expected.to_bytes());
+    assert!(
+        Composite::from_bytes(&built.to_bytes()).is_ok(),
+        "canonical"
+    );
+
+    // Taken apart again it binds what it was built from.
+    let row = unify(&pattern, &Value::Composite(built.clone())).expect("matches");
+    for (name, value) in all {
+        assert_eq!(row.value_of(name), Some(value), "{name}");
+    }
+
+    // Any one variable without a value, however deep, and it is none.
+    for missing in 0..all.len() {
+        let mut bound = all.to_vec();
+        let (name, _) = bound.remove(missing);
+        assert_eq!(pattern.build(&bind(&bound)), None, "without ?{name}");
+    }
+    // A rest that is no map, a run that is no list, and a rest holding
+    // a key the pattern names are no value either.
+    let mut wrong = all;
+    wrong[3] = ("rest", &others);
+    assert_eq!(pattern.build(&bind(&wrong)), None);
+    let mut wrong = all;
+    wrong[1] = ("others", &rest);
+    assert_eq!(pattern.build(&bind(&wrong)), None);
+    let named = map(&[("kind", text("other"))]);
+    let mut wrong = all;
+    wrong[3] = ("rest", &named);
+    assert_eq!(pattern.build(&bind(&wrong)), None);
+}

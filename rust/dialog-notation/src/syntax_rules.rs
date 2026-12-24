@@ -13,21 +13,32 @@
 //!   which a rule may take again.
 //!
 //! [`lower`] makes each such rule the ordinary rules it is, over the
-//! facts a form is kept as. [`Rules`] holds the rules of one text,
+//! facts kept of a form. [`Rules`] holds the rules of one text,
 //! checked and compiled as any rule is, and expands forms by them:
 //!
-//! 1. The forms of a text are held as facts in memory, nothing
-//!    committed.
+//! 1. Each form of a text is read once by the patterns of its word, as
+//!    the tree it is, and what the rules read of it is held as facts in
+//!    memory, nothing committed. A pattern is matched by the notation's
+//!    matcher, the one today's expander matches by
+//!    ([`every`](crate::pattern::every::every), each way
+//!    [`matches_in`](crate::pattern::matches_in) fits), so a pattern
+//!    means here what it means there.
 //! 2. The engine is asked one query a relation of the notation's own,
 //!    over every form at once. The query ends: no rule in it makes a
 //!    form that the same query reads.
-//! 3. The answers are read back into forms. A form's expansion is a
+//! 3. Each answer fills the template of the rule that gave it, as a
+//!    tree, by the notation's fill
+//!    ([`fill_in`](crate::pattern::fill_in)). A form's expansion is a
 //!    form the rules are asked about in the next round.
 //!
 //! The loop of rounds is here, outside the engine, and so are its
 //! bounds: how many expansions one written form may take
 //! ([`STEPS`](crate::phase::expand::STEPS)), and how large it may grow,
 //! the bounds today's expander holds a form to, refused with its errors.
+//! A form a pattern fits in more ways than are kept
+//! ([`MOST`](crate::pattern::every::MOST)), or that costs more work to
+//! match or to fill than one form is granted, is refused alone, and the
+//! other forms of the text stand.
 //!
 //! # Forms inside a form
 //!
@@ -59,8 +70,8 @@
 //!
 //! A variable that the templates of a rule name and no pattern or
 //! premise of it does is the expansion's own, new at each use of the
-//! rule; one the templates name once refuses the rule. The lowered rule
-//! builds the node of such a variable with a field that says so, and the
+//! rule; one the templates name once refuses the rule. Such a variable
+//! is read back as one that says it is the expansion's own, and the
 //! driver names it apart where it puts the form in its place:
 //! `?due-3ec40e43f933`, the name and twelve digits. The digits are of
 //! the reference of the written form, the place of the use inside it and
@@ -100,6 +111,8 @@ pub use lower::{CLAIMS, Conclusion, Lowered, lower};
 mod checked;
 #[cfg(feature = "repository")]
 mod engine;
+#[cfg(feature = "repository")]
+mod fit;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]

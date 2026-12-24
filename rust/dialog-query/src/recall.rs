@@ -23,7 +23,7 @@ use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptQuery;
-use crate::concept::query::fixpoint::Answer;
+use crate::concept::query::fixpoint::Folded;
 use crate::concept::query::nesting::Descent;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
@@ -52,7 +52,7 @@ pub struct Memo {
     /// group whatever its caller binds, so every read of one rule for
     /// the same groups folds the same rows: a premise evaluated row by
     /// row, as an optional read is, folds them once and not once a row.
-    folded: Mutex<HashMap<Vec<u8>, Arc<Vec<Answer>>>>,
+    folded: Mutex<HashMap<Vec<u8>, Arc<Folded>>>,
 }
 
 /// What one rule's body yielded so far in this query.
@@ -189,13 +189,13 @@ impl Memo {
 
     /// The rows a reducing rule folded to earlier in this query, under
     /// `key`: the rule and the groups asked for.
-    pub(crate) fn folded(&self, key: &[u8]) -> Option<Arc<Vec<Answer>>> {
+    pub(crate) fn folded(&self, key: &[u8]) -> Option<Arc<Folded>> {
         self.folded.lock().expect("memo lock").get(key).cloned()
     }
 
     /// Remember `rows` as what the reducing rule and groups `key` names
     /// fold to.
-    pub(crate) fn remember_folded(&self, key: Vec<u8>, rows: Arc<Vec<Answer>>) {
+    pub(crate) fn remember_folded(&self, key: Vec<u8>, rows: Arc<Folded>) {
         self.folded.lock().expect("memo lock").insert(key, rows);
     }
 
@@ -481,6 +481,20 @@ pub(crate) mod evaluations {
     /// The folds noted since the last take.
     pub(crate) fn take_folds() -> usize {
         FOLDS.with(|count| count.replace(0))
+    }
+
+    thread_local! {
+        static FOLDED_ROWS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a read looked at one folded row as a candidate.
+    pub(crate) fn note_folded_row() {
+        FOLDED_ROWS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The folded rows looked at since the last take.
+    pub(crate) fn take_folded_rows() -> usize {
+        FOLDED_ROWS.with(|count| count.replace(0))
     }
 }
 

@@ -26,6 +26,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,6 +47,7 @@ use crate::term::{Term, buffer};
 use crate::try_stream;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use dialog_corpus::{CompositeDraft, CompositePart};
 
 /// What a parameter holds: a variable, a constant, or a map or a list
 /// of patterns. See the [module](self).
@@ -384,7 +386,24 @@ impl Pattern {
     /// nearest value of the size: the record holds what the member's
     /// type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
-        let leaf = |term: &Term<Any>| match term {
+        // A pattern a variable of which has no value yet is no value,
+        // and is asked for one each time its premise is tried: said
+        // here before any part of it is put together.
+        if !self.built_by(row) {
+            return None;
+        }
+        match self.draft(row)? {
+            CompositePart::Value(value) => Some(value),
+            // Written once, whatever nests in it: a map built of built
+            // maps would read each back and write it again at every
+            // level above it.
+            CompositePart::Draft(draft) => draft.build().ok().map(Value::Composite),
+        }
+    }
+
+    /// The value the leaf `term` is under `row`.
+    fn leaf(term: &Term<Any>, row: &Match) -> Option<Value> {
+        match term {
             Term::Constant(value) => Some(value.clone()),
             Term::Variable {
                 name: Some(name), ..
@@ -396,56 +415,87 @@ impl Pattern {
                 }
             }
             Term::Variable { name: None, .. } => None,
+        }
+    }
+
+    /// Whether every leaf of this pattern has a value under `row`: a
+    /// constant, or a variable bound to one. A member of a map that is
+    /// absent, and may be, needs none. What [`Self::build`] cannot make
+    /// a value of for another reason (a rest that is not a map) passes
+    /// here and is refused there.
+    fn built_by(&self, row: &Match) -> bool {
+        let bound = |term: &Term<Any>| match term {
+            Term::Constant(_) => true,
+            Term::Variable {
+                name: Some(name), ..
+            } => row.value_of(name).is_some(),
+            Term::Variable { name: None, .. } => false,
         };
-        let composite = match self {
-            Pattern::Term(term) => return leaf(term),
+        match self {
+            Pattern::Term(term) => bound(term),
             Pattern::Map(map) => {
-                let mut entries = Vec::with_capacity(map.entries.len());
+                map.entries
+                    .iter()
+                    .all(|(_, pattern)| pattern.absent_member(row) || pattern.built_by(row))
+                    && map.rest.as_deref().is_none_or(bound)
+            }
+            Pattern::List(list) => {
+                list.items.iter().all(|pattern| pattern.built_by(row))
+                    && list.run.as_deref().is_none_or(bound)
+            }
+        }
+    }
+
+    /// What this pattern is under `row`, a map or a list not yet
+    /// written: [`Self::build`] writes the whole of it once.
+    fn draft(&self, row: &Match) -> Option<CompositePart> {
+        match self {
+            Pattern::Term(term) => Self::leaf(term, row).map(CompositePart::Value),
+            Pattern::Map(map) => {
+                let mut entries: Vec<(Cow<'_, Value>, CompositePart)> =
+                    Vec::with_capacity(map.entries.len());
                 for (key, pattern) in &map.entries {
                     // A member whose variable is absent, and may be, is
                     // left out: the record does not hold it.
                     if pattern.absent_member(row) {
                         continue;
                     }
-                    entries.push((key.clone(), pattern.build(row)?));
+                    entries.push((Cow::Borrowed(key), pattern.draft(row)?));
                 }
                 if let Some(rest) = map.rest.as_deref() {
-                    let Value::Composite(others) = leaf(rest)? else {
+                    let Value::Composite(others) = Self::leaf(rest, row)? else {
                         return None;
                     };
                     if others.kind() != CompositeKind::Map {
                         return None;
                     }
-                    let named: Vec<_> = entries.iter().map(|(key, _)| key.clone()).collect();
-                    let rest: Vec<_> = others.entries().collect();
-                    if rest.iter().any(|(key, _)| named.contains(key)) {
-                        return None;
+                    let named = entries.len();
+                    for (key, value) in others.entries() {
+                        if entries[..named].iter().any(|(held, _)| **held == key) {
+                            return None;
+                        }
+                        entries.push((Cow::Owned(key), CompositePart::Value(value)));
                     }
-                    let mut all = entries;
-                    all.extend(rest);
-                    Composite::map(all).ok()?
-                } else {
-                    Composite::map(entries).ok()?
                 }
+                CompositeDraft::map(entries).ok().map(CompositePart::Draft)
             }
             Pattern::List(list) => {
                 let mut items = Vec::with_capacity(list.items.len());
                 for pattern in &list.items {
-                    items.push(pattern.build(row)?);
+                    items.push(pattern.draft(row)?);
                 }
                 if let Some(run) = list.run.as_deref() {
-                    let Value::Composite(others) = leaf(run)? else {
+                    let Value::Composite(others) = Self::leaf(run, row)? else {
                         return None;
                     };
                     if others.kind() != CompositeKind::List {
                         return None;
                     }
-                    items.extend(others.items());
+                    items.extend(others.items().map(CompositePart::Value));
                 }
-                Composite::list(items).ok()?
+                CompositeDraft::list(items).ok().map(CompositePart::Draft)
             }
-        };
-        Some(Value::Composite(composite))
+        }
     }
 
     /// The value this pattern is, when it holds no variable.
