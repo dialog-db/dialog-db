@@ -141,7 +141,7 @@ async fn range_edges_scenario<S: PeerSpace>(
             "from just above, exclusive",
             (Some(("dialog.n", false)), None),
         ),
-        ("from a laid family", (Some(("dialog.n.d", true)), None)),
+        ("from a laid family", (Some(("dialog.n.g", true)), None)),
         ("from dialog.n0", (Some(("dialog.n0", true)), None)),
         ("from dialog.n~", (Some(("dialog.n~", false)), None)),
         ("from dialog.na", (Some(("dialog.na", true)), None)),
@@ -212,11 +212,11 @@ async fn range_edges_scenario<S: PeerSpace>(
     // range does not, and the other way round.
     for (shape, selector, expected) in [
         (
-            "prefix dialog., range from dialog.n.d",
+            "prefix dialog., range from dialog.n.g",
             Selector::new()
                 .of(doc(9))
                 .the_starting_with("dialog.")
-                .the_at_least("dialog.n.d"),
+                .the_at_least("dialog.n.g"),
             vec![NOTES],
         ),
         (
