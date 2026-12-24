@@ -295,6 +295,12 @@ impl ConceptRules {
         self.unbound.get(at).copied().unwrap_or(false)
     }
 
+    /// Whether the deductions of some rule hold within every layer
+    /// ([`unbound`](Self::unbound)).
+    pub(crate) fn holds_in_every_layer(&self) -> bool {
+        self.unbound.contains(&true)
+    }
+
     /// The explicitly installed rules (does not include the implicit rule).
     pub fn installed(&self) -> &[DeductiveRule] {
         &self.installed

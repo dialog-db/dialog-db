@@ -25,13 +25,17 @@ use dialog_corpus::memory_layer;
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 
+use super::Plan;
 use super::feasibility::Needs;
+use crate::concept::descriptor::ConceptDescriptor;
 use crate::constraint::Constraint;
 use crate::corpus::{Entity, Value};
 use crate::error::EvaluationError;
 use crate::proposition::Proposition;
+use crate::rule::deductive::within::Within;
+use crate::rule::statement::Reach;
 use crate::selection::{Match, Selection};
-use crate::source::{LeaveOut, Unplaced};
+use crate::source::{DerivesRelation, LeaveOut, SelectRules, Unplaced};
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
 
@@ -86,6 +90,7 @@ pub(crate) struct Settle {
 }
 
 /// The layers a body shares while it is planned.
+#[derive(Default)]
 pub(crate) struct Sharing {
     layers: Vec<Shared>,
     /// Where each layer is settled.
@@ -229,6 +234,50 @@ fn binds(premise: &Premise, name: &str) -> bool {
     Needs::of(premise)
         .feasible(&others)
         .is_ok_and(|bound| bound.contains(name))
+}
+
+/// Whether a read of `plan` by a layer that `settles` settles can leave it
+/// open: some rule deducing what it reads holds within every layer. The
+/// environment answers from the rules it holds, without reading storage.
+pub(crate) async fn leaves<'a, Env>(
+    steps: &[Plan],
+    settles: &[Settle],
+    env: &'a Env,
+) -> Result<bool, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    for step in steps {
+        let premise = step.as_premise();
+        if !read_in(&premise)
+            .is_some_and(|layer| settles.iter().any(|settle| settle.layer == layer))
+        {
+            continue;
+        }
+        let concepts: Vec<ConceptDescriptor> = match &premise {
+            Premise::Assert(Proposition::Attribute(query)) => query
+                .relation_read()
+                .map(|(read, _)| read.predicate)
+                .into_iter()
+                .chain(query.collection_read().map(|(read, _, _)| read.predicate))
+                .collect(),
+            Premise::Assert(Proposition::Concept(query)) => vec![query.predicate.clone()],
+            _ => continue,
+        };
+        for concept in concepts {
+            let Some((_, field)) = concept.attribute_field() else {
+                continue;
+            };
+            if !Provider::<DerivesRelation>::execute(env, Reach::of(field.the())).await? {
+                continue;
+            }
+            let rules = Provider::<SelectRules>::execute(env, concept.clone()).await?;
+            if rules.within_layer(&Within::Each)?.holds_in_every_layer() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// `rows`, each told that every layer of `settles` is shared.

@@ -1,6 +1,6 @@
 use super::Plan;
 use super::fit::{PlanChecks, fitting};
-use super::open::{Settle, settle, share};
+use super::open::{Settle, leaves, settle, share};
 use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -115,6 +115,7 @@ impl Conjunction {
                 **query = (**query).clone().with_type(kind).ranged();
             }
         }
+        PlanChecks::change_shared(&mut bounded.checks, |plan| plan.bounded(bounds));
         bounded
     }
 
@@ -176,6 +177,7 @@ impl Conjunction {
                 _ => {}
             }
         }
+        PlanChecks::change_shared(&mut plan.checks, |plan| plan.narrowed(narrowed));
         plan
     }
 
@@ -234,29 +236,62 @@ impl Conjunction {
             .checks
             .as_deref()
             .and_then(|checks| checks.conclusion());
-        let opens = match self.checks.as_deref().map(PlanChecks::opens) {
-            None | Some([]) => {
-                let rows = match self.merge_variable() {
-                    Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
-                    None => self.fold_within(selection, env, descent),
-                };
-                return fitting(rows, conclusion);
+        let rows = match self.checks.as_deref().and_then(PlanChecks::shared) {
+            None => self.evaluate_steps(selection, env, descent),
+            Some(shared) => {
+                let shared = shared.clone();
+                let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
+                Box::pin(crate::try_stream! {
+                    let opens = shared.checks.as_deref().map_or(&[][..], PlanChecks::opens).to_vec();
+                    let rows = match leaves(&shared.steps, &opens, env).await? {
+                        true => shared.evaluate_open(selection, env, &opens, descent),
+                        false => self.evaluate_steps(selection, env, descent),
+                    };
+                    for await row in rows {
+                        yield row?;
+                    }
+                })
             }
-            Some(opens) => opens.to_vec(),
         };
-        let selection = share(Box::pin(selection), &opens);
-        // Where every layer is settled at the end, the merge settles them
-        // as the fold does.
-        let last = self.steps.len();
-        let merged = self
-            .merge_variable()
-            .filter(|_| opens.iter().all(|open| open.at == last));
-        let rows = match merged {
+        fitting(rows, conclusion)
+    }
+
+    /// The rows of the steps, merged or folded.
+    fn evaluate_steps<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        match self.merge_variable() {
             Some(variable) => self.evaluate_maybe_merge(selection, env, variable, descent),
             None => self.fold_within(selection, env, descent),
+        }
+    }
+
+    /// The rows of the steps, each of which may leave the layers `opens`
+    /// settles open until then ([`open`](super::open)).
+    fn evaluate_open<'a, Env>(
+        self,
+        selection: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+        opens: &[Settle],
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let selection = share(selection, opens);
+        let last = self.steps.len();
+        // A merge settles nothing before its end.
+        let rows = match opens.iter().all(|open| open.at == last) {
+            true => self.evaluate_steps(selection, env, descent),
+            false => self.fold_within(selection, env, descent),
         };
-        let rows = settling(rows, env, &opens, last);
-        fitting(rows, conclusion)
+        settling(rows, env, opens, last)
     }
 
     /// The nested-loop fold: each step feeds its output to the next.

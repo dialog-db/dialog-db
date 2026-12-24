@@ -39,6 +39,7 @@ use std::sync::Arc;
 /// feasibility (`feasibility::categorize`) reports the variables it
 /// binds, which extend the bound set for the next round. Cost comes from each premise's `estimate` at the current
 /// scope. The result is an ordered [`Conjunction`].
+#[derive(Clone)]
 pub struct Planner {
     /// Premises waiting to be ordered.
     premises: Vec<Premise>,
@@ -62,6 +63,9 @@ pub struct Planner {
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
     floated: Vec<(String, Kind)>,
+    /// Whether the plan is of rows that leave a layer open ([`open`]), made
+    /// beside the plan of the same premises whose rows leave none.
+    opens: bool,
 }
 
 impl Planner {
@@ -78,6 +82,7 @@ impl Planner {
             proved: None,
             relative: None,
             floated: Vec::new(),
+            opens: false,
         }
     }
 
@@ -186,6 +191,18 @@ impl Planner {
         // Narrow the premises to their rule-level inferred kinds once,
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
+        let mut sharing = Sharing::of(&self.premises, scope);
+        let shared_layers = match sharing.is_empty() || self.opens {
+            true => None,
+            false => {
+                sharing = Sharing::default();
+                let planner = Planner {
+                    opens: true,
+                    ..self.clone()
+                };
+                Some(planner.plan_about(scope, given, concludes)?)
+            }
+        };
         let types = self.narrow()?;
 
         let env = scope.clone();
@@ -210,7 +227,6 @@ impl Planner {
             .map(|premise| (Needs::of(premise), None))
             .collect();
 
-        let mut sharing = Sharing::of(&remaining, scope);
         while !remaining.is_empty() {
             // Pick the cheapest feasible premise under the current
             // bound set. Feasibility (which vars it binds, or which it
@@ -336,7 +352,7 @@ impl Planner {
             cost,
             binds,
             env,
-            checks: PlanChecks::opening(fit.finish(concludes), opens),
+            checks: PlanChecks::opening(fit.finish(concludes), opens, shared_layers),
             placed,
         })
     }
@@ -875,6 +891,7 @@ impl From<Vec<Premise>> for Planner {
             proved: None,
             relative: None,
             floated: Vec::new(),
+            opens: false,
         }
     }
 }

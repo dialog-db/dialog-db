@@ -10,6 +10,7 @@
 //! puts a [`Check`] on the steps that need one and on no other. A row that
 //! fails a check matches nothing.
 
+use super::Conjunction;
 use super::open::Settle;
 use crate::attribute::query::all::CAUSE;
 use crate::concept::query::ConceptQuery;
@@ -79,7 +80,7 @@ type Checks = Option<Arc<Vec<Check>>>;
 ///
 /// Held once by a plan, and by none that checks nothing, rather than by
 /// each of its steps.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlanChecks {
     /// The checks of each step, in the order of the steps.
     steps: Vec<Checks>,
@@ -91,12 +92,21 @@ pub struct PlanChecks {
     conclusion: Checks,
     /// The layers the rows leave open, and where they are settled.
     opens: Vec<Settle>,
+    /// Of a plan whose rows leave nothing open, where a layer is shared by
+    /// two premises: the plan to run where a read leaves it open. The two
+    /// differ in where a premise that only asks about the layer runs.
+    shared: Option<Conjunction>,
 }
 
 impl PlanChecks {
-    /// `checks` of a plan whose rows leave a layer open until `opens`.
-    pub(crate) fn opening(checks: Option<Arc<Self>>, opens: Vec<Settle>) -> Option<Arc<Self>> {
-        if opens.is_empty() {
+    /// `checks` of a plan whose rows leave a layer open until `opens`, or
+    /// that gives way to `shared` where a read leaves one open.
+    pub(crate) fn opening(
+        checks: Option<Arc<Self>>,
+        opens: Vec<Settle>,
+        shared: Option<Conjunction>,
+    ) -> Option<Arc<Self>> {
+        if opens.is_empty() && shared.is_none() {
             return checks;
         }
         let mut checks = checks.map_or_else(
@@ -105,11 +115,31 @@ impl PlanChecks {
                 all: None,
                 conclusion: None,
                 opens: Vec::new(),
+                shared: None,
             },
             Arc::unwrap_or_clone,
         );
         checks.opens = opens;
+        checks.shared = shared;
         Some(Arc::new(checks))
+    }
+
+    /// The plan to run where a read leaves a shared layer open.
+    pub(crate) fn shared(&self) -> Option<&Conjunction> {
+        self.shared.as_ref()
+    }
+
+    /// `checks` with `change` made to the plan of the open rows, as it is
+    /// made to the plan these are of.
+    pub(crate) fn change_shared(
+        checks: &mut Option<Arc<Self>>,
+        change: impl FnOnce(&Conjunction) -> Conjunction,
+    ) {
+        if let Some(checks) = checks
+            && let Some(changed) = checks.shared.as_ref().map(change)
+        {
+            Arc::make_mut(checks).shared = Some(changed);
+        }
     }
 
     /// The layers the rows leave open, and where they are settled.
@@ -387,6 +417,7 @@ impl Fit {
                 all,
                 conclusion,
                 opens: Vec::new(),
+                shared: None,
             })
         })
     }
