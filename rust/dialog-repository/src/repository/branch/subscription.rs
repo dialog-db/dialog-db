@@ -1856,6 +1856,7 @@ where
                 vec![Source::from(Arc::clone(&self.branch))],
                 env,
                 queue,
+                query_env.ahead(),
             )
             .try_vec()
             .await
@@ -1923,6 +1924,7 @@ where
                 vec![Source::from(Arc::clone(&self.branch))],
                 env,
                 queue,
+                query_env.ahead(),
             )
             .try_vec()
             .await

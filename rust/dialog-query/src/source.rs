@@ -328,6 +328,13 @@ pub(crate) mod test {
         }
     }
 
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Lookahead> for TestEnv<'_> {
+        async fn execute(&self, (): ()) -> Option<dialog_corpus::Likelihood> {
+            None
+        }
+    }
+
     // Raw node loads for resolver premises, which ask for a block anywhere
     // the query reads: the branch's archive catalog, through the operator.
     #[dialog_capability::provider]

@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read that fetches nothing ahead still makes the lookups of the rows it holds together
+
+For [#1396](https://github.com/dialog-db/dialog-db/issues/1396).
+
+A premise that looks a field up for each row before it made one lookup after
+another where nothing is fetched on a guess (`FetchBudget::ZERO`), so on a
+replica that holds none of the tree every leaf was a round trip of its own.
+Those lookups are no guess: the rows are in hand, and each is made as its
+reader comes to it. They are now made together.
+
+What this changes for you:
+
+- A query, a rule's read and a subscription's poll wait for fewer round trips
+  on a cold replica. The entities of 10,000 that hold one text, 1,000 of them,
+  with one more field each: 250 round trips before, 15 now.
+- The reads an effect makes as a transaction commits are fetched ahead as a
+  query's are. They were not before, whatever the budget.
+- The first row is looked up alone. A premise then holds 16, 64 and at most
+  256 rows ahead, growing with what its reader has taken. A reader that stops
+  after a few rows may have fetched some blocks it did not use, and waits for
+  no more round trips.
+- `dialog_corpus::Likelihood` has a new variant, `Needed`, and there is a new
+  command, `Lookahead`, that says what an environment takes a lookup of a
+  held row as. An environment of your own that evaluates queries provides
+  it; answering `None` keeps lookups one by one.
+- An error a premise finds while it looks ahead comes after the rows before
+  it.
+
+Why: a zero budget is there to refuse guesses. It also refused what the read
+was sure to ask for.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of

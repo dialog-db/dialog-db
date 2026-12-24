@@ -631,6 +631,13 @@ impl<Env: ConditionalSync> Provider<dialog_corpus::Preload> for JoinEnv<'_, Env>
     }
 }
 
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Lookahead> for JoinEnv<'_, Env> {
+    async fn execute(&self, (): ()) -> Option<dialog_corpus::Likelihood> {
+        None
+    }
+}
+
 // Raw node loads for resolver premises, which ask for a block anywhere
 // the query reads: read the branch's archive catalog through the same
 // counting store scans use, so resolver block reads land in the shared

@@ -452,7 +452,8 @@ where
                             .map(|(layer, share)| Staged::from(share).in_layer(layer)),
                     )
                     .collect(),
-            );
+            )
+            .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
 
         // Tests measure what a round reads, through a counting cover.
         #[cfg(test)]
@@ -1799,9 +1800,10 @@ async fn fire<'a>(
     oracle::fired_in_full();
     let matches: Vec<Match> = match view
         .setting_aside(|| {
-            rule.plan(&Environment::new())
-                .evaluate(Match::new().seed(), view)
-                .try_collect()
+            view.collect(
+                rule.plan(&Environment::new())
+                    .evaluate(Match::new().seed(), view),
+            )
         })
         .await
     {
@@ -2067,7 +2069,7 @@ async fn evaluate_seed<'a, 'r>(
                 .flatten()
                 .expect("a body seeded and planned once is seeded and planned again")
         });
-        plan.evaluate(matched.seed(), view).try_collect()
+        view.collect(plan.evaluate(matched.seed(), view))
     })
     .await
     .map_err(Seeded::Evaluation)

@@ -129,6 +129,8 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cold_lookup_tests;
+#[cfg(test)]
 mod cold_merge_tests;
 #[cfg(test)]
 mod cold_number_join_tests;

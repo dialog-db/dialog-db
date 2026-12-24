@@ -98,6 +98,13 @@ impl<'a> Command for SelectIn<'a> {
 /// work (leaf frontiers, ranges a decision point may abandon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Likelihood {
+    /// A lookup of a row the evaluation already holds, which it makes
+    /// itself once its reader asks for that row: no guess, so it is asked
+    /// for beside the others also where nothing is fetched on a guess. It
+    /// belongs to the evaluation that holds the row: only that one drives
+    /// it, and what is left of it ends with the evaluation. The ambient
+    /// [`PreloadQueue`] refuses it.
+    Needed,
     /// The evaluation will read this range unless it fails first.
     Likely,
     /// The evaluation may read this range; a decision point ahead may
@@ -110,7 +117,8 @@ impl From<Likelihood> for dialog_common::Priority {
     /// site, and a committed range before one a decision may abandon.
     fn from(likelihood: Likelihood) -> Self {
         match likelihood {
-            Likelihood::Likely => Self::Likely,
+            // The read being waited for goes first here too.
+            Likelihood::Needed | Likelihood::Likely => Self::Likely,
             Likelihood::Maybe => Self::Maybe,
         }
     }
@@ -139,6 +147,19 @@ pub struct Preload;
 impl Command for Preload {
     type Input = PreloadRequest;
     type Output = bool;
+}
+
+/// Command asking what the env takes a hint of a lookup as, so an evaluator
+/// knows how far to look ahead before it does: [`Likelihood::Likely`] where
+/// ranges are fetched on a guess, [`Likelihood::Needed`] where only lookups
+/// of rows in hand are, and `None` where hints are refused, or are not worth
+/// making yet: an evaluation that has waited for nothing so far finds what it
+/// reads at hand. An evaluator told `None` may ask again.
+pub struct Lookahead;
+
+impl Command for Lookahead {
+    type Input = ();
+    type Output = Option<Likelihood>;
 }
 
 /// Command acquiring the env's ambient speculative-fetch state: the
@@ -291,6 +312,8 @@ impl PreloadQueue {
             return false;
         }
         let rank = match request.likelihood {
+            // Whoever drives this queue next need not hold the row.
+            Likelihood::Needed => return false,
             Likelihood::Likely => &mut state.likely,
             Likelihood::Maybe => &mut state.maybe,
         };
@@ -401,6 +424,15 @@ mod tests {
         // what is pending, not what has run.
         assert!(queue.preload(hint("a/b", Likelihood::Likely)));
         assert_eq!(queue.pending(), 2);
+    }
+
+    /// A lookup of a row one evaluation holds is refused, whatever the
+    /// budget: another evaluation may be the next to drive this queue.
+    #[dialog_common::test]
+    fn it_refuses_a_lookup_of_a_row_an_evaluation_holds() {
+        let queue = PreloadQueue::default();
+        assert!(!queue.preload(hint("a/b", Likelihood::Needed)));
+        assert_eq!(queue.pending(), 0);
     }
 
     /// Past the pending limit the rank's oldest hint drops: hints

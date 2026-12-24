@@ -13,8 +13,8 @@ use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
     Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Overlaid, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey,
-    Speculation, Statement, sort_key,
+    Likelihood, Lookahead, Overlaid, Preload, PreloadQueue, PreloadRequest, Select, SelectIn,
+    Selector, SortKey, Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -28,13 +28,14 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, on_entity};
+use dialog_query::selection::Match;
 #[cfg(any(test, feature = "helpers"))]
 use dialog_query::session::QuarantineReason;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
@@ -43,7 +44,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::ptr;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering as AtomicOrdering;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
 
@@ -718,7 +719,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // env and ending with the stream. See
                 // `crate::repository::fetch`.
                 let queue = Provider::<Speculation>::execute(env, ()).await;
-                let driven = Driven::new(results, sources, env, queue);
+                let driven = Driven::new(results, sources, env, queue, query_env.ahead());
                 for await result in driven {
                     yield result?;
                 }
@@ -834,15 +835,49 @@ pub(crate) struct QueryEnv<'a> {
     /// evaluation continues (or rebuilds into) the retained answer
     /// table instead of computing a throwaway one.
     fixpoint: Option<(Entity, Continuation)>,
-    /// Whether any line can fetch what it lacks (see
-    /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
-    /// refused when none can. Asked of the env's routes on the first hint,
-    /// and shared by clones.
-    fetches: Arc<OnceLock<bool>>,
+    /// What the query asks for ahead of reading it, shared by clones.
+    ahead: Arc<Ahead>,
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
     env: &'a Erased,
+}
+
+/// What a query asks for ahead of reading it.
+#[derive(Debug, Default)]
+pub(crate) struct Ahead {
+    /// Whether any line can fetch what it lacks (see
+    /// [`Routes::fetches`](crate::Routes::fetches)): preload hints are
+    /// refused when none can. Asked of the env's routes on the first hint.
+    fetches: OnceLock<bool>,
+    /// The env's own queue, once the query's rows are driven: nothing is
+    /// taken before, as nobody would fetch it.
+    ambient: OnceLock<Arc<PreloadQueue>>,
+    /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
+    /// are the query's own: no other evaluation drives them, and they end
+    /// with it.
+    needed: PreloadQueue,
+    /// Whether the evaluation has waited for anything yet. Until it has,
+    /// what it reads is at hand, and looking ahead would be work for
+    /// nothing.
+    waited: AtomicBool,
+}
+
+impl Ahead {
+    /// Say that the query's rows are driven, beside the hints of `ambient`.
+    pub(crate) fn drive(&self, ambient: Arc<PreloadQueue>) {
+        let _ = self.ambient.set(ambient);
+    }
+
+    /// Say that the query's rows are waited for.
+    pub(crate) fn wait(&self) {
+        self.waited.store(true, AtomicOrdering::Relaxed);
+    }
+
+    /// The next lookup of a row the query holds.
+    pub(crate) fn needed(&self) -> Option<Selector<Constrained>> {
+        self.needed.next(true, false).map(|(selector, _)| selector)
+    }
 }
 
 /// What evaluation keeps between queries, the outputs of cached formulas
@@ -970,7 +1005,7 @@ impl<'a> QueryEnv<'a> {
             reporting,
             shared,
             fixpoint: None,
-            fetches: Arc::default(),
+            ahead: Arc::default(),
             memo: Memo::default(),
             env,
         }
@@ -1024,6 +1059,45 @@ impl<'a> QueryEnv<'a> {
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
+    }
+
+    /// Whether any line can fetch what it lacks.
+    fn fetches(&self) -> bool {
+        *self.ahead.fetches.get_or_init(|| {
+            let routes = crate::Routes::of(self.env);
+            self.sources
+                .iter()
+                .any(|source| routes.fetches(source.as_view().subject().did()))
+        })
+    }
+
+    /// Every row of `rows`, an evaluation over this environment, driving
+    /// what it asks for ahead ([`Driven`]) where this environment is
+    /// [driving](Self::driving) and a line can fetch what it lacks.
+    pub(crate) async fn collect<S>(&self, rows: S) -> Result<Vec<Match>, EvaluationError>
+    where
+        S: Selection,
+    {
+        let ambient = self.ahead.ambient.get().filter(|_| self.fetches());
+        let Some(ambient) = ambient.cloned() else {
+            return rows.try_collect().await;
+        };
+        let sources = self.sources.clone();
+        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
+            .try_collect()
+            .await
+    }
+
+    /// This environment, whose rows are driven beside the hints of
+    /// `ambient`, the env's own queue: see [`collect`](Self::collect).
+    pub(crate) fn driving(self, ambient: Arc<PreloadQueue>) -> Self {
+        self.ahead.drive(ambient);
+        self
+    }
+
+    /// What the query asks for ahead of reading it.
+    pub(crate) fn ahead(&self) -> Arc<Ahead> {
+        self.ahead.clone()
     }
 
     /// The memory layers read beside the lines, live, each by its name.
@@ -1573,7 +1647,7 @@ impl Clone for QueryEnv<'_> {
             reporting: self.reporting,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
-            fetches: self.fetches.clone(),
+            ahead: self.ahead.clone(),
             memo: Memo::default(),
             env: self.env,
         }
@@ -2336,16 +2410,34 @@ impl Provider<Preload> for QueryEnv<'_> {
     async fn execute(&self, input: PreloadRequest) -> bool {
         // Warming ahead of demand has something to do only for a line whose
         // misses hydrate from somewhere.
-        let fetches = *self.fetches.get_or_init(|| {
-            let routes = crate::Routes::of(self.env);
-            self.sources
-                .iter()
-                .any(|source| routes.fetches(source.as_view().subject().did()))
-        });
-        if !fetches {
+        if !self.fetches() {
             return false;
         }
+        // A lookup of a row this query holds is this query's own: taken
+        // where its rows are driven, and by nobody else's queue.
+        if input.likelihood == Likelihood::Needed {
+            return self.ahead.ambient.get().is_some()
+                && self.ahead.needed.preload(PreloadRequest {
+                    likelihood: Likelihood::Likely,
+                    ..input
+                });
+        }
         Provider::<Preload>::execute(self.env, input).await
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Lookahead> for QueryEnv<'_> {
+    async fn execute(&self, (): ()) -> Option<Likelihood> {
+        if !self.fetches() {
+            return None;
+        }
+        let ambient = self.ahead.ambient.get()?;
+        if ambient.listening() {
+            return Some(Likelihood::Likely);
+        }
+        let waited = self.ahead.waited.load(AtomicOrdering::Relaxed);
+        waited.then_some(Likelihood::Needed)
     }
 }
 
