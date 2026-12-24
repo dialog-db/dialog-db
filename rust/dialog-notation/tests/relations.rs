@@ -43,8 +43,8 @@ const CLAIMS: &str = r#"
 
 /// The refusals `text`, after `CLAIMS`, meets.
 fn refusals(text: &str) -> Result<Vec<Error>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{CLAIMS}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     Ok(checked
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
@@ -105,8 +105,8 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 
 /// The rules `text` compiles to, by their entities, after `claims`.
 fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &format!("{claims}\n{text}"));
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{claims}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -194,8 +194,8 @@ fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
     let text = format!("{CLAIMS}\n(select (?i :grocery/name ?n\n  :grocery/price ?p))");
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, &text);
+    let analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &text);
     let refused: Vec<_> = checked.refusals().collect();
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(
@@ -381,8 +381,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
             "{refused:?}"
         );
         // At the name as written.
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, claim);
+        let analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, claim);
         let [diagnostic] = checked
             .refusals()
             .collect::<Vec<_>>()
@@ -460,8 +460,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
 fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
     let text = include_str!("fixtures/haiku-todo.clj");
     let parsed = parse_document(text);
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check_forms(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check_forms(&analyzer, text);
     let mut table: Vec<(usize, String)> = Vec::new();
     // What the reader refused, by the line it starts on.
     for diagnostic in &parsed.diagnostics {

@@ -160,7 +160,7 @@ const ROW: &str = r#"
 /// The select of the task row, as the subscription a watch keeps.
 fn row() -> Result<Subscription> {
     let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
         ROW,
     );
     if let Some(refused) = checked.refusals().next() {
@@ -295,7 +295,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
         // integer case below asks the same of one type.
         if definitions.contains(":item/v any") {
             let checked = check(
-                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &Analyzer::new()?.with_policies(dialog_html::policies()),
                 &format!("{page}\n{definitions}"),
             );
             let refused: Vec<_> = checked
@@ -319,7 +319,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
                 .await?;
         }
         let checked = check(
-            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("{page}\n{definitions}\n(select (?i :item/page {{:html ?p}}))"),
         );
         let subscription = checked
