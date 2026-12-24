@@ -9074,6 +9074,40 @@ What this changes for you:
 Why: a caller can tell a key it should fix from an induction that
 failed, without reading a message.
 
+### Breaking: an equality has no first side, so a rule is one whichever side is written first
+
+[#1435](https://github.com/dialog-db/dialog-db/issues/1435).
+
+`(?v = 1)` and `(1 = ?v)` say one thing, and were two rules, under two
+identities. So was any `=` within `unless` with its sides exchanged, of a
+number, a text or two variables, and a record equated to a variable from the
+left, `({:a ?x} = ?v)`. Each pair is now one rule.
+
+What this changes for you:
+
+- A rule keeps the identity it has with the constant written second,
+  `(?v = 1)`. One with the constant first moves to it.
+- Of two variables that no other premise and no type puts in an order,
+  `(unless (?a = ?b))` and `(unless (?b = ?a))`, one identity stands for
+  both, so one of the two spellings moves. So may an effect or an `induce`
+  that equates two variables.
+- An equality written both ways in one rule is one premise.
+- `(1 = ?v)` built through the engine's descriptors is `(?v = 1)` too. There
+  an equality with a map or a list of terms keeps the side it is given on.
+
+Why: what is written differently and means one thing has one identity.
+
+#### Compatibility and migration
+
+- A stored rule whose identity moves is under an entity that is not its
+  identity now, so it answers nothing on this release until
+  `Branch::upgrade_rules` is run, which installs it again under its identity,
+  once where both spellings were stored. The format of a body is as it was.
+- An older release reads the body this one writes. It gives an equality with
+  the constant second the same identity, and so answers the rule. A rule that
+  equates two variables may have another identity there, and is then set aside
+  by the older release, as it would be here.
+
 ### The greatest keys of a collection are read from its end
 
 [#954](https://github.com/dialog-db/dialog-db/pull/954).

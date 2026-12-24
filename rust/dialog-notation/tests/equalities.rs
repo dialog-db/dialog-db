@@ -1,0 +1,151 @@
+//! An equality has two sides and no first one: `(?v = 1)` and `(1 = ?v)`
+//! are one premise, so a rule holding either is one rule (#1435).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Result, anyhow};
+use dialog_notation::{Analyzer, Error, Step, check};
+
+#[path = "support/spellings.rs"]
+mod spellings;
+use spellings::spellings;
+
+const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
+    (claim (:c/other* any) :xyz.c/other)
+    (claim (:c/natural* natural) :xyz.c/natural)
+    (claim (:c/float* float) :xyz.c/float)
+    (claim (:c/float32* float32) :xyz.c/single)
+    (claim (:c/r* {:m any}) :xyz.c/r)
+    (claim (:out/v* any) :xyz.out/v)
+    (claim (:out/w* any) :xyz.out/w)";
+
+/// What `text` is refused with beside [`CLAIMS`], or the rules it is.
+fn rules(text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
+    let mut analyzer = Analyzer::new()?;
+    if let Some(refused) = check(&mut analyzer, CLAIMS).refusals().next() {
+        return Err(anyhow!("{}", refused.message));
+    }
+    let checked = check(&mut analyzer, text);
+    if let Some(refused) = checked.refusals().next() {
+        return Ok(Err(refused.refusal.clone()));
+    }
+    Ok(Ok(checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            Step::Induce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect()))
+}
+
+/// What a rule is written as, its premises at `%`.
+const FORMS: [&str; 4] = [
+    "(deduce (?t :out/v* ?v) %)",
+    "(concept (?t :k/v* {:v ?v}) %)",
+    "(effect (?t :c/other* ?o) :name :app/e % (assert (?t :out/v* ?v)))",
+    "(induce {:when #{%} :assert #{(?t :out/v* ?v)}})",
+];
+
+/// Every spelling of a body with an equality, its sides either way round,
+/// its premises in every order and its variables renamed, is one rule, in
+/// each form a rule is written in.
+#[dialog_common::test]
+fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
+    let mut wrong = Vec::new();
+    let mut asked = 0;
+    for form in FORMS {
+        for (read, one, other) in [
+            ("(?t :c/any* ?v)", "?v", "1"),
+            ("(?t :c/any* ?v)", "?v", "-1"),
+            ("(?t :c/any* ?v)", "?v", "0.5"),
+            ("(?t :c/any* ?v)", "?v", "\"a\""),
+            ("(?t :c/any* ?v)", "?v", ":a"),
+            ("(?t :c/any* ?v)", "?v", "true"),
+            ("(?t :c/natural* ?v)", "?v", "1"),
+            ("(?t :c/float* ?v)", "?v", "0.5"),
+            ("(?t :c/float32* ?v)", "?v", "0.5"),
+            ("(?t :c/r* {:m ?v})", "?v", "1"),
+            ("(?t :c/any* ?v) (?t :c/natural* ?w)", "?v", "?w"),
+            ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "[?v 1]"),
+            ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "{:a ?v}"),
+            ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "[1 2]"),
+            ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "{:a 1}"),
+            ("(?t :c/any* ?v) (?s :c/any* ?w)", "?v", "?w"),
+            ("(?t :c/any* ?v) (?t :c/other* (option ?w))", "?w", "1"),
+            ("(?t :c/any* ?v) (?t :c/other* (option ?w))", "?w", "?v"),
+        ] {
+            for polarity in ["%", "(unless %)"] {
+                let mut found = std::collections::BTreeMap::new();
+                for tie in [format!("({one} = {other})"), format!("({other} = {one})")] {
+                    let tie = polarity.replace('%', &tie);
+                    for (text, _) in spellings(form, &[read, tie.as_str()]) {
+                        asked += 1;
+                        match rules(&text)? {
+                            Ok(rules) if rules.len() == 1 => found.insert(rules[0].clone(), text),
+                            answer => found.insert(format!("{answer:?}"), text),
+                        };
+                    }
+                }
+                if found.len() != 1 || found.keys().any(|rule| !rule.starts_with("rule:")) {
+                    wrong.push(format!(
+                        "{form} {read} {polarity} {one} {other}: {found:#?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong of {asked}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// An equality written both ways in one rule is written twice, so the rule
+/// is the one that holds it once.
+#[dialog_common::test]
+fn it_holds_an_equality_written_both_ways_once() -> Result<()> {
+    for (one, other) in [("?v", "1"), ("?v", "?w"), ("?v", "\"a\"")] {
+        let of = |ties: &str| {
+            rules(&format!(
+                "(deduce (?t :out/v* ?v) (?t :c/any* ?v) (?t :c/other* ?w) (?t :out/w* ?w) {ties})"
+            ))
+        };
+        let once = of(&format!("(unless ({one} = {other}))"))?;
+        let twice = of(&format!(
+            "(unless ({one} = {other})) (unless ({other} = {one}))"
+        ))?;
+        assert!(matches!(&once, Ok(rules) if rules.len() == 1), "{once:?}");
+        assert_eq!(once.ok(), twice.ok(), "{one} {other}");
+    }
+    Ok(())
+}
+
+/// What an equality compares still tells rules apart.
+#[dialog_common::test]
+fn it_tells_apart_rules_that_compare_other_things() -> Result<()> {
+    let bodies = [
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (unless (?v = ?w))",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (unless (?v = ?n))",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (unless (?w = ?n))",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (unless (?v = 1))",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (unless (?w = 1))",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (unless (?v = 2))",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (?v = 1)",
+        "(?t :c/any* ?v) (?t :c/other* ?w) (?t :c/natural* ?n) (?w = 1)",
+    ];
+    let mut found = std::collections::BTreeSet::new();
+    for body in bodies {
+        match rules(&format!("(deduce (?t :out/v* [?v ?w ?n]) {body})"))? {
+            Ok(rules) => found.extend(rules),
+            Err(why) => panic!("{body}: {why:?}"),
+        }
+    }
+    assert_eq!(found.len(), bodies.len(), "{found:?}");
+    Ok(())
+}

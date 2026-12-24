@@ -43,6 +43,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
@@ -53,7 +54,7 @@ use crate::attribute::The;
 use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, Equality};
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
@@ -208,6 +209,7 @@ pub(crate) fn canonicalize(
     reduce: &[(String, ReduceSpec)],
 ) -> Result<Canonical, TypeError> {
     reserved(conclusion)?;
+    let premises = &*self::oriented(premises)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
     let unjoined = self::unjoined(premises)?;
@@ -325,6 +327,9 @@ pub(crate) fn canonicalize(
         };
         if let Some(classes) = classes {
             class_slots(&mut slots, classes);
+        }
+        if interchangeable(premise)? {
+            one_side(&mut slots);
         }
         atoms.push(Atom { shape, slots });
     }
@@ -471,8 +476,7 @@ pub(crate) fn exact_writes(writes: &Writes, premises: &[Premise]) -> Result<Vec<
 /// spelled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Keyed {
-    /// As a rule's identity tells it: a number is the value it is, and an
-    /// equality has a first side and a second.
+    /// As a rule's identity tells it: a number is the value it is.
     Identity,
     /// As it answers: a number constant of one type is not the same as
     /// one of another, and the sides of an equality are a set. Two
@@ -493,6 +497,7 @@ fn respell(
         .iter()
         .flat_map(|(_, write)| write.variables())
         .collect();
+    let premises = &*self::oriented(premises)?;
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling; a layered field
     // bound to a blank is left out, as `canonicalize` leaves it.
@@ -598,11 +603,8 @@ fn respell(
         if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
             class_slots(&mut slots, classes);
         }
-        if keyed == Keyed::Exactly && sides(premise).is_some() {
-            for (key, _) in &mut slots {
-                *key = "side".to_string();
-            }
-            slots.sort();
+        if (keyed == Keyed::Exactly && sides(premise).is_some()) || interchangeable(premise)? {
+            one_side(&mut slots);
         }
         atoms.push(Atom { shape, slots });
     }
@@ -754,6 +756,86 @@ impl Keyed {
         }
         Some(bytes)
     }
+}
+
+/// `premises` with the sides of each equality of two terms in one order,
+/// whichever is written first: `(1 = ?v)` is `(?v = 1)`, one premise and
+/// one rule. A variable stands before a constant. Two variables are in the
+/// order of their types and then of their names, which under the names a
+/// labelling gives is the order the identity spells.
+///
+/// An equality with a map or a list of terms on a side is left as it is
+/// given: the identities that hold one are pinned with the pattern on
+/// either side, and the notation gives it one.
+fn oriented(premises: &[Premise]) -> Result<Cow<'_, [Premise]>, TypeError> {
+    let mut turned: Option<Vec<Premise>> = None;
+    for (at, premise) in premises.iter().enumerate() {
+        if let Some(premise) = self::turned(premise)? {
+            turned.get_or_insert_with(|| premises.to_vec())[at] = premise;
+        }
+    }
+    Ok(turned.map_or(Cow::Borrowed(premises), Cow::Owned))
+}
+
+/// `premise` with its sides exchanged, where it is an equality whose
+/// second side comes first (see [`oriented`]).
+fn turned(premise: &Premise) -> Result<Option<Premise>, TypeError> {
+    let Some((this, is)) = sides(premise) else {
+        return Ok(None);
+    };
+    let constant = |side: &Term<Any>| matches!(side, Term::Constant(_));
+    let first = if constant(this) == constant(is) {
+        let (one, other) = nameless(premise)?;
+        one.cmp(&other).then(encode(this)?.cmp(&encode(is)?))
+    } else {
+        constant(this).cmp(&constant(is))
+    };
+    if first != Ordering::Greater {
+        return Ok(None);
+    }
+    let proposition = Proposition::Constraint(Constraint::Equality(Equality {
+        this: is.clone().into(),
+        is: this.clone().into(),
+    }));
+    Ok(Some(match premise {
+        Premise::Assert(_) => Premise::Assert(proposition),
+        Premise::Unless(_) => Premise::Unless(Negation(proposition)),
+    }))
+}
+
+/// Whether `premise` is an equality of two terms that only their
+/// variables' names tell apart, so that no side is the first.
+fn interchangeable(premise: &Premise) -> Result<bool, TypeError> {
+    if sides(premise).is_none() {
+        return Ok(false);
+    }
+    let (this, is) = nameless(premise)?;
+    Ok(this == is)
+}
+
+/// The two terms `premise`, an equality, compares, each encoded with its
+/// variable's name held out; both empty where it is none.
+fn nameless(premise: &Premise) -> Result<(Vec<u8>, Vec<u8>), TypeError> {
+    let Some((this, is)) = sides(premise) else {
+        return Ok(Default::default());
+    };
+    let holed = |side: &Term<Any>| {
+        let holes: Rename = side
+            .name()
+            .map(|name| (name.to_string(), HOLE.to_string()))
+            .into_iter()
+            .collect();
+        encode(&rename_term(side, &holes))
+    };
+    Ok((holed(this)?, holed(is)?))
+}
+
+/// `slots`, those of an equality, with neither side told from the other.
+fn one_side(slots: &mut [(String, String)]) {
+    for (key, _) in slots.iter_mut() {
+        *key = "side".to_string();
+    }
+    slots.sort();
 }
 
 /// The two sides of `premise`, an equality of two terms.
@@ -923,7 +1005,7 @@ fn spell_writes(
     };
     let (assert_keys, assert) = sorted(Polarity::Assert, renamed.assert, asserted)?;
     let (retract_keys, retract) = sorted(Polarity::Retract, renamed.retract, retracted)?;
-    let mut premises = rename_premises(premises, names)?;
+    let mut premises = oriented(&rename_premises(premises, names)?)?.into_owned();
     // Fields and slots only their variables told apart are told apart now
     // that the variables are named, as `spell` tells them apart.
     for (at, classes) in classes.iter().enumerate() {
@@ -1930,7 +2012,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         })
         .collect::<Result<_, TypeError>>()?;
     let conclusion = ConceptDescriptor::try_from(fields)?;
-    let renamed = rename_premises(rule.premises, names)?;
+    let renamed = oriented(&rename_premises(rule.premises, names)?)?.into_owned();
     // Sized up front: collected through a `Result` the vector would grow
     // one push at a time, and every rule identity is spelled here.
     let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed.len());
