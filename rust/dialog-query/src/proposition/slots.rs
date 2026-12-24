@@ -190,7 +190,8 @@ impl Constraint {
             | Constraint::LessThan(_)
             | Constraint::AtMost(_)
             | Constraint::GreaterThan(_)
-            | Constraint::AtLeast(_) => Vec::new(),
+            | Constraint::AtLeast(_)
+            | Constraint::Partition(_) => Vec::new(),
         }
     }
 }

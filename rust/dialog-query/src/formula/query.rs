@@ -169,7 +169,6 @@ define_formulas! {
     "text/like"               => Like(Like, super::string::LikeQuery),
 
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
-    "collection/apart"        => CollectionApart(super::collection::Apart, super::collection::ApartQuery),
 
     "boolean/and"             => And(And, super::logic::AndQuery),
     "boolean/or"              => Or(Or, super::logic::OrQuery),

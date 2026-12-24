@@ -1684,6 +1684,7 @@ pub(crate) fn take_apart(
 
 mod set;
 pub use set::{SetPart, SetPattern, SetPatternError, Specificity};
+pub(crate) use set::{parted, telling};
 
 #[cfg(test)]
 mod property_tests;

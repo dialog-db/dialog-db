@@ -839,11 +839,12 @@ fn overlap(this: &Pattern, other: &Pattern) -> Option<Pattern> {
     Some(telling(&Pattern::Map(both)))
 }
 
-/// The pattern members are told by where a set is parted: `pattern` as it is written whatever its variables
+/// The pattern members are told by where a set or a list is parted by
+/// one ([`parted`]): `pattern` as it is written whatever its variables
 /// are called. A variable written once says nothing a blank does not,
 /// and is one; a variable written again is called by the place it is
 /// first written at.
-fn telling(pattern: &Pattern) -> Pattern {
+pub(crate) fn telling(pattern: &Pattern) -> Pattern {
     let mut written: Vec<(&str, usize)> = Vec::new();
     for term in pattern.terms() {
         if let Some(name) = term.name() {
@@ -865,5 +866,32 @@ fn telling(pattern: &Pattern) -> Pattern {
         },
         None if term.is_variable() => Term::blank(),
         None => term.clone(),
+    })
+}
+
+/// The members of the list or the set `source` that fit `by`, and the
+/// others, each as a collection of the kind `source` is and, of a list,
+/// in its order. Whether a member fits is asked of the member and the
+/// pattern alone: a variable of the pattern takes any value, one
+/// written twice the same value both times. `None` where the two
+/// cannot be written as that kind.
+pub(crate) fn parted(
+    by: &Pattern,
+    source: &Composite,
+) -> Result<Option<(Value, Value)>, EvaluationError> {
+    let (mut fitting, mut others) = (Vec::new(), Vec::new());
+    for member in source.items() {
+        match by.take_apart(&member, &mut Match::new())? {
+            true => fitting.push(member),
+            false => others.push(member),
+        }
+    }
+    let collect = |members: Vec<Value>| match source.is_set() {
+        true => Composite::set(members),
+        false => Composite::list(members),
+    };
+    Ok(match (collect(fitting), collect(others)) {
+        (Ok(fitting), Ok(others)) => Some((Value::Composite(fitting), Value::Composite(others))),
+        _ => None,
     })
 }
