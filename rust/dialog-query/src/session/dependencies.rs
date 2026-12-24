@@ -2778,7 +2778,7 @@ fn read_type(target: &ConceptDescriptor) -> Option<Type> {
 }
 
 /// Iterative Tarjan: returns the component id per node index.
-fn components(adjacency: &[Vec<usize>]) -> Vec<usize> {
+pub(crate) fn components(adjacency: &[Vec<usize>]) -> Vec<usize> {
     struct Frame {
         node: usize,
         edge: usize,

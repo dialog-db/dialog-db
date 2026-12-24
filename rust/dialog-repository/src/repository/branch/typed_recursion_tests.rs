@@ -51,6 +51,7 @@ mod offline;
 mod reach;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
+mod told;
 mod unread;
 mod verdicts;
 

@@ -24,6 +24,7 @@ pub mod decimal;
 pub mod unifier;
 pub mod wire;
 
+use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
 use crate::corpus::{decode_value, encode_value_owned};
@@ -33,6 +34,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter::from_fn;
+use std::ops::Deref;
+use std::sync::Arc;
 
 /// A bitfield over [`ValueType`] variants plus a `Nothing` bit:
 /// the set of admissible primitive shapes.
@@ -441,16 +444,16 @@ pub use crate::corpus::NameShape;
 /// constraints), the join their weakest common implication — see
 /// [`Refinement::meet`] and [`Refinement::join`].
 ///
-/// Four constraints exist: a lexical prefix over the TEXTUAL kinds,
+/// Six constraints exist: a lexical prefix over the TEXTUAL kinds,
 /// a conformance set over Entity — the value must satisfy a
 /// concept-typed field's target concepts — an interval over the
-/// COMPARABLE kinds proved by the comparison predicates, and a name
+/// COMPARABLE kinds proved by the comparison predicates, a name
 /// shape over Symbol — the attribute's name half must be a symbol
-/// or a position.
+/// or a position — the sized number types a number is read through,
+/// and a listing over Entity — the value is one of those listed.
 ///
-/// Invariant: never empty (no prefix, no conformance, no interval,
-/// and no name shape is no refinement; the constructors collapse it
-/// to an unrefined type).
+/// Invariant: never empty (a refinement that constrains nothing is no
+/// refinement; the constructors collapse it to an unrefined type).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 pub struct Refinement {
@@ -464,8 +467,8 @@ pub struct Refinement {
     /// conjoins the target concept's premises on the field — while
     /// this set feeds inclusion ordering, demand covers, and
     /// diagnostics.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub conforms: BTreeSet<ConceptRef>,
+    #[serde(default, skip_serializing_if = "Conformance::is_unconstrained")]
+    pub conforms: Conformance,
     /// An interval a comparison predicate proved about the
     /// value. Carried as *information*, like `conforms`: enforcement
     /// stays with the comparison premise itself (whose literal-
@@ -486,6 +489,65 @@ pub struct Refinement {
     /// view another in the set nests in is dropped.
     #[serde(default, skip_serializing_if = "Views::is_empty")]
     pub views: Views,
+    /// The entities the value is one of: a listing of cases, written on a
+    /// variable. Checked on each row, so what is not listed is passed over
+    /// before a value is elected, as a value of another type is. The meet
+    /// intersects two listings, and one that admits nothing is no type.
+    ///
+    /// No release wrote it in the derived spelling, which does not read it.
+    /// Shared, since a plan clones its types with its terms.
+    #[serde(skip)]
+    pub among: Option<Arc<BTreeSet<Entity>>>,
+}
+
+/// The concepts a value's entity must conform to
+/// ([`Refinement::conforms`]), read as the set it holds.
+///
+/// A plan moves a refinement with each term it types, and few name a
+/// concept: the set is kept beside the refinement rather than in it, and
+/// an empty one is always `None`, so equal sets are equal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize), serde(into = "BTreeSet<ConceptRef>"))]
+#[serde(from = "BTreeSet<ConceptRef>")]
+pub struct Conformance(Option<Arc<BTreeSet<ConceptRef>>>);
+
+impl Conformance {
+    /// Adds `concept` to the concepts conformed to.
+    fn insert(&mut self, concept: ConceptRef) {
+        Arc::make_mut(self.0.get_or_insert_default()).insert(concept);
+    }
+
+    #[cfg(test)]
+    fn is_unconstrained(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl Deref for Conformance {
+    type Target = BTreeSet<ConceptRef>;
+
+    fn deref(&self) -> &BTreeSet<ConceptRef> {
+        static NONE: BTreeSet<ConceptRef> = BTreeSet::new();
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+}
+
+impl From<BTreeSet<ConceptRef>> for Conformance {
+    fn from(concepts: BTreeSet<ConceptRef>) -> Self {
+        Self((!concepts.is_empty()).then(|| Arc::new(concepts)))
+    }
+}
+
+impl From<Conformance> for BTreeSet<ConceptRef> {
+    fn from(conformance: Conformance) -> Self {
+        conformance.0.map(Arc::unwrap_or_clone).unwrap_or_default()
+    }
+}
+
+impl FromIterator<ConceptRef> for Conformance {
+    fn from_iter<I: IntoIterator<Item = ConceptRef>>(concepts: I) -> Self {
+        concepts.into_iter().collect::<BTreeSet<_>>().into()
+    }
 }
 
 /// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
@@ -796,6 +858,14 @@ impl Refinement {
         }
     }
 
+    /// A listing-only refinement.
+    fn among(listed: BTreeSet<Entity>) -> Refinement {
+        Refinement {
+            among: Some(Arc::new(listed)),
+            ..Refinement::default()
+        }
+    }
+
     /// `views` without the ones another in the set nests in: reading
     /// through `natural:8` already holds whatever `natural:16` would.
     fn narrowest(views: impl IntoIterator<Item = ValueType>) -> Views {
@@ -818,6 +888,7 @@ impl Refinement {
             && self.interval.is_none()
             && self.name_shape.is_none()
             && self.views.is_empty()
+            && self.among.is_none()
     }
 
     /// Meet: the conjunction of both constraints. Two prefixes are
@@ -826,7 +897,8 @@ impl Refinement {
     /// sets union — the value must satisfy both sides' concepts;
     /// same-typed intervals intersect, and differently-typed ones
     /// conservatively drop (the interval is advisory — see the field
-    /// doc — so a weaker meet is sound); name shapes must agree (an
+    /// doc — so a weaker meet is sound); listings intersect, and two that
+    /// share no entity admit nothing; name shapes must agree (an
     /// attribute name is a symbol or a position, never both, so
     /// conflicting shapes admit nothing).
     fn meet(&self, other: &Refinement) -> Option<Refinement> {
@@ -854,19 +926,32 @@ impl Refinement {
             (a, b) => a.or(b),
         };
         let views = Self::narrowest(self.views.iter().chain(other.views.iter()));
+        let among = match (&self.among, &other.among) {
+            (Some(a), Some(b)) => {
+                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
+                if shared.is_empty() {
+                    return None;
+                }
+                Some(Arc::new(shared))
+            }
+            (Some(listed), None) | (None, Some(listed)) => Some(listed.clone()),
+            (None, None) => None,
+        };
         Some(Refinement {
             prefix,
             conforms,
             interval,
             name_shape,
             views,
+            among,
         })
     }
 
     /// Join: the weakest constraint both sides imply — the longest
     /// common prefix (a side without one implies none), the
-    /// intersection of the conformance sets, and the name shape only
-    /// when both sides pin the same one. `None` when nothing remains
+    /// intersection of the conformance sets, the union of the listings
+    /// where both sides have one, and the name shape only when both sides
+    /// pin the same one. `None` when nothing remains
     /// (the join carries no refinement).
     fn join(&self, other: &Refinement) -> Option<Refinement> {
         let prefix = match (&self.prefix, &other.prefix) {
@@ -885,7 +970,7 @@ impl Refinement {
             }
             _ => None,
         };
-        let conforms: BTreeSet<ConceptRef> = self
+        let conforms = self
             .conforms
             .intersection(&other.conforms)
             .cloned()
@@ -910,12 +995,17 @@ impl Refinement {
                 }
             })
         }));
+        let among = match (&self.among, &other.among) {
+            (Some(a), Some(b)) => Some(Arc::new(a.union(b).cloned().collect())),
+            _ => None,
+        };
         let joined = Refinement {
             prefix,
             conforms,
             interval,
             name_shape,
             views,
+            among,
         };
         if joined.is_empty() {
             None
@@ -947,7 +1037,13 @@ impl Refinement {
             .views
             .iter()
             .all(|mine| other.views.iter().any(|theirs| theirs.nests_in(mine)));
+        let among_implied = match (&self.among, &other.among) {
+            (Some(a), Some(b)) => b.is_subset(a),
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
         prefix_implied
+            && among_implied
             && interval_implied
             && shape_implied
             && views_implied
@@ -955,8 +1051,8 @@ impl Refinement {
     }
 
     /// True when the value satisfies the row-locally checkable
-    /// halves of the refinement: the lexical prefix and the name
-    /// shape. Values without a lexical form satisfy no prefix; only
+    /// halves of the refinement: the lexical prefix, the listing and the
+    /// name shape. A value that is no entity is in no listing. Values without a lexical form satisfy no prefix; only
     /// an attribute value has a name half, and one whose halves do
     /// not parse under the strict domain/name vocabulary (a legacy
     /// shape like `person/display_name`) satisfies no shape rather
@@ -981,6 +1077,11 @@ impl Refinement {
                 return false;
             }
         }
+        if let Some(listed) = &self.among
+            && !matches!(value, Value::Entity(entity) if listed.contains(entity))
+        {
+            return false;
+        }
         self.views.iter().all(|view| view.holds(value))
     }
 }
@@ -1003,7 +1104,17 @@ impl Display for Refinement {
             write!(f, "named-by {shape}")?;
             separate = true;
         }
-        for concept in &self.conforms {
+        if let Some(listed) = &self.among {
+            if separate {
+                write!(f, " & ")?;
+            }
+            write!(f, "among")?;
+            for entity in listed.iter() {
+                write!(f, " {entity}")?;
+            }
+            separate = true;
+        }
+        for concept in self.conforms.iter() {
             if separate {
                 write!(f, " & ")?;
             }
@@ -1414,6 +1525,34 @@ impl Type {
             Type::Primitive(_) => Refinement::default(),
         };
         refinement.conforms.insert(concept);
+        Some(Type::Refined(membership, refinement))
+    }
+
+    /// Whether this type lists the entities its values are among
+    /// ([`Refinement::among`]).
+    pub(crate) fn lists(&self) -> bool {
+        self.refinement()
+            .is_some_and(|refined| refined.among.is_some())
+    }
+
+    /// Constrain this type's values to the entities of `listed`.
+    ///
+    /// The membership narrows to Entity (the `Nothing` bit, if present,
+    /// rides along). `None` when nothing is left: `listed` is empty, the
+    /// membership excludes Entity, or an existing listing shares no
+    /// entity with this one.
+    pub fn with_among(self, listed: impl IntoIterator<Item = Entity>) -> Option<Type> {
+        let listed: BTreeSet<Entity> = listed.into_iter().collect();
+        let membership = self
+            .primitive_part()
+            .intersect(Primitive::from(ValueType::Entity).union(Primitive::NOTHING))?;
+        if listed.is_empty() || membership.required().is_empty() {
+            return None;
+        }
+        let refinement = match &self {
+            Type::Refined(_, existing) => existing.meet(&Refinement::among(listed))?,
+            Type::Primitive(_) => Refinement::among(listed),
+        };
         Some(Type::Refined(membership, refinement))
     }
 
@@ -1977,6 +2116,15 @@ mod tests {
         );
         assert_eq!(o(ValueType::String).as_value_type(), None);
         assert_eq!(Type::from(Primitive::NUMERIC).as_value_type(), None);
+    }
+
+    /// A refinement stays within seven words. Each term a plan moves
+    /// holds one inline, so one constraint more, put beside the others,
+    /// would be paid by the rules that do not use it.
+    #[cfg(target_pointer_width = "64")]
+    #[dialog_common::test]
+    fn it_keeps_a_refinement_within_seven_words() {
+        assert!(size_of::<Refinement>() <= 56);
     }
 
     /// `with_prefix` narrows membership to the TEXTUAL kinds and
