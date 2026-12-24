@@ -62,11 +62,11 @@ impl Notebook {
         let mut analyzer = Analyzer::new()
             .map_err(failed)?
             .with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, NOTEBOOK);
+        let checked = check(&analyzer, NOTEBOOK);
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(&refused.message));
         }
-        dialog_notation::apply(&branch, &checked, &operator)
+        dialog_notation::apply(&mut analyzer, &branch, &checked, &operator)
             .await
             .map_err(failed)?;
         let subscription: Subscription = checked
@@ -119,13 +119,18 @@ impl Notebook {
 
     /// `text`, a command, committed through the stack, and drawn.
     async fn send(&mut self, text: &str) -> Result<Vec<Edit>, JsValue> {
-        let checked = check(&mut self.analyzer.clone(), text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             return Err(failed(format!("{text}: {}", refused.message)));
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator)
-            .await
-            .map_err(failed)?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await
+        .map_err(failed)?;
         transaction
             .commit()
             .publish()

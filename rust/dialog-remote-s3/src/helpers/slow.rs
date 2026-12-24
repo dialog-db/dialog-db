@@ -98,6 +98,21 @@ async fn serve(stream: TcpStream, seen: Arc<Mutex<Seen>>) -> anyhow::Result<()> 
         if name.starts_with("late") {
             tokio::time::sleep(LATE).await;
         }
+        // Whatever a store or the network to it may do in place of an answer.
+        if let Some(status) = name.strip_prefix("status-") {
+            let status = status.split('-').next().unwrap_or_default();
+            let refused = head(0).replacen("200 OK", &format!("{status} Refused"), 1);
+            writer.write_all(refused.as_bytes()).await?;
+            continue;
+        }
+        if name.starts_with("closed") {
+            return Ok(());
+        }
+        if name.starts_with("short") {
+            writer.write_all(head(size).as_bytes()).await?;
+            writer.write_all(&vec![b'x'; size / 2]).await?;
+            return Ok(());
+        }
         let sent = send(&mut reader, &mut writer, size).await;
         note(match sent {
             Ok(()) => |seen| seen.sent += 1,
