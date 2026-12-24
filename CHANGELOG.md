@@ -14,9 +14,9 @@ says how to cut a release.
 
 ## Unreleased
 
-### An `induce` with a key its listing cannot hold is refused at the check
+### Breaking: an `induce` with a key its listing cannot hold is refused at the check
 
-Pull request pending, for [#1485](https://github.com/dialog-db/dialog-db/issues/1485).
+[#1574](https://github.com/dialog-db/dialog-db/pull/1574), for [#1485](https://github.com/dialog-db/dialog-db/issues/1485).
 
 An `induce` whose own text gives an entry a key the listing cannot hold is
 refused where it is written, as an `assert` of that entry is. It was accepted,
