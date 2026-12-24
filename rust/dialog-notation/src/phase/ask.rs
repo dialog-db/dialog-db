@@ -132,6 +132,17 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     } else {
         None
     };
+    // A type written on a `_` in the first part is held to its claim as
+    // written, before the `_` is named, so that no refusal of it says a
+    // name the author did not write.
+    if projected.is_none()
+        && let Some(first) = operand.items.first().filter(|first| is_fact(first))
+        && types_a_blank(first)
+    {
+        for member in super::read::split(first, &vec![Segment::Item(0)])? {
+            super::resolve::body(&member, relations, super::resolve::Unmarked::Memory)?;
+        }
+    }
     // A select reports its first part, and a report holds a value in each
     // field: a `_` in the value of a fact reported, `(select (?p :a/f32
     // _))`, is a variable of its own, which the report keeps and the
@@ -300,22 +311,73 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
 /// it ([`crate::syntax::unwritten`]), `blanks` counting them. A `_`
 /// inside any other value, a list or a set, is part of that value.
 fn unblanked(tree: &Syntax, blanks: &mut usize) -> Syntax {
+    let mut fresh = || {
+        *blanks += 1;
+        Syntax::Variable(format!("_[{blanks}]"))
+    };
+    if let Some(named) = named_blank(tree, &mut fresh) {
+        return named;
+    }
     match tree {
-        Syntax::Blank => {
-            *blanks += 1;
-            Syntax::Variable(format!("_[{blanks}]"))
-        }
+        // The tree of the empty set holds a `_` that is no blank.
+        set if crate::select::is_set(set) => set.clone(),
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
                 .map(|(key, value)| match super::member(key) {
+                    // A member that may be missing is left as written: with
+                    // no name it is refused wherever it is read.
+                    Some(_) if super::option(value).is_some() => (key.clone(), value.clone()),
                     Some(_) => (key.clone(), unblanked(value, blanks)),
-                    None => (key.clone(), value.clone()),
+                    None => (
+                        key.clone(),
+                        named_blank(value, &mut || {
+                            *blanks += 1;
+                            Syntax::Variable(format!("_[{blanks}]"))
+                        })
+                        .unwrap_or_else(|| value.clone()),
+                    ),
                 })
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// Whether `tree`, a fact or a part of one, holds a `_` within a type,
+/// `(text _)`, `([:a] _)` or `(option _)`.
+fn types_a_blank(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Application(_, operand) => {
+            named_blank(tree, &mut || Syntax::Blank).is_some()
+                || operand.items.iter().any(types_a_blank)
+        }
+        Syntax::Map(entries) if !crate::select::is_set(tree) => {
+            entries.iter().any(|(_, value)| types_a_blank(value))
+        }
+        _ => false,
+    }
+}
+
+/// `value` with its `_` named by `fresh`, where it is a `_`: written bare,
+/// typed, `(text _)` or `([:a] _)`, or one that may be missing,
+/// `(option _)`. `None` for any other value.
+fn named_blank(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Option<Syntax> {
+    if *value == Syntax::Blank {
+        return Some(fresh());
+    }
+    let inner = super::option(value).or(super::written_type(value).map(|(_, inner)| inner))?;
+    let named = named_blank(inner, fresh)?;
+    let Syntax::Application(operator, operand) = value else {
+        return None;
+    };
+    Some(Syntax::Application(
+        operator.clone(),
+        Parameters {
+            items: vec![named],
+            terms: operand.terms.clone(),
+        },
+    ))
 }
 
 /// The field a row of several relations says the relation at `at` of
@@ -629,7 +691,7 @@ impl Asking<'_> {
                     ));
                     whole
                 }
-                other => other.clone(),
+                other => named_blank(other, &mut fresh).unwrap_or_else(|| other.clone()),
             };
             let value = match (entry, value) {
                 // A keyed entry's map is its key and its value: the value

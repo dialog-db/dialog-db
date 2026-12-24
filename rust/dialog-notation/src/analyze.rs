@@ -178,14 +178,32 @@ impl State {
                     .position(|(kept, origin)| {
                         *kept == rule && alike.is_none_or(|first| *origin == first || *origin == at)
                     });
+                // An effect a revoke between may take is no repeat: it is
+                // installed again, and a revoke that left it leaves it the
+                // one rule it is. Which names it goes by a branch says, so
+                // any revoke on its trigger counts.
+                let revoked = kept.is_some()
+                    && triggered(&rule).is_some_and(|trigger| {
+                        primitives
+                            .iter()
+                            .rev()
+                            .take_while(|kept| **kept != rule)
+                            .any(|kept| revokes(kept, &trigger))
+                    });
                 match kept {
+                    _ if revoked => {
+                        primitives.push(rule);
+                        self.origin.push(at);
+                    }
                     Some(first) if stored_fold && self.origin[first] != at => {
                         primitives.push(rule);
                         self.origin.push(at);
                     }
                     Some(first)
-                        if rule.applies() == Some(crate::compile::UNRULED)
-                            && defining.range(self.origin[first]..at).next().is_some() =>
+                        if matches!(
+                            rule.applies(),
+                            Some(crate::compile::UNRULED | crate::compile::REVOKED)
+                        ) && defining.range(self.origin[first]..at).next().is_some() =>
                     {
                         primitives.push(rule);
                         self.origin.push(at);
@@ -384,9 +402,9 @@ fn defines(rule: &Syntax) -> bool {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state ([:done :todo] ?state))`, or a member of its
-/// record: in a premise of a definition or of a select, and within
-/// `unless` there. In a head, a write or a macro's clause the
-/// same form types no read.
+/// record, of any relation the fact says: in a premise of a definition or
+/// of a select, and within `unless` there. In a head, a write or a macro's
+/// clause the same form types no read.
 fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
     fn value<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         let written = crate::phase::option(written).unwrap_or(written);
@@ -401,8 +419,15 @@ fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
             return;
         };
         if crate::phase::is_fact(written) {
-            if let Some(is) = operand.items.get(1) {
-                value(is, found);
+            // The value of each relation, where the fact says several.
+            let relations = match crate::phase::read::several(written) {
+                Some(each) => each.len(),
+                None => 1,
+            };
+            for parts in operand.items.chunks(2).take(relations) {
+                if let [_, is] = parts {
+                    value(is, found);
+                }
             }
         } else if written.applies() == Some("unless") {
             operand.items.iter().for_each(|item| premise(item, found));
@@ -417,6 +442,29 @@ fn read_listings<'a>(tree: &'a Syntax, found: &mut Vec<&'a Syntax>) {
         _ => return,
     };
     read.iter().for_each(|item| premise(item, found));
+}
+
+/// The trigger of the effect `rule` is, by the attribute it fires on.
+fn triggered(rule: &Syntax) -> Option<String> {
+    use crate::phase::core::Kind;
+    use crate::phase::primitive::Definition;
+    if rule.applies() != Some("induce") {
+        return None;
+    }
+    let definition = Definition::read(rule).ok()?;
+    (definition.kind == Kind::Induce)
+        .then(|| definition.key("on")?.as_label().map(str::to_string))
+        .flatten()
+}
+
+/// Whether `rule` is a revoke of effects on `trigger`.
+fn revokes(rule: &Syntax, trigger: &str) -> bool {
+    rule.applies() == Some(crate::compile::REVOKED)
+        && rule
+            .operand()
+            .and_then(|operand| operand.items.first())
+            .and_then(Syntax::as_label)
+            == Some(trigger)
 }
 
 /// Whether `rule`, a primitive tree, writes where it stands, so that
@@ -660,6 +708,27 @@ impl Analyzer {
         self.names.remove(rule);
     }
 
+    /// Forget the name the revoke `step` takes, every name where it takes
+    /// all, of the effects kept that it finds, and answer those it leaves
+    /// without one: they go with their last name. No other step revokes.
+    pub(crate) fn revoking(&mut self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
+        let crate::Step::Revoke { name, .. } = step else {
+            return Vec::new();
+        };
+        let mut gone = self.retracting(step);
+        gone.retain(|rule| {
+            if let (Some(name), Some(names)) = (name, self.names.get_mut(rule)) {
+                names.remove(name);
+                if !names.is_empty() {
+                    return false;
+                }
+            }
+            self.names.remove(rule);
+            true
+        });
+        gone
+    }
+
     /// What to warn of each concept a tree of the document last analyzed
     /// defines beside a definition whose value has other members, by the
     /// tree: both answer, and of a concept that holds one value a subject
@@ -722,7 +791,7 @@ impl Analyzer {
     /// trigger for `@name _`. A revoke of a rule this
     /// analyzer never saw finds it where the document is applied
     /// (`crate::apply`). Any other step retracts none.
-    pub(crate) fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
+    fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
         use crate::phase::Kind;
         use crate::phase::primitive::Definition;
         match step {

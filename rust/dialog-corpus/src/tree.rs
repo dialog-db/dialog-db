@@ -864,6 +864,23 @@ pub trait CorpusExt {
             + ConditionalSend
             + ConditionalSync
             + Clone;
+
+    /// Read the nodes that a scan of `one` and a scan of `other` both begin
+    /// with, so that the two can then run at once and find them in the node
+    /// cache (see `PersistentTree::read_shared_route`).
+    async fn read_shared_route<S>(
+        self,
+        store: S,
+        one: Selector<Constrained>,
+        other: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1097,6 +1114,28 @@ impl CorpusExt for Corpus {
         let mut upper = range.end().as_ref().to_vec();
         upper.push(0);
         Ok(tree.range_estimate(lower, &upper, &storage).await?)
+    }
+
+    async fn read_shared_route<S>(
+        self,
+        store: S,
+        one: Selector<Constrained>,
+        other: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        // The ranges must be built under the manifest the facts were written
+        // with, the same requirement `scan` has.
+        let manifest = self.manifest(&store).await?;
+        let one = selector_range(&one.for_manifest(&manifest), &manifest);
+        let other = selector_range(&other.for_manifest(&manifest), &manifest);
+        let (one, other) = (one.start().as_ref(), other.start().as_ref());
+        Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
     }
 
     fn scan<'s, S>(

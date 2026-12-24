@@ -216,11 +216,12 @@ pub(crate) fn relate(
             diagnostics.push(Diagnostic::refused(diagnostic.form.clone(), path, error));
         }
     }
+    let functional = judge.functional();
     for (tree, of) in analysis.analyzed.iter().zip(&analysis.origin) {
         let Some((at, path)) = origin(*of) else {
             continue;
         };
-        match crate::compile::compiled_with(tree, judge.shapes(), &judge.functional()) {
+        match crate::compile::compiled_with(tree, judge.shapes(), &functional) {
             Ok(compiled) => steps.extend(compiled.into_iter().map(|step| (at, step))),
             Err(error) if !diagnostics.iter().any(|said| said.path == path) => {
                 diagnostics.push(Diagnostic::refused(Some(tree.clone()), path, error));
@@ -235,15 +236,42 @@ pub(crate) fn relate(
 /// its form came to: a rule the document defines and then retracts leaves
 /// nothing said of it.
 pub(crate) fn place(steps: &mut Vec<Step>, forms: &mut Vec<usize>, facts: Vec<(usize, Step)>) {
-    for (at, step) in facts {
-        let to = forms
-            .iter()
-            .rposition(|form| *form == at)
-            .map(|last| last + 1)
-            .or_else(|| forms.iter().position(|form| *form > at))
-            .unwrap_or(forms.len());
-        steps.insert(to, step);
-        forms.insert(to, at);
+    if facts.is_empty() {
+        return;
+    }
+    // Where the steps of each form end, and the greatest form up to each
+    // step: a form that came to no step has its facts before the first step
+    // of a later one.
+    let ends: BTreeMap<usize, usize> = (1..).zip(&*forms).map(|(end, form)| (*form, end)).collect();
+    let mut greatest = 0;
+    let upto: Vec<usize> = forms
+        .iter()
+        .map(|form| {
+            greatest = greatest.max(*form);
+            greatest
+        })
+        .collect();
+    let mut placed: Vec<(usize, usize, Step)> = facts
+        .into_iter()
+        .map(|(at, step)| {
+            let first_later = || upto.partition_point(|form| *form <= at);
+            let to = ends.get(&at).copied().unwrap_or_else(first_later);
+            (to, at, step)
+        })
+        .collect();
+    placed.sort_by_key(|(to, at, _)| (*to, *at));
+    let mut placed = placed.into_iter().peekable();
+    let mut own = std::mem::take(steps).into_iter().zip(std::mem::take(forms));
+    for at in 0.. {
+        while let Some((_, form, step)) = placed.next_if(|(to, ..)| *to == at) {
+            steps.push(step);
+            forms.push(form);
+        }
+        let Some((step, form)) = own.next() else {
+            break;
+        };
+        steps.push(step);
+        forms.push(form);
     }
 }
 
@@ -314,4 +342,49 @@ fn constant(node: &Syntax) -> Result<Value, Error> {
              variable in it"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::*;
+
+    /// Each fact stands after every step of its form, or, where the form
+    /// came to none, before the first of a later form; and the facts of a
+    /// form keep their order.
+    #[dialog_common::test]
+    fn it_places_each_fact_after_what_its_form_came_to() {
+        let entity = |name: String| name.parse::<Entity>().expect("an entity");
+        let fact = |at: usize, of: usize| {
+            let the = "dialog.meta/name".parse().expect("a relation");
+            let (of, is) = (entity(format!("fact:{of}")), Value::Boolean(true));
+            (at, Step::Relate(Meta { the, of, is }))
+        };
+        let placed = |own: &[usize], facts: &[usize]| -> Vec<String> {
+            let mut forms = own.to_vec();
+            let mut steps: Vec<Step> = (0..own.len())
+                .map(|at| Step::Unrule(entity(format!("step:{at}"))))
+                .collect();
+            let facts = facts.iter().enumerate().map(|(of, at)| fact(*at, of));
+            place(&mut steps, &mut forms, facts.collect());
+            assert_eq!(steps.len(), forms.len());
+            let steps = steps.iter().zip(forms).map(|(step, at)| match step {
+                Step::Relate(meta) => format!("{at} {}", meta.of),
+                Step::Unrule(rule) => format!("{at} {rule}"),
+                step => panic!("{step:?}"),
+            });
+            steps.collect()
+        };
+        assert_eq!(
+            placed(&[1, 1, 3], &[1, 3, 0, 2, 4, 1]),
+            [
+                "0 fact:2", "1 step:0", "1 step:1", "1 fact:0", "1 fact:5", "2 fact:3", "3 step:2",
+                "3 fact:1", "4 fact:4",
+            ]
+        );
+        assert_eq!(placed(&[], &[1, 0]), ["0 fact:1", "1 fact:0"]);
+        assert_eq!(placed(&[2, 0], &[]), ["2 step:0", "0 step:1"]);
+    }
 }

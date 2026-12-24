@@ -236,7 +236,7 @@ pub use check::{Checked, check, check_forms, check_trees};
 pub use claimed::{Aside, SetAside, StoredClaim, Taken};
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
-pub use diagnostic::{Diagnostic, LeftOut, Severity};
+pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 #[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
@@ -811,8 +811,8 @@ pub enum Error {
     /// name as written: a rule's name is no part of what it is, and is
     /// said of it, `@name :app.todo/flip`.
     #[error(
-        "`:name {0}` is no part of a rule: what a rule is called is said of its form, \
-         `@name {0}`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+        "`:name {0}` is no part of a rule: what a rule is called is said of its form, a \
+         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
     )]
     NameWithin(String),
     /// No rule says what a form is.

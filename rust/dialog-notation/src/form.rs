@@ -10,6 +10,7 @@
 //! call; a field name, the `:title` of `{:title "x"}`, names a key of a
 //! struct or a record.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
 use crate::Error;
@@ -790,6 +791,8 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             // What is said of the form, each relation with the mark of its
             // values: no part of the call, so kept after the parts.
             let mut said: Vec<(Part, Mark, (Point, Vec<Comment>))> = Vec::new();
+            // The relations said of the form, and whether each with its star.
+            let mut relations = BTreeMap::new();
             loop {
                 let next = tokens.get(*at).ok_or_else(ended)?;
                 no_comma(next)?;
@@ -801,12 +804,8 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                     let several = key.ends_with('*');
                     // One relation is spelled one way on a form: both
                     // with its star, or it is said once.
-                    let again = said.iter().any(|(part, ..)| {
-                        matches!(part, Part::Said(other, _)
-                            if said_relation(other) == relation
-                                && !(several && other.ends_with('*')))
-                    });
-                    if again {
+                    let starred = relations.insert(relation, several);
+                    if starred.is_some_and(|starred| !(several && starred)) {
                         let key = key.strip_suffix('*').unwrap_or(key);
                         return Err((Error::SaidTwice(key.to_string()), next.span));
                     }

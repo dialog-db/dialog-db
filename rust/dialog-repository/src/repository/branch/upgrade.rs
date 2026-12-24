@@ -71,7 +71,8 @@
 //! it is asserted of the rule's entity now and retracted from the earlier
 //! one. An effect whose body still holds its name, which no release wrote,
 //! is a rule without it, and the `dialog.rule/name` it was stored with
-//! moves as a `dialog.meta/name`. A fact of any other relation about the
+//! moves as a `dialog.meta/name`; one that no name can be made of is left
+//! out and reported ([`RulesUpgraded::misnamed`]). A fact of any other relation about the
 //! rule stays on the entity it was written on.
 //!
 //! A rule may keep its entity and be stored in another body than an
@@ -275,6 +276,12 @@ pub struct RulesUpgraded {
     /// bound such as `cm:` that names neither; both match differently
     /// now, and both read exactly as a rule written on this release.
     pub ordered_layers: Vec<(Entity, Vec<OrderedLayer>)>,
+    /// Each `dialog.rule/name` a moved rule was stored with that is no
+    /// name now, by the entity the rule was stored under: no symbol, or one
+    /// no keyword spells, such as `a/b/c`. No release and no build of this
+    /// one wrote one, a peer may have. It is withdrawn with the rule's other
+    /// facts, and the rule is moved without it.
+    pub misnamed: Vec<(Entity, Value)>,
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
     pub remarked: Vec<(Entity, Entity)>,
@@ -773,11 +780,13 @@ impl UpgradeRules<'_> {
                     // A name an effect was stored with while it was part
                     // of its body is said of the rule as any name is.
                     // It was a symbol there, and is the entity a keyword is.
-                    if fact.the == name_attr()
-                        && let Value::Symbol(name) = &fact.is
-                    {
-                        let name = Value::Entity(format!("{name}:").parse()?);
-                        said.push((stored.of.clone(), META_NAME.parse()?, name));
+                    if fact.the == name_attr() {
+                        match keyword(&fact.is) {
+                            Some(name) => {
+                                said.push((stored.of.clone(), META_NAME.parse()?, name));
+                            }
+                            None => upgraded.misnamed.push((stored.of.clone(), fact.is.clone())),
+                        }
                     }
                     if fact.the.as_str().starts_with(META) {
                         said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
@@ -871,6 +880,16 @@ impl UpgradeRules<'_> {
         }
         Ok(upgraded)
     }
+}
+
+/// The entity the keyword is that `name`, a rule's `dialog.rule/name`,
+/// spells: `None` where it is no symbol, or one no keyword spells, which a
+/// peer alone wrote.
+fn keyword(name: &Value) -> Option<Value> {
+    let Value::Symbol(name) = name else {
+        return None;
+    };
+    format!("{name}:").parse().ok().map(Value::Entity)
 }
 
 /// A rule fact as a statement, written as the engine's own, under

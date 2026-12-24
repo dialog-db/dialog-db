@@ -377,16 +377,19 @@ pub enum Did {
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
     /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
-    /// the attribute it fires on, the name, `None` for `@name _`, and the
+    /// the attribute it fires on, the name, `None` for `@name _`, the
     /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
-    /// says. Empty where none matched, which is no error.
+    /// says, and those it took the name of alone. Both are empty where none
+    /// matched, which is no error.
     Revoked {
         /// The attribute the effects fire on.
         trigger: String,
         /// The name revoked, or `None` for every name.
         name: Option<String>,
-        /// The effects taken.
+        /// The effects taken: they had no other name.
         rules: Vec<Entity>,
+        /// The effects that go by another name still, and stand.
+        kept: Vec<Entity>,
     },
     /// What a revoke found under the `dialog.rule/trigger` index that the
     /// rule's body does not bear out, the rule and what: a peer's, or one a
@@ -618,17 +621,18 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             // Read through the transaction, so an effect installed by a
             // form before it in the document is found too.
             Step::Revoke { trigger, name } => {
-                let (staged, revoked, strayed) =
-                    revoke(transaction, trigger, name.as_deref(), env).await?;
+                let (staged, taken) = revoke(transaction, trigger, name.as_deref(), env).await?;
                 did.extend(
-                    strayed
+                    taken
+                        .strayed
                         .into_iter()
                         .map(|(rule, stray)| Did::Strayed(rule, stray)),
                 );
                 did.push(Did::Revoked {
                     trigger: trigger.clone(),
                     name: name.clone(),
-                    rules: revoked,
+                    rules: taken.revoked,
+                    kept: taken.kept,
                 });
                 staged
             }
@@ -669,13 +673,26 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
     }
 }
 
-/// The effects stored firing on `trigger` that a revoke of `name` takes,
-/// every one on it where `name` is `None`, retracted in `transaction` as
+/// What a revoke came to ([`revoke`]).
+#[derive(Default)]
+struct Taken {
+    /// The effects retracted.
+    revoked: Vec<Entity>,
+    /// Those the name alone was taken of.
+    kept: Vec<Entity>,
+    /// The candidates whose body does not bear out the index ([`Stray`]): a
+    /// body firing on another trigger, or no body that decodes.
+    strayed: Vec<(Entity, Stray)>,
+}
+
+/// `transaction` with `name` taken of each effect stored firing on
+/// `trigger` that goes by it, and what that came to.
+///
+/// An effect that goes by another name stands, by that one: a name is a
+/// reference to it, and it goes with the last (R67). One with none left,
+/// and every effect on the trigger where `name` is `None`, is retracted as
 /// a rule's retraction retracts one: every `dialog.rule/*` fact stored
-/// under each, as stored, and what was said of it. Given back with the
-/// effects it took, and each candidate whose body does not bear out the
-/// index ([`Stray`]): a body firing on another trigger, or no body that
-/// decodes.
+/// under it, as stored, and what was said of it.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
 /// under `trigger`; what each fires on is told by its body, decoded, never
@@ -691,7 +708,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
     trigger: &str,
     name: Option<&str>,
     env: &E,
-) -> Result<(T, Vec<Entity>, Vec<(Entity, Stray)>), ApplyError> {
+) -> Result<(T, Taken), ApplyError> {
     use dialog_corpus::Value;
     use dialog_query::Term;
     use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
@@ -715,8 +732,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         dialog_corpus::tree::META_NAME.to_string(),
         name_attr().to_string(),
     ];
-    let mut revoked = Vec::new();
-    let mut strayed = Vec::new();
+    let mut taken = Taken::default();
     for rule in candidates {
         let stored = transaction.read(rule_facts(&rule), &[], env).await?;
         let facts: Vec<_> = stored
@@ -733,28 +749,45 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
             _ => None,
         });
         let Some(label) = label else {
-            strayed.push((rule, Stray::Undecodable));
+            taken.strayed.push((rule, Stray::Undecodable));
             continue;
         };
         if label.trigger.as_deref() != Some(trigger) {
-            strayed.push((rule, Stray::Trigger(label.trigger.clone())));
+            taken
+                .strayed
+                .push((rule, Stray::Trigger(label.trigger.clone())));
             continue;
         }
-        let takes = name.is_none_or(|name| {
-            facts.iter().any(|claim| {
-                names.contains(&claim.the().to_string())
-                    && crate::relate::called(&claim.is).as_deref() == Some(name)
-            })
-        });
-        if !takes {
-            continue;
+        // What a peer wrote as a name that is none keeps no effect: no
+        // revoke could take it.
+        let called = |claim: &dialog_query::Claim| {
+            names
+                .contains(&claim.the().to_string())
+                .then(|| crate::relate::called(&claim.is))
+                .flatten()
+        };
+        if let Some(name) = name {
+            let of_name = |claim: &dialog_query::Claim| called(claim).as_deref() == Some(name);
+            if !facts.iter().any(of_name) {
+                continue;
+            }
+            if facts
+                .iter()
+                .any(|claim| called(claim).is_some() && !of_name(claim))
+            {
+                for claim in facts.iter().filter(|claim| of_name(claim)) {
+                    transaction = withdraw(transaction, claim);
+                }
+                taken.kept.push(rule);
+                continue;
+            }
         }
         for claim in facts {
             transaction = withdraw(transaction, &claim);
         }
-        revoked.push(rule);
+        taken.revoked.push(rule);
     }
-    Ok((transaction, revoked, strayed))
+    Ok((transaction, taken))
 }
 
 /// Every fact stored under `rule`, whatever its attribute.

@@ -1389,9 +1389,8 @@ pub struct Relations {
     /// The claim each `!` name is shorthand for: of every claim `:x/y`
     /// declared in no layer, the same claim kept in the channel, under
     /// `:x/y!` (R46): `(:x/y! …)` is `(:x/y … :in :channel)`. Derived
-    /// from [`claims`](Self::claims) whenever it changes; a claim
-    /// declared under the `!` name itself, `(claim (:x/y! …) …)`, comes
-    /// first.
+    /// from [`claims`](Self::claims) whenever it changes. No
+    /// claim or concept is declared under a `!` name itself.
     channels: BTreeMap<String, Vec<Claim>>,
     /// The relation each fold a premise reads in an aggregator's place is
     /// answered as, by Dialog-DB's domain of the fold
@@ -1563,8 +1562,8 @@ impl Relations {
 
     /// The claims declared under `name` itself, a concept's among them,
     /// with no `!` shorthand ([`channels`](Self::channels)): what a concept
-    /// of the name derives into. A concept named `:x/y!` takes the name
-    /// whatever was declared before it, so `(:x/y! …)` reads the concept in
+    /// of the name derives into. No concept is named `:x/y!`
+    /// ([`Error::Concluded`]), so `(:x/y! …)` is the claim in the channel in
     /// either order the two were declared.
     pub(crate) fn declared(&self, name: &str) -> &[Claim] {
         if self.open(name) {

@@ -127,7 +127,8 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 
 /// Whether `tree` is a fact written with no subject, `(:todo/create
 /// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
-/// and its value alone: a send, whose entity, the invocation, the
+/// and its value alone, or with the layer it is in, `(:todo/create {…}
+/// :in channel:outbox)`: a send, whose entity, the invocation, the
 /// compiler derives from the relation and the payload ([`subject`]). A
 /// keyword with no `/`, `(:text ?n)`, is a wrapper of the older spelling, no relation.
 ///
@@ -143,9 +144,11 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
     let Syntax::Application(relation, operand) = tree else {
         return false;
     };
-    let shaped = match operand.terms.is_empty() {
-        true => operand.items.len() == 1,
-        false => operand.items.len() <= 1,
+    let shaped = match (operand.terms.is_empty(), operand.items.as_slice()) {
+        (true, [_]) => true,
+        (true, [_, key, _]) => key.as_label() == Some("in"),
+        (true, _) => false,
+        (false, items) => items.len() <= 1,
     };
     shaped
         && relation
@@ -224,6 +227,7 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
     let operand = form.operand()?;
     match operand.items.as_slice() {
         [_, _, key, layer] if key.as_label() == Some("in") => Some(layer),
+        [_, key, layer] if key.as_label() == Some("in") && subjectless(form) => Some(layer),
         _ => None,
     }
 }

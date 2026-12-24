@@ -79,6 +79,10 @@ pub struct Diagnostic {
 /// What is said of a send of a command no rule reads.
 pub const UNREAD: &str = "no rule reads this command";
 
+/// What the warning on an `induce` given a name and no `:on` says after the
+/// name (`check.rs`, `unrevocable`).
+pub const UNREVOCABLE: &str = "is written with no `:on`, so no revoke finds it by its name";
+
 impl Diagnostic {
     /// A refusal of `form`, which is at `path`.
     pub fn refused(form: Option<Syntax>, path: Path, error: Error) -> Self {
