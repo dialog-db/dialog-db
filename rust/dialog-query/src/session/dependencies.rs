@@ -120,6 +120,12 @@ pub enum Polarity {
         /// Whether the rule decides on the value the read returns.
         decides: bool,
     },
+    /// An attribute premise reads the relation under cardinality one, and
+    /// the rule only passes the value along ([`passes_along`]). On a cycle
+    /// where some rule makes another value of what it reads, it is judged as
+    /// one that decides ([`judged`]): passed on round such a cycle, values
+    /// may be made without end.
+    Passing,
     /// The body reads the entries of a keyed collection through an
     /// attribute read no rewrite turned into a read of the collection's
     /// attribute concept (see [`attribute_edges`]): evaluated top-down
@@ -156,7 +162,7 @@ impl Polarity {
             Polarity::Electing { decides: true } => Some(Absence::Decided),
             Polarity::Aggregating => Some(Absence::Folded),
             Polarity::Opaque => Some(Absence::Opaque),
-            Polarity::Electing { .. } | Polarity::Positive => None,
+            Polarity::Electing { .. } | Polarity::Passing | Polarity::Positive => None,
         }
     }
 
@@ -399,8 +405,9 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<Edge> {
                     && let Some((_, _, polarity)) = &mut relation
                     && let Some(query) = read.occurrence()
                 {
-                    *polarity = Polarity::Electing {
-                        decides: !passes_along(rule, index, &query),
+                    *polarity = match passes_along(rule, index, &query) {
+                        true => Polarity::Passing,
+                        false => Polarity::Electing { decides: true },
                     };
                 }
                 [relation, collection]
@@ -637,7 +644,8 @@ fn passes_along(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> boo
         return false;
     };
     let value = query.terms.get(name);
-    !decides_on(rule, index, value) && !makes_another(rule, index, [query.terms.get("this"), value])
+    let read = [query.terms.get("this"), value];
+    !decides_on(rule, index, value) && !makes_another(rule, index, read.into_iter().flatten())
 }
 
 /// Whether `rule` makes another value of what its premise `index` binds to
@@ -657,13 +665,12 @@ fn passes_along(rule: &DeductiveRule, index: usize, query: &ConceptQuery) -> boo
 fn makes_another<'a>(
     rule: &DeductiveRule,
     index: usize,
-    read: impl IntoIterator<Item = Option<&'a Term<Any>>>,
+    read: impl IntoIterator<Item = &'a Term<Any>>,
 ) -> bool {
     // How much deeper than what the premise binds the deepest value of each
     // variable holds it.
     let mut depths: HashMap<String, isize> = read
         .into_iter()
-        .flatten()
         .filter_map(|term| Some((term.name()?.to_string(), 0)))
         .collect();
     loop {
@@ -716,6 +723,33 @@ fn makes_another<'a>(
             return false;
         }
     }
+}
+
+/// Whether `rule` makes another value ([`makes_another`]) of what a premise
+/// reading a concept `among` says binds.
+fn makes_another_of(rule: &DeductiveRule, among: impl Fn(&Entity) -> bool) -> bool {
+    let premises = rule.analysis().premises().enumerate();
+    premises.into_iter().any(|(index, premise)| {
+        let read = match premise {
+            Premise::Assert(Proposition::Concept(query)) => {
+                among(&ProgramAnalysis::node(&query.predicate))
+            }
+            Premise::Assert(Proposition::Attribute(read)) => {
+                let edges = attribute_edges(read, Polarity::Positive);
+                (edges.iter().flatten()).any(|(read, _, _)| among(&ProgramAnalysis::node(read)))
+            }
+            Premise::Assert(Proposition::OptionalAttribute(read)) => {
+                let edges = attribute_edges(read.query(), Polarity::Positive);
+                (edges.iter().flatten()).any(|(read, _, _)| among(&ProgramAnalysis::node(read)))
+            }
+            _ => false,
+        };
+        read && makes_another(
+            rule,
+            index,
+            premise.parameters().iter().map(|(_, term)| term),
+        )
+    })
 }
 
 /// The dependency edges a concept contributes with no rules of its own:
@@ -998,6 +1032,16 @@ impl Node {
             Node::Concept(entity) => entity.clone(),
             Node::Entry { key, .. } => key.clone(),
             Node::Any(collection) => collection.clone(),
+        }
+    }
+
+    /// Whether a read of the concept `read` may be one of this node: the
+    /// concept, or a collection or a relation this is an entry of.
+    fn is_read_by(&self, read: &Entity) -> bool {
+        match self {
+            Node::Concept(concept) => concept == read,
+            Node::Entry { collection, key } => collection == read || key == read,
+            Node::Any(collection) => collection == read,
         }
     }
 }
@@ -1795,6 +1839,81 @@ enum Draw {
     Named,
 }
 
+/// The reads of `rules` that only pass a value along, each by the place of
+/// its rule and of its edge.
+fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize)> {
+    let places = rules.iter().enumerate().flat_map(|(at, rule)| {
+        let edges = rule.edges.iter().enumerate();
+        edges
+            .filter(|(_, (_, polarity))| *polarity == Polarity::Passing)
+            .map(move |(edge, _)| (at, edge))
+    });
+    places.collect()
+}
+
+/// The graph of `rules` without those `quarantined`, each read of `passing`
+/// judged by the cycle it is on: as one that decides where a rule of the
+/// cycle makes another value of what it reads of it, else as [`Passing`].
+///
+/// Judged anew each time, since a cycle is smaller with a rule set aside.
+///
+/// [`Passing`]: Polarity::Passing
+fn judged(
+    rules: &mut [RuleEdges<'_>],
+    passing: &[(usize, usize)],
+    selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
+    quarantined: &[Quarantine],
+    concluded: &HashSet<Node>,
+) -> Graph {
+    for &(rule, edge) in passing {
+        rules[rule].edges[edge].1 = Polarity::Passing;
+    }
+    let graph = Graph::of(rules, selecting, quarantined, concluded);
+    let on = |node: &Node| graph.index_of.get(node).map(|at| graph.component[*at]);
+    let live = |rule: &RuleEdges<'_>| {
+        quarantined.is_empty()
+            || rule
+                .rule()
+                .is_none_or(|id| !quarantined.iter().any(|aside| aside.rule == *id))
+    };
+    let mut on_cycle: Vec<(usize, usize, usize)> = Vec::new();
+    for &(at, edge) in passing {
+        let rule = &rules[at];
+        if let Some(cycle) = on(&rule.concept)
+            && on(&rule.edges[edge].0) == Some(cycle)
+            && live(rule)
+        {
+            on_cycle.push((at, edge, cycle));
+        }
+    }
+    if on_cycle.is_empty() {
+        return graph;
+    }
+    let cycles: BTreeSet<usize> = on_cycle.iter().map(|(_, _, cycle)| *cycle).collect();
+    let making: BTreeSet<usize> = cycles
+        .into_iter()
+        .filter(|cycle| {
+            let members: Vec<&Node> = (graph.nodes.iter())
+                .filter(|node| on(node) == Some(*cycle))
+                .collect();
+            let of_cycle = |read: &Entity| members.iter().any(|node| node.is_read_by(read));
+            rules.iter().any(|rule| {
+                on(&rule.concept) == Some(*cycle)
+                    && live(rule)
+                    && (rule.source).is_some_and(|source| makes_another_of(source, of_cycle))
+            })
+        })
+        .collect();
+    on_cycle.retain(|(_, _, cycle)| making.contains(cycle));
+    if on_cycle.is_empty() {
+        return graph;
+    }
+    for (rule, edge, _) in on_cycle {
+        rules[rule].edges[edge].1 = Polarity::Electing { decides: true };
+    }
+    Graph::of(rules, selecting, quarantined, concluded)
+}
+
 /// The edges a program's rules and concepts contribute, before any rule
 /// is set aside.
 struct Edges<'a, 'w> {
@@ -2200,7 +2319,18 @@ impl ProgramAnalysis {
         let bundles: Vec<(&Entity, &ConceptRules)> = entries.into_iter().collect();
         let mut whole: HashSet<Entity> = HashSet::new();
         loop {
-            let edges = Edges::of(&bundles, derived, &whole, Draw::Evaluated).stratified();
+            let mut edges = Edges::of(&bundles, derived, &whole, Draw::Evaluated);
+            let passing = passing(&edges.rules);
+            if !passing.is_empty() {
+                judged(
+                    &mut edges.rules,
+                    &passing,
+                    &edges.selecting,
+                    &[],
+                    &edges.concluded,
+                );
+            }
+            let edges = edges.stratified();
             let graph = Graph::of(&edges.rules, &edges.selecting, &[], &edges.concluded);
             if edges.has_collections {
                 let folded = edges.entries.on(&graph.recursive());
@@ -2227,7 +2357,7 @@ impl ProgramAnalysis {
         set_aside: &[Quarantine],
     ) -> Result<(Self, bool), HashSet<Entity>> {
         let Edges {
-            rules,
+            mut rules,
             selecting,
             selecting_typed,
             concluded,
@@ -2236,20 +2366,22 @@ impl ProgramAnalysis {
             has_collections,
             has_named,
         } = Edges::of(bundles, derived, whole, draw);
-        let typed_recursion = |graph: &Graph, quarantined: &[Quarantine]| match draw {
-            Draw::Evaluated => graph.typed_recursion(&rules, &selecting_typed, quarantined),
-            Draw::Named => Vec::new(),
-        };
+        let passing = passing(&rules);
+        let typed_recursion =
+            |rules: &[RuleEdges<'_>], graph: &Graph, aside: &[Quarantine]| match draw {
+                Draw::Evaluated => graph.typed_recursion(rules, &selecting_typed, aside),
+                Draw::Named => Vec::new(),
+            };
 
         let mut quarantined: Vec<Quarantine> = set_aside.to_vec();
         // One rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
         let graph = loop {
-            let graph = Graph::of(&rules, &selecting, &quarantined, &concluded);
+            let graph = judged(&mut rules, &passing, &selecting, &quarantined, &concluded);
             let Some(cycle) = graph.first_unstratified() else {
                 // No cycle reads itself so; then each relation a cycle
                 // concludes or reads under two types.
-                let typed = typed_recursion(&graph, &quarantined);
+                let typed = typed_recursion(&rules, &graph, &quarantined);
                 if typed.is_empty() {
                     break graph;
                 }
@@ -2335,7 +2467,7 @@ impl ProgramAnalysis {
             let Some(rule) = chosen else {
                 // A cycle with no rule to set aside: it stays, and its
                 // absence tests are reported.
-                let typed = typed_recursion(&graph, &quarantined);
+                let typed = typed_recursion(&rules, &graph, &quarantined);
                 if typed.is_empty() {
                     break graph;
                 }

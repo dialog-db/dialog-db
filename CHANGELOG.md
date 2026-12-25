@@ -2500,6 +2500,9 @@ What this changes for you:
 - A rule that decides on the value (compares it, joins on it, names it, reads
   it under `unless`) or makes another of it (a sum, a record that holds it) is
   set aside and reported as before.
+- The same holds for the whole cycle: where any rule on it makes another value
+  of what it reads there, a rule that passes a one-valued relation's value
+  along is judged as before. Such a cycle could make values without end.
 - Two relations of one value that take their values from each other keep both
   rules. One of them was set aside.
 - A rule that closes a cycle through an absence test by itself is set aside

@@ -135,6 +135,8 @@ mod cold_merge_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]
+mod cycle_growth_tests;
+#[cfg(test)]
 mod cycle_pick_tests;
 #[cfg(test)]
 mod derived_optional_tests;
