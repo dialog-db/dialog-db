@@ -50,6 +50,14 @@ pub(crate) struct Owed {
     inherited: Option<Inherited>,
 }
 
+#[cfg(test)]
+impl Owed {
+    /// Whether anything is owed at any mark.
+    pub(crate) fn owes(&self) -> bool {
+        !self.marks.is_empty()
+    }
+}
+
 /// What this replica held when a release that reads this first ran its rules.
 ///
 /// A rule an earlier release stored is inert until `Branch::upgrade_rules`
@@ -62,6 +70,27 @@ pub(crate) struct Owed {
 pub(crate) struct Inherited {
     /// The tree of the primary there: none where the branch held nothing.
     pub(crate) at: Option<TreeReference>,
+}
+
+impl Inherited {
+    /// Where they stopped, for a commit built on the tree `base` that is
+    /// about to move the mark `standing` on: there, or, where no rule ever
+    /// ran here, at `base`, which this release adopts as met.
+    ///
+    /// None where this release wrote the mark, and so has recorded it. A
+    /// mark it wrote at a head an earlier release minted does not tell, and
+    /// the cell is asked.
+    pub(crate) fn before(
+        standing: Option<&Revision>,
+        base: Option<&TreeReference>,
+    ) -> Option<Self> {
+        let at = match standing {
+            Some(mark) if !matches!(mark.format.level(), Ok(0)) => return None,
+            Some(mark) => Some(&mark.tree),
+            None => base,
+        };
+        Some(Self { at: at.cloned() })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -469,41 +498,6 @@ impl OwedCell {
         Ok(self.0.cell.content().and_then(|owed| owed.inherited))
     }
 
-    /// Record where the rules of an earlier release stopped, before this one
-    /// first moves the mark `standing` on: there, or, where no rule ever ran
-    /// here, at `base`, the tree the commit was built on.
-    ///
-    /// A mark this release wrote says that it is recorded. One it wrote at a
-    /// head an earlier release minted does not, and the cell is asked.
-    pub(crate) async fn inherit<Env>(
-        &self,
-        standing: Option<&Revision>,
-        base: Option<&TreeReference>,
-        env: &Env,
-    ) -> Result<(), CommitError>
-    where
-        Env: Provider<Publish> + Provider<Resolve>,
-    {
-        let at = match standing {
-            Some(mark) if !matches!(mark.format.level(), Ok(0)) => return Ok(()),
-            Some(mark) => Some(&mark.tree),
-            None => base,
-        };
-        while self.resolve(env).await? {
-            let mut owed = self.0.cell.content().unwrap_or_default();
-            if owed.inherited.is_some() {
-                break;
-            }
-            owed.inherited = Some(Inherited { at: at.cloned() });
-            match self.0.cell.publish(owed).perform(env).await {
-                Ok(()) => break,
-                Err(PublishError::VersionMismatch { .. }) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
-    }
-
     /// Read the cell. `false` where what it holds is of no form this
     /// release reads: nothing is told from it then, and it is left as it
     /// is, rather than fail every commit.
@@ -540,18 +534,32 @@ impl OwedCell {
     /// What is owed at `standing` is kept, as the mark may never move, and
     /// so is what is owed at a later revision, which another writer is
     /// moving it to.
+    ///
+    /// `inherited` is written with it, where none is recorded.
     pub(crate) async fn record<Env>(
         &self,
         standing: Option<Edition>,
         tip: &Revision,
         owes: Owes,
+        mut inherited: Option<Inherited>,
         env: &Env,
     ) -> Result<(), CommitError>
     where
         Env: Provider<Publish> + Provider<Resolve>,
     {
-        while self.held(tip) != owes {
+        // A write needs the cell as it stands, which a handle that knows
+        // that nothing is owed has not read.
+        let unread = !owes.is_empty() && self.0.cell.content().is_none();
+        if (inherited.is_some() || unread) && !self.resolve(env).await? {
+            inherited = None;
+        }
+        loop {
             let mut owed = self.0.cell.content().unwrap_or_default();
+            let recorded = inherited.is_none() || owed.inherited.is_some();
+            if recorded && self.held(tip) == owes {
+                break;
+            }
+            owed.inherited = owed.inherited.or_else(|| inherited.clone());
             owed.marks.retain(|owed| {
                 owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
             });
@@ -573,6 +581,43 @@ impl OwedCell {
         }
         let clear = owes.is_empty().then(|| tip.tree.clone());
         self.0.clear.set(clear);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use anyhow::Result;
+    use dialog_storage::{CborEncoder, Encoder};
+    use serde::{Deserialize, Serialize};
+
+    use super::{Inherited, Owed};
+
+    /// The cell as a build before `inherited` wrote and read it.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Before {
+        marks: Vec<()>,
+    }
+
+    /// A cell stored before the field is read, and one stored with it is
+    /// read by a build that does not know the field.
+    #[dialog_common::test]
+    async fn it_reads_a_cell_stored_without_the_inherited_place() -> Result<()> {
+        let (_, bytes) = CborEncoder.encode(&Before { marks: vec![] }).await?;
+        let owed: Owed = CborEncoder.decode(&bytes).await?;
+        assert_eq!(owed, Owed::default());
+
+        let owed = Owed {
+            marks: Vec::new(),
+            inherited: Some(Inherited { at: None }),
+        };
+        let (_, bytes) = CborEncoder.encode(&owed).await?;
+        assert_eq!(CborEncoder.decode::<Owed>(&bytes).await?, owed);
+        let before: Before = CborEncoder.decode(&bytes).await?;
+        assert!(before.marks.is_empty());
         Ok(())
     }
 }

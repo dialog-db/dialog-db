@@ -3,6 +3,7 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
+use crate::repository::branch::induction::Inherited;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -614,10 +615,10 @@ where
     if standing != built_on {
         return Ok(());
     }
-    branch.owed().inherit(Some(&standing), None, env).await?;
+    let inherited = Inherited::before(Some(&standing), None);
     branch
         .owed()
-        .record(Some(standing.edition), revision, owed, env)
+        .record(Some(standing.edition), revision, owed, inherited, env)
         .await?;
     // The head is already published, so this commit stands whatever happens
     // here. A watermark another writer moved in the meantime is left where

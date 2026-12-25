@@ -669,8 +669,10 @@ where
             // The index rows that left a layer as they arrived there: a peer
             // wrote what was held there too, and the claim is dated anew. An
             // inductive rule met what was stored when it was installed,
-            // whoever wrote it again.
-            let held: BTreeSet<(&Entity, &Entity, &Entity)> = match round {
+            // whoever wrote it again. A deductive one derives what it did,
+            // unless its date changes which rules are set aside.
+            let mut redated: BTreeSet<Entity> = BTreeSet::new();
+            let held: BTreeSet<(&Entity, &Relation, &Entity, &Entity)> = match round {
                 1 => stimulus
                     .placed(arrived)
                     .filter_map(|(layer, row)| match row {
@@ -678,14 +680,26 @@ where
                             the,
                             of,
                             is: Value::Entity(key),
-                        }) if *the == on => Some((layer, of, key)),
+                        }) if [&on, &reads, &derives].contains(&the) => Some((layer, the, of, key)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            // The bodies that arrived, each where one of the same rule may have
+            // left: a rule's entity says its body.
+            let bodied: BTreeSet<(&Entity, &Entity)> = match round {
+                1 => stimulus
+                    .placed(arrived)
+                    .filter_map(|(layer, row)| match row {
+                        Instruction::Assert(a, _) if a.the == *SOURCE => Some((layer, &a.of)),
                         _ => None,
                     })
                     .collect(),
                 _ => BTreeSet::new(),
             };
             let again = |layer: &Entity, row: &Fact| match &row.is {
-                Value::Entity(key) => held.contains(&(layer, &row.of, key)),
+                Value::Entity(key) => held.contains(&(layer, &row.the, &row.of, key)),
                 _ => false,
             };
             let installable = 0..stimulus.installable;
@@ -703,11 +717,18 @@ where
                     }
                     Instruction::Assert(a, _) | Instruction::Retract(a)
                         if round == 1 && pass.settled(&a.of) => {}
+                    Instruction::Assert(a, _)
+                        if (a.the == reads || a.the == derives)
+                            && arriving(&at)
+                            && again(layer, a) =>
+                    {
+                        redated.insert(a.of.clone());
+                    }
                     Instruction::Assert(a, _) if a.the == reads => {
                         installed_deductive.insert(a.of.clone());
                     }
-                    // A rule whose index row alone arrived is dated anew, and
-                    // another may be set aside for it.
+                    // A rule whose index row alone arrived may be another
+                    // than the one that stood there.
                     Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
                         installed_deductive.insert(a.of.clone());
                     }
@@ -715,8 +736,29 @@ where
                         the,
                         of,
                         is: Value::Bytes(bytes),
-                    }) if *the == *SOURCE && arriving(&at) => withdrawn.push((of, bytes)),
+                    }) if *the == *SOURCE && arriving(&at) => match bodied.contains(&(layer, of)) {
+                        true => {
+                            redated.insert(of.clone());
+                        }
+                        false => withdrawn.push((of, bytes)),
+                    },
                     _ => {}
+                }
+            }
+            if !redated.is_empty() {
+                // Boxed, so a commit no such row arrived before does not
+                // carry it. What does not read is not told, and wakes what
+                // reads it.
+                let same = Box::pin(async {
+                    let now = view.set_aside().await?;
+                    if now.is_empty() {
+                        return Ok::<_, EvaluationError>(true);
+                    }
+                    let then = arrivals_undone(&view, composite, stimulus.placed(arrived), dated);
+                    Ok(now == then.set_aside().await?)
+                });
+                if !same.await.unwrap_or(false) {
+                    installed_deductive.append(&mut redated);
                 }
             }
             // What changed derivedly this round: every attribute a

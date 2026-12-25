@@ -17,8 +17,8 @@ use dialog_corpus::{
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::InductiveRule;
 use dialog_query::rule::canonical::Label;
+use dialog_query::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -668,6 +668,59 @@ async fn three_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
+/// Two replicas each move a rule that derives, and one that fires on what
+/// it derives, and then sync: what both hold stands.
+async fn derived_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let derives: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": { "alias": { "the": "user/alias", "as": "text:" } } },
+        "when": [read("user/name", "text:", "name", "alias")]
+    }))?;
+    let fires: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "label": { "the": "out/label", "as": "text:" } } },
+        "when": [read("user/alias", "text:", "alias", "label")]
+    }))?;
+    const DERIVES: &str = "rule:22222222222222222222222222222222";
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let source = source_attr().to_string();
+    let facts = [
+        (source.as_str(), DERIVES, Value::Bytes(derives.encode())),
+        ("user/name", "id:ann", text("Ann")),
+        ("out/label", "id:ann", text("Edited")),
+    ];
+    stored(&main, session, &fires, &facts).await?;
+    let other = repo.branch("other").open().perform(session).await?;
+    pulls(session, &main, &other, "held before the upgrade").await?;
+    commits(&main, session, "opened").await?;
+    for branch in [&main, &other] {
+        let upgraded = branch.upgrade_rules().perform(session).await?;
+        assert_eq!(upgraded.reinstalled.len(), 2, "{upgraded:?}");
+        branch.refresh(session).await?;
+        commits(branch, session, "after").await?;
+        assert_eq!(
+            values(branch, session, "out/label", "id:ann").await?,
+            vec![text("Edited")],
+            "the upgrade fires neither"
+        );
+    }
+    pulls(session, &main, &other, "synced").await?;
+    pulls(session, &other, &main, "synced back").await?;
+    for branch in [&main, &other] {
+        assert_eq!(
+            values(branch, session, "out/label", "id:ann").await?,
+            vec![text("Edited")],
+            "nor does the sync"
+        );
+        writes(branch, session, "user/name", "id:bob", text("Bob")).await?;
+        assert_eq!(
+            values(branch, session, "out/label", "id:bob").await?,
+            vec![text("Bob")],
+            "both run"
+        );
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_fires_no_rule_for_moving_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -855,4 +908,21 @@ async fn it_fires_no_rule_on_three_replicas_in_any_order_on_a_filesystem_branch(
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     three_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_on_what_a_moved_one_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    derived_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_on_what_a_moved_one_derives_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_on_what_a_moved_one_derives_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    derived_scenario(&session, &peer).await
 }

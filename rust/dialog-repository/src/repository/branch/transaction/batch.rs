@@ -38,7 +38,7 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Asleep, Outstanding, OwedCell};
+use crate::repository::branch::induction::{Asleep, Inherited, Outstanding, OwedCell};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -617,9 +617,8 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                owed.inherit(induction.content().as_ref(), root.as_ref(), env)
-                    .await?;
-                owed.record(edition, &tip, owing, env).await?;
+                let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+                owed.record(edition, &tip, owing, inherited, env).await?;
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
@@ -667,9 +666,8 @@ impl BatchPublish {
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
         let standing = induction.read(|mark| mark.edition);
-        owed.inherit(induction.content().as_ref(), root.as_ref(), env)
-            .await?;
-        owed.record(standing, &tip, owing, env).await?;
+        let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+        owed.record(standing, &tip, owing, inherited, env).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
         land()?;

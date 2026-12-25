@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use dialog_capability::{Capability, Command, Policy as _, Provider, Resume};
 use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::Value;
-use dialog_effects::memory::{Cell as CellScope, Publish, Resolve};
+use dialog_effects::memory::{Cell as CellScope, Publish, Resolve, Version};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::DeductiveRule;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -181,7 +181,7 @@ async fn fired<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Re
     Ok(rows)
 }
 
-/// Whether the branch `name` holds a cell of what is owed.
+/// Whether the cell of the branch `name` says that anything is owed.
 async fn recorded<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
@@ -189,19 +189,41 @@ async fn recorded<S: PeerSpace>(
 ) -> Result<bool> {
     let cell = repo.branch(name).cell::<Owed>("owed");
     cell.resolve().perform(operator).await?;
-    Ok(cell.content().is_some())
+    Ok(cell.content().is_some_and(|owed| owed.owes()))
+}
+
+/// The version of the cell of what is owed the branch `name` holds, which
+/// each write moves.
+async fn written<S: PeerSpace>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+) -> Result<Option<Version>> {
+    let cell = repo.branch(name).cell::<Owed>("owed");
+    cell.resolve().perform(operator).await?;
+    Ok(cell.edition().map(|edition| edition.version))
 }
 
 const NONE: [String; 0] = [];
 
-/// A commit that owes nothing writes no cell of it, and an environment
-/// reads it once for a branch, at the first commit: a handle opened again
+/// The first commit of a branch writes the cell, with where the rules of an
+/// earlier release stopped, and no later one that owes nothing does. An
+/// environment reads it once for a branch, at the first commit: a handle opened again
 /// knows what the one before it knew.
 async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
-    listening(&repo, &operator, "main", &["doc:1"]).await?;
     let cells = Cells::new(operator.clone());
+    let fresh = repo.branch("fresh").open().perform(&cells).await?;
+    for wrote in [1, 0, 0] {
+        stacked!(fresh, &cells, note(&format!("doc:3{wrote}"))?);
+        let mut log = cells.marks();
+        log.retain(|entry| entry == "write owed");
+        assert_eq!(log.len(), wrote, "the first commit alone writes the cell");
+    }
+    listening(&repo, &operator, "main", &["doc:1"]).await?;
+    let stands = written(&repo, &operator, "main").await?;
+    assert!(stands.is_some());
     let again = repo.branch("main").open().perform(&cells).await?;
     cells.marks();
     stacked!(again, &cells, note("doc:6")?);
@@ -228,6 +250,7 @@ async fn nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     assert_eq!(cells.marks(), ["read induction", "write induction"]);
     assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
     assert!(!recorded(&repo, &operator, "main").await?);
+    assert_eq!(written(&repo, &operator, "main").await?, stands);
     Ok(())
 }
 
@@ -609,10 +632,13 @@ async fn undeclared<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> 
     let repo = test_repo(&operator, &peer).await;
     let minted = minted(&repo, &operator, done(&["doc:1"])?).await?;
     let branch = listening(&repo, &operator, "main", &["doc:1"]).await?;
+    let first = written(&repo, &operator, "main").await?;
+    assert!(first.is_some());
     for name in [OTHER, "session:x", "doc:1"] {
         point_at(&branch, &operator, name, &minted).await?;
         alone!(branch, &operator, note("doc:5")?);
         assert!(!recorded(&repo, &operator, "main").await?, "{name}");
+        assert_eq!(written(&repo, &operator, "main").await?, first, "{name}");
     }
     Ok(())
 }
