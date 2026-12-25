@@ -58,6 +58,8 @@ use dialog_repository::{
 
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
+use futures_util::future::try_join;
+
 use crate::store::{LeftOut, Read, Rows};
 use crate::written::Segment;
 use crate::{Analyzer, Checked, Declaration, Diagnostic, Error, Step, StoredClaim, Syntax};
@@ -615,16 +617,32 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // Read through the transaction, so a rule installed by a form
             // before it in the document is found too.
             Step::Unrule(rule) => 'step: {
-                let stored = transaction.read(rule_facts(rule), &[], env).await?;
+                // What a claim is stored as is under its names, which the
+                // claim does not say, so every one is read, beside the rest.
+                let claims = async {
+                    match crate::claimed::is_claim(rule) {
+                        true => transaction.read(stored_claims(), &[], env).await,
+                        false => Ok(Rows {
+                            rows: Vec::new(),
+                            left_out: Vec::new(),
+                        }),
+                    }
+                };
+                let (stored, claims) =
+                    try_join(transaction.read(rule_facts(rule), &[], env), claims).await?;
                 let facts: Vec<_> = stored
                     .rows
                     .into_iter()
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
-                // A claim goes whole, and a name of one that is not there
-                // with it.
-                if crate::claimed::is_claim(rule) && !facts.is_empty() {
-                    for claim in facts {
+                // A claim goes whole: under every name it is stored under,
+                // with what was said of it.
+                let claimed = claims.rows.into_iter().filter(|claim| {
+                    crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
+                });
+                let claimed: Vec<_> = claimed.collect();
+                if crate::claimed::is_claim(rule) && !(facts.is_empty() && claimed.is_empty()) {
+                    for claim in claimed.into_iter().chain(facts) {
                         transaction = withdraw(transaction, &claim);
                     }
                     did.push(Did::Uninstalled(rule.clone()));
@@ -701,12 +719,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether a fact of `the` about a rule or a claim goes when it is
-/// retracted: what it is stored as, and what its form said of it under
+/// retracted: what a rule is stored as, and what its form said of it under
 /// `dialog.meta/`, which no document can retract on its own.
 fn goes_with_rule(the: &str) -> bool {
-    the.starts_with(RULE_FACTS)
-        || the == dialog_corpus::tree::CLAIM_VALUE
-        || the.starts_with(dialog_corpus::tree::META)
+    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
 }
 
 /// `transaction` with the fact `claim` of a rule withdrawn, as the
@@ -839,6 +855,17 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         taken.revoked.push(rule);
     }
     Ok((transaction, taken))
+}
+
+/// Every claim, under every name.
+fn stored_claims() -> dialog_query::attribute::query::all::AttributeQueryAll {
+    use dialog_query::Term;
+    dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::from(dialog_query::the!("dialog.claim/value")),
+        Term::var("of"),
+        Term::var("is"),
+        Term::var("cause"),
+    )
 }
 
 /// Every fact stored under `rule`, whatever its attribute.

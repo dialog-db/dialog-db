@@ -205,6 +205,17 @@ impl Checked {
         defined
     }
 
+    /// The claims declared, by the entity each is, as they are stored.
+    fn claims(&self) -> BTreeMap<dialog_corpus::Entity, dialog_corpus::Value> {
+        let claims = self.declarations.iter().filter_map(|given| match given {
+            Declaration::Claim(claim) => Some(&claim.stored),
+            Declaration::Concept(_) => None,
+        });
+        claims
+            .map(|stored| (stored.this.clone(), stored.value.clone()))
+            .collect()
+    }
+
     /// The declarations of the forms `trees` analyzed to, a form in
     /// `refused` left out.
     ///
@@ -552,8 +563,13 @@ fn checked_without(
     // What is said of a form is judged once the forms themselves stand.
     if !relations.is_empty() && checked.refusals().next().is_none() {
         let defined = checked.defined(rules, &analysis.repeats);
-        let (facts, refused) =
-            crate::relate::relate(&relations, &defined, &BTreeSet::new(), &trial);
+        let (facts, refused) = crate::relate::relate(
+            &relations,
+            &defined,
+            &checked.claims(),
+            &BTreeSet::new(),
+            &trial,
+        );
         checked.diagnostics.extend(refused);
         crate::relate::place(&mut steps, &mut forms, facts);
     }
@@ -1232,7 +1248,8 @@ fn read_forms(
             of.extend(crate::relate::rules(steps));
         }
         let defined = checked.defined(rules, &analysis.repeats);
-        let (said, diagnostics) = crate::relate::relate(&relations, &defined, &refused, analyzer);
+        let (said, diagnostics) =
+            crate::relate::relate(&relations, &defined, &checked.claims(), &refused, analyzer);
         late.extend(diagnostics);
         facts = said;
     }

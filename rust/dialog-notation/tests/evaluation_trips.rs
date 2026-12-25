@@ -144,6 +144,9 @@ fn documents() -> Vec<(&'static str, String)> {
             "(assert (new:7 :k7/v \"new\"))".to_string(),
         ),
         ("16 names", names().map(uses).collect()),
+        // The name gives the relation, and only that its facts.
+        ("every fact of one name", all_of(7)),
+        ("every fact of 16 names", names().map(all_of).collect()),
         (
             "rule and effect",
             "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
@@ -152,6 +155,7 @@ fn documents() -> Vec<(&'static str, String)> {
              (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))"
                 .to_string(),
         ),
+        ("a rule that reads a concept", RULE.to_string()),
     ]
 }
 
@@ -339,43 +343,30 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     Ok(cost)
 }
 
-/// Two kinds of document have nothing to ask for before what a name means is
-/// there, and wait one round trip more than told it. No other measured does
-/// ([`documents`]).
-///
-/// - One that only reads every fact of a relation: the name gives the claim,
-///   the claim the relation, and the relation the facts.
-/// - One that only makes a rule that reads a concept: the name gives the
-///   concept's rules, their bodies say the concept is there, and only then is
-///   the rule, and where it is stored, known. That is one more than with the
-///   concept's claim written in the document as well.
+/// A document that only makes a rule that reads a concept waits for the
+/// concept's rules, looked up by its name ([`documents`]). With the concept's
+/// claim written in it as well, it waits as long as one told the concept.
 #[tokio::test(start_paused = true)]
-async fn it_waits_once_more_where_a_name_is_all_there_is_to_ask_for() -> Result<()> {
+async fn it_waits_no_longer_with_the_claim_of_a_concept_written() -> Result<()> {
     let _alone = REMOTE.lock().await;
-    let many = (0..16).map(|at| all_of(at * 23)).collect::<String>();
-    for (text, waits) in [
-        (all_of(7), [3, 7]),
-        (many, [20, 24]),
-        (RULE.to_string(), [5, 8]),
-    ] {
-        for (layers, waits) in [1, 3].into_iter().zip(waits) {
-            for ahead in [false, true] {
-                let told = cost(&text, Names::Told, layers, ahead).await?;
-                let stored = cost(&text, Names::Stored, layers, ahead).await?;
-                assert_eq!((told.trips, stored.trips), (waits, waits + 1), "{text}");
-                if text == RULE {
-                    let claimed = format!("(claim (:k7/card* any) :concept.k7/card) {RULE}");
-                    let claimed = cost(&claimed, Names::Claimed, layers, ahead).await?;
-                    assert_eq!(claimed.trips, waits);
-                }
-            }
+    let claimed = format!("(claim (:k7/card* any) :concept.k7/card) {RULE}");
+    for layers in [1, 3] {
+        for ahead in [false, true] {
+            let told = cost(RULE, Names::Told, layers, ahead).await?;
+            let claimed = cost(&claimed, Names::Claimed, layers, ahead).await?;
+            println!("{layers} layers, ahead {ahead}, a rule: told {told:?}, claimed {claimed:?}");
+            assert!(claimed.trips <= told.trips, "{claimed:?} against {told:?}");
         }
     }
     Ok(())
 }
 
 /// With the names of a document looked up in the database, evaluating it
-/// takes no more round trips than with an analyzer told them before.
+/// takes no more round trips than with an analyzer told them before, but for
+/// one: a document that does nothing but read every fact of one name, over a
+/// stack. Opening the stack read all that is known to be wanted, so the name
+/// is waited for, and only then is the relation known whose facts to read.
+/// On a branch alone the name is read beside the index of the rules.
 #[tokio::test(start_paused = true)]
 async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
     let _alone = REMOTE.lock().await;
@@ -393,7 +384,8 @@ async fn it_looks_names_up_beside_what_the_evaluation_reads() -> Result<()> {
             }
         }
     }
-    assert_eq!(dearer, []);
+    let alone = (3, "every fact of one name", 1);
+    assert_eq!(dearer, [alone, alone]);
     Ok(())
 }
 

@@ -3,19 +3,17 @@
 
 use dialog_corpus::{CompositeKind, Entity, Value};
 
-use super::{Aside, StoredClaim, entity};
+use super::{Aside, StoredClaim};
 use crate::Syntax;
 use crate::phase::claim::{Field, Type};
 use crate::phase::{Claim, apply, keyword};
 
-/// The claim stored under `this` as `value`, by the short name `name`.
+/// The claim stored as `value`, whose entity is `this`, by the short name
+/// `name`.
 ///
 /// Whoever wrote it, it is taken only where it is a claim a document could
-/// have written, and `this` is the entity that claim is stored as.
+/// have written.
 pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, Aside> {
-    if entity(value).ok().as_ref() != Some(this) {
-        return Err(Aside::Foreign);
-    }
     let claim = form(name, value)
         .and_then(|form| Claim::read(&form).ok())
         .ok_or(Aside::Unread)?;

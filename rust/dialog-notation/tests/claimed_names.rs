@@ -637,8 +637,8 @@ on_both!(
     it_writes_a_claim_once_on_a_filesystem_branch
 );
 
-/// However many claims a peer writes under one name, and however many names
-/// on nothing, what is said of them is a few lines and a number.
+/// However many claims a peer writes under one name, and however much that
+/// is none, what is said of them is a few lines and a number.
 async fn says_a_few<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let many: Vec<StoredClaim> = (0..200)
         .map(|at| stored(&format!("(claim (:m/note text) :peer.m/note{at})")))
@@ -646,9 +646,9 @@ async fn says_a_few<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let nothing: Vec<Meta> = (0..200)
         .map(|at| -> Result<Meta> {
             Ok(Meta {
-                the: "dialog.meta/name".parse()?,
-                of: format!("claim:none{at}").parse()?,
-                is: Value::Entity("m/other:".parse()?),
+                the: "dialog.claim/value".parse()?,
+                of: "m/other:".parse()?,
+                is: Value::String(format!("no claim {at}")),
             })
         })
         .collect::<Result<_>>()?;
@@ -1077,65 +1077,52 @@ on_both!(
 /// name still means the claim that can be used.
 async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(&format!("{CLAIMS} {MILK}")).await?;
-    let named = |of: &str| -> Result<Meta> {
-        Ok(Meta {
-            the: "dialog.meta/name".parse()?,
-            of: of.parse()?,
-            is: Value::Entity("todo/title:".parse()?),
-        })
-    };
-    let value = |of: &Entity, is: Value| -> Result<Meta> {
+    let title: Entity = "todo/title:".parse()?;
+    let under = |is: &Value| -> Result<Meta> {
         Ok(Meta {
             the: "dialog.claim/value".parse()?,
-            of: of.clone(),
-            is,
+            of: title.clone(),
+            is: is.clone(),
         })
     };
-    // A name on an entity that holds no claim, on one that holds another
-    // claim's value, and on one whose value is no claim.
-    let absent = named("claim:absent")?;
-    let theirs = stored("(claim (:todo/title text) :peer.todo/title)")?;
-    let foreign = named("claim:foreign")?;
-    let junk = Value::String("no claim".into());
-    let reference = {
+    let this = |value: &Value| -> Result<Entity> {
         use base58::ToBase58;
-        junk.reference().as_bytes().to_base58()
+        let reference = value.reference().as_bytes().to_base58();
+        Ok(format!("claim:{reference}").parse()?)
     };
-    let unread = named(&format!("claim:{reference}"))?;
+    // What is no claim, and a claim whose line would not be read as the claim
+    // it is.
+    let junk = Value::String("no claim".into());
     let unwritable = {
-        use base58::ToBase58;
         use dialog_corpus::Composite;
         let text = |text: &str| Value::String(text.into());
         let map = |entries: Vec<(Value, Value)>| Composite::map(entries).map(Value::Composite);
         let record = map(vec![(text("a b) c"), text("text"))])?;
-        let value = map(vec![
+        map(vec![
             (text("the"), Value::Symbol("app.todo/title".parse()?)),
             (text("many"), Value::Boolean(false)),
             (text("type"), map(vec![(text("record"), record)])?),
-        ])?;
-        let reference = value.reference().as_bytes().to_base58();
-        StoredClaim {
-            this: format!("claim:{reference}").parse()?,
-            name: "todo/title".into(),
-            value,
-        }
+        ])?
     };
-    // And a value beside our own claim's, under its entity.
-    let ours = stored("(claim (:todo/title text) :app.todo/title)")?;
+    let theirs = stored("(claim (:todo/title text) :peer.todo/title)")?;
+    let named = |of: &Entity| -> Result<Meta> {
+        Ok(Meta {
+            the: "dialog.meta/name".parse()?,
+            of: of.clone(),
+            is: Value::Entity(title.clone()),
+        })
+    };
     let written = [
-        value(&foreign.of, theirs.value.clone())?,
-        value(&unread.of, junk.clone())?,
-        value(&ours.this, theirs.value.clone())?,
-        value(&ours.this, junk)?,
-        absent.clone(),
-        foreign.clone(),
-        unread.clone(),
-        // A claim whose line would not be read as the claim it is of.
-        value(&unwritable.this, unwritable.value.clone())?,
-        named(unwritable.this.as_str())?,
-        // A name on what is no claim is none of a claim's.
-        named("todo:1")?,
-        named("rule:none")?,
+        under(&junk)?,
+        under(&unwritable)?,
+        // A claim is what is stored under its name. That something is called
+        // so, or that a value is under the claim's own entity, makes none.
+        named(&theirs.this)?,
+        named(&"todo:1".parse()?)?,
+        Meta {
+            of: theirs.this.clone(),
+            ..under(&theirs.value)?
+        },
     ];
     desk.arrive(|changes| written.into_iter().for_each(|fact| fact.assert(changes)))
         .await?;
@@ -1149,10 +1136,8 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .collect();
     aside.sort_by_key(|(this, _)| this.to_string());
     let mut expected = vec![
-        (absent.of, Aside::Absent),
-        (foreign.of, Aside::Foreign),
-        (unread.of, Aside::Unread),
-        (unwritable.this, Aside::Unread),
+        (this(&junk)?, Aside::Unread),
+        (this(&unwritable)?, Aside::Unread),
     ];
     expected.sort_by_key(|(this, _)| this.to_string());
     assert_eq!(aside, expected);
@@ -1161,7 +1146,7 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .iter()
         .filter(|said| said.message.contains("set aside"))
         .collect();
-    assert_eq!(warned.len(), 4);
+    assert_eq!(warned.len(), 2);
     assert!(warned.iter().all(|said| said.span.is_some()));
     assert_eq!(
         desk.submit(TITLES).await?,
@@ -1201,6 +1186,31 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         told.refusals().next().and_then(|said| said.refusal.clone()),
         Some(Error::Undeclared(_))
     ));
+    // Under every name, whoever gave it one, and no other claim of them.
+    let other = "(claim (:todo/title natural) :app.todo/count)";
+    desk.submit("(claim (:todo/title text) :app.todo/title @name :task/label)")
+        .await?;
+    let theirs = StoredClaim {
+        name: "peer/label".into(),
+        ..stored(own)?
+    };
+    desk.arrive(|changes| {
+        theirs.assert(changes);
+        stored(other)
+            .into_iter()
+            .for_each(|claim| claim.assert(changes));
+    })
+    .await?;
+    let label = "(select (?t :peer/label ?x) (?t :task/label ?x))";
+    no_refusal(&desk.check(label).await?);
+    desk.submit(&format!("(retract {this})")).await?;
+    for name in ["peer/label", "task/label"] {
+        let refused = desk.refused(&format!("(select (?t :{name} ?x))")).await?;
+        assert!(matches!(&refused, Error::Undeclared(_)), "{refused:?}");
+    }
+    let checked = desk.check(TITLES).await?;
+    let taken: Vec<&str> = checked.taken().iter().map(|one| &*one.claim).collect();
+    assert_eq!(taken, [other]);
     Ok(())
 }
 
