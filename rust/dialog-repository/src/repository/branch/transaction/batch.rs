@@ -1199,7 +1199,8 @@ impl TransactionCommit<TransactionBatch> {
             env,
         ))
         .await;
-        let (outcome, induced, shares, durables, dispatched, ticks, declared, _) = match minted {
+        let (outcome, induced, shares, durables, dispatched, ticks, declared, owing) = match minted
+        {
             Ok(minted) => minted,
             Err(error) => {
                 let refused = Refused {
@@ -1212,6 +1213,7 @@ impl TransactionCommit<TransactionBatch> {
             }
         };
         batch.durables = durables;
+        batch.owing.installed.extend(owing.installed);
         if batch.stack.is_some() {
             batch.landing = Some(landing(&dispatched, &induced));
         }

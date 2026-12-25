@@ -91,7 +91,6 @@ use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
     Selector, Statement, Undo, Value,
 };
-use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
@@ -113,9 +112,8 @@ use crate::Moment;
 use crate::placement::{
     channel_layer, is_channel, is_layer, memory_layer, session_layer, take_dispatched,
 };
-use crate::repository::archive::erased;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Outstanding, Rules};
+use crate::repository::branch::induction::{Asleep, Outstanding};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -124,9 +122,9 @@ use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
     source_selector, transient_attr,
 };
-use crate::stack::durable::{Durables, Local, claims, judge, on_entity};
+use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, Staged, TreeReference};
+use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
 use lag::{Arrivals, Install, Turn, arrivals};
 use std::fmt::Display;
@@ -134,7 +132,7 @@ use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
 use std::slice::from_ref;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered};
 
 /// What [`induce`] gives back: the transients the rules emitted, each
@@ -192,15 +190,14 @@ struct Pass {
 impl Pass {
     /// The rules of `filed` this pass runs. One that a layer outside `skip`
     /// holds too, or memory does, runs with that layer's.
-    async fn runs<Env: RuleEnv>(
+    fn runs(
         &self,
         filed: BTreeMap<Entity, Named>,
         dispatch: &Dispatch<'_>,
         overlay: &OverlayTriggers,
-        env: &Env,
-    ) -> Result<BTreeMap<Entity, Named>, CommitError> {
+    ) -> BTreeMap<Entity, Named> {
         if self.skip.is_empty() && self.own.is_none() {
-            return Ok(filed);
+            return filed;
         }
         let holders: Vec<Option<&Entity>> = dispatch.lines().map(|(holder, _)| holder).collect();
         let mut runs = BTreeMap::new();
@@ -210,14 +207,8 @@ impl Pass {
                 named.is_empty() || held.iter().any(|slice| slice.sources.contains_key(&rule));
             let mut owned = false;
             for holder in named.iter().filter_map(|at| holders.get(*at)) {
-                let mut skipped = false;
-                for asleep in self.skip.iter().filter(|it| Some(&it.layer) == *holder) {
-                    skipped = skipped || sleeps(asleep, &rule, &dispatch.view, env).await?;
-                }
-                elsewhere = elsewhere || !skipped;
-                if let Some(own) = self.own.as_ref().filter(|it| Some(&it.layer) == *holder) {
-                    owned = owned || sleeps(own, &rule, &dispatch.view, env).await?;
-                }
+                elsewhere = elsewhere || holder.is_none_or(|layer| !self.skips(layer, &rule));
+                owned = owned || holder.is_some_and(|layer| self.owns(layer, &rule));
             }
             let runs_here = match self.own {
                 None => elsewhere,
@@ -227,68 +218,26 @@ impl Pass {
                 runs.insert(rule, named);
             }
         }
-        Ok(runs)
+        runs
     }
 
-    fn skips(&self, layer: &Entity) -> bool {
-        self.skip.iter().any(|asleep| asleep.layer == *layer)
+    fn skips(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.skip.iter().any(|asleep| asleep.holds(layer, rule))
     }
 
-    /// Whether this pass runs a rule the row at `at` of its stimulus
+    fn owns(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.own.as_ref().is_some_and(|own| own.holds(layer, rule))
+    }
+
+    /// Whether this pass runs `rule`, which the row at `at` of its stimulus
     /// installs in `layer`.
-    fn installs(&self, at: usize, layer: &Entity) -> bool {
+    fn installs(&self, at: usize, layer: &Entity, rule: &Entity) -> bool {
         let arrived = self.arrived.contains(&at);
-        match &self.own {
-            Some(own) => arrived && own.layer == *layer,
-            None => !arrived || !self.skips(layer),
+        match self.own {
+            Some(_) => arrived && self.owns(layer, rule),
+            None => !arrived || !self.skips(layer, rule),
         }
     }
-}
-
-/// Whether `rule`, which the layer of `asleep` holds, is one of its rules.
-async fn sleeps<Env: RuleEnv>(
-    asleep: &Asleep,
-    rule: &Entity,
-    view: &View<'_>,
-    env: &Env,
-) -> Result<bool, CommitError> {
-    Ok(match &asleep.rules {
-        Rules::But(trees) => !held_by(trees, rule, view, env).await?,
-        Rules::Of(trees) => held_by(trees, rule, view, env).await?,
-    })
-}
-
-/// Whether one of `trees`, whose rules ran, holds `rule`. One that does not
-/// read any more counts as holding it, so nothing fires twice.
-async fn held_by<Env: RuleEnv>(
-    trees: &[TreeReference],
-    rule: &Entity,
-    view: &View<'_>,
-    env: &Env,
-) -> Result<bool, CommitError> {
-    let Some(branch) = view.branch() else {
-        return Ok(false);
-    };
-    let archive = ArchiveScope::new(branch.subject());
-    let store = erased(env);
-    let local = Local(store);
-    for tree in trees {
-        let held = match on_entity(&archive, tree, &SOURCE, rule, store).await {
-            Ok(held) => Ok(held),
-            Err(error) => {
-                let locally = async { Ok(on_entity(&archive, tree, &SOURCE, rule, &local).await?) };
-                judge(error.into(), locally).await?
-            }
-        };
-        // A body beside a rule's own is no rule.
-        let own =
-            |value: &Value| matches!(value, Value::Bytes(bytes) if judge_body(rule, bytes).is_ok());
-        if held.is_ok_and(|held| !held.iter().any(own)) {
-            continue;
-        }
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 /// Run commit-time induction over `changes` + `transients`, folding
@@ -382,7 +331,7 @@ where
         beside,
         rules,
         turns,
-        owing,
+        mut owing,
         dated,
     } = arrivals(view, reads, changes, env).await?;
     // The layers whose rules do not run in this commit.
@@ -686,13 +635,7 @@ where
             for (at, (layer, instruction)) in installable.enumerate() {
                 match instruction {
                     Instruction::Assert(a, _) if a.the == on => {
-                        if round == 1 && !pass.installs(at, layer) {
-                            continue;
-                        }
-                        if round == 1
-                            && let Some(own) = &pass.own
-                            && !sleeps(own, &a.of, &dispatch.view, env).await?
-                        {
+                        if round == 1 && !pass.installs(at, layer, &a.of) {
                             continue;
                         }
                         installed.insert(a.of.clone());
@@ -759,7 +702,7 @@ where
                     env,
                 )
                 .await?;
-            let mut candidates = pass.runs(filed, &dispatch, &overlay, env).await?;
+            let mut candidates = pass.runs(filed, &dispatch, &overlay);
             for entity in &installed {
                 candidates.entry(entity.clone()).or_default();
             }
@@ -1025,6 +968,7 @@ where
         let rule = unplaced.rule.clone()?;
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
+    owing.installed = installed_rules(changes);
     Ok((induced, ticks, round, aside, asserted, owing))
 }
 
@@ -1468,11 +1412,14 @@ impl<'a> Dispatch<'a> {
             Some(footprint) => footprint,
             None => {
                 let mut footprint = TriggerFootprint::default();
+                let mut rules = BTreeSet::new();
                 for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
                     if let Value::Entity(key) = claim.is {
                         footprint.on.insert(key);
+                        rules.insert(claim.of);
                     }
                 }
+                footprint.rules = Arc::new(rules);
                 for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
                     if let Value::Entity(key) = claim.is {
                         footprint.reads.insert(key);

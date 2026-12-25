@@ -572,6 +572,8 @@ pub(crate) struct TriggerFootprint {
     pub(crate) on: BTreeSet<Entity>,
     /// `on:` entities some deductive rule's body reads.
     pub(crate) reads: BTreeSet<Entity>,
+    /// The inductive rules `on` indexes.
+    pub(crate) rules: Arc<BTreeSet<Entity>>,
 }
 
 /// A tree root, or `None` for a line with no tree yet.

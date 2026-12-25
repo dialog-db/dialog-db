@@ -5125,10 +5125,9 @@ What this changes for you:
   since it last ran, and cannot leave that commit out.
 - A layer two replicas moved is pointed at two trees, and one may not read.
   The effects the other holds go on, and those only the unread one holds wait
-  for it. Where a tree whose effects ran goes away and another comes, the
-  layer's effects wait until the first reads again, since nothing else says
-  which of them ran. Once all of it reads, no effect runs again over what it
-  ran over.
+  for it. What ran is known by effect, so none runs again over what it ran
+  over, whichever tree holds it later, and none waits for another layer that
+  is away.
 - A tree the rules already ran over may be gone, held by no store. What
   arrived since cannot then be told from what they ran over: none of it
   fires, it is logged, and the rules go on from where the layer stands. That

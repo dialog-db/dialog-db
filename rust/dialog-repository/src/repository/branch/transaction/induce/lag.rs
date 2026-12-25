@@ -16,12 +16,13 @@
 //! ([`Turn`]), over what came since they last ran.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
+use dialog_corpus::history::Edition;
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
@@ -39,10 +40,10 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Rules,
+    Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::source::{Source, View};
-use crate::rules::{derives_attr, source_attr};
+use crate::rules::derives_attr;
 use crate::stack::durable::{
     Local, Nodes, Noting, Pointed, Unread, cell, judge, on_entity, read_claim, read_failure,
     standing, tree_named, unreadable_claim,
@@ -187,14 +188,21 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let mark = branch.owed().beside(branch.induction_cell(), env);
     let Some((watermark, owes)) = mark.await? else {
         // Never induced: adopt the head, fire-forward only.
-        let behind = left_behind(reads.durables, head, &[]).collect();
-        return Ok(Arrivals {
-            owing: Outstanding {
-                behind,
-                ..Outstanding::default()
-            },
-            ..Arrivals::default()
-        });
+        let now = Stand {
+            at: head.clone(),
+            owed: Vec::new(),
+        };
+        let mut arrivals = Arrivals::default();
+        let left = reads.durables.iter().filter(|durable| in_part(durable));
+        for durable in left {
+            let archive = ArchiveScope::new(branch.subject());
+            let lag = lag(
+                view, reads, changes, durable, true, None, &now, head, &archive, env,
+            );
+            let (lagging, _) = Box::pin(lag).await?;
+            arrivals.owing.behind.push(lagging);
+        }
+        return Ok(arrivals);
     };
     let still = watermark.tree == head.tree;
     if still && owes.is_empty() && !reads.durables.iter().any(in_part) {
@@ -217,6 +225,11 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             })
     };
     if !reads.stacked {
+        let left = |behind| Lagging {
+            behind,
+            ran: Vec::new(),
+            asleep: None,
+        };
         let primary = Box::pin(primary).await?;
         let dated = installs(from_ref(&primary));
         let owing = Box::pin(left_owed(
@@ -231,7 +244,8 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             dated: within(&memory_layer(), dated).collect(),
             owing: Outstanding {
                 layers: owing.await?,
-                behind: behind.into_iter().map(Lagging::Stays).collect(),
+                behind: behind.into_iter().map(left).collect(),
+                ..Outstanding::default()
             },
             ..Arrivals::default()
         });
@@ -254,7 +268,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         turns: Vec::new(),
         owing: Outstanding {
             layers: entered.owing,
-            behind: Vec::new(),
+            ..Outstanding::default()
         },
     };
     if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(in_part) {
@@ -262,122 +276,43 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     }
 
     // A layer behind that the stack does not hold any more has no rules.
-    let mut returning = Vec::new();
-    let mut settled: BTreeSet<Entity> = BTreeSet::new();
-    for behind in behind {
-        let Some(durable) = reads.durables.iter().find(|it| it.layer == behind.layer) else {
-            continue;
-        };
-        if away(durable) {
-            settled.insert(behind.layer.clone());
-            let behind = behind.away(&watermark, &owed);
-            arrivals.owing.behind.push(Lagging::Stays(behind));
-            continue;
-        }
-        // Where they stand at one mark, what came since is the same.
-        let ran_with = |at: &Revision, owes: &[Debt]| at.tree == watermark.tree && owes == owed;
-        let since = behind.since.as_ref();
-        let level = ran_with(&behind.at, &behind.owed)
-            && since.is_none_or(|since| ran_with(&since.at, &since.owed));
-        let stands = stands(durable);
-        if !in_part(durable) {
-            if !level {
-                returning.push((behind, durable));
-            }
-        } else if level
-            || (since.is_none() && stands.iter().all(|tree| behind.stood.contains(tree)))
-        {
-            settled.insert(behind.layer.clone());
-            let behind = Behind {
-                stood: stands,
-                since: None,
-                ..behind
-            };
-            arrivals.owing.behind.push(Lagging::InPart(behind));
-        } else {
-            returning.push((behind, durable));
-        }
-    }
-    // A rule two of them hold ran last with the one least behind.
-    returning.sort_by_key(|(behind, _)| Reverse(behind.at.edition));
-    let turns = returning.into_iter().map(|(behind, durable)| {
-        // Boxed, so an ordinary commit does not carry it.
-        Box::pin(turns(
-            view, reads, changes, behind, durable, head, &archive, env,
-        ))
-    });
-    for turned in try_join_all(turns).await? {
-        match turned {
-            Turned::Joins => {}
-            Turned::Waits(behind) => {
-                settled.insert(behind.layer.clone());
-                arrivals.owing.behind.push(Lagging::Stays(behind));
-            }
-            Turned::Sleeps(behind) => {
-                settled.insert(behind.layer.clone());
-                let behind = behind.away(&watermark, &owed);
-                arrivals.owing.behind.push(Lagging::Stays(behind));
-            }
-            Turned::Runs {
-                turns,
-                beside,
-                behind,
-                stood,
-            } => {
-                let layer = behind.layer.clone();
-                settled.insert(layer.clone());
-                // Rules that ran at two marks go on together, and where the
-                // layer reads in part with the others, so none may be owed
-                // more than those. What else is away has to read first.
-                let elsewhere = |owing: &[Owing]| -> Vec<Owing> {
-                    let owing = owing.iter().filter(|it| it.debt.layer != layer);
-                    owing.cloned().collect()
-                };
-                let level = elsewhere(&arrivals.owing.layers);
-                let together = behind.since.is_some() || stood.is_some();
-                if together && turns.iter().any(|(_, owing)| elsewhere(owing) != level) {
-                    arrivals.owing.behind.push(Lagging::Stays(behind));
-                    continue;
-                }
-                let (turns, mut owed): (Vec<_>, Vec<_>) = turns.into_iter().unzip();
-                let lagging = match stood {
-                    Some(stood) => Lagging::InPart(Behind {
-                        stood,
-                        since: None,
-                        ..behind
-                    }),
-                    None => Lagging::Ran {
-                        layer,
-                        owed: owed.pop().unwrap_or_default(),
-                    },
-                };
-                for (layer, sources) in beside {
-                    if !arrivals.beside.iter().any(|(held, _)| *held == layer) {
-                        arrivals.rules = None;
-                        let sources = sources.into_iter();
-                        let named = sources.map(|source| (layer.clone(), source));
-                        arrivals.beside.extend(named);
-                    }
-                }
-                arrivals.owing.behind.push(lagging);
-                arrivals.turns.extend(turns);
-            }
-        }
-    }
-    let mut late: Vec<Lagging> = Vec::new();
+    let mut behind: BTreeMap<Entity, Behind> = behind
+        .into_iter()
+        .map(|behind| (behind.layer.clone(), behind))
+        .collect();
+    let now = Stand {
+        at: watermark,
+        owed,
+    };
+    let mut lags = Vec::new();
     for durable in reads.durables {
-        if entered.passed.contains(&durable.layer) && runs_rules(durable, env).await? {
-            settled.insert(durable.layer.clone());
-            late.push(Lagging::Stays(lagging(durable, &watermark, &owed)));
+        let behind = behind.remove(&durable.layer);
+        let received = !entered.passed.contains(&durable.layer);
+        if behind.is_some() || in_part(durable) || !received {
+            // Boxed, so an ordinary commit does not carry it.
+            lags.push(Box::pin(lag(
+                view, reads, changes, durable, received, behind, &now, head, &archive, env,
+            )));
         }
     }
-    late.retain(|late| {
-        let mut behind = arrivals.owing.behind.iter();
-        !behind.any(|it| it.layer() == late.layer())
-    });
-    let left = left_behind(reads.durables, &watermark, &owed);
-    late.extend(left.filter(|left| !settled.contains(left.layer())));
-    arrivals.owing.behind.extend(late);
+    let mut caught = Vec::new();
+    for (lagging, turns) in try_join_all(lags).await? {
+        arrivals.owing.behind.push(lagging);
+        caught.extend(turns);
+    }
+    // A rule two layers hold ran last with the one least behind.
+    caught.sort_by_key(|caught| Reverse(caught.at));
+    for Caught { turn, beside, .. } in caught {
+        for (layer, sources) in beside {
+            if !arrivals.beside.iter().any(|(held, _)| *held == layer) {
+                arrivals.rules = None;
+                let sources = sources.into_iter();
+                let named = sources.map(|source| (layer.clone(), source));
+                arrivals.beside.extend(named);
+            }
+        }
+        arrivals.turns.push(turn);
+    }
     Ok(arrivals)
 }
 
@@ -399,181 +334,170 @@ fn stands(durable: &DurableLayer) -> Vec<TreeReference> {
     claims.map(|claim| claim.tree).collect()
 }
 
-/// The layers of `durables` that are away, or read in part, the rules that do
-/// not run left at the mark `at` with `owed` still to run over.
-fn left_behind<'d>(
-    durables: &'d [DurableLayer],
-    at: &'d Revision,
-    owed: &'d [Debt],
-) -> impl Iterator<Item = Lagging> + 'd {
-    let left = durables.iter().filter(|durable| in_part(durable));
-    left.map(move |durable| {
-        let behind = lagging(durable, at, owed);
-        match away(durable) {
-            true => Lagging::Stays(behind),
-            false => Lagging::InPart(Behind {
-                stood: stands(durable),
-                ..behind
-            }),
-        }
-    })
+/// The rules `durable` holds at the claims that read, by the index that
+/// starts them.
+async fn rules<Env: RuleEnv>(
+    durable: &DurableLayer,
+    archive: &ArchiveScope,
+    env: &Env,
+) -> Result<BTreeSet<Entity>, CommitError> {
+    let store = erased(env);
+    let stands = durable.revision.as_ref();
+    let held = try_join_all(claims(durable).into_iter().map(async |claim| {
+        let read = match stands.filter(|stands| stands.tree == claim.tree) {
+            Some(revision) => Ok(revision.clone()),
+            None => read_claim(archive, &claim, store).await?,
+        };
+        // A claim that does not read is left as it is.
+        let Ok(revision) = read else {
+            return Ok::<_, CommitError>(BTreeSet::new());
+        };
+        let line = Dispatch::resolve(durable.view_at(Some(&revision)), env).await?;
+        Ok(line.footprint.rules.as_ref().clone())
+    }));
+    Ok(held.await?.into_iter().flatten().collect())
 }
 
-fn lagging(durable: &DurableLayer, at: &Revision, owed: &[Debt]) -> Behind {
-    Behind {
-        layer: durable.layer.clone(),
-        at: at.clone(),
-        owed: owed.to_vec(),
-        stood: Vec::new(),
-        since: None,
-    }
+/// Rules of a layer that catch up: the turn they take, the lines beside it,
+/// and when they last ran.
+struct Caught {
+    at: Edition,
+    turn: Turn,
+    beside: Vec<(Entity, Vec<Source>)>,
 }
 
-/// Whether the layer `durable`, which reads, holds a rule that runs. One
-/// with rival claims may hold one in any of them, and counts as holding one.
-async fn runs_rules<Env: RuleEnv>(durable: &DurableLayer, env: &Env) -> Result<bool, CommitError> {
-    if !durable.contested.is_empty() {
-        return Ok(true);
-    }
-    let line = durable.view_at(durable.revision.as_ref());
-    Ok(Dispatch::resolve(line, env).await?.watches())
-}
-
-/// How a layer that was behind the others, and reads again, goes on.
-enum Turned {
-    /// With the others: it holds no rule, or what came since its rules ran
-    /// is not to be told.
-    Joins,
-    /// Behind them still.
-    Waits(Behind),
-    /// Behind them still, and none of its rules run: a tree whose rules ran
-    /// is away, so they cannot be told from those that did not.
-    Sleeps(Behind),
-    /// Its rules run over each of `turns`, and are left with what is beside
-    /// it.
-    Runs {
-        turns: Vec<(Turn, Vec<Owing>)>,
-        beside: Vec<(Entity, Vec<Source>)>,
-        /// Where it stood.
-        behind: Behind,
-        /// Where a claim of it does not read, the trees whose rules are not
-        /// behind once the turns are taken.
-        stood: Option<Vec<TreeReference>>,
-    },
-}
-
-/// The [`turn`] of a layer that was `behind` the others, or the two of one
-/// whose rules last ran at two marks.
+/// How this commit goes on with the rules of `durable`, which do not all
+/// stand where the others do (`behind`), or not all read.
+///
+/// A rule is known by its name, so each runs over what came since it ran
+/// itself, whichever tree of the layer holds it and whatever else is away.
+/// One that no claim that reads holds waits for one that does.
+///
+/// None of them runs where what the layer received does not read.
 #[allow(clippy::too_many_arguments)]
-async fn turns<Env: RuleEnv>(
+async fn lag<Env: RuleEnv>(
     view: &View<'_>,
     reads: Reads<'_>,
     changes: &Changes,
-    behind: Behind,
     durable: &DurableLayer,
+    received: bool,
+    behind: Option<Behind>,
+    now: &Stand,
     head: &Revision,
     archive: &ArchiveScope,
     env: &Env,
-) -> Result<Turned, CommitError> {
-    let turn = |behind: Behind, rules: Rules| {
-        turn(
-            view, reads, changes, behind, rules, durable, head, archive, env,
-        )
+) -> Result<(Lagging, Vec<Caught>), CommitError> {
+    let layer = &durable.layer;
+    let known = behind.is_some();
+    let mut behind = behind.unwrap_or_else(|| Behind::level(layer.clone()));
+    behind.settle(now);
+    let holds = match away(durable) {
+        true => BTreeSet::new(),
+        false => rules(durable, archive, env).await?,
     };
-    if away_since(&behind, durable, archive, env).await? {
-        return Ok(Turned::Sleeps(behind));
+    if away(durable) || !received {
+        let none = !known && !in_part(durable) && holds.is_empty();
+        let lagging = Lagging {
+            behind: match none {
+                true => behind,
+                false => behind.stays(now),
+            },
+            ran: Vec::new(),
+            asleep: Some(Asleep {
+                layer: layer.clone(),
+                rules: None,
+            }),
+        };
+        return Ok((lagging, Vec::new()));
     }
-    let but = Rules::But(behind.stood.clone());
-    let Some(since) = behind.since.clone() else {
-        return turn(behind, but).await;
-    };
-    let later = Behind {
-        at: since.at,
-        owed: since.owed,
-        ..behind.clone()
-    };
-    let of = Rules::Of(behind.stood.clone());
-    let (later, earlier) = try_join(turn(later, of), turn(behind.clone(), but)).await?;
-    Ok(match (later, earlier) {
-        (Turned::Waits(_) | Turned::Sleeps(_), _) | (_, Turned::Waits(_) | Turned::Sleeps(_)) => {
-            Turned::Waits(behind)
-        }
-        (Turned::Joins, Turned::Joins) => Turned::Joins,
-        (
-            Turned::Joins,
-            Turned::Runs {
-                turns,
-                beside,
-                stood,
-                ..
-            },
-        )
-        | (
-            Turned::Runs {
-                turns,
-                beside,
-                stood,
-                ..
-            },
-            Turned::Joins,
-        ) => Turned::Runs {
-            turns,
-            beside,
-            behind,
-            stood,
-        },
-        (
-            Turned::Runs {
-                mut turns,
-                mut beside,
-                stood,
-                ..
-            },
-            Turned::Runs {
-                turns: more,
-                beside: others,
-                ..
-            },
-        ) => {
-            turns.extend(more);
-            beside.extend(others);
-            Turned::Runs {
-                turns,
-                beside,
-                behind,
-                stood,
-            }
-        }
-    })
-}
 
-/// Whether a tree of `durable` whose rules ran while it was `behind` cannot
-/// be read now, and may be later. One that is gone for good is not waited for.
-async fn away_since<Env: RuleEnv>(
-    behind: &Behind,
-    durable: &DurableLayer,
-    archive: &ArchiveScope,
-    env: &Env,
-) -> Result<bool, CommitError> {
-    let store = erased(env);
-    let local = Local(store);
-    let stands = stands(durable);
-    for tree in behind.stood.iter().filter(|tree| !stands.contains(tree)) {
-        let (source, layer) = (source_attr(), &durable.layer);
-        if let Err(error) = on_entity(archive, tree, &source, layer, store).await {
-            let locally = async { Ok(on_entity(archive, tree, &source, layer, &local).await?) };
-            if let Err(why) = judge(error.into(), locally).await?
-                && why.later
-            {
-                return Ok(true);
+    let in_part = in_part(durable);
+    let unnamed: BTreeSet<Entity> = holds
+        .iter()
+        .filter(|rule| !behind.names(rule))
+        .cloned()
+        .collect();
+    let mut left = Behind::level(layer.clone());
+    let mut catching: Vec<(BTreeSet<Entity>, Stand)> = Vec::new();
+    // A rule that no claim holds any more, where all of them read, is gone.
+    let part = |left: &mut Behind, rules: BTreeSet<Entity>, stand: &Stand| {
+        let (held, away) = rules.into_iter().partition(|rule| holds.contains(rule));
+        if in_part {
+            left.mark(away, stand.clone());
+        }
+        held
+    };
+    for mark in behind.marks {
+        let held = part(&mut left, mark.rules, &mark.stand);
+        catching.push((held, mark.stand));
+    }
+    left.level = part(&mut left, behind.level, now);
+    match &behind.rest {
+        Some(stand) => catching.push((unnamed, stand.clone())),
+        None => left.level.extend(unnamed),
+    }
+    if in_part {
+        left.rest = Some(behind.rest.unwrap_or_else(|| now.clone()));
+    }
+
+    catching.retain(|(rules, _)| !rules.is_empty());
+    let turns = catching.into_iter().map(async |(rules, stand)| {
+        let turn = turn(
+            view, reads, changes, &rules, &stand, durable, head, archive, env,
+        );
+        Ok::<_, CommitError>((turn.await?, rules, stand))
+    });
+    let mut ran = Vec::new();
+    let mut caught = Vec::new();
+    let mut asleep = BTreeSet::new();
+    for (turned, rules, stand) in try_join_all(turns).await? {
+        match turned {
+            Turned::Joins => left.level.extend(rules),
+            Turned::Waits => {
+                asleep.extend(rules.iter().cloned());
+                left.mark(rules, stand);
+            }
+            Turned::Runs {
+                turn,
+                owing,
+                beside,
+            } => {
+                ran.push((rules, owing));
+                caught.push(Caught {
+                    at: stand.at.edition,
+                    turn,
+                    beside,
+                });
             }
         }
     }
-    Ok(false)
+    let lagging = Lagging {
+        behind: left,
+        ran,
+        asleep: (!asleep.is_empty()).then(|| Asleep {
+            layer: layer.clone(),
+            rules: Some(asleep),
+        }),
+    };
+    Ok((lagging, caught))
 }
 
-/// What came since `rules` of `durable`, a layer that was `behind` the others
-/// and reads again, last ran, up to `head`.
+/// How rules that were behind the others go on.
+enum Turned {
+    /// With the others: what came since they ran is not to be told.
+    Joins,
+    /// Behind them still: what came since does not read.
+    Waits,
+    /// They run over `turn`, and are left `owing`.
+    Runs {
+        turn: Turn,
+        owing: Vec<Owing>,
+        beside: Vec<(Entity, Vec<Source>)>,
+    },
+}
+
+/// What came since `rules` of `durable`, a layer that reads, last ran at
+/// `stand`, up to `head`.
 ///
 /// A tree of the primary or of a layer the rules ran over that is gone tells
 /// nothing of what came since, as in [`layers`].
@@ -582,19 +506,16 @@ async fn turn<Env: RuleEnv>(
     view: &View<'_>,
     reads: Reads<'_>,
     changes: &Changes,
-    behind: Behind,
-    rules: Rules,
+    rules: &BTreeSet<Entity>,
+    stand: &Stand,
     durable: &DurableLayer,
     head: &Revision,
     archive: &ArchiveScope,
     env: &Env,
 ) -> Result<Turned, CommitError> {
-    if !runs_rules(durable, env).await? {
-        return Ok(Turned::Joins);
-    }
     let store = erased(env);
     let local = Local(store);
-    let then = &behind.at.tree;
+    let then = &stand.at.tree;
     let still = *then == head.tree;
     let gone = AtomicBool::new(false);
     let before = Noting { store, gone: &gone };
@@ -616,7 +537,7 @@ async fn turn<Env: RuleEnv>(
                     Ok(difference) => difference,
                     Err(why) => {
                         pass_over(durable, &why);
-                        return Ok(Turned::Waits(behind));
+                        return Ok(Turned::Waits);
                     }
                 }
             }
@@ -624,11 +545,11 @@ async fn turn<Env: RuleEnv>(
     };
     let since = Since {
         watermark: (!still).then_some(then),
-        owed: &behind.owed,
+        owed: &stand.owed,
     };
     let entered = layers(view, reads, changes, since, archive, env).await?;
     if entered.passed.contains(&durable.layer) {
-        return Ok(Turned::Waits(behind));
+        return Ok(Turned::Waits);
     }
     let mut dated = entered.dated;
     dated.extend(within(&memory_layer(), installs(from_ref(&primary))));
@@ -642,14 +563,13 @@ async fn turn<Env: RuleEnv>(
         }
     }
     let own = Asleep {
-        layer: behind.layer.clone(),
-        rules,
+        layer: durable.layer.clone(),
+        rules: Some(rules.clone()),
     };
     Ok(Turned::Runs {
-        turns: vec![(Turn { own, rows, dated }, entered.owing)],
+        turn: Turn { own, rows, dated },
+        owing: entered.owing,
         beside,
-        behind,
-        stood: in_part(durable).then(|| stands(durable)),
     })
 }
 

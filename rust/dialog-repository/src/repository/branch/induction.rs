@@ -27,6 +27,9 @@ use std::sync::Arc;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
+use std::collections::BTreeSet;
+use std::mem::take;
+
 use dialog_corpus::Entity;
 use dialog_corpus::history::Edition;
 use dialog_effects::memory::{Publish, Resolve};
@@ -65,18 +68,24 @@ impl Owes {
     }
 }
 
-/// A layer whose rules did not run since the mark `at`.
+/// Where the rules of a layer stand that did not all run with the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Behind {
     pub(crate) layer: Entity,
-    pub(crate) at: Revision,
-    /// What its rules were owed at that mark.
-    pub(crate) owed: Vec<Debt>,
-    /// The trees of it that read, where another does not: the rules they
-    /// hold did run since, and are not behind.
-    pub(crate) stood: Vec<TreeReference>,
-    /// Where the rules `stood` holds last ran, once none of it reads.
-    pub(crate) since: Option<Stand>,
+    /// Rules of it known by name, by the mark they last ran at.
+    pub(crate) marks: Vec<Mark>,
+    /// Those that ran with the others.
+    pub(crate) level: BTreeSet<Entity>,
+    /// Where every rule of it not named here stands: with the others where
+    /// there is none. A layer that does not read holds rules nobody can name.
+    pub(crate) rest: Option<Stand>,
+}
+
+/// Rules that last ran at one mark.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Mark {
+    pub(crate) rules: BTreeSet<Entity>,
+    pub(crate) stand: Stand,
 }
 
 /// A mark some rules last ran at, and what they were owed then.
@@ -87,33 +96,69 @@ pub(crate) struct Stand {
 }
 
 impl Behind {
-    /// The layer as a commit that reads none of it leaves it, the rules that
-    /// were not behind standing at the mark `at` with `owed`.
-    pub(crate) fn away(mut self, at: &Revision, owed: &[Debt]) -> Self {
-        if !self.stood.is_empty() && self.since.is_none() {
-            self.since = Some(Stand {
-                at: at.clone(),
-                owed: owed.to_vec(),
-            });
+    /// A layer whose rules all stand with the others.
+    pub(crate) fn level(layer: Entity) -> Self {
+        Self {
+            layer,
+            marks: Vec::new(),
+            level: BTreeSet::new(),
+            rest: None,
+        }
+    }
+
+    /// Add `rules`, which stand at `stand`.
+    pub(crate) fn mark(&mut self, rules: BTreeSet<Entity>, stand: Stand) {
+        if rules.is_empty() {
+            return;
+        }
+        match self.marks.iter_mut().find(|mark| mark.stand == stand) {
+            Some(mark) => mark.rules.extend(rules),
+            None => self.marks.push(Mark { rules, stand }),
+        }
+    }
+
+    /// Take the rules that stand at `now`, where the others do, as level with
+    /// them.
+    pub(crate) fn settle(&mut self, now: &Stand) {
+        self.rest.take_if(|rest| rest == now);
+        for mark in take(&mut self.marks) {
+            match mark.stand == *now {
+                true => self.level.extend(mark.rules),
+                false => self.marks.push(mark),
+            }
+        }
+    }
+
+    /// The layer once the others leave the mark `now` and none of its rules
+    /// do.
+    pub(crate) fn stays(mut self, now: &Stand) -> Self {
+        let level = take(&mut self.level);
+        match self.rest {
+            None => self.rest = Some(now.clone()),
+            Some(_) => self.mark(level, now.clone()),
         }
         self
     }
+
+    /// Whether `rule` is named.
+    pub(crate) fn names(&self, rule: &Entity) -> bool {
+        self.level.contains(rule) || self.marks.iter().any(|mark| mark.rules.contains(rule))
+    }
 }
 
-/// Which rules of a layer.
-#[derive(Debug, Clone)]
-pub(crate) enum Rules {
-    /// Those no such tree holds.
-    But(Vec<TreeReference>),
-    /// Those such a tree holds.
-    Of(Vec<TreeReference>),
-}
-
-/// The rules of a layer that do not run with the others.
+/// The rules of a layer that do not run with the others: every one where
+/// `rules` is `None`.
 #[derive(Debug, Clone)]
 pub(crate) struct Asleep {
     pub(crate) layer: Entity,
-    pub(crate) rules: Rules,
+    pub(crate) rules: Option<BTreeSet<Entity>>,
+}
+
+impl Asleep {
+    /// Whether `rule` of `layer` is one.
+    pub(crate) fn holds(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.layer == *layer && self.rules.as_ref().is_none_or(|rules| rules.contains(rule))
+    }
 }
 
 /// A layer the rules have yet to run over.
@@ -214,25 +259,16 @@ impl Owing {
     }
 }
 
-/// Where a commit leaves the rules of a layer that were behind the others.
+/// Where a commit leaves the rules of a layer that do not all stand with the
+/// others.
 #[derive(Debug, Clone)]
-pub(crate) enum Lagging {
-    /// They did not run: the layer does not read.
-    Stays(Behind),
-    /// Those of the claims that read ran, and are where the others are. The
-    /// rest did not.
-    InPart(Behind),
-    /// They ran, over all but what is owed.
-    Ran { layer: Entity, owed: Vec<Owing> },
-}
-
-impl Lagging {
-    pub(crate) fn layer(&self) -> &Entity {
-        match self {
-            Lagging::Stays(behind) | Lagging::InPart(behind) => &behind.layer,
-            Lagging::Ran { layer, .. } => layer,
-        }
-    }
+pub(crate) struct Lagging {
+    /// Those that did not run, and those that ran with the others.
+    pub(crate) behind: Behind,
+    /// Those that caught up in turns of their own, by what each is left owed.
+    pub(crate) ran: Vec<(BTreeSet<Entity>, Vec<Owing>)>,
+    /// Those the commit does not run though it reads them.
+    pub(crate) asleep: Option<Asleep>,
 }
 
 /// What a commit's induction leaves owed, before the commit's own writes are
@@ -241,21 +277,14 @@ impl Lagging {
 pub(crate) struct Outstanding {
     pub(crate) layers: Vec<Owing>,
     pub(crate) behind: Vec<Lagging>,
+    /// The rules the commit installed itself, which stand with the others.
+    pub(crate) installed: BTreeSet<Entity>,
 }
 
 impl Outstanding {
-    /// The layers whose rules do not run in this commit.
+    /// The rules that do not run in this commit.
     pub(crate) fn asleep(&self) -> Vec<Asleep> {
-        let asleep = self.behind.iter().filter_map(|lagging| match lagging {
-            Lagging::Stays(behind) => Some(Asleep {
-                layer: behind.layer.clone(),
-                rules: Rules::But(match behind.since {
-                    None => behind.stood.clone(),
-                    Some(_) => Vec::new(),
-                }),
-            }),
-            Lagging::InPart(_) | Lagging::Ran { .. } => None,
-        });
+        let asleep = self.behind.iter().filter_map(|it| it.asleep.clone());
         asleep.collect()
     }
 
@@ -266,41 +295,41 @@ impl Outstanding {
         tip: &Revision,
         wrote: impl Fn(&Entity) -> Option<TreeReference>,
     ) -> Owes {
-        let after = |owing: Vec<Owing>| -> Vec<Debt> {
-            let owing = owing.into_iter().map(|owing| {
+        let stand = |owing: Vec<Owing>| {
+            let owed = owing.into_iter().map(|owing| {
                 let wrote = wrote(&owing.debt.layer);
                 owing.after(wrote)
             });
-            owing.collect()
+            Stand {
+                at: tip.clone(),
+                owed: owed.collect(),
+            }
         };
-        let layers = after(self.layers);
+        let now = stand(self.layers);
         let mut behind = Vec::new();
         for lagging in self.behind {
-            behind.push(match lagging {
-                Lagging::Stays(behind) => behind,
-                Lagging::InPart(mut behind) => {
-                    if let Some(wrote) = wrote(&behind.layer) {
-                        behind.stood = vec![wrote];
-                    }
-                    behind
+            let mut left = lagging.behind;
+            for (rules, owing) in lagging.ran {
+                left.mark(rules, stand(owing));
+            }
+            left.settle(&now);
+            if left.rest.is_none() {
+                // The rest stand with the others, and so need no name.
+                left.level.clear();
+                if left.marks.is_empty() {
+                    continue;
                 }
-                Lagging::Ran { layer, owed } => {
-                    let owed = after(owed);
-                    // They stand where the others do.
-                    if owed == layers {
-                        continue;
-                    }
-                    Behind {
-                        layer,
-                        at: tip.clone(),
-                        owed,
-                        stood: Vec::new(),
-                        since: None,
-                    }
-                }
-            });
+            } else if wrote(&left.layer).is_some() {
+                let installed = self.installed.iter().filter(|rule| !left.names(rule));
+                let installed: Vec<Entity> = installed.cloned().collect();
+                left.level.extend(installed);
+            }
+            behind.push(left);
         }
-        Owes { layers, behind }
+        Owes {
+            layers: now.owed,
+            behind,
+        }
     }
 }
 

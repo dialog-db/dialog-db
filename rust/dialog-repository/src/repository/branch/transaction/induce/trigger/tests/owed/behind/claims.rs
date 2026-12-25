@@ -215,6 +215,154 @@ async fn swapped<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     Ok(())
 }
 
+/// Another layer is pointed at one more tree, which stays away, once the
+/// effects of a layer in part have run over different trees of it. They do not
+/// wait for it: what else arrives fires at once. Should it read after all,
+/// each effect fires on what it brought that it did not run over.
+///
+/// The effects' layer is moved before each commit, as in [`one_of_three`].
+async fn beside_one_away<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let titled = ["doc:1", "doc:2", "doc:3", "doc:4", "doc:5", "doc:6"];
+    let away = |minted: &Revision| (root(minted), Fault::Away);
+    for on in [NOTES, THIRD] {
+        for in_first in [true, false] {
+            for (slept, whole) in [(false, true), (true, true), (true, false), (false, false)] {
+                let case = format!("on {on}, in the first: {in_first}, {slept}, {whole}");
+                let name = format!("{}-{in_first}-{slept}-{whole}", &on[7..]);
+                let branch = layered(&repo, &operator, &name, &titled).await?;
+                let mint = async |line: &str, changes: Changes| {
+                    mint_apart(&repo, &operator, &format!("{name}-{line}"), changes).await
+                };
+                let rule = named_effect("kept", on)?;
+                let (one, two) = match in_first {
+                    true => (rule, note("doc:7")?),
+                    false => (note("doc:7")?, rule),
+                };
+                let (first, second) = (mint("one", one).await?, mint("two", two).await?);
+                let third = mint("third", note("doc:8")?).await?;
+                point_at(&branch, &operator, THIRD, &third).await?;
+                point_at(&branch, &operator, OTHER, &second).await?;
+                point_beside(&branch, &operator, OTHER, &first).await?;
+                let mut counts = BTreeMap::new();
+                let mut changes = note("doc:9")?;
+                let mut stood = vec![first.clone()];
+
+                let mut arrive = async |third: Option<&str>, notes, blocks: &[_], extra: bool| {
+                    let mut blocks = blocks.to_vec();
+                    let moved = mint("one", note("doc:7")?).await?;
+                    point_beside(&branch, &operator, OTHER, &moved).await?;
+                    stood.push(moved);
+                    if blocks.contains(&away(&first)) {
+                        blocks = stood.iter().map(away).collect();
+                        blocks.push(away(&second));
+                    }
+                    if let Some(of) = third {
+                        // One that goes away leaves the layer standing at
+                        // the tree before it.
+                        let line = if extra { "third-apart" } else { "third" };
+                        let minted = mint(line, done(&[of])?).await?;
+                        point_at(&branch, &operator, THIRD, &minted).await?;
+                        if extra {
+                            blocks.push(away(&minted));
+                            let stands = mint("third", note("doc:8")?).await?;
+                            point_beside(&branch, &operator, THIRD, &stands).await?;
+                        }
+                    }
+                    let notes = mint("notes", done(&[notes])?).await?;
+                    point(&branch, &operator, &notes).await?;
+                    let commit = commit_without(&repo, &operator, &name, &blocks, changes.clone());
+                    commit.await.with_context(|| case.clone())?;
+                    HeldCaches::of(&operator).clear();
+                    let branch = repo.branch(&name).open().perform(&operator).await?;
+                    let stack = branch.stack().perform(&operator).await?;
+                    let rows = seen(&stack, &operator, Some(LOG)).await?;
+                    changes = note("doc:9")?;
+                    changes.merge(taken(&rows)?);
+                    for row in rows {
+                        *counts.entry(row).or_insert(0) += 1;
+                    }
+                    Ok::<_, anyhow::Error>((blocks.pop(), counts.clone()))
+                };
+                let part = [away(&second)];
+                let none = [away(&second), away(&first)];
+                arrive(None, "doc:9", &part, false).await?;
+                arrive(Some("doc:1"), "doc:2", &part, false).await?;
+                // What fired is taken out while every layer stands at a tree
+                // that reads: a retraction reads each.
+                arrive(None, "doc:9", &part, false).await?;
+                let blocks = if slept { &none[..] } else { &part };
+                let (gone, _) = arrive(Some("doc:3"), "doc:4", blocks, true).await?;
+                let gone = gone.expect("the tree that goes away");
+                let blocks = [away(&second), gone];
+                let blocks = &blocks[usize::from(whole)..];
+                arrive(None, "doc:5", blocks, false).await?;
+                let (_, now) = arrive(None, "doc:6", blocks, false).await?;
+                if on == NOTES && (in_first || whole) {
+                    let fires = once_each(&["doc:2", "doc:4", "doc:5", "doc:6"]);
+                    assert_eq!(now.into_iter().collect::<Vec<_>>(), fires, "{case}");
+                }
+                HeldCaches::of(&operator).clear();
+                stacked!(branch, &operator, changes);
+                for (row, times) in told(&branch, &operator).await? {
+                    *counts.entry(row).or_insert(0) += times;
+                }
+                let fires = match on {
+                    NOTES => once_each(&["doc:2", "doc:4", "doc:5", "doc:6"]),
+                    _ => once_each(&["doc:1", "doc:3"]),
+                };
+                assert_eq!(counts.into_iter().collect::<Vec<_>>(), fires, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A layer pointed at three trees, of which one never reads, and the one that
+/// holds the effect goes away for a commit: the effect fires on what that
+/// commit brought once it is back, and not again on what it ran over before.
+///
+/// The layer is moved before each commit: an effect at a tree it does not
+/// stand at is found only then (#1445).
+async fn one_of_three<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let titled = ["doc:1", "doc:2", "doc:3", "doc:4"];
+    let branch = layered(&repo, &operator, "three", &titled).await?;
+    let never = mint_apart(&repo, &operator, "never", note("doc:7")?).await?;
+    let rule = mint_apart(&repo, &operator, "rule", named_effect("kept", NOTES)?).await?;
+    let last = mint_apart(&repo, &operator, "last", note("doc:8")?).await?;
+    point_at(&branch, &operator, OTHER, &never).await?;
+    point_beside(&branch, &operator, OTHER, &rule).await?;
+    point_beside(&branch, &operator, OTHER, &last).await?;
+
+    let away = [(root(&never), Fault::Away), (root(&rule), Fault::Away)];
+    let mut counts = BTreeMap::new();
+    let mut changes = note("doc:9")?;
+    for (of, blocks) in [
+        ("doc:1", &away[..1]),
+        ("doc:2", &away),
+        ("doc:3", &away[..1]),
+        ("doc:4", &away[..1]),
+    ] {
+        let notes = mint_apart(&repo, &operator, "arriving", done(&[of])?).await?;
+        point(&branch, &operator, &notes).await?;
+        let last = mint_apart(&repo, &operator, "last", note("doc:8")?).await?;
+        point_beside(&branch, &operator, OTHER, &last).await?;
+        commit_without(&repo, &operator, "three", blocks, changes).await?;
+        HeldCaches::of(&operator).clear();
+        let branch = repo.branch("three").open().perform(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let rows = seen(&stack, &operator, Some(LOG)).await?;
+        changes = note("doc:9")?;
+        changes.merge(taken(&rows)?);
+        for row in rows {
+            *counts.entry(row).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(counts.into_iter().collect::<Vec<_>>(), once_each(&titled));
+    Ok(())
+}
+
 /// Whatever the order in which layers are pointed at one more tree, go away
 /// in part or whole and come back, no document fires twice, and one that
 /// fires while everything reads fires as well where some of it did not.
@@ -259,6 +407,12 @@ on_both_providers! {
     swapped:
         it_loses_nothing_when_one_claim_goes_and_another_comes_on_a_volatile_replica,
         it_loses_nothing_when_one_claim_goes_and_another_comes_on_a_filesystem_replica;
+    beside_one_away:
+        it_waits_for_no_other_layer_that_is_away_on_a_volatile_replica,
+        it_waits_for_no_other_layer_that_is_away_on_a_filesystem_replica;
+    one_of_three:
+        it_fires_once_when_one_of_three_claims_goes_and_comes_on_a_volatile_replica,
+        it_fires_once_when_one_of_three_claims_goes_and_comes_on_a_filesystem_replica;
     rival_orders:
         it_fires_once_in_any_order_of_claims_on_a_volatile_replica,
         it_fires_once_in_any_order_of_claims_on_a_filesystem_replica;
