@@ -219,6 +219,11 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
                 format!("{read} {count} (unless ({{:of ?m :by ?n}} math/quotient 2))"),
                 "?m",
             ),
+            // What must not hold says nothing of the type.
+            (
+                format!("{read} (unless (natural ?n)) ({{:of 6 :by ?n}} math/quotient ?r)"),
+                "?r",
+            ),
         ] {
             let text = format!("{claimed}{}", concluding(when, is));
             let checked = check(&analyzer, &text);
@@ -232,6 +237,19 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
             );
         }
     }
+    // One that is no number is refused as what it is.
+    let text = concluding(
+        format!("{read} (text ?n) ({{:of ?n :by 2}} math/quotient ?r)"),
+        "?r",
+    );
+    let checked = check(&analyzer, &text);
+    assert!(
+        checked.diagnostics().iter().any(|said| {
+            matches!(&said.refusal, Some(Error::Unsupported(why)) if why.contains("?n as text"))
+        }),
+        "{:?}",
+        checked.diagnostics()
+    );
     for when in [
         format!("{count} ({{:of ?m :by 2}} math/quotient ?r)"),
         format!("{read} (natural ?n) ({{:of 6 :by ?n}} math/quotient ?r)"),
@@ -273,4 +291,65 @@ fn it_keeps_the_identity_of_a_quotient() {
         });
         assert_eq!(rule.as_deref(), Some(identity), "{kind}");
     }
+}
+
+/// A type a premise says of a variable is what a quotient divides, over a
+/// relation claimed `any` as over one read by its parts, in either order.
+#[dialog_common::test]
+async fn it_divides_what_a_premise_types() -> Result<()> {
+    for read in [
+        "(?p :c/any ?n)",
+        "(_ claim/one {:the :xyz.c/any :of ?p :is ?n})",
+    ] {
+        for body in [
+            format!("{read} (natural ?n) ({{:of 6 :by ?n}} math/quotient ?out)"),
+            format!("({{:of 6 :by ?n}} math/quotient ?out) (natural ?n) {read}"),
+        ] {
+            let mut notebook = holding("any", "1").await?;
+            notebook
+                .submit(
+                    "(claim (:c/any any) :xyz.c/any)
+                     (assert (t:1 :c/any 2)) (assert (t:2 :c/any 0)) (assert (t:3 :c/any \"a\"))",
+                )
+                .await?;
+            let found = concluded(&mut notebook, &body).await?;
+            assert_eq!(found, ["(t:1 :c/out 3.0)"], "{body}");
+        }
+    }
+    Ok(())
+}
+
+/// The quotient of a `float32` is a `float32`, in a rule as in a select, in
+/// every order of its premises: `1 / 10` is the nearest to `0.1`.
+#[dialog_common::test]
+async fn it_gives_a_quotient_the_size_of_what_it_divides() -> Result<()> {
+    let premises = [
+        "(?p :c/x ?x)",
+        "(?p :c/y ?y)",
+        "({:of ?x :by ?y} math/quotient ?out)",
+        "(?p :c/t ?out)",
+    ];
+    for tied in [false, true] {
+        let held = &premises[..if tied { 4 } else { 3 }];
+        for turn in 0..held.len() {
+            let mut body = held.to_vec();
+            body.rotate_left(turn);
+            for body in [body.join(" "), {
+                body.reverse();
+                body.join(" ")
+            }] {
+                let mut notebook = holding("any", "1").await?;
+                notebook
+                    .submit(
+                        "(claim (:c/x float32) :xyz.c/x) (claim (:c/y float32) :xyz.c/y)
+                         (claim (:c/t float32) :xyz.c/t)
+                         (assert (t:1 :c/x 1.0)) (assert (t:1 :c/y 10.0)) (assert (t:1 :c/t 0.1))",
+                    )
+                    .await?;
+                let found = concluded(&mut notebook, &body).await?;
+                assert_eq!(found, ["(t:1 :c/out 0.10000000149011612)"], "{body}");
+            }
+        }
+    }
+    Ok(())
 }
