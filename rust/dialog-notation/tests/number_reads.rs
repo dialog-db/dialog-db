@@ -105,8 +105,8 @@ async fn asked(word: &str, many: &str) -> Result<Vec<String>> {
                 "(deduce (?p :o/a{name} true) {go} {read} {tie})\n\
                  (deduce (?p :o/b{name} true) {tie} {read} {go})\n\
                  (concept (?p :k/c{name} {{:x ?p}}) {read} {tie})\n\
-                 (effect {go} :name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
-                 (effect {read} :name :app/h{name} {tie} (assert (?p :o/h{name} true)))\n"
+                 (effect {go} @name :app/e{name} {read} {tie} (assert (?p :o/e{name} true)))\n\
+                 (effect {read} @name :app/h{name} {tie} (assert (?p :o/h{name} true)))\n"
             );
             questions.extend([
                 (format!("(select {read} {tie})"), met.clone()),
