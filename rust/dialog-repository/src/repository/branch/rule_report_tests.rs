@@ -20,7 +20,7 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{arrive, test_repo};
+use crate::helpers::{Counting, arrive, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::{LayerDeclaration, LayerType, QueryLayer, Revision, Subscription};
 
@@ -272,4 +272,164 @@ async fn it_follows_the_rules_of_a_durable_layer_read_before() -> Result<()> {
 async fn it_follows_the_rules_of_a_durable_layer_read_before_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     in_a_durable_layer(&filesystem_session_with_peer(root.path()).await?, true).await
+}
+
+/// The report `the` beside a fact read in `memory:notes` alone.
+fn beside(the: &str) -> Result<PremiseQuery> {
+    let fact = AttributeQuery::new(
+        Term::from(QueryRelation::from("doc/note".parse::<Relation>()?)),
+        Term::<Entity>::var("doc"),
+        Term::var("said"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::Many),
+    )
+    .with_layer(Term::Constant(Value::Entity("memory:notes".parse()?)));
+    let report = AttributeQuery::new(
+        Term::from(QueryRelation::from(the.parse::<Relation>()?)),
+        Term::<Entity>::var("of"),
+        Term::var("is"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::Many),
+    );
+    Ok(PremiseQuery::new(
+        vec![
+            Premise::Assert(Proposition::Attribute(Box::new(fact))),
+            Premise::Assert(Proposition::Attribute(Box::new(report))),
+        ],
+        ["of", "is"],
+    )?)
+}
+
+/// The pointer of `layer` moved to `to`, off `from` when it stood there.
+fn at(layer: &Entity, from: Option<&Revision>, to: &Revision) -> Changes {
+    let mut pointer = Changes::new();
+    if let Some(from) = from {
+        pointer.dissociate(branch_revision_attr(), layer.clone(), revision_entity(from));
+        pointer.dissociate(branch_tree_attr(), layer.clone(), tree_value(&from.tree));
+    }
+    for (the, is) in [
+        (branch_revision_attr(), revision_entity(to)),
+        (branch_tree_attr(), tree_value(&to.tree)),
+    ] {
+        pointer.associate(the, layer.clone(), is, Cardinality::One);
+    }
+    pointer
+}
+
+/// Rules that are refused arrive in a layer declared after the reports were
+/// subscribed to, and leave it again: each subscription holds what a fresh read
+/// gives. `joined`, the query reads a fact of another layer beside the report,
+/// so it names a layer, and that layer is not the one that moves.
+/// `polled_between`, the subscriptions are polled while the new layer is
+/// declared and empty: their answer stands then, and what they depend on must
+/// not lose the new layer with it.
+async fn a_layer_declared_late(joined: bool, polled_between: bool) -> Result<()> {
+    let (env, peer) = &test_session_with_peer().await;
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut note = Changes::new();
+    note.associate(
+        "doc/note".parse()?,
+        "doc:1".parse()?,
+        Value::String("kept".into()),
+        Cardinality::Many,
+    );
+    note.associate(
+        "doc/base".parse()?,
+        "doc:1".parse()?,
+        Value::Boolean(true),
+        Cardinality::One,
+    );
+    arrive(&donor, env, note).await?;
+    donor.refresh(env).await?;
+    let without = donor.revision().expect("a revision");
+    let mut rules = refused()?;
+    deduce("r", "base", None)?.assert(&mut rules);
+    arrive(&donor, env, rules).await?;
+    donor.refresh(env).await?;
+    let with = donor.revision().expect("a revision");
+    let notes: Entity = "memory:notes".parse()?;
+    let late: Entity = "memory:late".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    let declare = async |layer: &Entity| -> Result<()> {
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        Ok(())
+    };
+    declare(&notes).await?;
+    arrive(&branch, env, at(&notes, None, &without)).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let query = |the: &str| if joined { beside(the) } else { report_of(the) };
+    let mut wrong = Vec::new();
+    let mut subscriptions = Vec::new();
+    for the in REPORTS {
+        let mut subscription = stack.subscription(query(the)?);
+        subscription.poll(env).await?;
+        subscriptions.push(subscription);
+    }
+    declare(&late).await?;
+    if polled_between {
+        for subscription in &mut subscriptions {
+            subscription.poll(env).await?;
+        }
+    }
+    for (from, to, when) in [(None, &with, "arrived"), (Some(&with), &without, "gone")] {
+        arrive(&branch, env, at(&late, from, to)).await?;
+        branch.refresh(env).await?;
+        for (subscription, the) in subscriptions.iter_mut().zip(REPORTS) {
+            subscription.poll(env).await?;
+            let read: Vec<PremiseRow> = stack
+                .query()
+                .select(query(the)?)
+                .perform(env)
+                .try_vec()
+                .await?;
+            let (held, read) = (rows_of(subscription.results()), rows_of(&read));
+            if held != read {
+                wrong.push(format!(
+                    "{when} {the}: held {} read {}",
+                    held.len(),
+                    read.len()
+                ));
+            }
+            // Nothing changed since: a poll reads nothing.
+            let counting = Counting::new(env.clone());
+            assert!(subscription.poll(&counting).await?.is_none());
+            if counting.count("") != 0 {
+                wrong.push(format!(
+                    "{when} {the}: an idle poll asked {}",
+                    counting.count("")
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reports_the_rules_of_a_layer_declared_later() -> Result<()> {
+    a_layer_declared_late(false, false).await
+}
+
+#[dialog_common::test]
+async fn it_reports_the_rules_of_a_layer_polled_while_empty() -> Result<()> {
+    a_layer_declared_late(false, true).await
+}
+
+#[dialog_common::test]
+async fn it_reports_the_rules_of_a_layer_the_query_does_not_name() -> Result<()> {
+    a_layer_declared_late(true, false).await
+}
+
+#[dialog_common::test]
+async fn it_reports_the_rules_of_a_layer_the_query_does_not_name_polled_while_empty() -> Result<()>
+{
+    a_layer_declared_late(true, true).await
 }
