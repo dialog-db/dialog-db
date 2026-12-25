@@ -2502,6 +2502,89 @@ async fn it_comes_to_rest_on_the_filesystem() -> Result<()> {
     comes_to_rest(filesystem_session_with_peer(root.path()).await?).await
 }
 
+/// A save that changes nothing takes nothing back. One replica saves the
+/// value it stores again and again, while the other writes another over it.
+/// Where a read answers the stored value, with no rule deriving the
+/// relation, with one that concludes nothing here and with one that
+/// concludes an older value, both come to store and answer what the other
+/// wrote.
+async fn yields_a_save_that_changes_nothing<S: PeerSpace>(
+    peers: (Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    for cell in Cell::ALL {
+        for (rule, label) in [(false, false), (true, false), (true, true)] {
+            for (theirs, first) in ["b", "z"]
+                .into_iter()
+                .flat_map(|is| [(is, false), (is, true)])
+            {
+                let context = format!(
+                    "{cell:?}, rule {rule}, concluding {label}, {theirs}, pulled first {first}"
+                );
+                let repo = test_repo(&peers.0, &peers.1).await;
+                let the = cell.relation()?.to_string();
+                let ours = repo.branch("ours").open().perform(env).await?;
+                let other = repo.branch("theirs").open().perform(env).await?;
+                let (our, their) = (
+                    Line::Branch(Box::new(ours.clone())),
+                    Line::Branch(Box::new(other.clone())),
+                );
+                let mut rules = one("doc/key", cell.key().unwrap_or("a"))?;
+                if rule {
+                    cell.deriving()?.assert(&mut rules);
+                }
+                our.commit(env, rules).await?;
+                if label {
+                    our.commit(env, one("doc/label", "d")?).await?;
+                }
+                our.commit(env, one(&the, "w")?).await?;
+                other.set_upstream(&ours).perform(env).await?;
+                other.pull(Download::MinimalRanges).perform(env).await?;
+
+                their.commit(env, one(&the, theirs)?).await?;
+                let held = ours.revision();
+                for _ in 0..5 {
+                    our.commit(env, one(&the, "w")?).await?;
+                }
+                assert_eq!(ours.revision(), held, "{context}: nothing changed");
+                ours.set_upstream(&other).perform(env).await?;
+                let order = match first {
+                    true => [&ours, &other, &ours],
+                    false => [&other, &ours, &other],
+                };
+                for branch in order {
+                    branch.pull(Download::MinimalRanges).perform(env).await?;
+                }
+                for (name, line) in [("ours", &our), ("theirs", &their)] {
+                    assert_eq!(
+                        line.read(env, cell).await?,
+                        text(theirs),
+                        "{name}: {context}"
+                    );
+                    assert_eq!(
+                        line.stored(env, cell).await?,
+                        text(theirs),
+                        "{name}: {context}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_yields_a_save_that_changes_nothing() -> Result<()> {
+    yields_a_save_that_changes_nothing(test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_yields_a_save_that_changes_nothing_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    yields_a_save_that_changes_nothing(filesystem_session_with_peer(root.path()).await?).await
+}
+
 /// A stored value written again under one a rule concludes is a change once.
 /// The write makes it the newest, and an effect that reads the relation fires
 /// once, on each of two replicas that both make the write. Written a hundred
