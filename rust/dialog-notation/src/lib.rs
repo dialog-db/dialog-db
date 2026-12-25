@@ -347,6 +347,7 @@ impl Error {
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
+            Error::EntryTrigger(on) => Error::EntryTrigger(on),
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
@@ -1283,6 +1284,17 @@ pub enum Error {
          relation its premises read, `(effect (?t :todo/toggle! {{}}) :name :app.todo/flip …)`"
     )]
     Untriggered(String),
+    /// An effect's trigger, its `:on` as written, that its premises read
+    /// an entry of, `(?x :m/k* {"p" ?v})`, whether it names the collection
+    /// or the entry in full, `:app.m.k/p`. The notation writes no effect
+    /// that fires on an entry yet. One stored by another writer with the
+    /// name of a single entry as its trigger is read, and fires on it.
+    #[error(
+        "an effect cannot fire on an entry of a collection yet, and `{0}` is one: write it \
+         with no trigger, `(induce {{:when #{{(?x :todo/tags* {{\"home\" ?v}})}} :assert \
+         #{{(?x :todo/home ?v)}}}})`, which fires on a write of any relation its premises read"
+    )]
+    EntryTrigger(String),
     /// An effect's `:on` or `:name` that names no relation, or a `:name` of
     /// any other rule that is no keyword: the key and
     /// the value, as written. An effect fires on a relation and is called
