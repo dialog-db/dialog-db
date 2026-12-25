@@ -195,7 +195,33 @@ pub(crate) fn half_name(shape: NameShape) -> &'static str {
     }
 }
 
+/// How the name of the entries of one half of a domain ends, after the
+/// half's own ([`Reach::entries_name`]).
+const ENTRIES: char = '*';
+
 impl Reach {
+    /// What a rule reading every entry of a domain half is said to read
+    /// beside the half's own name: the relations that are its entries,
+    /// which rules concluding one by its own name conclude. No index is
+    /// spelled so ([`RuleNames`](crate::session::RuleNames)).
+    pub(crate) fn entries_name(shape: NameShape) -> &'static str {
+        match shape {
+            NameShape::Position => "_position*",
+            NameShape::Symbol => "_symbol*",
+        }
+    }
+
+    /// The domain half whose entries `name` names, where it is a name of
+    /// some.
+    pub fn of_entries(name: &str) -> Option<Reach> {
+        let (domain, half) = name.strip_suffix(ENTRIES)?.split_once('/')?;
+        let shapes = [NameShape::Position, NameShape::Symbol];
+        Some(Reach::Domain {
+            shape: shapes.into_iter().find(|at| half_name(*at) == half)?,
+            domain: domain.parse().ok()?,
+        })
+    }
+
     /// The reach of a concept field.
     pub fn of(relation: &The) -> Reach {
         match relation {

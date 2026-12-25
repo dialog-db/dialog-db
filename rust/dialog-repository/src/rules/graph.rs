@@ -44,6 +44,8 @@ use std::sync::{Arc, LazyLock};
 
 use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Change, Changes, Value};
+#[cfg(doc)]
+use dialog_query::rule::statement::Reach;
 use dialog_query::session::{Named, ProgramAnalysis, RuleNames};
 use dialog_query::{DeductiveRule, Entity, Type};
 use hashbrown::hash_map::EntryRef;
@@ -506,6 +508,12 @@ impl RuleGraph {
         self.listed_rules(move |names| names.from.get(name))
     }
 
+    /// The relations the rules held conclude that are entries `whole` names
+    /// ([`Reach::of_entries`]).
+    pub(crate) fn entries<'g>(&'g self, whole: &'g str) -> impl Iterator<Item = &'g Arc<str>> {
+        self.concluded().filter(move |name| is_entry(name, whole))
+    }
+
     /// The rules held that wait for `name`.
     pub(crate) fn awaiting(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
         self.listed_rules(move |names| names.needing.get(name))
@@ -687,6 +695,23 @@ pub(crate) fn builtin() -> &'static RuleGraph {
     &GRAPH
 }
 
+/// The name of the keyed collection the relation `name` is an entry of.
+pub(crate) fn collection_of(name: &str) -> Option<String> {
+    let (domain, entry) = name.split_once('/')?;
+    let half = match entry.as_bytes().first()? {
+        first if first.is_ascii_lowercase() => "_symbol",
+        first if first.is_ascii_uppercase() => "_position",
+        _ => return None,
+    };
+    Some(format!("{domain}/{half}"))
+}
+
+/// Whether the relation `name` is an entry of the collection `half` names,
+/// or one of the entries it does (`domain/_symbol`, `domain/_symbol*`).
+fn is_entry(name: &str, half: &str) -> bool {
+    collection_of(name).is_some_and(|of| of == half.trim_end_matches('*'))
+}
+
 /// Every rule a commit is asked about beside, and the rules it writes.
 struct Program<'g>(Vec<&'g RuleGraph>);
 
@@ -698,24 +723,79 @@ impl<'g> Program<'g> {
         self.0.iter().flat_map(move |graph| graph.listed(index))
     }
 
+    /// The names each graph holds.
+    fn held(&self) -> impl Iterator<Item = &'g Names> {
+        let graphs = self.0.iter();
+        graphs.flat_map(|graph| [&*graph.base, &graph.written])
+    }
+
     /// Whether a rule may lead to `name`.
     fn leads_to(&self, name: &str) -> bool {
-        let names = self
-            .0
-            .iter()
-            .flat_map(|graph| [&*graph.base, &graph.written]);
-        names.into_iter().any(|names| names.to.contains_key(name))
+        self.held().any(|names| names.to.contains_key(name)) || self.entries(name).is_some()
+    }
+
+    /// The name of the entries the relation `name` is one of, where a rule
+    /// reads those.
+    fn entries(&self, name: &str) -> Option<&'g str> {
+        let entries = collection_of(name)? + "*";
+        let read = |names: &'g Names| names.to.get_key_value(&*entries);
+        self.held().find_map(read).map(|(entries, _)| &**entries)
+    }
+
+    /// The name of the collection the relation `name` is an entry of, where
+    /// a rule concludes entries of it.
+    fn collection(&self, name: &str) -> Option<&'g str> {
+        let whole = collection_of(name)?;
+        let concluded = |names: &'g Names| names.from.get_key_value(&*whole);
+        self.held().find_map(concluded).map(|(whole, _)| &**whole)
+    }
+
+    /// The relations a rule may conclude that are entries of the collection
+    /// `half` names.
+    fn concluded(&self, half: &str) -> impl Iterator<Item = &'g str> {
+        let names = self.held().flat_map(|names| names.from.keys());
+        names
+            .map(|name| &**name)
+            .filter(move |name| is_entry(name, half))
     }
 
     /// Whether the rules concluding one of `names`, which hold every rule of
     /// a cycle through them alone, give one of them two types.
+    ///
+    /// A relation is one with the entry under its name of the collection it
+    /// is an entry of, so where the collection is on the cycle too, what
+    /// its rules give is given the relation. Its entries are not told
+    /// apart: that may find two types where there is one of each.
     fn types_twice(&self, names: &HashSet<&'g str>) -> bool {
+        let halves = names.iter().copied().filter(|name| {
+            let half = name.split_once('/').map(|(_, half)| half);
+            half.is_some_and(|half| half.starts_with('_'))
+        });
+        let halves: Vec<&'g str> = halves.collect();
+        // A collection a cycle reads every entry of is evaluated as one, so
+        // every rule concluding any of them types it.
+        let read_whole = halves.iter().filter(|half| half.ends_with('*'));
+        let entries = read_whole.flat_map(|entries| {
+            let own = |names: &'g Names| names.from.get_key_value(entries.trim_end_matches('*'));
+            let own = self.held().filter_map(own).map(|(half, _)| &**half);
+            self.concluded(entries).chain(own)
+        });
+        let every: HashSet<&'g str> = names.iter().copied().chain(entries).collect();
         let mut given: HashMap<&str, Type> = HashMap::with_capacity(names.len());
-        names.iter().any(|name| {
+        let one = |name: &'g str| {
+            let is = |half: &&&'g str| {
+                name.trim_end_matches('*') == half.trim_end_matches('*') || is_entry(name, half)
+            };
+            match halves.iter().find(is) {
+                Some(half) => half.trim_end_matches('*'),
+                None => name,
+            }
+        };
+        every.iter().any(|name| {
             self.listed(|held| held.from.get(*name)).any(|rule| {
                 rule.types()
-                    .filter(|(name, _)| names.contains(&***name))
-                    .any(|(name, kind)| *given.entry(name).or_insert(kind) != kind)
+                    .filter(|(name, _)| every.contains(&***name))
+                    .any(|(name, kind)| *given.entry(one(name)).or_insert(kind) != kind)
             })
         })
     }
@@ -723,9 +803,15 @@ impl<'g> Program<'g> {
     /// Leave the names `name` leads to in `to`, alone.
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
+        if name.ends_with('*') {
+            to.extend(self.concluded(name));
+            return;
+        }
         for rule in self.listed(|names| names.from.get(name)) {
             to.extend(rule.reads().map(|name| &**name));
         }
+        // The collection's rules conclude it as well.
+        to.extend(self.collection(name));
     }
 
     /// Leave the names that lead to `name` in `from`, alone.
@@ -733,6 +819,10 @@ impl<'g> Program<'g> {
         from.clear();
         for rule in self.listed(|names| names.to.get(name)) {
             from.extend(rule.concludes().map(|name| &**name));
+        }
+        from.extend(self.entries(name));
+        if name.ends_with("/_symbol") || name.ends_with("/_position") {
+            from.extend(self.concluded(name));
         }
     }
 
@@ -1038,18 +1128,14 @@ mod tests {
         let apart = copy(&relation("z/a"), &relation("y/w"))?;
         for (name, read) in reads() {
             let read = rule(read).with_context(|| name)?;
-            // The entry under a name is read by a read of the name; a read
-            // of the collection does not reach the relation's own rule.
-            let through: &[&DeductiveRule] = match name {
-                "a collection" | "a collection by key" => &[&entry],
-                _ => &[&own, &entry],
-            };
-            for concluding in through {
-                for (held, written) in [(*concluding, &read), (&read, *concluding)] {
+            // The entry under a name and the relation of that name are one,
+            // so a read of either reaches a rule of either.
+            for concluding in [&own, &entry] {
+                for (held, written) in [(concluding, &read), (&read, concluding)] {
                     assert!(may_recur(&[graph(&[held])], from_ref(written)), "{name}");
                 }
                 assert!(
-                    may_recur(&[graph(&[])], &[(*concluding).clone(), read.clone()]),
+                    may_recur(&[graph(&[])], &[concluding.clone(), read.clone()]),
                     "{name}: written together"
                 );
             }

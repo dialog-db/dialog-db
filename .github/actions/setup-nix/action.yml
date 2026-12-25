@@ -1,7 +1,0 @@
-name: "Setup Nix"
-description: "Sets up Nix for a job"
-runs:
-  using: "composite"
-  steps:
-    - uses: DeterminateSystems/nix-installer-action@main
-    - uses: DeterminateSystems/flakehub-cache-action@main

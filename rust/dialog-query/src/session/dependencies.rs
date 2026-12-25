@@ -662,7 +662,10 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
 /// [`ProgramAnalysis::names`] gives them: a relation under its own
 /// (`domain/name`), a keyed collection under the half of its domain it is
 /// (`domain/_symbol`, `domain/_position`). Each is what an entity of the
-/// rule indexes (`on:<name>`) is spelled with.
+/// rule indexes (`on:<name>`) is spelled with. A read of every entry of a
+/// collection also names its entries, the relations that are some
+/// (`domain/_symbol*`), which stand for each of them and are in no index
+/// ([`Reach::of_entries`]).
 ///
 /// Kept as one list, which a clone shares, since a commit names every rule
 /// it writes.
@@ -773,9 +776,13 @@ impl Naming<'_> {
     fn attribute(&mut self, the: &The, kind: Option<Type>) {
         match the {
             The::Relation(name) => self.relation(name.as_str(), kind),
-            The::Collection { .. } => {
+            The::Collection { domain, keyed } => {
                 let name = self.name(the);
                 self.list.push((name, kind));
+                // And every relation that is an entry of it.
+                let entries = Reach::entries_name((*keyed).into());
+                let entries = (self.share)(domain.as_str(), Some(entries));
+                self.list.push((entries, kind));
             }
         }
     }
@@ -2339,7 +2346,8 @@ impl ProgramAnalysis {
     ///
     /// `share` gives each name as it is kept, so a caller naming many rules
     /// keeps one of each: the relation it is handed or, handed a half of a
-    /// domain beside it (`_symbol`, `_position`), `domain/half`. The names
+    /// domain beside it (`_symbol`, `_position`, or the entries of one,
+    /// `_symbol*`), `domain/half`. The names
     /// are gathered in `list`, which is left empty, so such a caller also
     /// grows one list for all.
     pub fn names<'a>(

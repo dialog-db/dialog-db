@@ -528,8 +528,8 @@ impl Derives {
 }
 
 /// Whether some rule `view` knows derives the relation `the` names, by
-/// itself or as an entry of a keyed collection: read from the rule index alone, without assembling the relation's
-/// bundle.
+/// itself or as an entry of a keyed collection: read from the rule index
+/// alone, without assembling the relation's bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
     view.derives(&Reach::Relation(the.clone()))
         .await

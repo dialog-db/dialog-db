@@ -13,7 +13,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use serde_json::{Value as Json, json};
 
 use crate::query::{Application as _, Output as _, PremiseQuery};
-use crate::rule::DeductiveRuleDescriptor;
+use crate::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
 use crate::{AttributeStatement, Cardinality, DeductiveRule, Premise, Proposition, Relation};
@@ -139,5 +139,61 @@ async fn it_resolves_a_relation_and_its_entry_alike() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// An entry on a cycle of its own, beside a rule concluding the relation
+/// under its name: the relation reads what both derive.
+#[dialog_common::test]
+async fn it_reads_a_relation_whose_entry_recurs() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: "x/e".parse::<Relation>()?,
+            of: "id:a".parse()?,
+            is: Value::String("three".into()),
+            cardinality: Some(Cardinality::Many),
+        })
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let recurring: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": entries("l"), "of": variable("this"),
+            "key": { "text:": "title" }, "is": variable("v")
+        }],
+        "when": [{
+            "assert": { "with": { "a": entries("l") } },
+            "where": { "this": variable("this"), "a": variable("v"), "a/key": { "text:": "title" } }
+        }]
+    }))?;
+    let recurring = recurring.compile()?;
+    for rules in [
+        [recurring.clone(), rule(false)?],
+        [rule(false)?, recurring.clone()],
+    ] {
+        let mut registry = RuleRegistry::new();
+        for rule in rules {
+            registry.register(rule)?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry);
+        for (field, key) in [(title("l/title"), None), (entries("l"), Some("k"))] {
+            let mut terms = json!({ "this": variable("this"), "a": variable("a") });
+            if let Some(key) = key {
+                terms["a/key"] = variable(key);
+            }
+            let read: Proposition = serde_json::from_value(json!({
+                "assert": { "with": { "a": field } }, "where": terms
+            }))?;
+            let query = PremiseQuery::new(vec![Premise::Assert(read)], ["a"])?;
+            let rows = query.perform(&source).try_vec().await?;
+            let rows: Vec<_> = rows.iter().map(|row| row.get("a").cloned()).collect();
+            assert_eq!(rows, [Some(Value::String("three".into()))], "{field}");
+        }
+    }
     Ok(())
 }

@@ -534,7 +534,7 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
-    analyze_head(conclusion, premises, kind, reduce, None)
+    analyze_head(conclusion, premises, kind, reduce, None, true)
 }
 
 /// One variable a head reads, with what the head declares of it: the
@@ -593,12 +593,15 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
 /// [`analyze_with`] for a rule whose head is a set of writes, when
 /// `writes` is given: the head's checks read each write's terms, not the
 /// fields of `conclusion`, which is then only how the head is shown.
+/// `stored` says the rule is one its writer compiles, which is refused
+/// where it negates what it concludes; the engine's own are not.
 pub(crate) fn analyze_head(
     conclusion: ConceptDescriptor,
     mut premises: Vec<Premise>,
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
     writes: Option<&Writes>,
+    stored: bool,
 ) -> Result<AnalyzedRule, AnalysisError> {
     let operands = head_operands(&conclusion, writes);
     // No rule holds a formula or resolver the engine declares and another
@@ -938,7 +941,13 @@ pub(crate) fn analyze_head(
     // time step rather than paradoxical. Inductive rules never join
     // deductive resolution, so the head is base data to the same-
     // instant program and no global negative edge arises either.
-    if kind == RuleKind::Deductive {
+    //
+    // So is a rule the engine writes for itself (not `stored`), such as a
+    // head it splits from a stored rule or turns to the other name of what
+    // that concludes. The stored rule passed this check, so refusing here
+    // would fail a read; the program analysis sees the same cycle and sets
+    // the rule aside.
+    if kind == RuleKind::Deductive && stored {
         // A head of writes concludes each write's relation, and its
         // concept is the one its writes form: negating either is
         // negating what the rule concludes.
