@@ -270,8 +270,9 @@ const SIZES: [usize; 3] = [60, 200, 2_000];
 /// A sync whose layer both sides moved fetches the blocks where theirs
 /// differs from ours, a path or two, however much the layer holds: one that
 /// reads the whole of theirs fetches 73 blocks of the largest, in 7 trips.
-/// Where the paths part goes by the keys the replica was given, which gives
-/// a block to or fro.
+/// A layer whose leaves one round fetches is read whole beside them, which
+/// takes a trip off. Where the paths part goes by the keys the replica was
+/// given, which gives a block to or fro.
 async fn cost_of_syncs<S, Make, Made>(peers: Make) -> Result<()>
 where
     S: PeerSpace,
@@ -283,8 +284,10 @@ where
         took.push(sync_over(size, peers().await?).await?);
     }
     assert!(
-        took.iter()
-            .all(|(blocks, trips)| *blocks <= 5 && *trips <= 5),
+        SIZES.iter().zip(&took).all(|(size, (blocks, trips))| {
+            let most = if *size < 2_000 { 10 } else { 5 };
+            *blocks <= most && *trips <= 4
+        }),
         "blocks and round trips at {SIZES:?} notes: {took:?}"
     );
     Ok(())

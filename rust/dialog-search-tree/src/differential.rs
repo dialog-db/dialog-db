@@ -60,6 +60,10 @@ const LOAD_CONCURRENCY: usize = 16;
 /// itself are as many as its fan-out.
 const COVERED_READS: usize = 4;
 
+/// How many entries the nodes under a root hold on average, at most, where
+/// they are taken for leaves (see [`SparseTree::in_one_sweep`]).
+const LEAF_ENTRIES: u64 = 1024;
+
 /// One read of the loading sweep: fetches and parses a node, reporting it
 /// back tagged with the frontier slot it was collected for. Absence and
 /// failure both come back as `None`; the comparison read that actually
@@ -773,6 +777,30 @@ where
             }
         }
         held
+    }
+
+    /// The nodes of this side, where they are leaves and so few that one
+    /// sweep reads them all; none otherwise. For the pass that finds the root
+    /// open and nothing pruned yet.
+    ///
+    /// A caller that applies what a comparison finds may need a leaf the
+    /// comparison never reads, and learn which only from what it finds: a
+    /// fact that replaces another has the replaced one removed from the leaf
+    /// that files it by its value. That is a round trip after the sweep, and
+    /// a caller that reads all of a small tree does not wait for it. So those
+    /// nodes are read beside the ones that differ.
+    ///
+    /// Whether they are leaves is a guess from the sizes links carry. Wrong,
+    /// it costs that round trip, or the read of [`LOAD_CONCURRENCY`] nodes.
+    fn in_one_sweep(&self) -> Vec<Blake3Hash> {
+        let links: Vec<&Link> = self.nodes.iter().filter_map(|node| node.unread()).collect();
+        let size = links.iter().fold(0u64, |size, link| {
+            size.saturating_add(link.scale.estimate())
+        });
+        if links.len() > LOAD_CONCURRENCY || size > links.len() as u64 * LEAF_ENTRIES {
+            return Vec::new();
+        }
+        links.iter().map(|link| link.node.clone()).collect()
     }
 
     /// Reads a node from storage by hash.
@@ -2548,6 +2576,13 @@ where
         // block says nothing of what the target would.
         let shared = missing.source == MissingBlocks::Deny && missing.target == MissingBlocks::Deny;
         let mut attempted_target: HashSet<Blake3Hash> = HashSet::new();
+        // For a caller that wants the target's additions, the nodes of a
+        // small target that the first sweep reads beside those that differ:
+        // `None` until its root is open.
+        let additions = reads == Reads::Eager
+            && missing.source == MissingBlocks::Boundary
+            && missing.target == MissingBlocks::Deny;
+        let mut beside: Option<Vec<Blake3Hash>> = (!additions).then(Vec::new);
         // How far the walk has got: below this bound the frontier is as the
         // walk last left it. A walk that stops to expand and restart sets it;
         // every change lowers it, including those of a pass that restarts
@@ -2557,6 +2592,9 @@ where
             if let Some(scope) = scope {
                 source.retain_scope(scope);
                 target.retain_scope(scope);
+            }
+            if beside.is_none() && !target.nodes.iter().any(SparseTreeNode::is_loaded_index) {
+                beside = Some(target.in_one_sweep());
             }
             let diverging = source.prune(&mut target);
 
@@ -2733,6 +2771,16 @@ where
                         pending.push((is_target, offset, env, reading, hash.clone()));
                     } else if shared && let Some(waiting) = slots.get_mut(&(false, hash.clone())) {
                         waiting.push((is_target, offset));
+                    }
+                }
+                if !pending.is_empty() {
+                    // What these reads find is left in the environment.
+                    let beside = beside.as_mut().map(core::mem::take).unwrap_or_default();
+                    for hash in &beside {
+                        if attempted_target.insert(hash.clone()) {
+                            let (env, reading) = (target_storage, target_reading);
+                            pending.push((true, 0, env, reading, hash.clone()));
+                        }
                     }
                 }
                 let mut loaded = false;
