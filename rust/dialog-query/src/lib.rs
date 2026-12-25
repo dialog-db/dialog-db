@@ -153,10 +153,16 @@ mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
+/// One verdict and one set of answers in every order of a rule's
+/// premises, pinned as tests.
+#[cfg(test)]
+mod premise_order_tests;
 /// A pattern in a rule's cell, and a read of a collection by key, pinned
 /// as tests.
 #[cfg(test)]
 mod value_pattern_tests;
+#[cfg(test)]
+mod whole_cycle_tests;
 #[cfg(test)]
 mod written_number_tests;
 
@@ -184,6 +190,10 @@ mod deduced_constant_tests;
 mod deduced_writes_tests;
 #[cfg(test)]
 mod fold_write_tests;
+
+/// A read of a derived relation as an input of a merge on its entity.
+#[cfg(test)]
+mod merge_order_tests;
 
 /// A typed read of a relation a rule deduces, pinned as tests.
 #[cfg(test)]
