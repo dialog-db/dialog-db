@@ -324,6 +324,200 @@ pub(super) async fn write_atomic(
     handle: &FileSystemHandle,
     contents: &[u8],
 ) -> Result<(), FileSystemError> {
+    write_kept(handle, contents, Kept::Plain).await
+}
+
+/// Who a file is written for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// Whoever the process's umask lets read what it writes.
+    Plain,
+    /// Its owner, and a group that may write to a directory above it: one
+    /// shared on purpose, by users who open the same key. Never everyone.
+    /// Of no effect but on Unix: on Windows a file takes the permissions of
+    /// its directory.
+    Secret,
+}
+
+impl FileSystemHandle {
+    /// [`write_atomic`](Self::write_atomic) of a secret: a signing key or a
+    /// site's credentials, in a file that is never readable by everyone.
+    pub(super) async fn write_secret(&self, contents: &[u8]) -> Result<(), FileSystemError> {
+        write_kept(self, contents, Kept::Secret).await
+    }
+
+    /// [`create_atomic`](Self::create_atomic) of a secret, as
+    /// [`write_secret`](Self::write_secret) writes one.
+    pub(super) async fn create_secret(&self, contents: &[u8]) -> Result<bool, FileSystemError> {
+        create_kept(self, contents, Kept::Secret).await
+    }
+
+    /// Take from everyone the right to read the secret kept here, which an
+    /// earlier release may have left them. A file everyone may not read is
+    /// left as it is, whatever else it allows, and so is one below a directory
+    /// everyone may write to, or directories of several groups that may. Where the permissions cannot be changed, as on
+    /// a filesystem that is read only, nothing is, and the secret can be used
+    /// as before.
+    pub(super) async fn narrow_secret(&self) {
+        #[cfg(unix)]
+        if let Ok(path) = PathBuf::try_from(self) {
+            let _ = spawn_blocking(move || narrow(&path)).await;
+        }
+    }
+}
+
+/// Who a directory is for.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+struct Permissions {
+    mode: u32,
+    owner: u32,
+    group: u32,
+}
+
+#[cfg(unix)]
+impl From<&std::fs::Metadata> for Permissions {
+    fn from(held: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            mode: held.mode(),
+            owner: held.uid(),
+            group: held.gid(),
+        }
+    }
+}
+
+/// Who a file is shared with, by the directories above it: a group that may
+/// write to one of them shares what is below it, on purpose.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shared {
+    /// No one.
+    No,
+    /// This group.
+    With(u32),
+    /// One of several groups, this one by the looks of it. Without a setgid
+    /// bit a directory that dialog makes in a shared one is of the group of
+    /// the user who runs it, and under umask 002 that group may write to it.
+    /// It cannot be told from one shared with that group.
+    Perhaps(u32),
+    /// Everyone.
+    WithAll,
+}
+
+#[cfg(unix)]
+impl Shared {
+    /// By every directory above `path`, not its own alone: dialog makes that
+    /// one, and the umask it runs under may take the group's right to write
+    /// to it, however the directory it is made in is shared. A directory is
+    /// looked for where it is, not by the symlink it may be named by.
+    fn of(path: &Path, file: Permissions) -> Self {
+        let own = path.parent().unwrap_or(path);
+        let own = std::fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf());
+        let above = own.ancestors().filter_map(|directory| {
+            let held = std::fs::metadata(directory).ok()?;
+            Some(Permissions::from(&held))
+        });
+        Self::below(above, file)
+    }
+
+    /// `file`, below the directories `above`, the nearest first.
+    fn below(above: impl Iterator<Item = Permissions>, file: Permissions) -> Self {
+        // As in `/tmp`, everyone may write and none may remove or rename what
+        // is another's: each has their own there.
+        let above: Vec<_> = above.filter(|held| held.mode & 0o1002 != 0o1002).collect();
+        if above.iter().any(|held| held.mode & 0o002 != 0) {
+            return Self::WithAll;
+        }
+        let writes = |held: &&Permissions| held.mode & 0o020 != 0;
+        // What the user of the file would have made, without a setgid bit.
+        let made = |held: &Permissions| {
+            held.owner == file.owner && held.group == file.group && held.mode & 0o2000 == 0
+        };
+        let Some(nearest) = above.iter().find(writes) else {
+            return Self::No;
+        };
+        if above
+            .iter()
+            .filter(writes)
+            .all(|held| held.group == nearest.group)
+        {
+            return Self::With(nearest.group);
+        }
+        let shared = above.iter().filter(writes).find(|held| !made(held));
+        Self::Perhaps(shared.unwrap_or(nearest).group)
+    }
+}
+
+/// Make `file` one of `group`, which its owner may where they are in it.
+#[cfg(unix)]
+fn give(file: &std::fs::File, held: Permissions, group: u32) -> io::Result<()> {
+    match held.group == group {
+        true => Ok(()),
+        false => std::os::unix::fs::fchown(file, None, Some(group)),
+    }
+}
+
+/// See [`FileSystemHandle::narrow_secret`]. Goes by the open file, so that one
+/// renamed into its place meanwhile is not touched.
+///
+/// Two users who can open it go on being able to, unless everyone could and
+/// nothing says that they share it. So it is left as it is where who shares it
+/// cannot be told, or cannot be given it.
+#[cfg(unix)]
+fn narrow(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(());
+    }
+    let file = std::fs::File::open(path)?;
+    let held = Permissions::from(&file.metadata()?);
+    if held.mode & 0o004 == 0 {
+        return Ok(());
+    }
+    let kept = match Shared::of(path, held) {
+        Shared::No => 0o700,
+        Shared::With(group) => {
+            give(&file, held, group)?;
+            0o770
+        }
+        Shared::Perhaps(_) | Shared::WithAll => return Ok(()),
+    };
+    file.set_permissions(std::fs::Permissions::from_mode(held.mode & kept))
+}
+
+/// What a secret is staged with. Its group cannot read it, and not later
+/// either by having opened it now. Whether the umask leaves a group anything
+/// shows in the right to execute it.
+#[cfg(unix)]
+const STAGED_SECRET: u32 = 0o610;
+
+/// Let the group that shares what is at `path` read the new and empty `file`
+/// that is to be kept there, where the umask leaves a group that. Where
+/// it cannot be given to them it is its owner's alone.
+#[cfg(unix)]
+fn share_secret(file: &std::fs::File, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let held = Permissions::from(&file.metadata()?);
+    if held.mode & 0o777 & !STAGED_SECRET != 0 {
+        // A filesystem that keeps no permissions.
+        return Ok(());
+    }
+    let shared = held.mode & 0o010 != 0
+        && match Shared::of(path, held) {
+            Shared::With(group) | Shared::Perhaps(group) => give(file, held, group).is_ok(),
+            // Never for everyone, though any may write beside it.
+            Shared::No | Shared::WithAll => false,
+        };
+    let kept = if shared { 0o640 } else { 0o600 };
+    file.set_permissions(std::fs::Permissions::from_mode(kept))
+}
+
+async fn write_kept(
+    handle: &FileSystemHandle,
+    contents: &[u8],
+    kept: Kept,
+) -> Result<(), FileSystemError> {
     let path: PathBuf = handle.try_into()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -333,7 +527,7 @@ pub(super) async fn write_atomic(
 
     // A sibling so the rename stays on the same filesystem (atomic).
     let io = |e: io::Error| FileSystemError::Io(e.to_string());
-    let tmp = stage(&path, contents).await.map_err(io)?;
+    let tmp = stage(&path, contents, kept).await.map_err(io)?;
     place(&tmp, &path).await.map_err(io)
 }
 
@@ -356,6 +550,14 @@ pub(super) async fn create_atomic(
     handle: &FileSystemHandle,
     contents: &[u8],
 ) -> Result<bool, FileSystemError> {
+    create_kept(handle, contents, Kept::Plain).await
+}
+
+async fn create_kept(
+    handle: &FileSystemHandle,
+    contents: &[u8],
+    kept: Kept,
+) -> Result<bool, FileSystemError> {
     let io = |e: io::Error| FileSystemError::Io(e.to_string());
     let path: PathBuf = handle.try_into()?;
     // Nothing is staged where a file is there already: the contents may be
@@ -366,7 +568,7 @@ pub(super) async fn create_atomic(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).await.map_err(io)?;
     }
-    let tmp = stage(&path, contents).await.map_err(io)?;
+    let tmp = stage(&path, contents, kept).await.map_err(io)?;
     reached(Step::Staged);
     let linked = fs::hard_link(&tmp, &path).await;
     reached(Step::Placed);
@@ -375,7 +577,7 @@ pub(super) async fn create_atomic(
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         // No hard links here.
-        Err(_) => create_locked(handle, contents).await,
+        Err(_) => create_locked(handle, contents, kept).await,
     }
 }
 
@@ -384,6 +586,7 @@ pub(super) async fn create_atomic(
 async fn create_locked(
     handle: &FileSystemHandle,
     contents: &[u8],
+    kept: Kept,
 ) -> Result<bool, FileSystemError> {
     let io = |e: io::Error| FileSystemError::Io(e.to_string());
     let path: PathBuf = handle.try_into()?;
@@ -395,7 +598,7 @@ async fn create_locked(
     if fs::try_exists(&path).await.map_err(io)? {
         return Ok(false);
     }
-    let tmp = stage(&path, contents).await.map_err(io)?;
+    let tmp = stage(&path, contents, kept).await.map_err(io)?;
     reached(Step::Staged);
     place(&tmp, &path).await.map_err(io)?;
     reached(Step::Placed);
@@ -529,10 +732,10 @@ const STAGE_ATTEMPTS: usize = 8;
 
 /// Write `contents` to a new file beside `path`, and say where. A file that
 /// could not be written whole is removed.
-async fn stage(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
+async fn stage(path: &Path, contents: &[u8], kept: Kept) -> io::Result<PathBuf> {
     let (path, contents) = (path.to_path_buf(), contents.to_vec());
     spawn_blocking(move || {
-        let (mut file, tmp) = open_staged(&path, token)?;
+        let (mut file, tmp) = open_staged(&path, kept, token)?;
         if let Err(error) = file.write_all(&contents) {
             drop(file);
             let _ = std::fs::remove_file(&tmp);
@@ -548,19 +751,37 @@ async fn stage(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
 /// `token`, which must be random. A file that is there is never opened,
 /// whoever left it: it can be the second name of a file that was kept. A
 /// process id would not do for a name, as each container counts its own.
+///
+/// One that is [`Kept::Secret`] has the permissions it is to keep while it is
+/// still empty.
 fn open_staged(
     path: &Path,
+    kept: Kept,
     mut token: impl FnMut() -> u64,
 ) -> io::Result<(std::fs::File, PathBuf)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if kept == Kept::Secret {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(STAGED_SECRET);
+    }
+    #[cfg(not(unix))]
+    let _ = kept;
     let mut taken = None;
     for _ in 0..STAGE_ATTEMPTS {
         let tmp = sibling(path, &format!(".{:016x}.tmp", token()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(file) => return Ok((file, tmp)),
+        match options.open(&tmp) {
+            Ok(file) => {
+                #[cfg(unix)]
+                if kept == Kept::Secret
+                    && let Err(error) = share_secret(&file, path)
+                {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(error);
+                }
+                return Ok((file, tmp));
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = Some(error),
             Err(error) => return Err(error),
         }
@@ -687,7 +908,7 @@ pub(super) async fn open_writer(handle: &FileSystemHandle) -> Result<FileWriter,
             .map_err(|e| FileSystemError::Io(e.to_string()))?;
     }
     let (file, tmp) =
-        open_staged(&target, token).map_err(|e| FileSystemError::Io(e.to_string()))?;
+        open_staged(&target, Kept::Plain, token).map_err(|e| FileSystemError::Io(e.to_string()))?;
     let file = fs::File::from_std(file);
     Ok(FileWriter { file, tmp, target })
 }
@@ -1170,7 +1391,10 @@ mod tests {
                                 Ok(runtime.block_on(async {
                                     match locked {
                                         false => create_atomic(handle, contents.as_bytes()).await,
-                                        true => create_locked(handle, contents.as_bytes()).await,
+                                        true => {
+                                            create_locked(handle, contents.as_bytes(), Kept::Plain)
+                                                .await
+                                        }
                                     }
                                 })?)
                             })
@@ -1204,7 +1428,7 @@ mod tests {
         let handle = FileSystemHandle::try_from(dir.to_path_buf())?.resolve(name)?;
         Ok(match linked {
             true => create_atomic(&handle, name.as_bytes()).await?,
-            false => create_locked(&handle, name.as_bytes()).await?,
+            false => create_locked(&handle, name.as_bytes(), Kept::Plain).await?,
         })
     }
 
@@ -1269,17 +1493,17 @@ mod tests {
     fn it_never_writes_a_staged_file_that_is_there() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let kept = dir.path().join("one");
-        let (mut file, left) = open_staged(&kept, || 7)?;
+        let (mut file, left) = open_staged(&kept, Kept::Plain, || 7)?;
         file.write_all(b"kept")?;
         std::fs::hard_link(&left, &kept)?;
 
         let mut tokens = [7, 7, 8].into_iter();
-        let (mut file, staged) = open_staged(&kept, || tokens.next().unwrap_or(9))?;
+        let (mut file, staged) = open_staged(&kept, Kept::Plain, || tokens.next().unwrap_or(9))?;
         file.write_all(b"another")?;
         assert_ne!(staged, left);
         assert_eq!(std::fs::read(&kept)?, b"kept");
 
-        let taken = open_staged(&kept, || 7).map(|_| ());
+        let taken = open_staged(&kept, Kept::Plain, || 7).map(|_| ());
         assert!(matches!(taken, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(&kept)?, b"kept");
         Ok(())
@@ -1305,6 +1529,71 @@ mod tests {
         Ok(())
     }
 
+    /// The staged file of a secret is its owner's alone while it is empty.
+    #[cfg(unix)]
+    #[dialog_common::test]
+    fn it_stages_a_secret_for_its_owner_alone() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))?;
+        let (file, _) = open_staged(&dir.path().join("self"), Kept::Secret, token)?;
+        let held = file.metadata()?;
+        assert_eq!(held.len(), 0);
+        assert_eq!(held.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
+
+    /// Who shares a file, told from the directories above it, the nearest
+    /// first. The user and group of the file are 1001; 2000 is another group
+    /// that the user is in.
+    #[cfg(unix)]
+    #[dialog_common::test]
+    fn it_tells_who_shares_a_file_from_the_directories_above_it() {
+        let held = |(mode, owner, group)| Permissions { mode, owner, group };
+        let (root, home) = ((0o755, 0, 0), (0o755, 1001, 1001));
+        let shared = (0o2775, 0, 2000);
+        let unmarked = (0o775, 0, 2000);
+        for (above, group, told) in [
+            (vec![home, root], 1001, Shared::No),
+            // Made under umask 022 in one that is shared, and under 002.
+            (
+                vec![(0o2755, 1001, 2000), shared, root],
+                2000,
+                Shared::With(2000),
+            ),
+            (
+                vec![(0o2775, 1001, 2000), shared, root],
+                2000,
+                Shared::With(2000),
+            ),
+            // As before, where a directory has the group of who makes it.
+            (vec![home, unmarked, root], 1001, Shared::With(2000)),
+            (
+                vec![(0o775, 1001, 1001), unmarked, root],
+                1001,
+                Shared::Perhaps(2000),
+            ),
+            // One's own, under umask 002.
+            (
+                vec![(0o775, 1001, 1001), home, root],
+                1001,
+                Shared::With(1001),
+            ),
+            // Shared twice: by the nearest, if either.
+            (
+                vec![shared, (0o2775, 0, 3000), root],
+                2000,
+                Shared::Perhaps(2000),
+            ),
+            (vec![home, (0o1777, 0, 0), root], 1001, Shared::No),
+            (vec![home, (0o777, 0, 0), root], 1001, Shared::WithAll),
+        ] {
+            let file = held((0o644, 1001, group));
+            let by = Shared::below(above.iter().copied().map(held), file);
+            assert_eq!(by, told, "{above:?}");
+        }
+    }
+
     /// A lock file that cannot be opened may be held by another process, so a
     /// create there is refused and writes nothing. A directory stands for the
     /// file of another user, which root could open.
@@ -1313,7 +1602,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join(CREATE_LOCK))?;
         let handle = FileSystemHandle::try_from(dir.path().join("self"))?;
-        let refused = create_locked(&handle, b"key").await;
+        let refused = create_locked(&handle, b"key", Kept::Secret).await;
         assert!(
             matches!(&refused, Err(FileSystemError::Io(why)) if why.contains(CREATE_LOCK)),
             "{refused:?}"

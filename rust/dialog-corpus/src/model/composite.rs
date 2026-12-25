@@ -71,6 +71,7 @@
 mod check;
 mod encode;
 mod layout;
+mod walk;
 
 #[cfg(any(test, feature = "helpers"))]
 pub(crate) use self::encode::{scalar_bytes, steps};
@@ -84,7 +85,6 @@ use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
 
-use merkle_reference::{Reference, Type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
 use thiserror::Error;
 
@@ -92,7 +92,6 @@ use self::encode::{Atom, Node, TOKEN_REF, canonical, node, scalar};
 use self::layout::{
     LAYOUT, LIST, MAP, SET, Seq, TABLE, TUPLE, layout_of, read_varint, seq, slot_end,
 };
-use crate::identity::{COMPOSITE, LIST as LIST_TYPE, SET as SET_TYPE};
 use crate::{
     DialogCorpusError, Relation, Value, ValueDataType, ValueView, decode_value, decode_value_view,
 };
@@ -977,138 +976,12 @@ impl Composite {
         })
     }
 
-    /// Its identity: for a map, a map under `composite:` from each key's
-    /// reference to its value's, or to the `set:` of its values' when it
-    /// holds several; for a tuple, the `list:` of its items' references;
-    /// for a list, the [`LIST`](crate::identity::LIST) of its items';
-    /// for a set, the [`SET`](crate::identity::SET) of its members'.
-    pub fn reference(&self) -> Reference {
-        match self.kind() {
-            CompositeKind::Tuple => Type::LIST.list(self.items().map(|item| item.reference())),
-            CompositeKind::List => LIST_TYPE.list(self.items().map(|item| item.reference())),
-            CompositeKind::Set => SET_TYPE.set(self.items().map(|member| member.reference())),
-            CompositeKind::Map => {
-                let mut grouped: Vec<(Reference, Vec<Reference>)> = Vec::new();
-                let mut last: Option<Value> = None;
-                for (key, value) in self.entries() {
-                    let value = value.reference();
-                    match (&last, grouped.last_mut()) {
-                        (Some(previous), Some((_, values))) if *previous == key => {
-                            values.push(value)
-                        }
-                        _ => {
-                            grouped.push((key.reference(), vec![value]));
-                            last = Some(key);
-                        }
-                    }
-                }
-                COMPOSITE.map(grouped.into_iter().map(|(key, values)| {
-                    let value = match values.as_slice() {
-                        [one] => *one,
-                        _ => Type::SET.set(values),
-                    };
-                    (key, value)
-                }))
-            }
-        }
-    }
-
-    /// Walks the content, keys and scalars as their bytes, so two views over
-    /// different tables are compared and hashed alike.
-    fn walk(&self, visit: &mut dyn FnMut(&[u8])) {
-        let Some(body) = self.seq() else { return };
-        visit(&[body.kind, 0xff]);
-        visit(&body.count.to_be_bytes());
-        let mut at = body.items;
-        while at < body.end {
-            let (key, slot) = if body.kind == MAP {
-                let Some((key, slot)) = read_varint(&self.buffer, at) else {
-                    return;
-                };
-                (self.key_bytes(key), slot)
-            } else {
-                (None, at)
-            };
-            let Some(end) = slot_end(&self.buffer, slot, body.end) else {
-                return;
-            };
-            if let Some(key) = key {
-                visit(key);
-            }
-            if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.nested(slot).walk(visit);
-            } else if let Some(atom) = self.atom_at(slot, end) {
-                visit(atom);
-            } else {
-                return;
-            }
-            at = end;
-        }
-    }
-
     /// The composite nested in the slot at `slot`, a view of this buffer.
     fn nested(&self, slot: usize) -> Composite {
         Composite {
             buffer: self.buffer.clone(),
             body: slot + 1,
         }
-    }
-
-    /// The part of a sequence at `at`: a map entry's key bytes, and where
-    /// its slot starts and ends.
-    fn part(&self, seq: &Seq, at: usize) -> Option<(Option<&[u8]>, usize, usize)> {
-        let (key, slot) = if seq.kind == MAP {
-            let (key, slot) = read_varint(&self.buffer, at)?;
-            (Some(self.key_bytes(key)?), slot)
-        } else {
-            (None, at)
-        };
-        Some((key, slot, slot_end(&self.buffer, slot, seq.end)?))
-    }
-
-    /// Whether two composites hold the same content, whatever buffers hold
-    /// them: compared part by part, never written again.
-    fn same(&self, other: &Self) -> bool {
-        if self.is_root() && other.is_root() {
-            return self.buffer == other.buffer;
-        }
-        let (Some(left), Some(right)) = (self.seq(), other.seq()) else {
-            return false;
-        };
-        if left.kind != right.kind || left.count != right.count {
-            return false;
-        }
-        let (mut a, mut b) = (left.items, right.items);
-        while a < left.end && b < right.end {
-            let (Some((key_a, slot_a, end_a)), Some((key_b, slot_b, end_b))) =
-                (self.part(&left, a), other.part(&right, b))
-            else {
-                return false;
-            };
-            if key_a != key_b {
-                return false;
-            }
-            let nested = ValueDataType::Composite.byte();
-            match (
-                self.buffer[slot_a] == nested,
-                other.buffer[slot_b] == nested,
-            ) {
-                (true, true) => {
-                    if !self.nested(slot_a).same(&other.nested(slot_b)) {
-                        return false;
-                    }
-                }
-                (false, false) => {
-                    if self.atom_at(slot_a, end_a) != other.atom_at(slot_b, end_b) {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-            a = end_a;
-            b = end_b;
-        }
-        a == left.end && b == right.end
     }
 }
 
@@ -1122,10 +995,7 @@ impl Eq for Composite {}
 
 impl Hash for Composite {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.walk(&mut |bytes| {
-            state.write_usize(bytes.len());
-            state.write(bytes);
-        })
+        self.hash_into(state)
     }
 }
 

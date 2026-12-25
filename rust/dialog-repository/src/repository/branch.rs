@@ -284,6 +284,8 @@ mod storable_rule_tests;
 #[cfg(test)]
 mod stored_pick_tests;
 #[cfg(test)]
+mod stored_premise_order_tests;
+#[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;
@@ -311,6 +313,8 @@ mod unparsed_key_tests;
 mod untriggered_effect_tests;
 #[cfg(test)]
 mod variable_relation_tests;
+#[cfg(test)]
+mod whole_cycle_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
