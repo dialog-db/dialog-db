@@ -1046,7 +1046,12 @@ async fn holding<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> R
 /// A rule whose value holds the one before it ends no read, whether it grows
 /// by one, by twice or by a thousand times: a peer's is left out and
 /// reported, live and asked anew, and what is stored answers.
-async fn wrapped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// Of the rules below, those `only` names, or each where it names none.
+async fn wrapped_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    only: &[&str],
+) -> Result<()> {
     let wide: Vec<String> = (0..1000).map(|at| format!("k{at}")).collect();
     let wide: Vec<(&str, &str)> = wide.iter().map(|key| (key.as_str(), "n")).collect();
     let rules = [
@@ -1082,6 +1087,9 @@ async fn wrapped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     ];
     let held = vec![Value::String("a".into())];
     for (name, rule) in rules {
+        if !only.is_empty() && !only.contains(&name) {
+            continue;
+        }
         let repo = test_repo(session, peer).await;
         let main = repo.branch("main").open().perform(session).await?;
         let other = repo.branch("other").open().perform(session).await?;
@@ -1327,7 +1335,7 @@ async fn it_leaves_out_a_pulled_rule_whose_values_hold_each_other_on_a_volatile_
 -> Result<()> {
     let _small = small();
     let (session, peer) = test_session_with_peer().await;
-    Box::pin(wrapped_scenario(&session, &peer)).await
+    Box::pin(wrapped_scenario(&session, &peer, &[])).await
 }
 
 /// The filesystem provider is native only: the volatile test above covers the
@@ -1339,15 +1347,16 @@ async fn it_leaves_out_a_pulled_rule_whose_values_hold_each_other_on_a_filesyste
     let _small = small();
     let directory = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(directory.path()).await?;
-    Box::pin(wrapped_scenario(&session, &peer)).await
+    Box::pin(wrapped_scenario(&session, &peer, &[])).await
 }
 
-/// The same within the limits of a release.
+/// The same within the limits of a release, for a value of each kind that is
+/// weighed.
 #[dialog_common::test]
 async fn it_leaves_out_a_rule_whose_values_hold_each_other_within_the_limits_of_a_release()
 -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    Box::pin(wrapped_scenario(&session, &peer)).await
+    Box::pin(wrapped_scenario(&session, &peer, &["two", "a text"])).await
 }
 
 #[dialog_common::test]

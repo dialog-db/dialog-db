@@ -522,15 +522,10 @@ impl Pattern {
                     let Some(Value::Composite(others)) = leaf(rest, room)? else {
                         return Ok(None);
                     };
-                    if others.kind() != CompositeKind::Map {
+                    if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
                         return Ok(None);
                     }
-                    let named: Vec<_> = entries.iter().map(|(key, _)| key.clone()).collect();
-                    let rest: Vec<_> = others.entries().collect();
-                    if rest.iter().any(|(key, _)| named.contains(key)) {
-                        return Ok(None);
-                    }
-                    entries.extend(rest);
+                    return made(others.with(entries));
                 }
                 made(Composite::map(entries))
             }
@@ -549,7 +544,7 @@ impl Pattern {
                     if others.kind() != list.kind() {
                         return Ok(None);
                     }
-                    items.extend(others.items());
+                    return made(others.preceded_by(items));
                 }
                 made(list.holding(items))
             }
@@ -675,13 +670,11 @@ impl Pattern {
                 match pattern.rest.as_deref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),
                     Some(rest) => {
-                        let others = composite.entries().filter(|(key, _)| {
-                            !pattern.entries.iter().any(|(named, _)| named == key)
-                        });
+                        let named = pattern.entries.iter().map(|(key, _)| key);
                         // Entries read out of a map make a map: what is
                         // refused here is a map past the encoder's
                         // limits, which the one read already is not.
-                        let Ok(others) = Composite::map(others) else {
+                        let Some(others) = composite.without(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(rest, &Value::Composite(others), row))
@@ -710,7 +703,7 @@ impl Pattern {
                     Some(run) => {
                         // Items read out of a tuple make a tuple, and of a
                         // list a list, as above.
-                        let Ok(others) = pattern.holding(items) else {
+                        let Some(others) = composite.after(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(run, &Value::Composite(others), row))
