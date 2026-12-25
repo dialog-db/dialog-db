@@ -7,8 +7,8 @@ use anyhow::{Context as _, Result};
 use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{
-    Cardinality, Changes, Fact, FetchBudget, Instruction, Relation as CorpusRelation, Speculation,
-    Value,
+    Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Relation as CorpusRelation,
+    Speculation, Statement as _, Value,
 };
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::*;
@@ -17,7 +17,8 @@ use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::InduceDescriptor;
 use dialog_query::{
-    AttributeStatement, ConceptDescriptor, ConceptQuery, InductiveRule, Parameters, Relation, Term,
+    AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
+    Relation, Term, the,
 };
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
@@ -27,7 +28,10 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde_json::json;
 
 use crate::helpers::{Counting, Order, connect};
-use crate::{Branch, Download, RepositoryExt as _, SiteAddress};
+use crate::{
+    Branch, CommitError, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
+    memory_layer,
+};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -46,6 +50,12 @@ const TRIPS: usize = 5;
 
 /// The same for the commit whose effect reads them.
 const COMMIT_TRIPS: usize = 7;
+
+/// The round trips of an `unless` asked of 44 rows in three layers, each
+/// holding a relation of 600 that the `unless` reads. Counted as one
+/// relation of 1,800, it is too large to read once for all the rows, and
+/// looking the rows up one by one after that takes 10.
+const LAYERED_TRIPS: usize = 7;
 
 type Env = Counting<Peer<VolatileSpace, Session>>;
 
@@ -104,9 +114,47 @@ fn query(cardinality: &str) -> Result<ConceptQuery> {
     Ok(ConceptQuery { predicate, terms })
 }
 
-/// A replica at upstream's head that holds none of its blocks, each block it
-/// fetches counted, and that fetches nothing on a guess.
+/// A replica at the head of an upstream holding the entities and the effect.
 async fn cold_replica() -> Result<(Env, Branch)> {
+    replica_of(async |upstream, operator| {
+        let mut facts = Vec::new();
+        for at in 0..ENTITIES {
+            let of = entity(at);
+            let state = match at < HELD {
+                true => "held".to_string(),
+                false => format!("state {at:0>6}"),
+            };
+            facts.push(fact("cell/state", &of, Value::String(state))?);
+            facts.push(fact(
+                "cell/width",
+                &of,
+                Value::String(format!("{at:0>60}")),
+            )?);
+        }
+        upstream
+            .transaction()
+            .assert(&effect()?)
+            .integrate(facts.into_iter().collect::<Changes>())
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// The entity `at`, spread over the tree.
+fn entity(at: usize) -> String {
+    format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761))
+}
+
+/// A replica at the head of the upstream `write` writes, that holds none of
+/// its blocks, each block it fetches counted, and that fetches nothing on a
+/// guess.
+async fn replica_of(
+    write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
+) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -130,28 +178,7 @@ async fn cold_replica() -> Result<(Env, Branch)> {
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    let mut facts = Vec::new();
-    for at in 0..ENTITIES {
-        let of = format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761));
-        let state = match at < HELD {
-            true => "held".to_string(),
-            false => format!("state {at:0>6}"),
-        };
-        facts.push(fact("cell/state", &of, Value::String(state))?);
-        facts.push(fact(
-            "cell/width",
-            &of,
-            Value::String(format!("{at:0>60}")),
-        )?);
-    }
-    upstream
-        .transaction()
-        .assert(&effect()?)
-        .integrate(facts.into_iter().collect::<Changes>())
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
+    write(&upstream, &operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
     let (session, peer) = test_session_with_peer().await;
@@ -300,6 +327,86 @@ async fn it_leaves_no_lookup_to_another_read_when_a_reader_stops() -> Result<()>
             let queue = Provider::<Speculation>::execute(&env, ()).await;
             assert_eq!(queue.pending(), 0, "after {taken} rows");
         }
+    }
+    Ok(())
+}
+
+/// A relation three layers hold is as large to an `unless` that reads in
+/// each row's layer as it is in one of them, so it is still read once for
+/// all the rows.
+#[dialog_common::test]
+async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()> {
+    const MARKED: usize = 600;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let field = |the: &str| {
+        json!({ "with": { "v": {
+            "the": the, "as": "text:", "cardinality": "many", "in": var("layer")
+        } } })
+    };
+    let answer = json!({ "with": {
+        "on": { "the": "cell/on", "as": "entity:", "cardinality": "many" }
+    } });
+    let rule: DeductiveRule = serde_json::from_value(json!({
+        "deduce": answer.clone(),
+        "when": [{
+            "assert": field("cell/state"),
+            "where": { "this": var("this"), "v": "held", "layer": var("on") }
+        }],
+        "unless": [{
+            "assert": field("cell/mark"),
+            "where": { "this": var("this"), "layer": var("on") }
+        }]
+    }))?;
+    for order in Order::ALL {
+        let (env, branch) = replica_of(async |upstream, operator| {
+            let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
+            upstream
+                .transact(|mut transaction| {
+                    for layer in &layers[1..] {
+                        transaction = transaction
+                            .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+                    }
+                    async move { Ok::<_, CommitError>(transaction) }
+                })
+                .perform(operator)
+                .await?;
+            upstream.refresh(operator).await?;
+            let stack = upstream.stack().perform(operator).await?;
+            for (nth, layer) in layers.iter().enumerate() {
+                let mut transaction = stack.transaction();
+                for at in 0..MARKED {
+                    let of: Entity = entity(at).parse()?;
+                    let mark = the!("cell/mark").of(of.clone()).is(format!("{at:0>300}"));
+                    transaction = transaction.assert(mark.at(layer.clone()));
+                    // 40 rows in the first layer, two of them in each other.
+                    let held = MARKED / HELD;
+                    if at % held == 0 && (nth == 0 || at / held < 2) {
+                        let state = the!("cell/state").of(of).is("held".to_string());
+                        transaction = transaction.assert(state.at(layer.clone()));
+                    }
+                }
+                transaction.commit().publish().perform(operator).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        let mut terms = Parameters::new();
+        for name in ["this", "on"] {
+            terms.insert(name.into(), Term::var(name));
+        }
+        let predicate: ConceptDescriptor = serde_json::from_value(answer.clone())?;
+        let stack = branch.stack().perform(&env).await?;
+        let source = stack.query().with(rule.clone());
+        let read = source
+            .select(ConceptQuery { predicate, terms })
+            .perform(&env);
+        let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+        assert!(rows?.is_empty(), "each row is marked in its layer");
+        assert!(
+            rounds.len() <= LAYERED_TRIPS,
+            "{order:?}: {} round trips, {rounds:?}",
+            rounds.len()
+        );
     }
     Ok(())
 }
