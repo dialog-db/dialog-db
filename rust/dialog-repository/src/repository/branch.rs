@@ -181,6 +181,8 @@ mod laid_conclusion_tests;
 #[cfg(test)]
 mod laid_refusal_tests;
 #[cfg(test)]
+mod live_recursion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
