@@ -717,7 +717,9 @@ async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
     let refused = refusal(&[TASKS], FLAT);
     assert!(
         matches!(&refused, Error::Shape(ShapeError::Undetermined(hole)) if hole == "g")
-            && refused.to_string().contains("[:ul ... #{[:li ?g]}]"),
+            && refused
+                .to_string()
+                .contains("[:ul ... (distinct [:li ?g])]"),
         "{refused:?}"
     );
     Ok(())
@@ -2189,8 +2191,7 @@ async fn it_spreads_inside_a_row_that_shows_nothing_of_its_entry() -> Result<()>
     Ok(())
 }
 
-/// A key that no entry a row reads is under is refused as before, and the
-/// refusal names that key; a spread of the one message its row is of is
+/// An entity orders no rows, and the refusal names it; a spread of the one message its row is of is
 /// refused at that spread, not at the row.
 #[dialog_common::test]
 fn it_refuses_a_spread_under_an_entity_it_shows_where_it_is_wrong() {
@@ -2203,14 +2204,14 @@ fn it_refuses_a_spread_under_an_entity_it_shows_where_it_is_wrong() {
         ]);
         refusal(&[CHANNELS, &view], ROOMS)
     };
-    let error = refused("(?view = [:ul {:of ?c} ... {?x [:li ?m]}])");
+    let error = refused("(?view = [:ul {:of ?c} ... {?m [:li ?m]}])");
     assert!(
-        matches!(&error, Error::Shape(ShapeError::Unkeyed(_, key)) if key == "x"),
+        matches!(&error, Error::Shape(ShapeError::Unkeyed(_, key)) if key == "m"),
         "{error:?}"
     );
     let error = refused("(?view = [:ul {:of ?c} ... {?k [:li ?x ... #{[:b ?m]}]}])");
     assert!(
-        matches!(&error, Error::Shape(ShapeError::Unread(spread)) if spread == "... #{[:b ?m]}"),
+        matches!(&error, Error::Shape(ShapeError::Unread(spread)) if spread == "... (distinct [:b ?m])"),
         "{error:?}"
     );
 }

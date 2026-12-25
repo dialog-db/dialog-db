@@ -5,7 +5,7 @@
 //!
 //! ```clj
 //! (rule (?b :app.board/view {:name  ?bn
-//!                            :lists [... #{{:name ?ln}}]})
+//!                            :lists [... (distinct {:name ?ln})]})
 //!   (?b :board/name ?bn)
 //!   (?l :list/board ?b) (?l :list/name ?ln))
 //! ```
@@ -24,7 +24,7 @@
 //! in the order of the key of the keyed collection or positional
 //! relation whose entry introduces them, and a change of that key alone
 //! moves the row, which stays the row it was (`Edit::Move`); the rows of
-//! a set, `... #{ROW}`, in the order of their identity.
+//! a set, `... (distinct ROW)`, in the order of their identity.
 //!
 //! [`ValueHost`] folds the edits a [`Mount`](super::mount::Mount) makes
 //! of a shape's frames into the value, which the conformance test
@@ -141,7 +141,7 @@ pub enum ShapeError {
     #[error(
         "{0}: a tuple holds rows as a spread, `[:ul ... {{?at [:li ?title]}}]` for the rows of a \
          keyed collection or positional relation in the order of its key `?at`, or `[:ul ... \
-         #{{[:li ?title]}}]` for a set of rows. A row is told apart by what it reads, so a \
+         (distinct [:li ?title])]` for a set of rows. A row is told apart by what it reads, so a \
          spread writes no key of its own"
     )]
     Malformed(String),
@@ -163,7 +163,7 @@ pub enum ShapeError {
          `(max ?{0})` or `(min ?{0})` in its place, or in a concept's head, and read that \
          concept; read ?{0} of a relation \
          that holds one value a subject; show each as a row of a spread, in markup an \
-         element a row, `[:ul ... #{{[:li ?{0}]}}]`, and elsewhere `[... #{{?{0}}}]`; or \
+         element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
          their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
          it is read in every layer, one value a layer, elected or not: bind the layer by \
@@ -172,13 +172,13 @@ pub enum ShapeError {
     )]
     Undetermined(String),
     /// A spread in a view's markup whose row is no element, the spread
-    /// as written: text a row reads, `[:p ... #{?title}]`, or a constant.
+    /// as written: text a row reads, `[:p ... (distinct ?title)]`, or a constant.
     /// A page places each row at an element, so a row that is none would
     /// stand nowhere; it is refused at the check rather than met when the
     /// page is mounted.
     #[error(
         "{0}: in markup, each row a spread holds stands at an element, so its row is one, \
-         `[:ul ... #{{[:li ?title]}}]`; text a row reads goes inside it"
+         `[:ul ... (distinct [:li ?title])]`; text a row reads goes inside it"
     )]
     Unelemented(String),
     /// A set gathered in a view's markup, `[:p (distinct ?x)]`, the
@@ -186,7 +186,7 @@ pub enum ShapeError {
     /// its members is drawn as an element of a spread.
     #[error(
         "{0}: markup draws no set as text: spread its members as elements, `[:ul ... \
-         #{{[:li ?x]}}]`, or show how many there are, `(count ?x)`"
+         (distinct [:li ?x])]`, or show how many there are, `(count ?x)`"
     )]
     Unspread(String),
     /// A repeat whose rows two collections introduce, each a candidate
@@ -196,16 +196,15 @@ pub enum ShapeError {
          order them: read the entries of one"
     )]
     Ordered(String),
-    /// A keyed spread, `... {?at ROW}`, whose key is not the key of the
-    /// entry of the keyed collection or positional relation that
-    /// introduces its rows, nor, where no entry introduces them, a value
-    /// one a subject the row reads of its own entity.
+    /// A keyed spread, `... {?at ROW}`, whose key orders none of its rows:
+    /// neither the key of the entry that introduces them nor a value they
+    /// read, but an entity, a value of a row above or the key of an entry
+    /// that introduces none.
     #[error(
         "{0}: its rows stand in the order of the key of the keyed collection or positional \
-         relation whose entry introduces them, or where none does, of a value one a subject the \
-         row reads of its own entity, and ?{1} is neither: write the entry's key, as in \
-         `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, a value of the row's entity, as \
-         in `(?t :todo/position ?at)`, or a set, `... #{{ROW}}`"
+         relation whose entry introduces them, or of a value they read, and ?{1} is neither: write \
+         the entry's key, as in `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, a value, \
+         as in `(?t :todo/position ?at)`, or a set, `... (distinct ROW)`"
     )]
     Unkeyed(String, String),
     /// A repeat with no premise of its own: none but its row names what it
@@ -302,7 +301,7 @@ pub enum ShapeError {
     #[error(
         "{repeat} stands in the view's value where no element of its markup does: a page draws \
          each row of a spread as an element, so spread an element inside the markup, `[:ul ... \
-         #{{[:li ?title]}}]`, or the markup of a view the rule reads, `[:ul ... #{{?item}}]`; the \
+         (distinct [:li ?title])]`, or the markup of a view the rule reads, `[:ul ... (distinct ?item)]`; the \
          whole of a read put in markup is no element"
     )]
     Unplaced {
@@ -422,7 +421,7 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
 
 /// The spread of the first vector of rows `markup` holds where an
 /// element or text would stand, the whole of a read put in markup,
-/// `[:ul ?all]` of a concept's `{:all [... #{?t}]}`: a page draws a row as
+/// `[:ul ?all]` of a concept's `{:all [... (distinct ?t)]}`: a page draws a row as
 /// an element, and a vector of rows is neither.
 fn whole_read(markup: &Syntax) -> Option<String> {
     match markup {
@@ -2390,33 +2389,6 @@ fn free_layers(premises: &[Syntax], known: &BTreeSet<String>) -> BTreeSet<String
     layers
 }
 
-/// Whether `key` is the one value a read among `premises` gives of a
-/// subject that is a row's own and nothing above it fixes, the row's
-/// entity: `(?t :todo/position ?at)`, where `?t` tells the rows apart.
-/// Such a key orders the rows and tells none apart, since the row
-/// determines it.
-fn attributed(
-    key: &str,
-    premises: &[Syntax],
-    fixed: &BTreeSet<String>,
-    own: &dyn Fn(&String) -> bool,
-    functional: &dyn Fn(&str) -> bool,
-) -> bool {
-    premises.iter().any(|premise| {
-        let Some((_, Syntax::Variable(subject), term)) = read_parts(premise) else {
-            return false;
-        };
-        if !own(subject) || fixed.contains(subject) || names(term) != [key.to_string()] {
-            return false;
-        }
-        let mut known = fixed.clone();
-        known.insert(subject.clone());
-        fixes(premise, &known, functional)
-            .iter()
-            .any(|name| name == key)
-    })
-}
-
 /// The entry of a keyed collection or positional relation `premise`
 /// reads, `(?l :list/item {?k ?t})`: the variables of what it holds, `?t`,
 /// and of its key, `?k`.
@@ -2629,25 +2601,28 @@ fn assign(
         keyed.dedup();
         // Entries of several collections under one key stand in one order. A
         // set promises none, so it may be led to by any number of keys.
-        if key.is_some() && keyed.len() > 1 {
+        if introduces && keyed.len() > 1 {
             return Err(ShapeError::Ordered(spread::said(&written[at])));
         }
         let keyed: Vec<String> = keyed.into_iter().flatten().collect();
         // A keyed spread, `... {?at ROW}`, stands in the order of the key
         // of the entry that introduces its rows, and names that key; a
-        // set, `... #{ROW}`, in the order of its rows' identity. Either
+        // set, `... (distinct ROW)`, in the order of its rows' identity. Either
         // way the entry's key is no part of a row's identity: a member
-        // under two keys is one row. Where no entry introduces the rows,
-        // a keyed spread may stand in the order of a value the row reads
-        // of its own entity, one a subject, `(?t :todo/position ?at)`: a
-        // member of a reorderable set at the position it holds, which a
-        // write of that value alone moves.
+        // under two keys is one row. A key of no entry is a value the row
+        // reads. One that the row determines, `(?t :todo/position ?at)`,
+        // orders it alone: a write of that value moves the row. One it
+        // does not, `(?t :t/tag* ?at)`, tells rows apart too, so the row
+        // stands once for each.
         let order = match key.as_deref() {
             None => Vec::new(),
             Some(key) if matches!(keyed.as_slice(), [only] if only == key) => keyed.clone(),
             Some(key) if bare => vec![key.to_string()],
             Some(key)
-                if keyed.is_empty() && attributed(key, &line_reads, &fixed, &own, functional) =>
+                if !introduces
+                    && own(&key.to_string())
+                    && !fixed.contains(key)
+                    && !is_entity(&line_reads, key) =>
             {
                 vec![key.to_string()]
             }
@@ -3184,7 +3159,7 @@ mod tests {
     #[test]
     fn it_gives_each_repeat_the_premises_only_its_row_names() {
         let shaped = shaped(
-            "{:name ?bn :lists [... #{{:name ?ln :cards [... #{{:title ?ct}}]}}]}",
+            "{:name ?bn :lists [... (distinct {:name ?ln :cards [... (distinct {:title ?ct})]})]}",
             &[
                 "(board ?b name: (:one ?bn))",
                 "(list ?l board: (:one ?b))",
@@ -3215,7 +3190,7 @@ mod tests {
     #[test]
     fn it_tells_rows_apart_by_what_their_variables_do_not_determine() {
         let shaped = shaped(
-            "{:titles [... #{?title}]}",
+            "{:titles [... (distinct ?title)]}",
             &[
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
@@ -3225,7 +3200,7 @@ mod tests {
         .unwrap();
         assert_eq!(shaped.parts[1].identity, ["t"]);
         let shaped = shaped_with(
-            "{:titles [... #{?title}]}",
+            "{:titles [... (distinct ?title)]}",
             &[
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
@@ -3238,7 +3213,7 @@ mod tests {
         // A read of many of a relation that holds one, an unstarred
         // concept or claim, determines its value.
         let shaped = shaped_with(
-            "{:titles [... #{?title}]}",
+            "{:titles [... (distinct ?title)]}",
             &[
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
@@ -3254,7 +3229,7 @@ mod tests {
     #[test]
     fn it_takes_a_formula_of_what_is_told_apart_as_determined() {
         let shaped = shaped(
-            "{:todos [... #{{:done ?d :open ?u}}]}",
+            "{:todos [... (distinct {:done ?d :open ?u})]}",
             &[
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
@@ -3295,7 +3270,7 @@ mod tests {
         let refused = shaped("{:items [... {?k ?title}]}", &entries).unwrap_err();
         assert!(matches!(refused, ShapeError::Ordered(_)), "{refused}");
         // A set promises no order: its rows are the entities both hold.
-        let set = shaped("{:items [... #{?title}]}", &entries).unwrap();
+        let set = shaped("{:items [... (distinct ?title)]}", &entries).unwrap();
         assert_eq!(set.parts[1].identity, ["t"]);
         assert!(set.parts[1].order.is_empty());
     }
@@ -3320,7 +3295,7 @@ mod tests {
     #[test]
     fn it_lays_a_chain_down_each_first_repeat_and_one_for_each_beside_it() {
         let shaped = shaped(
-            "{:cards [... #{{:title ?ct :items [... #{?it}] :tags [... #{?gt}]}}]}",
+            "{:cards [... (distinct {:title ?ct :items [... (distinct ?it)] :tags [... (distinct ?gt)]})]}",
             &[
                 "(board ?b name: (:one _))",
                 "(card ?c board: (:one ?b))",
@@ -3349,7 +3324,7 @@ mod tests {
     #[test]
     fn it_refuses_a_premise_that_joins_two_repeats_beside_each_other() {
         let refused = shaped(
-            "{:items [... #{?it}] :tags [... #{?gt}]}",
+            "{:items [... (distinct ?it)] :tags [... (distinct ?gt)]}",
             &[
                 "(board ?b name: (:one _))",
                 "(item ?i text: (:one ?it))",
@@ -3367,7 +3342,7 @@ mod tests {
     #[test]
     fn it_gives_each_of_two_repeats_of_the_same_rows_the_premises_of_both() {
         let shaped = shaped(
-            "{:a [... #{?t}] :b [... #{?t}]}",
+            "{:a [... (distinct ?t)] :b [... (distinct ?t)]}",
             &[
                 "(board ?b name: (:one _))",
                 "(board ?b item: (:many ?x))",
@@ -3390,7 +3365,7 @@ mod tests {
     #[test]
     fn it_gives_out_example_i() {
         let shaped = shaped(
-            "{:name ?bn :lists [... #{{:name ?ln :cards [... #{{:title ?ct :items [... #{{:text ?it :done ?id}}] :tags [... #{{:tag ?gt}}]}}]}}]}",
+            "{:name ?bn :lists [... (distinct {:name ?ln :cards [... (distinct {:title ?ct :items [... (distinct {:text ?it :done ?id})] :tags [... (distinct {:tag ?gt})]})]})]}",
             &[
                 "(board ?b name: (:one ?bn))",
                 "(list ?l board: (:one ?b))",
@@ -3419,7 +3394,11 @@ mod tests {
 
     #[test]
     fn it_refuses_a_repeat_no_premise_reads() {
-        let refused = shaped("{:items [... #{?it}]}", &["(board ?b name: (:one _))"]).unwrap_err();
+        let refused = shaped(
+            "{:items [... (distinct ?it)]}",
+            &["(board ?b name: (:one _))"],
+        )
+        .unwrap_err();
         assert!(matches!(refused, ShapeError::Unread(_)), "{refused}");
     }
 
@@ -3429,7 +3408,7 @@ mod tests {
     #[test]
     fn it_joins_a_repeat_on_a_variable_a_row_above_it_reads() {
         let shaped = shaped(
-            "{:name ?n :items [... #{?it}]}",
+            "{:name ?n :items [... (distinct ?it)]}",
             &[
                 "(board ?b owner: (:one ?o))",
                 "(user ?o name: (:one ?n))",
@@ -3455,7 +3434,7 @@ mod tests {
     #[test]
     fn it_gives_a_variable_shared_by_the_root_and_a_repeat_to_the_root() {
         let shaped = shaped(
-            "{:owner ?n :items [... #{?x}]}",
+            "{:owner ?n :items [... (distinct ?x)]}",
             &[
                 "(board ?b owner: (:one ?o))",
                 "(user ?o name: (:one ?n))",
@@ -3475,7 +3454,7 @@ mod tests {
     #[test]
     fn it_keeps_a_premise_of_a_row_above_with_it() {
         let shaped = shaped(
-            "{:items [... #{?it}]}",
+            "{:items [... (distinct ?it)]}",
             &[
                 "(board ?b open: (:one true))",
                 "(item ?i board: (:one ?b))",
@@ -3511,35 +3490,26 @@ mod tests {
         }
     }
 
-    /// A keyed spread names the key of the entry that introduces its rows;
-    /// any other variable is refused, and so is a key where no entry
-    /// introduces them that is no value the row reads of its own entity
-    /// (the row's entity itself here).
+    /// A keyed spread names the key of the entry that introduces its rows or
+    /// a value they read. The row's entity is neither, whatever introduces
+    /// the rows.
     #[test]
-    fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() {
-        let premises = [
-            "(board ?b name: (:one _))",
+    fn it_refuses_a_keyed_spread_whose_key_is_an_entity() {
+        for item in [
             "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
-            "(todo ?t title: (:one ?title))",
-        ];
-        let refused = shaped("{:items [... {?title ?title}]}", &premises).unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "title"),
-            "{refused}"
-        );
-        let refused = shaped(
-            "{:items [... {?t ?title}]}",
-            &[
+            "(todo ?t board: (:one ?b))",
+        ] {
+            let premises = [
                 "(board ?b name: (:one _))",
-                "(todo ?t board: (:one ?b))",
+                item,
                 "(todo ?t title: (:one ?title))",
-            ],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "t"),
-            "{refused}"
-        );
+            ];
+            let refused = shaped("{:items [... {?t ?title}]}", &premises).unwrap_err();
+            assert!(
+                matches!(&refused, ShapeError::Unkeyed(_, key) if key == "t"),
+                "{item}: {refused}"
+            );
+        }
     }
 
     /// Where no entry introduces the rows, a keyed spread stands in the
@@ -3563,35 +3533,26 @@ mod tests {
         assert_eq!(shaped.parts[1].order, ["p"]);
     }
 
-    /// A value the row's entity holds several of orders no rows: a
-    /// member would stand at each, so the key is refused as no entry's.
-    /// So is one read of an entity the row does not tell apart by.
+    /// A value the row's entity holds several of orders the rows and tells
+    /// them apart, so a member stands at each. One of a row above orders
+    /// nothing.
     #[test]
-    fn it_refuses_a_keyed_spread_by_a_value_its_row_holds_several_of() {
-        let refused = shaped(
-            "{:items [... {?p ?title}]}",
-            &[
-                "(board ?b name: (:one _))",
-                "(board ?b todo: (:many (:entity ?t)))",
-                "(todo ?t tag: (:many ?p))",
-                "(todo ?t title: (:one ?title))",
-            ],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
-            "{refused}"
-        );
-        let refused = shaped(
-            "{:items [... {?p ?title}]}",
-            &[
-                "(board ?b name: (:one _))",
-                "(board ?b position: (:one ?p))",
-                "(board ?b todo: (:many (:entity ?t)))",
-                "(todo ?t title: (:one ?title))",
-            ],
-        )
-        .unwrap_err();
+    fn it_orders_rows_by_a_value_their_entity_holds_several_of() {
+        let rows = |by: &str| {
+            shaped(
+                "{:items [... {?p ?title}]}",
+                &[
+                    "(board ?b name: (:one _))",
+                    "(board ?b todo: (:many (:entity ?t)))",
+                    by,
+                    "(todo ?t title: (:one ?title))",
+                ],
+            )
+        };
+        let shaped = rows("(todo ?t tag: (:many ?p))").unwrap();
+        assert_eq!(shaped.parts[1].identity, ["t", "p"]);
+        assert_eq!(shaped.parts[1].order, ["p"]);
+        let refused = rows("(board ?b position: (:one ?p))").unwrap_err();
         assert!(
             matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
             "{refused}"
@@ -3604,7 +3565,7 @@ mod tests {
     #[test]
     fn it_orders_a_set_by_identity_and_leaves_the_entrys_key_out_of_it() {
         let shaped = shaped(
-            "{:items [... #{?title}]}",
+            "{:items [... (distinct ?title)]}",
             &[
                 "(board ?b name: (:one _))",
                 "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
@@ -3621,7 +3582,7 @@ mod tests {
     #[test]
     fn it_keeps_a_record_rows_fields_in_the_order_written() {
         let shaped = shaped(
-            "{:items [... #{{:text ?it :done ?id}}]}",
+            "{:items [... (distinct {:text ?it :done ?id})]}",
             &[
                 "(board ?b name: (:one _))",
                 "(item ?i board: (:one ?b))",
@@ -3643,7 +3604,7 @@ mod tests {
     #[test]
     fn it_refuses_a_root_hole_no_premise_binds() {
         let refused = shaped(
-            "{:name ?n :items [... #{?it}]}",
+            "{:name ?n :items [... (distinct ?it)]}",
             &["(item ?i text: (:one ?it))"],
         )
         .unwrap_err();

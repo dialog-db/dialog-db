@@ -2197,6 +2197,9 @@ mod tests {
         for (text, items) in [
             ("(f ?t {:k 1})", 2),
             ("(distinct {?k ?v})", 1),
+            // What `distinct` is given is a member of the set.
+            ("(distinct {:of ?t})", 1),
+            ("(distinct {:text ?x :done ?d})", 1),
             ("(f {\"N1\" 1})", 1),
             ("(f #{1 2})", 1),
             ("(f {:of ?t ... ?rest})", 1),

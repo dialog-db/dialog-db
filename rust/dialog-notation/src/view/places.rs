@@ -113,9 +113,9 @@ pub enum PlaceError {
     /// repeat a place only along the elements of its parent's row, each
     /// child element one index deeper. So a nested repeat's place is its
     /// parent's and at least one index more, except where the parent's
-    /// row is the repeat itself, `... #{... #{[:b ?t]}}`, which the shape
+    /// row is the repeat itself, `... (distinct ... (distinct [:b ?t]))`, which the shape
     /// refuses before (`ShapeError::Malformed`, and `ShapeError::Unread`
-    /// for `... #{[... #{[:b ?t]}]}`). The check lays every page out, so
+    /// for `... (distinct [... (distinct [:b ?t])])`). The check lays every page out, so
     /// a bug here shows at check as `ShapeError::Unlowered`.
     #[error("place {place} stands under no place of the plan above it")]
     Hanging {
@@ -140,7 +140,7 @@ pub struct Places {
 
 impl Places {
     /// The places of a shape whose value is markup, `{:html [:ul ...
-    /// #{[:li ?title]}]}`: the root's markup is the element
+    /// (distinct [:li ?title])]}`: the root's markup is the element
     /// under `:html`, and each repeat in it is the place its row's
     /// element stands at, read under the policy of [`UI`] in `policies`.
     pub fn shaped(shaped: &Shaped, policies: &Policies) -> Result<Self, PlaceError> {

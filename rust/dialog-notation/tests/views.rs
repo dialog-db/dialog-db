@@ -564,7 +564,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-            if message.starts_with("... #{[:li") && message.contains("in the rule's head")),
+            if message.starts_with("... (distinct [:li") && message.contains("in the rule's head")),
         "{primitive}: {refused:?}"
     );
     Ok(())
