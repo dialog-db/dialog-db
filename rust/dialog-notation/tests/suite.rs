@@ -312,6 +312,8 @@ mod supplied;
 mod syntax_approval;
 #[path = "syntax_differential.rs"]
 mod syntax_differential;
+#[path = "syntax_either.rs"]
+mod syntax_either;
 #[path = "syntax_identity.rs"]
 mod syntax_identity;
 #[path = "syntax_keyed.rs"]

@@ -1,0 +1,302 @@
+//! A premise that two rules about syntax expand differently means either of
+//! the forms they make of it (#1692, decided 2026-12-25): it holds where
+//! one of them does, as a concept defined twice does, and `(unless …)` of
+//! it holds where neither does. Asked of facts on a branch, and not of the
+//! text the expansion comes to.
+//!
+//! The rules are evaluated the way `SYNTAX_EVAL` chooses.
+
+use anyhow::{Result, bail};
+use dialog_notation::{Analyzer, Checked, Error, Severity, apply, syntax_rules};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// `(app/over ?t)` by two rules: a task is over where it is done, and where
+/// it is dropped. `(app/hot ?t)` likewise: it is urgent, or it is late.
+const RULES: &str = r#"
+(claim (:todo/title text) :demo.todo/title)
+(claim (:todo/done boolean) :demo.todo/done)
+(claim (:todo/dropped boolean) :demo.todo/dropped)
+(claim (:todo/urgent boolean) :demo.todo/urgent)
+(claim (:todo/late boolean) :demo.todo/late)
+(claim (:todo/tag* text) :demo.todo/tag)
+(claim (:todo/found* any) :demo.todo/found)
+(claim (:todo/poke {:item entity}) :demo.todo/poke)
+(claim (:todo/poked* text) :demo.todo/poked)
+(deduce (?f :syntax/expansion* `(?t :todo/done true)) :name :app/done
+  (?f :syntax/form `(app/over ?t)))
+(deduce (?f :syntax/expansion* `(?t :todo/dropped true)) :name :app/dropped
+  (?f :syntax/form `(app/over ?t)))
+(deduce (?f :syntax/expansion* `(?t :todo/urgent true)) :name :app/urgent
+  (?f :syntax/form `(app/hot ?t)))
+(deduce (?f :syntax/expansion* `(?t :todo/late true)) :name :app/late
+  (?f :syntax/form `(app/hot ?t)))
+"#;
+
+/// t:1 is done, t:2 dropped, t:3 both and t:4 neither; t:1 is urgent, t:2
+/// late, and t:3 neither.
+const FACTS: &str = r#"
+(assert (t:1 :todo/title "one")) (assert (t:2 :todo/title "two"))
+(assert (t:3 :todo/title "three")) (assert (t:4 :todo/title "four"))
+(assert (t:1 :todo/done true)) (assert (t:2 :todo/dropped true))
+(assert (t:3 :todo/done true)) (assert (t:3 :todo/dropped true))
+(assert (t:1 :todo/urgent true)) (assert (t:2 :todo/late true))
+(assert (t:1 :todo/tag* "a")) (assert (t:1 :todo/tag* "b"))
+(assert (t:2 :todo/tag* "a"))
+"#;
+
+async fn checked(text: &str) -> Result<Checked> {
+    let (operator, _) = test_session_with_peer().await;
+    let analyzer = Analyzer::new()?;
+    Ok(syntax_rules::check(&analyzer, text, &operator).await?)
+}
+
+/// What `text`, beside the rules and the facts, answers to `ask`, sorted,
+/// and what it is warned of.
+async fn answers(text: &str, ask: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let mut warned = Vec::new();
+    let mut rows = Vec::new();
+    for text in [&format!("{RULES}{text}"), FACTS, ask] {
+        let checked = syntax_rules::check(&analyzer, text, &operator).await?;
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{text}: {}", refused.message);
+        }
+        let warnings = checked.diagnostics().iter();
+        let warnings = warnings.filter(|said| said.severity() == Severity::Warning);
+        warned.extend(warnings.map(|said| said.message.clone()));
+        let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
+        for form in applied.answers.forms {
+            rows.extend(form.answered?.iter().map(ToString::to_string));
+        }
+    }
+    rows.sort();
+    Ok((rows, warned))
+}
+
+/// The tasks a rule finds whose premises are `premises`.
+async fn found(premises: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let rule = format!("(deduce (?t :todo/found* true) (?t :todo/title _) {premises})");
+    let (rows, warned) = answers(&rule, "(select (?t :todo/found* _))").await?;
+    let tasks = rows.iter().map(|row| row[1..4].to_string()).collect();
+    Ok((tasks, warned))
+}
+
+/// The refusal of `text` beside the rules, which is one.
+async fn refusal(text: &str) -> Result<Error> {
+    let checked = checked(&format!("{RULES}{text}")).await?;
+    let mut refused = checked.refusals().filter_map(|said| said.refusal.clone());
+    match (refused.next(), refused.next()) {
+        (Some(error), None) => Ok(error),
+        other => bail!("{text}: {other:?}"),
+    }
+}
+
+/// A premise holds where either of its expansions does, a task that meets
+/// both found once, and the author is told of the two rules.
+#[dialog_common::test]
+async fn a_premise_holds_where_either_expansion_does() -> Result<()> {
+    let (tasks, warned) = found("(app/over ?t)").await?;
+    assert_eq!(tasks, ["t:1", "t:2", "t:3"]);
+    let [warning] = warned.as_slice() else {
+        bail!("{warned:?}");
+    };
+    assert!(
+        warning.contains("(app/over ?t)")
+            && warning.contains("app/done")
+            && warning.contains("app/dropped"),
+        "{warning}"
+    );
+    Ok(())
+}
+
+/// Under `unless` neither expansion may hold: a task that meets one of the
+/// two is not found.
+#[dialog_common::test]
+async fn unless_denies_every_expansion() -> Result<()> {
+    let (tasks, warned) = found("(unless (app/over ?t))").await?;
+    assert_eq!(tasks, ["t:4"]);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    Ok(())
+}
+
+/// Two such premises in one rule: each pair of expansions is a rule, and
+/// each premise is warned of once. One held and one denied go together.
+#[dialog_common::test]
+async fn two_premises_that_mean_either_go_together() -> Result<()> {
+    let (tasks, warned) = found("(app/over ?t) (app/hot ?t)").await?;
+    assert_eq!(tasks, ["t:1", "t:2"]);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    let (tasks, _) = found("(app/over ?t) (unless (app/hot ?t))").await?;
+    assert_eq!(tasks, ["t:3"]);
+    let (tasks, _) = found("(app/hot ?t) (unless (app/over ?t))").await?;
+    assert_eq!(tasks, Vec::<String>::new());
+    Ok(())
+}
+
+/// Two rules approved together mean either as well, and nothing is warned.
+#[dialog_common::test]
+async fn an_approved_pair_means_either_with_no_warning() -> Result<()> {
+    let (_, warned) = found("(app/over ?t)").await?;
+    let approval = warned[0]
+        .split('`')
+        .find(|part| part.starts_with("(assert ("))
+        .map(str::to_string);
+    let Some(approval) = approval else {
+        bail!("{warned:?}");
+    };
+    let rule =
+        format!("{approval} (deduce (?t :todo/found* true) (?t :todo/title _) (app/over ?t))");
+    let (rows, warned) = answers(&rule, "(select (?t :todo/found* _))").await?;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(warned, Vec::<String>::new());
+    Ok(())
+}
+
+/// The expansion of an expansion is asked about in each rule: a premise that
+/// means either, inside what another came to.
+#[dialog_common::test]
+async fn an_expansion_goes_on_in_each_rule() -> Result<()> {
+    let more = "(deduce (?f :syntax/expansion* `(app/over ?t)) :name :app/busy
+       (?f :syntax/form `(app/busy ?t)))
+     (deduce (?f :syntax/expansion* `(app/hot ?t)) :name :app/busy-hot
+       (?f :syntax/form `(app/busy ?t)))
+     (deduce (?t :todo/found* true) (?t :todo/title \"two\") (app/busy ?t))
+     (deduce (?t :todo/found* false) (?t :todo/title _) (unless (app/busy ?t)))";
+    let (rows, _) = answers(more, "(select (?t :todo/found* ?v))").await?;
+    assert_eq!(
+        rows,
+        ["(t:2 :todo/found* true)", "(t:4 :todo/found* false)"]
+    );
+    Ok(())
+}
+
+/// A concept, an effect and the core form mean either as a `deduce` does.
+#[dialog_common::test]
+async fn every_rule_that_holds_such_a_premise_means_either() -> Result<()> {
+    let (rows, _) = answers(
+        "(concept (?t :todo/ended {:title ?title}) (?t :todo/title ?title) (app/over ?t))",
+        "(select (?t :todo/ended {:title ?title}))",
+    )
+    .await?;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let (rows, _) = answers(
+        "(deduce {:when #{(?t :todo/title _) (app/over ?t)} :assert #{(?t :todo/found* 1)}})",
+        "(select (?t :todo/found* _))",
+    )
+    .await?;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    Ok(())
+}
+
+/// An effect fires where either expansion holds, and writes once where both
+/// do. What is said of it, its name, is said of the rule of each.
+#[dialog_common::test]
+async fn an_effect_fires_where_either_expansion_holds() -> Result<()> {
+    let (rows, _) = answers(
+        "(effect (_ :todo/poke! {:item ?t}) @name :demo.todo/poke-over
+           (app/over ?t) (assert (?t :todo/poked* \"poked\")))",
+        "(:todo/poke! {:item t:2}) (:todo/poke! {:item t:3}) (:todo/poke! {:item t:4})
+         (select (?t :todo/poked* ?p))",
+    )
+    .await?;
+    assert_eq!(
+        rows,
+        [
+            "(t:2 :todo/poked* \"poked\")",
+            "(t:3 :todo/poked* \"poked\")"
+        ]
+    );
+    Ok(())
+}
+
+/// A premise that counts is folded over its relation by a rule of its own,
+/// so it counts the same in the rule of either expansion.
+#[dialog_common::test]
+async fn a_premise_that_counts_stands_beside_one_that_means_either() -> Result<()> {
+    let (rows, _) = answers(
+        "(deduce (?t :todo/found* ?n) (?t :todo/tag* (count ?n)) (app/over ?t))",
+        "(select (?t :todo/found* ?n))",
+    )
+    .await?;
+    assert_eq!(
+        rows,
+        [
+            "(t:1 :todo/found* 2)",
+            "(t:2 :todo/found* 1)",
+            "(t:3 :todo/found* 0)"
+        ]
+    );
+    Ok(())
+}
+
+/// What is no premise stands for one form still: a value, a fact a rule
+/// concludes, and an effect. So does a premise of a rule that counts in its
+/// head, whose two rules would count apart; one it denies may mean either,
+/// since that stays one rule.
+#[dialog_common::test]
+async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
+    for (form, why) in [
+        (
+            "(deduce (?t :todo/found* (app/over ?t)) (?t :todo/title _))",
+            "no premise",
+        ),
+        (
+            "(deduce (?t :todo/found* true) (?t :todo/found* (app/over ?t)))",
+            "no premise",
+        ),
+        (
+            "(deduce {:when #{(?t :todo/title _)} :assert #{(app/over ?t)}})",
+            "no premise",
+        ),
+        (
+            "(effect (_ :todo/poke! {:item ?t}) (assert (app/over ?t)))",
+            "no premise",
+        ),
+        (
+            "(concept (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (app/over ?t))",
+            "gathers in what it concludes",
+        ),
+    ] {
+        let error = refusal(form).await?;
+        let Error::Several(said, rules, because) = &error else {
+            bail!("{form}: {error:?}");
+        };
+        assert!(said.starts_with("(app/over"), "{form}: {said}");
+        assert_eq!(rules, &["`app/done`", "`app/dropped`"], "{form}");
+        assert!(because.contains(why), "{form}: {because}");
+    }
+    let (rows, _) = answers(
+        "(concept (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (unless (app/over ?t)))",
+        "(select (_ :todo/total {:n ?n}))",
+    )
+    .await?;
+    assert!(rows.len() == 1 && rows[0].contains(":n 1"), "{rows:?}");
+    Ok(())
+}
+
+/// The rules several such premises multiply into are bounded, and the form
+/// past the bound is refused with what it is given.
+#[dialog_common::test]
+async fn the_rules_premises_multiply_into_are_bounded() -> Result<()> {
+    let rule = |premises: usize| {
+        let premises: String = (0..premises)
+            .map(|at| format!(" (app/over ?t{at})"))
+            .collect();
+        format!("(deduce (?t0 :todo/found* true){premises})")
+    };
+    let most = checked(&format!("{RULES}{}", rule(5))).await?;
+    assert!(most.refusals().next().is_none(), "{:?}", most.diagnostics());
+    let error = refusal(&rule(7)).await?;
+    assert!(
+        matches!(&error, Error::Several(form, _, why)
+            if form.starts_with("(app/over") && why.contains("past the limit of 64 rules")),
+        "{error:?}"
+    );
+    Ok(())
+}

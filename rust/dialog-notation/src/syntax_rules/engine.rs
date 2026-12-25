@@ -2,7 +2,7 @@
 //! expand forms by them. See the [module](super).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base58::ToBase58 as _;
@@ -46,6 +46,14 @@ const SEGMENT: usize = 6;
 /// where one of them is to stand.
 const ADVICE: &str = "retract one of the rules, rename the operator one of them takes, or \
                       have one leave this shape to the other with an `unless`";
+
+/// The most rules one written form may come to by premises that mean either
+/// of several forms: two such premises of two expansions each make four.
+const EITHER: usize = 64;
+
+/// What a form is given as its one part to find where it comes to stand
+/// ([`Rules::premise`]).
+const MARKED: &str = "\0here";
 
 /// The rules about syntax of one text, lowered, checked and compiled.
 #[derive(Debug)]
@@ -2314,28 +2322,33 @@ impl Rules {
             for mut walk in asking {
                 let written = &forms[walk.slot];
                 let whole = std::mem::take(&mut walk.whole);
-                let result =
-                    match whole.is_empty() {
-                        false => {
-                            let said: Vec<_> = outcomes.by_ref().take(whole.len()).collect();
-                            whole.into_iter().zip(said).try_for_each(
-                                |(chain, (outcome, warnings))| {
-                                    walk.warned(&chain.form, warnings);
-                                    self.whole(&mut walk, chain, outcome, written)
-                                },
-                            )
+                let result = match whole.is_empty() {
+                    false => {
+                        let said: Vec<_> = outcomes.by_ref().take(whole.len()).collect();
+                        whole
+                            .into_iter()
+                            .zip(said)
+                            .try_for_each(|(chain, (outcome, warnings))| {
+                                walk.warned(&chain.form, warnings);
+                                self.whole(&mut walk, chain, outcome, written)
+                            })
+                    }
+                    true => {
+                        let sites = std::mem::take(&mut walk.sites);
+                        let mut rest: VecDeque<_> =
+                            sites.into_iter().zip(outcomes.by_ref()).collect();
+                        loop {
+                            let Some((site, (outcome, warnings))) = rest.pop_front() else {
+                                break Ok(());
+                            };
+                            let taken =
+                                self.inside(&mut walk, site, outcome, warnings, &mut rest, written);
+                            if taken.is_err() {
+                                break taken;
+                            }
                         }
-                        true => {
-                            let sites = std::mem::take(&mut walk.sites);
-                            let said: Vec<_> = outcomes.by_ref().take(sites.len()).collect();
-                            sites.into_iter().zip(said).try_for_each(
-                                |(site, (outcome, warnings))| {
-                                    walk.warnings.extend(warnings);
-                                    self.inside(&mut walk, site, outcome, written)
-                                },
-                            )
-                        }
-                    };
+                    }
+                };
                 // Several expansions of one written form grow it together,
                 // a rule that gives two at each step among them, so all it
                 // has come to is counted at every step after the first
@@ -2442,29 +2455,28 @@ impl Rules {
     /// - A result is refused: a claim, an induction or a deduction is
     ///   what a form written on its own stands for, and nothing says
     ///   what one means among the parts of another form.
-    /// - Several expansions are refused: one form stands in the place of
-    ///   one, and nothing says whether two of them are two premises, two
-    ///   rules or two parts.
+    /// - A premise with several expansions means either of them, as a
+    ///   concept defined twice does: the rule around it is a rule an
+    ///   expansion. Under `unless` none of them may hold, and each is
+    ///   denied in the one rule. `rest` is what is still to be taken this
+    ///   round, and what of it stands in a rule stands in each it becomes.
+    /// - Several expansions of a form that is no premise are refused, and
+    ///   of a premise the rule cannot be parted at ([`Rules::premise`]):
+    ///   one form stands in the place of one.
     fn inside(
         &self,
         walk: &mut Walk,
         site: Site,
         outcome: Outcome,
+        warnings: Vec<String>,
+        rest: &mut VecDeque<(Site, (Outcome, Vec<String>))>,
         written: &Syntax,
     ) -> Result<(), Error> {
-        let Site {
-            within,
-            path,
-            place,
-            count,
-            mut through,
-            mut seen,
-        } = site;
-        let node = phase::node_at(&walk.forms[within], &path)
+        let node = phase::node_at(&walk.forms[site.within], &site.path)
             .expect("a site is a part of its form")
             .clone();
-        let mut found = Vec::new();
-        match outcome {
+        walk.warned(&node, warnings);
+        let expansions = match outcome {
             Outcome::Refused(error) => return Err(error),
             Outcome::Made { results, .. } if !results.is_empty() => {
                 return Err(Error::Refused(format!(
@@ -2479,73 +2491,175 @@ impl Rules {
                 )));
             }
             Outcome::Nothing => {
-                self.sites(&node, &mut path.clone(), &mut found);
-                seen = Vec::new();
-            }
-            Outcome::Made { mut expansions, .. } => {
-                if expansions.len() > 1 {
-                    return Err(Error::Several(
-                        node.to_string(),
-                        quoted(
-                            expansions
-                                .iter()
-                                .map(|(_, rule)| self.said_as(*rule))
-                                .collect(),
-                        ),
-                        format!(
-                            "it is written inside {written}, where one form stands in its place, \
-                             and it is given several expansions: {ADVICE}"
-                        ),
-                    ));
-                }
-                let Some((mut made, rule)) = expansions.pop() else {
-                    return Err(Error::Read("a form was given nothing in its place".into()));
-                };
-                named_apart(&mut made, || walk.tag(written, &place, count))?;
-                through.push(rule);
-                walk.through.push(rule);
-                if made == node || seen.contains(&made) {
-                    return Err(Error::Cycle(written.to_string(), self.names(&through)));
-                }
-                if count >= STEPS {
-                    return Err(endless(written, steps_past(), self.names(&through)));
-                }
-                self.site(&made, &mut path.clone(), &mut found);
-                let found = placed(&made, path.len(), &place, found)?;
-                *part_mut(&mut walk.forms[within], &path).expect("a site is a part of its form") =
-                    made;
-                if let Some(past) = past(&walk.forms[within], walk.parts) {
-                    return Err(endless(written, past, self.names(&through)));
-                }
-                // What stands in the place now is one step further along
-                // the chain; a form inside it starts a chain of its own.
-                match found.as_slice() {
-                    [(again, _)] if *again == path => seen.push(node),
-                    _ => seen = Vec::new(),
-                }
+                let mut found = Vec::new();
+                self.sites(&node, &mut site.path.clone(), &mut found);
+                let found = placed(&node, site.path.len(), &site.place, found)?;
                 walk.sites
                     .extend(found.into_iter().map(|(path, place)| Site {
-                        within,
                         path,
                         place,
-                        count: count + 1,
-                        through: through.clone(),
-                        seen: seen.clone(),
+                        seen: Vec::new(),
+                        ..site.clone()
                     }));
                 return Ok(());
             }
+            Outcome::Made { expansions, .. } => expansions,
+        };
+        if expansions.is_empty() {
+            return Err(Error::Read("a form was given nothing in its place".into()));
         }
-        let found = placed(&node, path.len(), &place, found)?;
+        // Where each expansion stands: the first in the form's place.
+        let mut stands = vec![site];
+        if expansions.len() > 1 {
+            let refused = |why: String| {
+                Error::Several(
+                    node.to_string(),
+                    quoted(
+                        expansions
+                            .iter()
+                            .map(|(_, rule)| self.said_as(*rule))
+                            .collect(),
+                    ),
+                    format!("it is written inside {written}, and {why}: {ADVICE}"),
+                )
+            };
+            let site = stands[0].clone();
+            let denied = self
+                .premise(&walk.forms[site.within], &site.path)
+                .map_err(refused)?;
+            let more = expansions.len() - 1;
+            let (_, parts) = walk.forms[site.within].extent();
+            if !denied
+                && (walk.forms.len() + more > EITHER || walk.held() + more * parts > walk.parts)
+            {
+                return Err(refused(format!(
+                    "a premise with several expansions makes a rule of each, which here comes \
+                     past the limit of {EITHER} rules of one written form, or of {} syntax \
+                     nodes for this input",
+                    walk.parts
+                )));
+            }
+            walk.several = true;
+            for other in 1..=more {
+                let place = format!("{}+{other}", site.place);
+                stands.push(match denied {
+                    true => walk.denied(&site, place)?,
+                    false => walk.parted(&site, place, other, rest),
+                });
+            }
+        }
+        for (site, (made, rule)) in stands.into_iter().zip(expansions) {
+            self.stand(walk, site, made, rule, written)?;
+        }
+        Ok(())
+    }
+
+    /// Put `made`, which `rule` concluded of the form at `site`, in its
+    /// place, and find the forms inside it still to ask about.
+    fn stand(
+        &self,
+        walk: &mut Walk,
+        site: Site,
+        mut made: Syntax,
+        rule: usize,
+        written: &Syntax,
+    ) -> Result<(), Error> {
+        let Site {
+            within,
+            path,
+            place,
+            count,
+            mut through,
+            mut seen,
+        } = site;
+        let node = phase::node_at(&walk.forms[within], &path)
+            .expect("a site is a part of its form")
+            .clone();
+        named_apart(&mut made, || walk.tag(written, &place, count))?;
+        through.push(rule);
+        walk.through.push(rule);
+        if made == node || seen.contains(&made) {
+            return Err(Error::Cycle(written.to_string(), self.names(&through)));
+        }
+        if count >= STEPS {
+            return Err(endless(written, steps_past(), self.names(&through)));
+        }
+        let mut found = Vec::new();
+        self.site(&made, &mut path.clone(), &mut found);
+        let found = placed(&made, path.len(), &place, found)?;
+        *part_mut(&mut walk.forms[within], &path).expect("a site is a part of its form") = made;
+        if let Some(past) = past(&walk.forms[within], walk.parts) {
+            return Err(endless(written, past, self.names(&through)));
+        }
+        // What stands in the place now is one step further along the chain;
+        // a form inside it starts a chain of its own.
+        match found.as_slice() {
+            [(again, _)] if *again == path => seen.push(node),
+            _ => seen = Vec::new(),
+        }
         walk.sites
             .extend(found.into_iter().map(|(path, place)| Site {
                 within,
                 path,
                 place,
-                count,
+                count: count + 1,
                 through: through.clone(),
                 seen: seen.clone(),
             }));
         Ok(())
+    }
+
+    /// Whether the form at `path` of `form` is a premise that must not hold,
+    /// `true`, or one that must, where it may mean either of several forms;
+    /// otherwise why it may not.
+    ///
+    /// It is told by where the form comes to stand in the core forms `form`
+    /// is, however `form` is spelled. A premise may, in a rule that gathers
+    /// nothing in what it concludes: `(count ?n)` there is over every row of
+    /// the premises, and of two rules each would count its own. A premise
+    /// that gathers, `(?t :todo/tag* (count ?n))`, is over its relation
+    /// alone, whatever rule reads it.
+    fn premise(&self, form: &Syntax, path: &[Segment]) -> Result<bool, String> {
+        let mut marked = form.clone();
+        let node = part_mut(&mut marked, path).expect("a site is a part of its form");
+        let word = node.applies().unwrap_or_default().to_string();
+        let marker = phase::apply(&word, vec![Syntax::Constant(Value::String(MARKED.into()))]);
+        *node = marker.clone();
+        let cores: Vec<phase::Core> = self
+            .cores(&marked)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|core| phase::Core::read(core).ok().flatten())
+            .collect();
+        let among = |members: &[phase::Member]| members.iter().any(|member| member.form == marker);
+        let stands: Vec<&phase::Core> = cores
+            .iter()
+            .filter(|core| mentions(&core.form(), &marker))
+            .collect();
+        let holds = stands.iter().all(|core| among(&core.when));
+        let denied = stands.iter().all(|core| among(&core.unless));
+        if stands.is_empty() || holds == denied {
+            return Err("one form stands in its place, which is no premise of a rule".into());
+        }
+        let gathers = |core: &&phase::Core| {
+            let mut concluded = core.assert.iter().chain(&core.retract);
+            concluded.any(|member| gathered(&member.form))
+        };
+        if holds && stands.iter().any(gathers) {
+            return Err(
+                "the rule around it gathers in what it concludes, which would be over the rows \
+                 of each expansion apart"
+                    .into(),
+            );
+        }
+        // The other expansions join the `unless` it is written in.
+        let unless = path
+            .split_last()
+            .and_then(|(_, around)| phase::node_at(form, around));
+        if denied && unless.and_then(Syntax::applies) != Some("unless") {
+            return Err("the `unless` it stands under is not written around it".into());
+        }
+        Ok(denied)
     }
 
     /// `forms` are what the form `chain` of `walk` is at stands for. Every
@@ -3040,6 +3154,30 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
     })
 }
 
+/// Whether `part` stands anywhere in `form`.
+fn mentions(form: &Syntax, part: &Syntax) -> bool {
+    form == part || parts_of(form).any(|inside| mentions(inside, part))
+}
+
+/// Whether `form`, what a rule concludes, gathers or picks among the rows
+/// of the premises.
+fn gathered(form: &Syntax) -> bool {
+    matches!(form.applies(), Some("count" | "distinct" | "max" | "min"))
+        || parts_of(form).any(gathered)
+}
+
+/// The parts of `form`, one level down.
+fn parts_of(form: &Syntax) -> Box<dyn Iterator<Item = &Syntax> + '_> {
+    match form {
+        Syntax::Application(_, operand) => {
+            Box::new(operand.items.iter().chain(operand.terms.values()))
+        }
+        Syntax::Map(entries) => Box::new(entries.iter().flat_map(|(key, value)| [key, value])),
+        Syntax::Tuple(items) => Box::new(items.iter()),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
 /// Each of `rules` between backticks, as a refusal lists them.
 fn quoted(rules: Vec<String>) -> Vec<String> {
     rules.into_iter().map(|rule| format!("`{rule}`")).collect()
@@ -3186,6 +3324,62 @@ impl Walk {
         }
     }
 
+    /// The rule that `site` stands in once more, for expansion `other` of
+    /// the premise there, and that premise in it, its own variables named
+    /// apart by `place`. What is still to be asked or taken inside the rule,
+    /// among `rest` and the sites found, is inside this one too.
+    fn parted(
+        &mut self,
+        site: &Site,
+        place: String,
+        other: usize,
+        rest: &mut VecDeque<(Site, (Outcome, Vec<String>))>,
+    ) -> Site {
+        let within = self.forms.len();
+        self.forms.push(self.forms[site.within].clone());
+        let mut stands = self.places[site.within].clone();
+        stands.push(other);
+        self.places.push(stands);
+        let here = |other: &&Site| other.within == site.within;
+        let again = |other: &Site| Site {
+            within,
+            ..other.clone()
+        };
+        let found: Vec<Site> = self.sites.iter().filter(here).map(again).collect();
+        self.sites.extend(found);
+        let more: Vec<_> = rest
+            .iter()
+            .filter(|(other, _)| here(&other))
+            .map(|(other, (outcome, _))| (again(other), (outcome.clone(), Vec::new())))
+            .collect();
+        rest.extend(more);
+        Site {
+            within,
+            place,
+            ..site.clone()
+        }
+    }
+
+    /// The form at `site`, which stands under `(unless …)`, once more beside
+    /// itself there: each part of an `unless` is denied by itself.
+    fn denied(&mut self, site: &Site, place: String) -> Result<Site, Error> {
+        let form = &mut self.forms[site.within];
+        let node = phase::node_at(form, &site.path).cloned();
+        let around = &site.path[..site.path.len().saturating_sub(1)];
+        let unless = part_mut(form, around).and_then(Syntax::operand_mut);
+        let (Some(node), Some(unless)) = (node, unless) else {
+            return Err(Error::Read("a denied premise stands in no `unless`".into()));
+        };
+        let mut path = around.to_vec();
+        path.push(Segment::Item(unless.items.len()));
+        unless.items.push(node);
+        Ok(Site {
+            path,
+            place,
+            ..site.clone()
+        })
+    }
+
     /// The tag a variable that is an expansion's own is named apart by,
     /// `?due-tag`, for the expansion that the form at `place` inside
     /// `written` takes as step `count` of its chain.
@@ -3221,6 +3415,7 @@ impl Walk {
 
 /// A place inside a form a written form came to, where a form a rule
 /// takes stands.
+#[derive(Clone)]
 struct Site {
     /// Which of the forms it is in.
     within: usize,
