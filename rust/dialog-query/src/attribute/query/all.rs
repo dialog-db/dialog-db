@@ -2097,7 +2097,7 @@ mod tests {
         // An inclusive one reaches the next float: a decimal just above 30
         // reads as `30.0` too.
         let kind = Kind::from(Type::Float)
-            .with_interval(&Value::UnsignedInt(30), false, true)
+            .with_interval(&Value::UnsignedInt(30), true, false)
             .expect("numeric admits an interval");
         let query = AttributeQueryAll::new(
             Term::from(the!("person/age")),
