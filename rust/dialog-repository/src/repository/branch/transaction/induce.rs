@@ -465,11 +465,31 @@ where
         // fires for what arrived since and not for being moved.
         let moved = |at: &usize| round == 1 && staged.restates() && !arrived.contains(at);
         let installable = &stimulus.rows[..stimulus.installable];
+        // The index rows that left as they arrived: a peer wrote what was
+        // held here too, and the claim is dated anew. An inductive rule met
+        // what was stored when it was installed, whoever wrote it again.
+        let held: BTreeSet<(&Entity, &Entity)> = match round {
+            1 => stimulus.rows[arrived.clone()]
+                .iter()
+                .filter_map(|row| match row {
+                    Instruction::Retract(Fact {
+                        the,
+                        of,
+                        is: Value::Entity(key),
+                    }) if *the == on => Some((of, key)),
+                    _ => None,
+                })
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        let again =
+            |row: &Fact| matches!(&row.is, Value::Entity(key) if held.contains(&(&row.of, key)));
         for (at, instruction) in installable.iter().enumerate() {
             if moved(&at) {
                 continue;
             }
             match instruction {
+                Instruction::Assert(a, _) if a.the == on && arriving(&at) && again(a) => {}
                 Instruction::Assert(a, _) if a.the == on => {
                     installed.insert(a.of.clone());
                 }
@@ -494,12 +514,19 @@ where
         // Only a pull that does both reads the body that left.
         if !withdrawn.is_empty() && !(installed.is_empty() && installed_deductive.is_empty()) {
             let mut moved = BTreeSet::new();
-            withdrawn.retain(|(_, body)| match moved_to(body) {
-                Some(rule) if installed.contains(&rule) || installed_deductive.contains(&rule) => {
-                    moved.insert(rule);
-                    false
+            withdrawn.retain(|(of, body)| {
+                // One written again under its own entity is dated anew, not
+                // moved.
+                let to = moved_to(body).filter(|to| to != *of);
+                let arrives =
+                    to.filter(|to| installed.contains(to) || installed_deductive.contains(to));
+                match arrives {
+                    Some(rule) => {
+                        moved.insert(rule);
+                        false
+                    }
+                    None => true,
                 }
-                _ => true,
             });
             installed.retain(|rule| !moved.contains(rule));
             installed_deductive.retain(|rule| !moved.contains(rule));

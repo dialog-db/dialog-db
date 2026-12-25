@@ -76,7 +76,6 @@ fn counts() -> Result<InductiveRule> {
         ]
     }))?;
     Ok(rule.labeled(Label {
-        name: Some("app/visits".into()),
         trigger: Some("user/name".into()),
     })?)
 }
@@ -402,6 +401,61 @@ async fn twice_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
+/// Two replicas that each install one rule and then sync fire it for
+/// nothing either held: the rule arrives where it is held already.
+async fn installed_twice_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let facts = [
+        ("user/name", "id:ann", text("Ann")),
+        ("user/nick", "id:ann", text("annie")),
+    ];
+    arrived(&main, session, &facts).await?;
+    let other = repo.branch("other").open().perform(session).await?;
+    pulls(session, &main, &other, "held by both").await?;
+    // Fires on a name alone, so a nick written later stands.
+    let rule = forgets()?.labeled(Label {
+        trigger: Some("user/name".into()),
+    })?;
+    for branch in [&main, &other] {
+        branch
+            .transaction()
+            .assert(rule.clone())
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        branch.refresh(session).await?;
+        assert_eq!(
+            values(branch, session, "user/nick", "id:ann").await?,
+            vec![],
+            "installed here, it fires over what holds"
+        );
+    }
+    other
+        .transaction()
+        .assert(
+            dialog_query::the!("user/nick")
+                .of("id:ann".parse::<Entity>()?)
+                .is("back".to_string()),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    other.refresh(session).await?;
+    pulls(session, &main, &other, "synced").await?;
+    assert_eq!(
+        values(&other, session, "user/nick", "id:ann").await?,
+        vec![text("back")],
+        "the nick put back stands"
+    );
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_fires_no_rule_for_moving_it_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -485,4 +539,21 @@ async fn it_fires_no_rule_two_replicas_each_moved_on_a_filesystem_branch() -> Re
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     twice_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_two_replicas_each_installed_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    installed_twice_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_two_replicas_each_installed_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_two_replicas_each_installed_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    installed_twice_scenario(&session, &peer).await
 }

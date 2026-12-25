@@ -185,6 +185,8 @@ mod long_recursion_tests;
 #[cfg(test)]
 mod long_rule_tests;
 #[cfg(test)]
+mod many_negated_tests;
+#[cfg(test)]
 mod missed_cycle_race_tests;
 #[cfg(test)]
 mod missed_cycle_tests;
