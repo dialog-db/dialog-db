@@ -83,6 +83,7 @@ use crate::syntax::Syntax;
 use crate::written::Segment;
 
 use super::claim::{Claim, Field, Relations, Type};
+use super::compile::key_name;
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{
@@ -405,8 +406,8 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     if let Some(refused) = unlisted(&core.assert, &primitive.when, &premises, relations) {
         return Err(refused);
     }
-    for written in [&core.assert, &core.retract] {
-        if let Some(refused) = mistyped(written, &core.when, relations) {
+    for (written, retracted) in [(&core.assert, false), (&core.retract, true)] {
+        if let Some(refused) = mistyped(written, &core.when, retracted, relations) {
             return Err(refused);
         }
     }
@@ -505,7 +506,8 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
 ///
 /// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
 /// is no relation is [`Error::Unnamed`], one no premise reads,
-/// [`Error::Untriggered`], and a short name its premises read as two
+/// [`Error::Untriggered`], one they read an entry of,
+/// [`Error::EntryTrigger`], and a short name its premises read as two
 /// attributes, [`Error::Ambiguous`].
 fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
     let Some(on) = core.key("on") else {
@@ -518,20 +520,27 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
         return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
     };
     let mut read: Vec<&str> = Vec::new();
+    let mut entry = false;
     for (member, premise) in core.when.iter().zip(when) {
         let Premise::Fact(fact) = premise else {
             continue;
         };
-        let The::Attribute(attribute) = &fact.the else {
-            continue;
-        };
         let written = fact_parts(&member.form).and_then(|(_, relation, _)| relation.as_label());
+        let attribute = match &fact.the {
+            The::Attribute(attribute) => attribute,
+            The::Entry { domain, key, .. } => {
+                entry |= written == Some(name) || is_entry(name, domain, key);
+                continue;
+            }
+            The::Variable(_) => continue,
+        };
         if (written == Some(name) || attribute == name) && !read.contains(&attribute.as_str()) {
             read.push(attribute);
         }
     }
     match read.as_slice() {
         [one] => Ok(Some(keyword(one))),
+        [] if entry => Err((Vec::new(), Error::EntryTrigger(on.to_string()))),
         [] => Err((Vec::new(), Error::Untriggered(on.to_string()))),
         several => Err((
             Vec::new(),
@@ -544,6 +553,20 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
             ),
         )),
     }
+}
+
+/// Whether `name`, a relation written in full, is one a premise that reads
+/// the entry of `domain` under `key` reads: the entry's own name, or any in
+/// the domain where the key is a variable.
+fn is_entry(name: &str, domain: &str, key: &Syntax) -> bool {
+    let Some((of, entry)) = name.split_once('/') else {
+        return false;
+    };
+    of == domain
+        && match key {
+            Syntax::Variable(_) | Syntax::Blank => true,
+            key => matches!(key_name(key), Ok(Some(key)) if key == entry),
+        }
 }
 
 /// The attributes of `keys` nothing reads, [`Error::Unread`], on a form that
@@ -622,10 +645,17 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// typed by its kind and its size ([`super::claim::number_holds`]): an
 /// integer concluded into a natural, a float into an integer, a natural
 /// into a float, or an unsized value into a sized field, is refused, but
-/// one that a premise reads as the field's type too goes into it. A type that is `any`, or not known, refuses nothing.
-fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Option<Refusal> {
+/// one that a premise reads as the field's type too goes into it. A type
+/// that is `any`, or not known, refuses nothing.
+fn mistyped(
+    asserted: &[Member],
+    when: &[Member],
+    retracted: bool,
+    relations: &Relations,
+) -> Option<Refusal> {
     let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
     let types = super::view::types_checked(&premises, relations, Claim::written);
+    let read = super::whole::Read::new(&premises, &types, relations);
     for member in asserted {
         let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
             continue;
@@ -639,6 +669,9 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
         let write = member.form.to_string();
         if let Some(error) = unheld(&write, &value, &claim.value, &types, &premises, relations) {
             return Some((member.written(&[]), error));
+        }
+        if let Some(misfit) = super::whole::misfit(&member.form, &value, claim, retracted, &read) {
+            return Some((member.written(&[]), Error::Mistyped(Box::new(misfit))));
         }
         let mut found = Vec::new();
         typed_parts(&value, &claim.value, &mut found);
@@ -665,12 +698,26 @@ fn mistyped(asserted: &[Member], when: &[Member], relations: &Relations) -> Opti
                     declared: declared.form().to_string(),
                     bound: unfit,
                     folds: false,
+                    whole: None,
                     given: None,
                 })),
             ));
         }
     }
     None
+}
+
+/// The claim the fact `premise` fits, where it fits one.
+pub(crate) fn claim_of<'a>(
+    premise: &Syntax,
+    relations: &'a Relations,
+) -> Option<&'a super::claim::Claim> {
+    let (Some(subject), relation, value) = fact_parts(premise)? else {
+        return None;
+    };
+    relations
+        .fitting(relation.as_label()?, subject, &value, false)
+        .ok()
 }
 
 /// What to say of each write of `core`, or send of its head's handlers, of a
@@ -708,6 +755,7 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                 declared: kind.form().to_string(),
                 bound,
                 folds: false,
+                whole: None,
                 given: None,
             };
             if misfit.never() {
@@ -992,6 +1040,7 @@ fn narrowing(name: &str, demanded: &Demands) -> Result<Option<String>, Error> {
             declared: word.to_string(),
             bound: format!("{held}, as {by} takes it"),
             folds: false,
+            whole: None,
             given: None,
         })));
     }
@@ -1101,7 +1150,10 @@ fn kinds<'a>(value: &'a Syntax, kind: &'a Type, found: &mut Vec<(String, &'a Typ
 
 /// `variable` and every variable an equality among `premises` ties it to,
 /// directly or through others.
-fn tied_to<'a>(variable: &'a str, premises: &'a [Syntax]) -> std::collections::BTreeSet<&'a str> {
+pub(crate) fn tied_to<'a>(
+    variable: &'a str,
+    premises: &'a [Syntax],
+) -> std::collections::BTreeSet<&'a str> {
     let mut tied = std::collections::BTreeSet::from([variable]);
     loop {
         let before = tied.len();
@@ -1120,9 +1172,28 @@ fn tied_to<'a>(variable: &'a str, premises: &'a [Syntax]) -> std::collections::B
     tied
 }
 
+/// The constant an equality among `premises` gives `variable`, directly or
+/// through a variable tied to it.
+pub(crate) fn constant_tied_to<'a>(variable: &str, premises: &'a [Syntax]) -> Option<&'a Syntax> {
+    let tied = tied_to(variable, premises);
+    premises.iter().find_map(|premise| {
+        let (left, "=", right) = formula_parts(premise)? else {
+            return None;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(one, other)| match (one, other) {
+                (Syntax::Variable(name), Syntax::Constant(_)) if tied.contains(name.as_str()) => {
+                    Some(other)
+                }
+                _ => None,
+            })
+    })
+}
+
 /// Whether an equality among `premises` gives `variable`, or one tied to
 /// it, a case of `listing`.
-fn given_a_case(variable: &str, listing: &[String], premises: &[Syntax]) -> bool {
+pub(crate) fn given_a_case(variable: &str, listing: &[String], premises: &[Syntax]) -> bool {
     let tied = tied_to(variable, premises);
     premises.iter().any(|premise| {
         let Some((left, "=", right)) = formula_parts(premise) else {
@@ -1276,6 +1347,7 @@ pub(crate) fn unheld(
             declared: kind,
             bound,
             folds: false,
+            whole: None,
             given,
         })),
     })
@@ -2556,6 +2628,24 @@ fn resolved(
             }),
         _ => None,
     };
+    // A relation of one value a subject has nothing to elect among, in
+    // one layer or, read in a free one, in each (R45). Read `:in _` it
+    // has the value of each layer to elect among, and no premise says so:
+    // it is the one that elects among all a subject was ever given. A
+    // collection read whole is refused below, elected or not.
+    if let Some((_, selector)) = elected
+        && claim.selector() == Selector::One
+        && !matches!(claim.value, Type::Keyed { .. })
+    {
+        let word = match selector {
+            Selector::Min => "min",
+            _ => "max",
+        };
+        return Err((
+            at_value(),
+            Error::ElectsOne(form.to_string(), format!(":{name}"), word.to_string()),
+        ));
+    }
     let record = role == Role::Read && matches!(claim.value, Type::Record(_));
     let value = &super::without_any(elected.map_or(value, |(inner, _)| inner), record);
     let (the, is) = match &claim.value {
