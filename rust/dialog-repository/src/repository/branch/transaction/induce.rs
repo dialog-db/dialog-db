@@ -1514,7 +1514,7 @@ impl<'a> Dispatch<'a> {
     /// Whether an inductive rule may be stored in a layer rules run from:
     /// where a line does not read, one may be. A line's index is read as
     /// far as its first entry, however many it holds.
-    async fn watches<Env: RuleEnv>(&self, env: &Env) -> bool {
+    pub(super) async fn watches<Env: RuleEnv>(&self, env: &Env) -> bool {
         if !self.held.on.is_empty() {
             return true;
         }

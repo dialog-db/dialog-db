@@ -187,8 +187,9 @@ pub(crate) async fn foretell_dispatch<Env: RuleEnv>(view: View<'_>, reads: Reads
 }
 
 /// What every dispatch that closes a sync looks up, whatever the sync
-/// brings: the rules that watch the pointer of a layer, at `view` and in the
-/// layers of `composite` as they stood before the pull. A leaf the pull does
+/// brings: whether any rule watches anything, and those that watch the
+/// pointer of a layer, at `view` and in the layers of `composite` as they
+/// stood before the pull. A leaf the pull does
 /// not change is the same block in both trees, so a sync asks for these
 /// while the pull waits, and the dispatch finds them held.
 ///
@@ -200,7 +201,12 @@ pub(crate) async fn foretell_pointer<Env: RuleEnv>(
 ) {
     let dispatch = Dispatch::over(view, composite);
     let moved = BTreeSet::from([Reach::Relation(branch_revision_attr())]);
-    let _ = watching(&dispatch, moved, &OverlayTriggers::default(), env).await;
+    let overlay = OverlayTriggers::default();
+    // Both to their ends: the dispatch may wait for either.
+    let _ = join!(
+        dispatch.watches(env),
+        watching(&dispatch, moved, &overlay, env),
+    );
 }
 
 /// Look up the rules that watch `touched`, or what a rule derives of it.
