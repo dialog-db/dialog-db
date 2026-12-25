@@ -4,7 +4,6 @@ use dialog_corpus::history::{
 use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
 
 use dialog_capability::Did;
 use dialog_capability::{Fork, Provider, Subject};
@@ -14,14 +13,14 @@ use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, Held, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
-use dialog_corpus::{Datum, DialogCorpusError, Entity, Key, State};
+use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::authority::{Attest, AuthorityError, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::{Publish, Resolve};
-use dialog_search_tree::{Differential, Prefetch, Wanted};
+use dialog_search_tree::{Prefetch, Wanted};
+use futures_util::TryStreamExt as _;
 use futures_util::future::{Either, join_all};
-use futures_util::{TryStreamExt as _, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
 use super::fetch::fetch_one;
@@ -1592,10 +1591,10 @@ where
     let local_snapshot = local_index.clone();
 
     // History changes are screened + emitted first, data changes
-    // second; integrating them in turn, in a single
-    // pass keeps that order (so R3's coverage removes precede the
-    // R1 data adds that would otherwise contest the same slots)
-    // without an intermediate persist. `integrate` applies changes
+    // second. Integrating them in turn, in a single pass, keeps that
+    // order (so R3's coverage removes precede the R1 data adds that
+    // would otherwise contest the same slots) without an intermediate
+    // persist. `integrate` applies changes
     // in stream order.
     let history_scope = merge::history_scope();
     let data_scope = merge::data_scope();

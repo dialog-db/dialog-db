@@ -2725,8 +2725,10 @@ What this changes for you:
 - The first sync of a large layer no longer downloads all of it, so a later
   one may fetch a leaf the replica would have held, and wait a round trip
   longer for it.
-- A sync merges the layers of a stack at once, where it waited for one after
-  another.
+- After such a sync the replica no longer holds the whole layer, so the first
+  read of all of it fetches the rest.
+- A sync merges the layers of a stack at once, up to 32 of them, where it
+  waited for one after another.
 
 Why: what a sync fetches should go by what was written since, and a layer
 only grows.
