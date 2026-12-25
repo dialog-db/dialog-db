@@ -14,81 +14,42 @@ says how to cut a release.
 
 ## Unreleased
 
-### Taking a composite apart costs no copy for each name of a scalar
+### A window over a keyed list reads the entries of the window, however it is written
 
-[#1736](https://github.com/dialog-db/dialog-db/pull/1736), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+[#1688](https://github.com/dialog-db/dialog-db/pull/1688), for [#1380](https://github.com/dialog-db/dialog-db/issues/1380).
 
-To bind the rest of a map or a list (`...?rest`), to build a value around one,
-to hash a composite, to compare two and to derive its reference each took the
-whole of a scalar at every name of it. They look at it once now and go by its
-place after that. So `...?rest` over a peer's 1 MB, which took a gigabyte for
-each 1,000 names of a long text, takes memory in proportion to its bytes.
-
-What this changes for you:
-
-- New on `Composite`: `after(count)` (a tuple or a list without its first
-  items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
-  `key_types()`. None decodes the parts it keeps. Use them where you would
-  collect `items()` or `entries()` into another composite.
-- References, equality and the order of composites are as before. What `Hash`
-  writes is not, and nothing stores it.
-
-Why: a query that met such a value paid for it at each row, and an ordinary
-pattern could end a browser tab.
-
-#### Compatibility and migration
-
-- Nothing is rewritten, and every reference is as it was.
-
-### A composite reads a scalar once, however often it names it
-
-[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
-
-A composite keeps each scalar once and names it by its place. To check bytes
-that are not canonical, and to put a composite into another one, each of those
-names became a copy of the whole scalar. So a peer's 1 MB that names one long
-text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+`(?c :l/log {?k ?m})` read the whole list where a bound of `?k` was written
+out, `(?k >= "n05000")`: only a bound that a variable holds reached the scan.
+Where a bound was computed from a fact by a chain of formulas, or another
+premise named the list, what was read followed the order the premises were
+written in. A window of 50 over a list of 600, its bounds written out, read
+650 rows, and 5,400 where nothing said which of three lists.
 
 What this changes for you:
 
-- To refuse, to read and to nest a composite takes memory in proportion to its
-  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
-- The bytes, the order and the reference of every composite are as before, and
-  no signature changes.
+- A bound written out narrows the read as one that a variable holds does, from
+  either side of the comparison and under `<`, `<=`, `>` and `>=`. That window
+  reads 100 rows, and 450.
+- The order of the premises decides less of what such a rule reads. It still
+  does where two ways to go on cost the same by the planner's count. The
+  premises that lead to a bound of the key are read before the list, unless they
+  read the entries' own members. So are those that name the list, where the
+  bound is written out or is of the same thing: the page a window is of names
+  its list and holds its bounds. Where the two have nothing to do with each
+  other, the window of every list is read, as before, and not once for each pair.
+- On a replica that holds none of the database, no window measured waits more
+  round trips than before, of one layer or three. The first page of two lists of
+  6,000 took up to 79 round trips and 146 requests, and takes 6 and 7.
+- The answers are the same. A bound that can be no key gives no range on its
+  side, and the comparison still filters each row.
 
-Why: a small value a peer sends could end a browser tab.
-
-#### Compatibility and migration
-
-- Nothing is rewritten, and an older release reads what this one writes.
-
-### A composite costs what its bytes do, however deep it nests
-
-[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
-
-Two composites beside each other in a set, or under one key of a map, are kept
-in the order of their bytes, and each was written again for every comparison.
-So making or reading a composite took twice as long for each level that has
-two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
-levels. The two are now compared part by part, as far as they agree.
-
-What this changes for you:
-
-- Putting the parts of a composite in order, to make, compare or read it, takes
-  at most its depth times its parts. Nearly every value takes its parts alone,
-  whatever its depth.
-- A set of many composites is made several times as fast.
-- A composite read from JSON is written once, not again for each level.
-- The bytes, the order and the reference of every composite are as before, and
-  no signature changes.
-
-Why: a peer could write a value of a few hundred bytes that no replica would
-finish reading.
+Why: the spelling of a query must not decide what it costs, and a written bound
+is how the first page of every list is asked for.
 
 #### Compatibility and migration
 
-- Nothing is rewritten. What an older replica holds reads as before, and it
-  reads what this release writes, at the cost it had.
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
@@ -393,6 +354,34 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
+
+### A composite costs what its bytes do, however deep it nests
+
+[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+
+Two composites beside each other in a set, or under one key of a map, are kept
+in the order of their bytes, and each was written again for every comparison.
+So making or reading a composite took twice as long for each level that has
+two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
+levels. The two are now compared part by part, as far as they agree.
+
+What this changes for you:
+
+- Putting the parts of a composite in order, to make, compare or read it, takes
+  at most its depth times its parts. Nearly every value takes its parts alone,
+  whatever its depth.
+- A set of many composites is made several times as fast.
+- A composite read from JSON is written once, not again for each level.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a peer could write a value of a few hundred bytes that no replica would
+finish reading.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. What an older replica holds reads as before, and it
+  reads what this release writes, at the cost it had.
 
 ### A premise that reads a member of a record holds only where the record has it
 
@@ -1040,6 +1029,28 @@ change an answer.
 
 - Nothing a replica stores changes, and nothing is rewritten.
 
+### A composite reads a scalar once, however often it names it
+
+[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+
+A composite keeps each scalar once and names it by its place. To check bytes
+that are not canonical, and to put a composite into another one, each of those
+names became a copy of the whole scalar. So a peer's 1 MB that names one long
+text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+
+What this changes for you:
+
+- To refuse, to read and to nest a composite takes memory in proportion to its
+  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a small value a peer sends could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older release reads what this one writes.
+
 ### A batch on a branch reads the branch's metadata
 
 [#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
@@ -1328,6 +1339,32 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
+
+### Taking a composite apart costs no copy for each name of a scalar
+
+[#1736](https://github.com/dialog-db/dialog-db/pull/1736), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+
+To bind the rest of a map or a list (`...?rest`), to build a value around one,
+to hash a composite, to compare two and to derive its reference each took the
+whole of a scalar at every name of it. They look at it once now and go by its
+place after that. So `...?rest` over a peer's 1 MB, which took a gigabyte for
+each 1,000 names of a long text, takes memory in proportion to its bytes.
+
+What this changes for you:
+
+- New on `Composite`: `after(count)` (a tuple or a list without its first
+  items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
+  `key_types()`. None decodes the parts it keeps. Use them where you would
+  collect `items()` or `entries()` into another composite.
+- References, equality and the order of composites are as before. What `Hash`
+  writes is not, and nothing stores it.
+
+Why: a query that met such a value paid for it at each row, and an ordinary
+pattern could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and every reference is as it was.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
@@ -5656,6 +5693,40 @@ What this changes for you:
 - A rule whose firing would derive a non-bytes `dialog.rule/source` has that firing set aside with the `ReservedRelation` reason instead of the `InvalidRule` one.
 
 Why: what the check accepts must commit. The check took a hand-written rule body that the commit then refused, and the commit refused a non-body with an error that said it was a broken rule rather than a write into Dialog-DB's own relation.
+
+### Two reads joined on what they share answer every row, whatever order each answers in
+
+[#1599](https://github.com/dialog-db/dialog-db/pull/1599), for [#1432](https://github.com/dialog-db/dialog-db/issues/1432), [#1421](https://github.com/dialog-db/dialog-db/issues/1421) and [#1334](https://github.com/dialog-db/dialog-db/issues/1334).
+
+Two reads whose ranges are of like size are merged: each is read once, in
+the order of the variable they share. Some reads do not answer in that
+order, and were merged as if they did, which lost rows. The merge now takes
+the rows of such a read as they come, and looks each up among the rows of
+the other. The choice of which reads are merged is as before.
+
+What this changes for you:
+
+- A rule or a select that joins one of these with another read may answer
+  rows it left out, and an optional premise after one no longer says
+  "absent" of a fact that is there:
+  - a relation some rule derives, a recursion's among them, where facts of
+    it are written too;
+  - a read `:in ?l` of one value, joined on its value, where a layer holds
+    a claim that its winner beats;
+  - every entry of a keyed collection, joined on the entity;
+  - a read joined on values too long to stand in a key (over 4 KiB);
+  - a read of an entity it does not name, `(_ :app/on ?e)`, of a text by
+    its beginning, of the attributes of a domain, and of a value an
+    earlier premise binds under an attribute that varies.
+- Where such a read is merged, the rows of the other read are held in
+  memory, as far as they were read. The rows come in another order.
+- Such a read is read whole and sorted before the first row is answered where
+  two of them are merged, where it is an optional premise, or where two reads
+  repeat a row for each layer or value.
+
+Why: whether two reads are merged depends on the sizes of their ranges, so
+facts that had nothing to do with a query changed its answer, and nothing
+was reported.
 
 ### Breaking: no stored rule concludes a relation only the notation lays
 
