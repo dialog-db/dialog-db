@@ -77,9 +77,11 @@ use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
 use std::collections::BTreeSet;
 
+mod built;
 mod canonical;
 mod error;
 mod number;
+mod once;
 mod read;
 mod settle;
 #[cfg(test)]
@@ -87,7 +89,7 @@ mod tests;
 mod word;
 mod write;
 
-pub use error::{CanonicalError, Part, ReadError, WriteError};
+pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use word::TypeWord;
 
 /// A rule in its primitive form. See the [module](self). Two are equal where

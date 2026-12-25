@@ -6,14 +6,9 @@ use super::canonical::{Colour, joined, reference};
 use crate::corpus::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The most one rule may take to number, in what the rounds look at. It is
-/// part of the format.
-const ROUNDS: usize = 1 << 22;
-
-/// The most that is done for one rule, also to find which variables can be
-/// exchanged. No rule is known that takes it: it is there so that there is
-/// an end.
-const EFFORT: usize = 1 << 26;
+/// The most that may be looked at to number a rule by its canonical value, all
+/// that is done counted. It is part of the format.
+pub(super) const BOUND: usize = 1 << 18;
 
 /// A premise that holds a variable: its shape, and its variables in the order
 /// of the references of their paths, each with its place. An `=` whose sides
@@ -83,11 +78,17 @@ impl Graph {
         }
     }
 
-    pub(super) fn number(&self) -> Result<Numbered, CanonicalError> {
+    /// The variables in their order, where the rounds look at no more than
+    /// [`BOUND`] and all that is done at no more than `most`.
+    ///
+    /// What the rounds look at is the same whatever the variables are called.
+    /// What it takes to find those that can be exchanged is not: it rests on
+    /// which is met first.
+    pub(super) fn number(&self, most: usize) -> Result<Numbered, CanonicalError> {
         let all: Vec<usize> = (0..self.places.len()).collect();
         let mut work = Work {
-            rounds: ROUNDS,
-            effort: EFFORT,
+            rounds: BOUND,
+            effort: most,
         };
         let first = all.iter().map(|at| self.first(*at)).collect();
         let colours = self.refined(&all, first, &mut work)?;
@@ -457,9 +458,10 @@ struct Tried {
 
 /// How much may still be done.
 struct Work {
-    /// Of [`ROUNDS`].
+    /// In the rounds, but for those of a variable that another can be
+    /// exchanged with.
     rounds: usize,
-    /// Of [`EFFORT`].
+    /// In all.
     effort: usize,
 }
 
