@@ -114,6 +114,8 @@ mod head_constants;
 mod head_fold_names;
 #[path = "inferred.rs"]
 mod inferred;
+#[path = "inherited.rs"]
+mod inherited;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "key_range_trips.rs"]
