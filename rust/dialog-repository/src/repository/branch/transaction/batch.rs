@@ -554,7 +554,8 @@ impl BatchPublish {
                 let mut written = dispatched;
                 written.merge(induced);
                 land_in(&stack.registry, written);
-                record_revisions(stack, &tip)?;
+                let head = cell.content();
+                record_revisions(stack, head.as_ref().unwrap_or(&tip))?;
             }
             Ok(())
         };
@@ -563,10 +564,17 @@ impl BatchPublish {
         // primary's publish has won they stand there, and a lost one
         // leaves them pointed where they were, the minted trees an orphan
         // block set nothing names.
+        // Another caller of the stack can have published on top of this
+        // chain before its own publish was answered: the stack stands at
+        // that head then, and nothing takes it back to this one.
+        let passed = || cell.content().is_some_and(|head| head != tip);
         let settle = || {
             let Some(stack) = &stack else {
                 return Ok(());
             };
+            if passed() {
+                return Ok(());
+            }
             let mut stands = stack.pinned.clone();
             stack.state.settle(&mut stands, durables);
             stands.at = Some(tip.tree.clone());
