@@ -1904,6 +1904,7 @@ impl ConceptQuery {
                                 (false, at) => Some(at),
                             };
                             let unbound = head.is_some_and(|at| planned.unbound(at));
+                            let before = (candidates.len(), nowhere.len());
                             match conjunction.steps.as_slice() {
                                 [Plan::Recall(_, recall)] => {
                                     if let (Some(Term::Constant(key)), Some(asked)) = (&recall.key, &asked_key)
@@ -1957,7 +1958,7 @@ impl ConceptQuery {
                                         };
                                         let layer = placed.as_ref().ok().copied().flatten();
                                         lie_in(&mut standing, layer);
-                                        let mut candidate = Candidate {
+                                        let candidate = Candidate {
                                             entity: encode_value_owned(&this),
                                             source: Source::Shared(shared.clone(), index),
                                             this,
@@ -1969,7 +1970,6 @@ impl ConceptQuery {
                                             met: true,
                                             unbound,
                                         };
-                                        electors.rank(head, &mut candidate);
                                         if placed.is_ok() {
                                             candidates.push(candidate);
                                             continue;
@@ -2040,7 +2040,7 @@ impl ConceptQuery {
         .and_then(DeductiveRule::source_identity);
                                             unplaced(rule, relation_name(), row.layers().as_slice())
                                         });
-                                        let mut candidate = Candidate {
+                                        let candidate = Candidate {
                                             entity: encode_value_owned(&this),
                                             source: Source::Owned(row),
                                             this,
@@ -2052,7 +2052,6 @@ impl ConceptQuery {
                                             met: true,
                                             unbound,
                                         };
-                                        electors.rank(head, &mut candidate);
                                         match unplaced {
                                             None => candidates.push(candidate),
                                             Some(unplaced) if unbound => nowhere.push((candidate, unplaced)),
@@ -2063,7 +2062,9 @@ impl ConceptQuery {
                                     }
                                 }
                             }
+                            electors.rank(head, &mut candidates[before.0..], &mut nowhere[before.1..]);
                         }
+                        let before = candidates.len();
                         for folded in &reduced {
                             let row = &folded.answer.row;
                             let (Some(this), Some(value)) = (row.get("this"), row.get(ConceptDescriptor::VALUE)) else {
@@ -2083,7 +2084,7 @@ impl ConceptQuery {
                             };
                             let mut standing = folded.answer.standing.clone();
                             lie_in(&mut standing, layer);
-                            let mut candidate = Candidate {
+                            let candidate = Candidate {
                                 entity: encode_value_owned(this),
                                 this: this.clone(),
                                 value: value.clone(),
@@ -2099,9 +2100,9 @@ impl ConceptQuery {
                                 unbound: false,
                                 source: Source::Folded(folded.answer.layers.clone()),
                             };
-                            electors.rank(None, &mut candidate);
                             candidates.push(candidate);
                         }
+                        electors.rank::<Unplaced>(None, &mut candidates[before..], &mut []);
                         // A number written out is met by what is stored or concluded,
                         // before the field's type reads it. A relation of many
                         // values keeps each that is met; under one, or a pick, the
@@ -3288,19 +3289,27 @@ impl Electors {
             .map(|(at, _)| at)
     }
 
-    /// Rank `candidate`, given by the rule at `head` of the plan, or stored
-    /// or folded for `None`, by the elector over its entry, if one is.
+    /// Rank `placed` and `nowhere`, given by the rule at `head` of the plan,
+    /// or stored or folded for `None`, each by the elector over its entry, if
+    /// one is.
     ///
-    /// In place, and a test alone where no rule names an elector: every row
-    /// of every read of a relation comes through here.
-    #[inline]
-    fn rank(&self, head: Option<usize>, candidate: &mut Candidate) {
-        if !self.named.is_empty() {
+    /// Once for all the rows a rule gave, and in place: every row of every
+    /// read of a relation is gathered, and nearly no relation elects.
+    fn rank<U>(
+        &self,
+        head: Option<usize>,
+        placed: &mut [Candidate],
+        nowhere: &mut [(Candidate, U)],
+    ) {
+        if self.named.is_empty() {
+            return;
+        }
+        let nowhere = nowhere.iter_mut().map(|(candidate, _)| candidate);
+        for candidate in placed.iter_mut().chain(nowhere) {
             self.rank_by_elector(head, candidate);
         }
     }
 
-    #[inline(never)]
     fn rank_by_elector(&self, head: Option<usize>, candidate: &mut Candidate) {
         let mut over = self.over(candidate.key.as_ref());
         let by = match (over.next(), over.next()) {
