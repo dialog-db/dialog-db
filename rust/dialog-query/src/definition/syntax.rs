@@ -62,6 +62,30 @@ pub const FOLLOWED: [&str; 7] = [
     "dialog.syntax/origin",
 ];
 
+/// The namespaces whose operators the notation gives meaning: a view of a
+/// display (`view/html`), an operator of a premise (`claim/many`,
+/// `collection/member`), a formula (`math/sum`, `text/length`) and the
+/// relations of syntax. A rule of an author's about one would take every form
+/// of it in every document of the space.
+pub const OWN_NAMESPACES: [&str; 7] = [
+    "claim",
+    "collection",
+    "dialog",
+    "math",
+    "syntax",
+    "text",
+    "view",
+];
+
+/// Whether `operator` is Dialog's own: one with no namespace, or of a
+/// namespace the notation or the machinery keeps.
+pub fn is_dialog_operator(operator: &str) -> bool {
+    match operator.split_once('/') {
+        Some((namespace, _)) => OWN_NAMESPACES.contains(&namespace) || is_reserved(operator),
+        None => true,
+    }
+}
+
 /// Whether `the` is a relation of syntax.
 fn of_syntax(the: &Relation) -> bool {
     the.as_str().starts_with("dialog.syntax/")
@@ -110,8 +134,11 @@ pub enum SyntaxRuleError {
     /// operator's name, so no form says that the rule is one of its own.
     #[error("it reads a form by a pattern that names no operator, such as `(app/greet ?who)`")]
     NoOperator,
-    /// It is a rule for an operator with no namespace, which is Dialog's own.
-    #[error("it is for the operator `{operator}`: one with no namespace is Dialog-DB's own")]
+    /// It is a rule for an operator that is Dialog's own: one with no
+    /// namespace, or of one of [`OWN_NAMESPACES`].
+    #[error(
+        "it is for the operator `{operator}`, which is Dialog-DB's own: a rule is for an operator of its author's namespace, such as `app/greet`"
+    )]
     DialogOperator {
         /// The operator.
         operator: String,
@@ -202,7 +229,7 @@ impl SyntaxRule {
             about |= of_syntax(the);
             if the.as_str() == FORM {
                 let operator = operator(is).ok_or(SyntaxRuleError::NoOperator)?;
-                if !operator.contains('/') {
+                if is_dialog_operator(&operator) {
                     return Err(SyntaxRuleError::DialogOperator { operator });
                 }
                 if matches!(member, Member::Holds(_)) {

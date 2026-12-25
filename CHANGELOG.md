@@ -35,6 +35,9 @@ What this changes for you:
   either that names each needs it.
 - A stored rule that cannot be used takes no part, and each form that leads to it
   is warned of it. One is withdrawn as any rule is, `(retract deduce:1:…)`.
+- A document may be checked and applied again. A rule the branch holds is not
+  written again, so it stays as old as it was, and a newer rule that is bad
+  beside it is the one set aside.
 - Underneath, `stored` makes the stored rule of a written one, a `SyntaxRule`,
   which is asserted in a transaction as any statement is, and `expand_stored`
   expands forms by the rules a branch stores.
@@ -42,7 +45,9 @@ What this changes for you:
   says which it set aside and why.
 - A commit refuses a rule that no replica could use, with
   `CommitError::InvalidRule`: one that is not the value its entity names, whose
-  index facts say otherwise, that names no operator with a namespace, that
+  index facts say otherwise, that is for an operator of Dialog's own (one with
+  no namespace, or under `claim/`, `collection/`, `dialog/`, `math/`, `syntax/`,
+  `text/` or `view/`), that
   closes a cycle through an `unless` or a fold, or that lies in a layer.
 - A rule of a peer's that is any of these is set aside. Every other rule and
   form works as before, and `dialog.rule/invalid` lists the rule with the

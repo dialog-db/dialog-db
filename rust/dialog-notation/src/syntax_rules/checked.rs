@@ -115,20 +115,21 @@ pub async fn check<E: Reader>(analyzer: &Analyzer, text: &str, env: &E) -> Resul
 ///
 /// - A rule about syntax the text defines is a step of what it compiles to
 ///   ([`Step::Syntax`]), so applying the document stores it, and a replica
-///   that pulls the branch uses it. A rule that has no stored form
-///   ([`stored`](super::stored())), or that cannot be used beside the rules the
-///   branch stores, is refused at its form.
+///   that pulls the branch uses it. A rule that the engine does not
+///   evaluate, that has no stored form ([`stored`](super::stored())), or that
+///   cannot be used beside the older rules the branch stores, is refused at
+///   its form. A rule the branch holds already keeps its age, so a document
+///   may be checked and applied again.
 /// - A form is expanded by the rules of its operator on the branch, found by
 ///   the operator and fetched where this replica does not hold them, and by
 ///   those of the text. A form of the text's own rules is no different: the
-///   branch does not hold them yet, and they are the newest.
+///   branch does not hold them yet, or holds them already.
 /// - A rule of the branch that cannot be used takes no part. Each form whose
 ///   operator leads to it is warned of it, since what the form comes to may
 ///   lack what the rule says.
 ///
 /// The rules are read at the revision `branch` is at when it is called. The
-/// error is a read that failed or the engine's, or of the text's own rules
-/// where they are refused together.
+/// error is a read that failed or the engine's.
 pub async fn check_on<E: Reader>(
     analyzer: &Analyzer,
     branch: &Branch,
@@ -166,7 +167,12 @@ pub async fn check_on<E: Reader>(
     let mut said = Vec::new();
     let mut own: Vec<(usize, SyntaxRule)> = Vec::new();
     if !about.is_empty() {
-        rules_of(&theirs, &from)?;
+        if let Err(error) = rules_of(&theirs, &from) {
+            let at = faulty(&theirs, &from, &about, &error);
+            let path = vec![Segment::Item(at)];
+            let said = Diagnostic::refused(Some(trees[at].clone()), path, error);
+            return Ok(refused(analyzer, vec![said], written));
+        }
     }
     for at in &about {
         match stored(&trees[*at], &claims) {
@@ -391,6 +397,26 @@ fn rules_of(theirs: &[Syntax], from: &[usize]) -> Result<Rules, Error> {
         }
         error => error,
     })
+}
+
+/// The place in the text of the rule that `error` is of, the refusal of the
+/// rules `theirs`, which are at `from`: the last of those it names, and
+/// otherwise the first of `about` that is refused alone.
+fn faulty(theirs: &[Syntax], from: &[usize], about: &[usize], error: &Error) -> usize {
+    if let Error::Together(places, ..) = error
+        && let Some(last) = places.iter().max()
+    {
+        return *last;
+    }
+    let alone = |at: &&usize| {
+        let with: Vec<Syntax> = (from.iter().zip(theirs))
+            .filter(|(from, _)| *from == *at || !about.contains(from))
+            .map(|(_, tree)| tree.clone())
+            .collect();
+        Rules::of(&with).is_err()
+    };
+    let found = about.iter().find(alone).or(about.first());
+    found.copied().unwrap_or_default()
 }
 
 /// What the forms at `others` of `trees` compile to, each come to `expanded`,

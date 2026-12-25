@@ -390,12 +390,25 @@ fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
             "{pattern}"
         );
     }
-    assert_eq!(
-        refused(&rule("`(concept ?x)", expansion)),
-        SyntaxRuleError::DialogOperator {
-            operator: "concept".into()
-        }
-    );
+    for operator in [
+        "concept",
+        "view/html",
+        "view/tui",
+        "claim/many",
+        "collection/member",
+        "math/sum",
+        "text/length",
+        "syntax/form",
+        "dialog/position",
+        "dialog.rule/invalid",
+    ] {
+        assert_eq!(
+            refused(&rule(&format!("`({operator} ?x)"), expansion)),
+            SyntaxRuleError::DialogOperator {
+                operator: operator.into()
+            }
+        );
+    }
     let unless = value(&format!(
         "(deduce {{:when #{{(unless {about})}}
                   :assert #{{(_ claim/many {{:the :dialog.syntax/error :of ?f :is \"no\"}})}}}})"

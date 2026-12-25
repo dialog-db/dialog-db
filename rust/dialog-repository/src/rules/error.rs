@@ -212,8 +212,8 @@ pub enum RuleError {
     NotAboutSyntax,
     /// A rule about syntax reads a form by a pattern that names no operator.
     NoOperator,
-    /// A rule about syntax is for an operator with no namespace, which is
-    /// Dialog-DB's own.
+    /// A rule about syntax is for an operator that is Dialog-DB's own: one
+    /// with no namespace, or of a namespace the notation keeps, `view/html`.
     DialogOperator {
         /// The operator.
         operator: String,

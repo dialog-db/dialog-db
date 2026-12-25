@@ -52,7 +52,7 @@ use dialog_corpus::{
 use dialog_effects::archive::{Get, Load as ArchiveLoad};
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_query::concept::query::Installed;
-use dialog_query::definition::syntax::{FOLLOWED, SyntaxRule, operator_entity};
+use dialog_query::definition::syntax::{FOLLOWED, SyntaxRule, is_dialog_operator, operator_entity};
 use dialog_query::rule::statement::on_entity;
 use dialog_query::selection::Standing;
 use dialog_search_tree::nodes;
@@ -116,8 +116,13 @@ fn always() -> impl Iterator<Item = Place> {
         .map(|on| (reads_attr(), on))
 }
 
-/// The place the rules of `operator` are listed at.
+/// The place the rules of `operator` are listed at, where it can have any:
+/// what a peer lists under an operator that is Dialog's own is no rule, so no
+/// form of one is asked about.
 fn listed(operator: &str) -> Option<Place> {
+    if is_dialog_operator(operator) {
+        return None;
+    }
     Some((operator_attr(), operator_entity(operator)?))
 }
 
@@ -248,16 +253,19 @@ impl SyntaxRules {
             return Ok(false);
         }
         let named = new.iter().filter_map(|name| listed(name));
-        self.follow(named.chain(always()).collect(), env).await?;
+        let open = named.chain(always()).collect();
+        self.follow(open, BTreeSet::new(), env).await?;
         self.whole.extend(new);
         self.part_joint();
         Ok(true)
     }
 
     /// Takes `written`, rules a commit is about to write, beside those of the
-    /// branch, as the newest, and reads what each leads on to. One of them
-    /// that cannot be used beside those is set aside ([`set_aside`]), and the
-    /// commit is refused.
+    /// branch, and reads what each leads on to. One the branch does not store
+    /// is the newest. One it stores keeps the place it has there: a document
+    /// that is applied again says nothing new. One of them that cannot be used
+    /// beside the older ones is set aside ([`set_aside`]), and the commit is
+    /// refused.
     ///
     /// An error is a read that failed, as of [`take`](Self::take).
     ///
@@ -277,22 +285,29 @@ impl SyntaxRules {
             + Holds
             + ConditionalSync,
     {
-        let mut open = BTreeSet::new();
+        let written: Vec<SyntaxRule> = written.into_iter().collect();
+        let open = written.iter().flat_map(onward).collect();
+        let own = written.iter().map(|rule| rule.entity().clone()).collect();
+        self.follow(open, own, env).await?;
         for rule in written {
-            open.extend(onward(&rule));
-            self.read.insert(rule.entity().clone());
-            self.rules.insert(rule.entity().clone(), rule);
+            if self.rule(rule.entity()).is_none() {
+                // What stands under its entity and is not it is no reason
+                // against it.
+                self.set_aside.remove(rule.entity());
+                self.rules.insert(rule.entity().clone(), rule);
+            }
         }
-        self.follow(open, env).await?;
         self.part_joint();
         Ok(())
     }
 
     /// Reads every rule listed at one of the places `open`, and what each
-    /// leads on to.
+    /// leads on to, and what is stored under each of `named`, asked with the
+    /// first rules listed.
     async fn follow<Env>(
         &mut self,
         mut open: BTreeSet<Place>,
+        mut named: BTreeSet<Entity>,
         env: &Env,
     ) -> Result<(), DialogCorpusError>
     where
@@ -308,7 +323,7 @@ impl SyntaxRules {
         // What was read before leads on as well: a call that failed may have
         // stopped between a rule and what it leads to.
         let mut seen: BTreeSet<Place> = BTreeSet::new();
-        while !open.is_empty() {
+        while !open.is_empty() || !named.is_empty() {
             let asked: Vec<Place> = (open.iter())
                 .filter(|place| !self.found.contains_key(place))
                 .cloned()
@@ -322,9 +337,9 @@ impl SyntaxRules {
             let listings: Vec<Vec<Entity>> = (listings.into_iter())
                 .map(|facts| facts.into_iter().map(|(fact, _)| fact.of).collect())
                 .collect();
-            let entities: BTreeSet<Entity> = (listings.iter().flatten())
+            let entities: BTreeSet<Entity> = (listings.iter().flatten().cloned())
+                .chain(take(&mut named))
                 .filter(|entity| !self.read.contains(entity))
-                .cloned()
                 .collect();
             let entities: Vec<Entity> = entities.into_iter().collect();
             let sources = self
@@ -521,14 +536,18 @@ impl SyntaxRules {
 /// the rules `withdrawn`, that closes a cycle through an `unless` or a fold
 /// with the rules there ([`RuleError::SyntaxCycle`]), or that cannot be used
 /// beside them ([`RuleError::ReadsGathered`]): a peer's is set aside,
-/// and the commit's own is refused where its author can act. Only a rule that
-/// concludes or reads a relation of its author's can, so no other costs a read.
+/// and the commit's own is refused where its author can act.
+///
+/// Gives those of `written` that `at` holds already. A rule is as old as the
+/// claim that stores it, so the commit writes no claim of these: one written
+/// again would become the newest, and be set aside for a rule it was older
+/// than.
 pub(crate) async fn refuse_joint<Env>(
     at: Source,
     written: Vec<SyntaxRule>,
     withdrawn: BTreeSet<Entity>,
     env: &Env,
-) -> Result<(), CommitError>
+) -> Result<Vec<Entity>, CommitError>
 where
     Env: Provider<Get>
         + Provider<ArchiveLoad>
@@ -544,13 +563,15 @@ where
     // One the commit withdraws is not there after it.
     rules.read.extend(withdrawn);
     rules.lay(written, env).await?;
-    // What a commit writes is the newest, so it is what is set aside.
+    // What a commit adds is the newest, so it is what is set aside.
     let refused = (rules.parted.keys())
         .find(|entity| own.contains(*entity))
         .and_then(|entity| rules.set_aside.get_key_value(entity))
         .map(|(entity, reason)| (entity.clone(), reason.clone()));
     match refused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok(()),
+        None => Ok((own.into_iter())
+            .filter(|entity| rules.installed.contains_key(entity))
+            .collect()),
     }
 }

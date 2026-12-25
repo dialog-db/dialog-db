@@ -512,9 +512,9 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
         );
     }
     // A read of it is taken.
-    let mut analyzer = Analyzer::new()?;
+    let analyzer = Analyzer::new()?;
     let checked = check(
-        &mut analyzer,
+        &analyzer,
         &format!("{claims}\n(select (?f :app/origin* ?origin))"),
     );
     assert!(

@@ -100,8 +100,14 @@ names is known when the rule is stored, and it stands in the value.
    each it reads, the rules that conclude it. The spike did not look up the
    readers, so it missed a rule with no pattern of its own that turns a relation
    into an expansion.
-10. **A rule for an operator with no namespace is refused at the commit, and a
-    peer's is set aside** (specification 001).
+10. **A rule for an operator of Dialog's own is refused at the commit, and a
+    peer's is set aside.** One with no namespace is such an operator
+    (specification 001). So is one under `claim/`, `collection/`, `dialog/`,
+    `math/`, `syntax/`, `text/` or `view/` **[mine]**: a review stored a rule for
+    `view/html`, and every view of every document of the space was gone with
+    nothing said. No rule is looked up for such an operator either. Not taken:
+    reserving `view/` alone, since reserving another later would set aside rules
+    that worked.
 11. **What cannot be read is set aside, a newer version too. [mine, his to
     decide]** Every other rule keeps working, and the operator's rules that this
     release can read still apply. `SyntaxRules::unread` says which rules an
@@ -118,6 +124,13 @@ names is known when the rule is stored, and it stands in the value.
     keeps working. An author's commit that would set its own rule aside is
     refused. Not taken: setting aside every rule of the cycle, as this first
     did. A peer could then turn off a rule that worked by writing one more.
+    A rule is as old as the claim that stores it, and a claim written again is a
+    new one. So a commit of a rule the branch holds writes no claim of it
+    **[mine]**: a document applied again would otherwise make its own rules the
+    newest, and have them set aside for one they were older than. The cost: a
+    rule withdrawn on one replica while another applies its document again stays
+    withdrawn once they sync. Not taken: refusing such a document, since
+    documents are applied again as a matter of course.
 13. **A peer's rule is bounded. [mine]** 64 KiB for the value, and the bound on
     work that #1696 sets for the numbering.
 14. **A rule only the driver refuses is set aside at the compile. [mine]**
@@ -140,9 +153,11 @@ names is known when the rule is stored, and it stands in the value.
     [mine]** It stores the rules the document defines and reads the stored ones
     its forms lead to, at the cost of at most three round trips on a cold
     replica and two for each further step, also for a document that uses no such
-    form, since what a word stands for is known only by asking. So it is not put
+    form, since what a word stands for is known only by asking. A rule of the
+    document is looked up with the first of these, for its age. So it is not put
     into `check`, which reads nothing. A document's own rule that cannot be stored
-    or used beside the stored ones is refused at its form. A stored rule that
+    or used beside the stored ones, or that the driver does not read, is refused
+    at its form, and is no error of the call. A stored rule that
     takes no part is a warning at each form that leads to it. Not taken: loading
     every stored rule into the `Analyzer`, which a partial replica would have to
     fetch whole.
@@ -175,7 +190,9 @@ Asked by the review thread. The tests are in
   `it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none`.
 - **A rule withdrawn here and asserted again there.** Its facts are the same
   facts each time, since the entity is made from the value. They are written
-  and withdrawn together, in one commit, so they settle as any fact does.
+  and withdrawn together, in one commit, so they settle as any fact does. A
+  replica that still holds the rule writes no new claim of it (call 12), so the
+  withdrawal stands when the two sync.
 - **Two rules under one entity, one rule under two.** The entity hashes the
   canonical value with each relation resolved, and the numbering does not
   depend on the order of a set's members. The fallback name of a rule told as

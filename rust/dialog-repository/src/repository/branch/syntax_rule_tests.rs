@@ -418,6 +418,68 @@ async fn it_refuses_a_rule_that_closes_a_cycle_at_the_commit() -> Result<()> {
     Ok(())
 }
 
+/// A rule a branch holds keeps its place beside a newer one a peer adds that
+/// closes a cycle with it: its author may write it again, and it goes on
+/// taking part.
+#[dialog_common::test]
+async fn it_takes_a_rule_it_holds_again_beside_a_newer_one() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let (one, other) = joint()?;
+    commit(&branch, &session, one.clone()).await?;
+    arrive(&branch, &session, facts_of(&other)).await?;
+    let aside = vec![(other.entity().clone(), "cycle")];
+    for _ in 0..2 {
+        let (used, set_aside) = taken(&branch, &session, &["app/pair"]).await?;
+        assert_eq!((used, &set_aside), (entities([&one]), &aside));
+        let mut rules = branch.syntax_rules();
+        rules.lay([one.clone()], &session).await?;
+        assert!(rules.set_aside().contains_key(other.entity()));
+        assert!(!rules.set_aside().contains_key(one.entity()));
+        commit(&branch, &session, one.clone()).await?;
+    }
+    // The newer one is refused again, though it is held as well.
+    let refused = commit(&branch, &session, other.clone()).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule { rule, reason: RuleError::SyntaxCycle { .. } })
+                if rule == other.entity()
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A rule a peer stores for an operator that is Dialog's own takes no part,
+/// is reported, and is not looked for.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_for_a_view() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let expansion = fact("dialog.syntax/expansion", form("app/say"));
+    let view = Definition::read(&deduce([reads_form("view/html")], expansion))?.named()?;
+    let (entity, facts) = stored_as("1", view.value().clone(), "view/html")?;
+    let refused = commit(&branch, &session, Recorded(facts.clone())).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule { reason: RuleError::DialogOperator { operator }, .. })
+                if operator == "view/html"
+        ),
+        "{refused:?}"
+    );
+    assert!(stored(&branch, &session, &entity).await?.is_empty());
+    arrive(&branch, &session, facts).await?;
+    let (used, aside) = taken(&branch, &session, &["view/html"]).await?;
+    assert_eq!((used, aside), (BTreeSet::new(), vec![]));
+    let reported = reported(&branch, &session).await?;
+    assert!(reported.iter().any(|(rule, _)| *rule == entity));
+    Ok(())
+}
+
 /// A rule that worked goes on working beside one a peer adds that cannot be
 /// used with it, and an author is refused that one.
 #[dialog_common::test]

@@ -27,6 +27,13 @@ fn list(items: &[Value]) -> Value {
         .into()
 }
 
+/// What a run of a pattern binds a variable to.
+fn tuple(items: &[Value]) -> Value {
+    Composite::tuple(items.iter().cloned())
+        .expect("a tuple")
+        .into()
+}
+
 fn set(members: &[Value]) -> Value {
     Composite::set(members.iter().cloned())
         .expect("a set")
@@ -50,7 +57,7 @@ fn tagged(kind: &str, parts: &[Pattern]) -> Pattern {
     )
 }
 
-/// The value `[kind, ..parts]`.
+/// The value `(kind, ..parts)`.
 fn effect(kind: &str, parts: &[Value]) -> Value {
     list(
         &once(text(kind))
@@ -377,10 +384,10 @@ fn it_refuses_two_parts_that_can_hold_one_member_with_neither_more_specific() {
             .into();
         let row =
             unify(&pattern, &set(&[entry("a", "1"), both, entry("b", "2")])).expect("matches");
-        assert_eq!(row.value_of("a"), Some(&list(&[text("1")])));
-        assert_eq!(row.value_of("b"), Some(&list(&[text("2")])));
-        assert_eq!(row.value_of("x"), Some(&list(&[text("3")])));
-        assert_eq!(row.value_of("y"), Some(&list(&[text("4")])));
+        assert_eq!(row.value_of("a"), Some(&tuple(&[text("1")])));
+        assert_eq!(row.value_of("b"), Some(&tuple(&[text("2")])));
+        assert_eq!(row.value_of("x"), Some(&tuple(&[text("3")])));
+        assert_eq!(row.value_of("y"), Some(&tuple(&[text("4")])));
     }
     // A part for some of the members that fit both does not.
     for refused in made(&[
@@ -524,7 +531,7 @@ fn it_tells_a_tuple_from_a_list() {
 }
 
 /// A variable in a part written alone is what the part took of its one
-/// member, and in a run the list of what the run took of each: one name
+/// member, and in a run the tuple of what the run took of each: one name
 /// cannot be both, so the pattern is refused where it is made and not
 /// accepted to match nothing.
 #[test]
@@ -732,7 +739,7 @@ fn it_builds_the_set_of_what_its_members_are() {
 }
 
 /// The parts of the pattern the tests below take sets apart by:
-/// `#{"pinned", ...["assert", ?asserted], ...[?op, ?x], ...?others}`.
+/// `#{"pinned", ...("assert", ?asserted), ...(?op, ?x), ...?others}`.
 fn effects() -> Vec<SetPart> {
     vec![
         SetPart::run(tagged("assert", &[var("asserted")])),
@@ -766,7 +773,7 @@ fn it_is_one_pattern_in_every_order_of_its_parts() {
     }
     assert_eq!(
         first.to_string(),
-        "#{String(\"pinned\"), ...[String(\"assert\"), ?asserted], ...[?op, ?x], ...?others}"
+        "#{String(\"pinned\"), ...(String(\"assert\"), ?asserted), ...(?op, ?x), ...?others}"
     );
     // Called otherwise, the parts stand where they stood.
     let renamed = |names: [&str; 4]| {
@@ -803,8 +810,8 @@ fn it_is_one_pattern_in_every_order_of_its_parts() {
 }
 
 /// A member is in one part only, the most specific it fits: the run
-/// `[?op, ?x]` holds every pair but the asserts, which `["assert", ?a]`
-/// took. A run of a pattern binds each variable to the list of what it
+/// `(?op, ?x)` holds every pair but the asserts, which `("assert", ?a)`
+/// took. A run of a pattern binds each variable to the tuple of what it
 /// took of each member, in the order the set keeps them; a run of a
 /// variable, the set of its members.
 #[dialog_common::test]
@@ -827,7 +834,7 @@ fn it_puts_each_member_in_the_most_specific_part_it_fits() {
     assert_eq!(asserts.len(), 2);
     assert_eq!(
         row.value_of("asserted"),
-        Some(&list(
+        Some(&tuple(
             &asserts
                 .iter()
                 .map(|member| item(member, 1))
@@ -841,7 +848,7 @@ fn it_puts_each_member_in_the_most_specific_part_it_fits() {
     assert_eq!(pairs.len(), 2);
     assert_eq!(
         row.value_of("op"),
-        Some(&list(
+        Some(&tuple(
             &pairs
                 .iter()
                 .map(|member| item(member, 0))
@@ -850,7 +857,7 @@ fn it_puts_each_member_in_the_most_specific_part_it_fits() {
     );
     assert_eq!(
         row.value_of("x"),
-        Some(&list(
+        Some(&tuple(
             &pairs
                 .iter()
                 .map(|member| item(member, 1))
@@ -865,8 +872,8 @@ fn it_puts_each_member_in_the_most_specific_part_it_fits() {
 
     // A run that holds nothing holds the empty list, or the empty set.
     let row = unify(&pattern, &set(&[text("pinned")])).expect("matches");
-    assert_eq!(row.value_of("asserted"), Some(&list(&[])));
-    assert_eq!(row.value_of("op"), Some(&list(&[])));
+    assert_eq!(row.value_of("asserted"), Some(&tuple(&[])));
+    assert_eq!(row.value_of("op"), Some(&tuple(&[])));
     assert_eq!(row.value_of("others"), Some(&set(&[])));
     // The part written alone holds exactly one member.
     assert!(unify(&pattern, &set(&[text("loose")])).is_none());
@@ -940,7 +947,7 @@ fn it_stays_closed_and_holds_one_member_for_a_part_written_alone() {
     let all = Pattern::set([SetPart::run(tagged("item", &[var("a")]))]).expect("a pattern");
     assert_eq!(
         unify(&all, &set(&[])).expect("matches").value_of("a"),
-        Some(&list(&[]))
+        Some(&tuple(&[]))
     );
     assert!(unify(&all, &set(&[a.clone(), b.clone()])).is_some());
     assert!(unify(&all, &set(&[a, b, other])).is_none());
@@ -1130,8 +1137,8 @@ fn it_writes_its_parts_under_set_and_runs() {
 fn summary() -> ConceptDescriptor {
     serde_json::from_value(serde_json::json!({
         "with": {
-            "asserted": { "the": "change/asserted", "as": "composite:list", "cardinality": "many" },
-            "kinds": { "the": "change/kinds", "as": "composite:list", "cardinality": "many" },
+            "asserted": { "the": "change/asserted", "as": "composite:tuple", "cardinality": "many" },
+            "kinds": { "the": "change/kinds", "as": "composite:tuple", "cardinality": "many" },
         }
     }))
     .expect("a concept")
@@ -1148,7 +1155,7 @@ fn summary_rule(order: &[usize]) -> DeductiveRule {
     let effects = Pattern::set(order.iter().map(|at| parts[*at].clone())).expect("a pattern");
     DeductiveRule::new(
         summary(),
-        vec![read("change/effects", "composite:list", effects)],
+        vec![read("change/effects", "composite:", effects)],
     )
     .expect("compiles")
 }
@@ -1236,8 +1243,12 @@ async fn it_reads_stored_sets_by_a_rule_that_is_one_rule_in_every_order() -> any
     .map(|member| item(member, 1))
     .collect();
     let expected = vec![
-        (entity("id:both"), list(&asserted), list(&[text("retract")])),
-        (entity("id:none"), list(&[]), list(&[])),
+        (
+            entity("id:both"),
+            tuple(&asserted),
+            tuple(&[text("retract")]),
+        ),
+        (entity("id:none"), tuple(&[]), tuple(&[])),
     ];
 
     for order in orders(&[0, 1, 2]) {

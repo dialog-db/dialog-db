@@ -3,7 +3,9 @@
 //! first does.
 
 use anyhow::{Context as _, Result};
-use dialog_corpus::{Composite, Entity, Relation, Selector, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Composite, Entity, Relation, Selector, Update as _, Value,
+};
 use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
@@ -14,11 +16,12 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::definition::Definition;
-use dialog_query::definition::syntax::SyntaxRule;
+use dialog_query::definition::syntax::{SyntaxRule, SyntaxRuleError};
+use dialog_query::definition::{Definition, Member, Premise, Shape, Term};
 use dialog_remote_fs::FsAddress;
 use dialog_repository::{
     Branch, ConnectedReplica, Download, Repository, RepositoryExt as _, SiteAddress, contact,
+    helpers,
 };
 use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -243,6 +246,22 @@ async fn run(
     Ok((checked, applied))
 }
 
+/// Lands `facts` of `of` as a pull does: past the check an author's commit
+/// takes.
+async fn arrive(
+    branch: &Branch,
+    of: &Entity,
+    facts: Vec<(Relation, Value)>,
+    env: &Env,
+) -> Result<()> {
+    let mut changes = Changes::new();
+    for (the, is) in facts {
+        changes.record(the, of.clone(), is, Cardinality::Many);
+    }
+    helpers::arrive(branch, env, changes).await?;
+    Ok(())
+}
+
 /// The values stored on `branch` under `the`, each with what it is of.
 async fn held(branch: &Branch, the: &str, env: &Env) -> Result<Vec<String>> {
     let selector = Selector::new().the(the.parse::<Relation>()?);
@@ -379,6 +398,107 @@ async fn it_warns_of_a_stored_rule_that_takes_no_part() -> Result<()> {
         held(&branch, "demo.app/greeting", &reader).await?,
         ["person:1 String(\"hello\")"]
     );
+    Ok(())
+}
+
+/// A document that defines a rule is checked and applied again after a newer
+/// rule that is bad beside it arrives, which is what takes no part.
+#[dialog_common::test]
+async fn it_applies_a_document_again_beside_a_newer_rule() -> Result<()> {
+    let claims = "(claim (:app.pair/a* any) :app.pair/a)\n(claim (:app.pair/b* any) :app.pair/b)";
+    let pair = |this: &str, other: &str| {
+        format!(
+            "(deduce {{
+              :when   #{{(?f :syntax/form `(app/greet ?who ?what))
+                         (unless (?f :app.pair/{other}* \"no\"))}}
+              :assert #{{(?f :app.pair/{this}* \"no\")}}}})"
+        )
+    };
+    let claimed: Vec<Syntax> = claims.lines().map(tree).collect::<Result<_>>()?;
+    let older = stored(&tree(&pair("a", "b"))?, &claimed)?;
+    let newer = stored(&tree(&pair("b", "a"))?, &claimed)?;
+    let origin = Origin::new().await?;
+    let (branch, writer) = (&origin.branch, &origin.writer);
+    let document = format!("{claims}\n{}\n{GREET}", pair("a", "b"));
+    let mut author = Analyzer::new()?;
+    run(&mut author, branch, &document, writer).await?;
+    arrive(branch, newer.entity(), newer.facts(), writer).await?;
+
+    for _ in 0..2 {
+        let mut author = Analyzer::new()?;
+        let (checked, _) = run(&mut author, branch, &document, writer).await?;
+        assert!(checked.refusals().next().is_none());
+    }
+    let text = format!("{NAMES}\n{}", FORMS[0]);
+    let checked = check_on(&author, branch, &text, writer).await?;
+    let [said] = checked.diagnostics() else {
+        anyhow::bail!("one warning: {:?}", checked.diagnostics());
+    };
+    let named = |rule: &SyntaxRule| said.message.contains(&rule.entity().to_string());
+    assert!(named(&newer) && !named(&older), "{}", said.message);
+    Ok(())
+}
+
+/// A rule the driver does not read is refused at its form, as every other
+/// mistake of a document is, and is no error of the check.
+#[dialog_common::test]
+async fn it_refuses_a_rule_the_driver_does_not_read_at_its_form() -> Result<()> {
+    let origin = Origin::new().await?;
+    let text = format!("{GREET}\n{REFUSED}\n{NAMES}");
+    let checked = check_on(&Analyzer::new()?, &origin.branch, &text, &origin.writer).await?;
+    let refused: Vec<_> = checked.refusals().map(|refused| &refused.path).collect();
+    assert_eq!(refused, [&vec![Segment::Item(1)]]);
+    assert!(checked.steps().is_empty());
+    Ok(())
+}
+
+/// A rule for a view is refused where a document writes it, and one a peer
+/// stores changes no view of any document.
+#[dialog_common::test]
+async fn it_lets_no_rule_take_a_view() -> Result<()> {
+    const RULE: &str = "(deduce {
+      :when   #{(?f :syntax/form `(view/html ?head ... ?x))}
+      :assert #{(?f :syntax/expansion* `(claim (:n/x any) :demo.n/x))}})";
+    let views = [
+        include_str!("fixtures/table.clj"),
+        include_str!("fixtures/table-views.clj"),
+    ]
+    .join("\n");
+    let origin = Origin::new().await?;
+    let (branch, writer) = (&origin.branch, &origin.writer);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check_on(&analyzer, branch, RULE, writer).await?;
+    let refused: Vec<_> = checked.refusals().map(|refused| &refused.path).collect();
+    assert_eq!(refused, [&vec![Segment::Item(0)]]);
+
+    // As a peer stores it: a rule for a word of its own, the word changed.
+    let own = stored(&tree(&RULE.replace("view/", "app/"))?, &[])?;
+    let mut rule = own.definition().clone();
+    if let Definition::Deduce(body) = &mut rule
+        && let [Member::Holds(Premise::Fact(form))] = body.when.as_mut_slice()
+        && let Shape::List(items) = &mut form.is
+    {
+        items.first[0] = Shape::Term(Term::Constant(Value::Symbol("view/html".parse()?)));
+    }
+    assert!(matches!(
+        SyntaxRule::new(&rule),
+        Err(SyntaxRuleError::DialogOperator { operator }) if operator == "view/html"
+    ));
+    let named = rule.named()?;
+    let facts = vec![
+        ("dialog.rule/source".parse()?, named.value().clone()),
+        (
+            "dialog.rule/operator".parse()?,
+            Value::Entity("operator:view/html".parse()?),
+        ),
+    ];
+    arrive(branch, named.entity(), facts, writer).await?;
+
+    let alone = check(&analyzer, &views);
+    assert!(alone.refusals().next().is_none());
+    let checked = check_on(&analyzer, branch, &views, writer).await?;
+    assert_eq!(checked.steps().len(), alone.steps().len());
+    assert_eq!(checked.diagnostics().len(), alone.diagnostics().len());
     Ok(())
 }
 
