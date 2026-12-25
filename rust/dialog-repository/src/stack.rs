@@ -951,6 +951,8 @@ mod merge_order_tests;
 mod layer_merge_tests;
 
 #[cfg(test)]
+mod rv55;
+#[cfg(test)]
 mod cold_layer_merge_tests;
 
 // Native only: each replica is a peer with a store of its own and they
