@@ -443,7 +443,7 @@ impl Composite {
     /// refuses unless `limit` is [`SCAN_LIMIT`].
     #[cfg(test)]
     pub(crate) fn layout(&self, limit: usize) -> Vec<u8> {
-        encode::encode(&self.node(), limit)
+        encode::encode(&Node::Held(self.clone()), limit).expect("no more than its buffer holds")
     }
 
     /// Whether this is the composite at the root of its buffer, rather than
@@ -458,7 +458,8 @@ impl Composite {
         if self.is_root() {
             Cow::Borrowed(&self.buffer)
         } else {
-            Cow::Owned(encode::encode(&self.node(), SCAN_LIMIT))
+            let bytes = encode::encode(&Node::Held(self.clone()), SCAN_LIMIT);
+            Cow::Owned(bytes.expect("a part of a composite is no larger than it"))
         }
     }
 
@@ -827,16 +828,6 @@ impl Composite {
             .collect()
     }
 
-    /// Its content, keys and scalars as their slot bytes, read without
-    /// checks: what writing it again reads.
-    fn node(&self) -> Node {
-        // Its buffer was checked by `from_bytes` or written by `canonical`,
-        // which refuses one past `u32::MAX` bytes, the most a varint here
-        // reads: every part of it reads back.
-        self.read_node(self.body, &mut Atoms::of(self))
-            .expect("a composite reads back as the content it was written from")
-    }
-
     /// Its content, every part checked to read: what [`Self::from_bytes`]
     /// compares against its canonical encoding.
     fn checked_node(&self) -> Result<Node, CompositeError> {
@@ -941,38 +932,6 @@ impl Composite {
             LIST => Node::List(parts.into_iter().map(|(_, value)| value).collect()),
             SET => Node::Set(parts.into_iter().map(|(_, value)| value).collect()),
             _ => return Err(CompositeError::Malformed),
-        })
-    }
-
-    fn read_node(&self, at: usize, atoms: &mut Atoms<'_>) -> Option<Node> {
-        let body = seq(&self.buffer, at)?;
-        let mut cursor = body.items;
-        let mut entries = Vec::new();
-        let mut items = Vec::new();
-        while cursor < body.end {
-            let (key, slot) = if body.kind == MAP {
-                let (key, slot) = read_varint(&self.buffer, cursor)?;
-                (Some(key), slot)
-            } else {
-                (None, cursor)
-            };
-            let end = slot_end(&self.buffer, slot, body.end)?;
-            let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node(slot + 1, atoms)?
-            } else {
-                Node::Slot(atoms.at(self.atom_index(slot, end)?)?)
-            };
-            match key {
-                Some(key) => entries.push((atoms.at(key)?, value)),
-                None => items.push(value),
-            }
-            cursor = end;
-        }
-        Some(match body.kind {
-            TUPLE => Node::Tuple(items),
-            LIST => Node::List(items),
-            SET => Node::Set(items),
-            _ => Node::Map(entries),
         })
     }
 

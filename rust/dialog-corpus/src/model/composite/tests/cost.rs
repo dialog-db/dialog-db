@@ -45,6 +45,7 @@ mod definition {
             Node::Slot(atom) => {
                 into.insert(atom.bytes());
             }
+            Node::Held(_) | Node::Joined(..) => unreachable!("taken apart"),
         }
     }
 
@@ -53,7 +54,9 @@ mod definition {
     /// once.
     fn body(node: &Node, index: &BTreeMap<&[u8], usize>, limit: usize, out: &mut Vec<u8>) {
         match node {
-            Node::Slot(_) => unreachable!("a composite is a map, a tuple, a list or a set"),
+            Node::Slot(_) | Node::Held(_) | Node::Joined(..) => {
+                unreachable!("a map, a tuple, a list or a set, taken apart")
+            }
             Node::Tuple(items) | Node::List(items) => {
                 let kind = match node {
                     Node::List(_) => LIST,
@@ -209,7 +212,7 @@ fn changed(random: &mut Seeded, node: &Node, from: usize, atoms: usize) -> Node 
         nodes
     };
     match node {
-        Node::Slot(_) => node.clone(),
+        Node::Slot(_) | Node::Held(_) | Node::Joined(..) => node.clone(),
         Node::Tuple(nodes) => Node::Tuple(change(nodes)),
         Node::List(nodes) => Node::List(change(nodes)),
         Node::Set(nodes) => Node::Set(change(nodes)),
@@ -217,6 +220,125 @@ fn changed(random: &mut Seeded, node: &Node, from: usize, atoms: usize) -> Node 
             let nodes: Vec<Node> = entries.iter().map(|(_, value)| value.clone()).collect();
             let keys = entries.iter().map(|(key, _)| key.clone());
             Node::Map(keys.zip(change(&nodes)).collect())
+        }
+    }
+}
+
+/// `composite` taken apart, down to its scalars.
+fn apart(composite: &Composite) -> Node {
+    let node = |value: Value| match value {
+        Value::Composite(composite) => apart(&composite),
+        value => atom(value),
+    };
+    match composite.kind() {
+        CompositeKind::Map => {
+            let entries = composite.entries();
+            Node::Map(entries.map(|(k, v)| (named(&k), node(v))).collect())
+        }
+        CompositeKind::Tuple => Node::Tuple(composite.items().map(node).collect()),
+        CompositeKind::List => Node::List(composite.items().map(node).collect()),
+        CompositeKind::Set => Node::Set(composite.items().map(node).collect()),
+    }
+}
+
+/// `node` with some of what is nested in it written already: on its own, or
+/// in a buffer that holds other scalars too, and more than one of them there.
+fn partly_written(random: &mut Seeded, node: &Node, within: &mut Vec<Composite>) -> Node {
+    let mut part = |node: &Node| {
+        if !node.is(ValueDataType::Composite) || random.below(3) == 0 {
+            return partly_written(random, node, within);
+        }
+        let made = Composite::of(&partly_written(random, node, within)).unwrap();
+        let held = match random.below(3) {
+            0 => made,
+            1 => viewed(&made),
+            _ => {
+                // The same part of a buffer again, or beside others in one.
+                let all = within.iter().chain([&made]).cloned();
+                let all = Composite::tuple(all.map(Value::Composite)).unwrap();
+                let views = all.items().filter_map(|item| match item {
+                    Value::Composite(view) => Some(view),
+                    _ => None,
+                });
+                *within = views.collect();
+                within.last().unwrap().clone()
+            }
+        };
+        if within.len() > 3 {
+            within.remove(0);
+        }
+        assert!(held == made_again(node));
+        Node::Held(held)
+    };
+    match node {
+        Node::Slot(_) | Node::Held(_) | Node::Joined(..) => node.clone(),
+        Node::Tuple(nodes) => Node::Tuple(nodes.iter().map(part).collect()),
+        Node::List(nodes) => Node::List(nodes.iter().map(part).collect()),
+        Node::Set(nodes) => Node::Set(nodes.iter().map(part).collect()),
+        Node::Map(entries) => {
+            let entries = entries.iter();
+            Node::Map(entries.map(|(k, v)| (k.clone(), part(v))).collect())
+        }
+    }
+}
+
+fn made_again(node: &Node) -> Composite {
+    Composite::from_bytes(&definition::encode(node, SCAN_LIMIT)).unwrap()
+}
+
+/// What is nested gives the same bytes whether it is taken apart or written
+/// already, on its own or as a part of another one, once or many times.
+#[dialog_common::test]
+fn it_writes_the_same_of_parts_written_already() {
+    for (atoms, depth, seeds) in [(3, 4, 1_500), (20, 3, 800), (129, 2, 150), (300, 2, 80)] {
+        for seed in 1..=seeds {
+            let mut random = Seeded(seed * 11 + atoms as u64);
+            let from = random.below(3) * 100;
+            let node = alike(&mut random, from, atoms, depth);
+            let written = partly_written(&mut random, &node, &mut Vec::new());
+            for limit in [SCAN_LIMIT, 1] {
+                assert_eq!(
+                    encode::encode(&written, limit).unwrap(),
+                    definition::encode(&node, limit),
+                    "atoms {atoms} seed {seed} limit {limit}: {node:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The parts of a composite put after others give the bytes that all of them
+/// give together, where some of the two are the same and one is nested in the
+/// other.
+#[dialog_common::test]
+fn it_writes_the_same_of_parts_taken_from_another() {
+    for seed in 1..=1_500 {
+        let mut random = Seeded(seed);
+        let (_, one) = generate(&mut random, 3, false);
+        let one = match random.below(2) {
+            0 => viewed(&one),
+            _ => one,
+        };
+        let whole = Value::Composite(one.clone());
+        if one.is_map() {
+            let some = one.entries().filter(|_| random.below(2) == 0);
+            let mut more: Vec<_> = some.collect();
+            // Under a key it has, itself and what else it holds.
+            for (key, value) in one.entries().collect::<Vec<_>>() {
+                more.push((natural(1), value));
+                more.push((key, whole.clone()));
+            }
+            let all = one.entries().chain(more.clone());
+            assert_eq!(one.with(more).unwrap(), Composite::map(all).unwrap());
+        } else if !one.is_set() {
+            let mut first: Vec<_> = one.items().take(2).collect();
+            first.push(whole);
+            let all = first.clone().into_iter().chain(one.items());
+            let all = match one.is_tuple() {
+                true => Composite::tuple(all),
+                false => Composite::list(all),
+            };
+            assert_eq!(one.preceded_by(first), all);
         }
     }
 }
@@ -239,7 +361,7 @@ fn it_writes_what_the_definition_writes() {
             let node = alike(&mut random, from, atoms, depth);
             for limit in [SCAN_LIMIT, 1] {
                 assert_eq!(
-                    encode::encode(&node, limit),
+                    encode::encode(&node, limit).unwrap(),
                     definition::encode(&node, limit),
                     "atoms {atoms} seed {seed} limit {limit}: {node:?}"
                 );
@@ -248,7 +370,7 @@ fn it_writes_what_the_definition_writes() {
     }
     for seed in 1..=1_000 {
         let (_, composite) = generate(&mut Seeded(seed), 3, false);
-        let written = definition::encode(&composite.node(), SCAN_LIMIT);
+        let written = definition::encode(&apart(&composite), SCAN_LIMIT);
         assert_eq!(composite.to_bytes().as_ref(), written, "seed {seed}");
     }
 }
@@ -282,7 +404,7 @@ fn it_orders_composites_of_one_table_past_one_byte_places() {
         ]);
         let node = Node::Set(vec![within, Node::Tuple(vec![atom(text("z"))])]);
         assert_eq!(
-            encode::encode(&node, SCAN_LIMIT),
+            encode::encode(&node, SCAN_LIMIT).unwrap(),
             definition::encode(&node, SCAN_LIMIT),
             "round {round}"
         );
@@ -398,7 +520,7 @@ fn it_orders_composites_over_long_scalars() {
         for count in [9, 200] {
             let node = over_long(length, count);
             assert_eq!(
-                encode::encode(&node, SCAN_LIMIT),
+                encode::encode(&node, SCAN_LIMIT).unwrap(),
                 definition::encode(&node, SCAN_LIMIT),
                 "{count} over texts of {length}"
             );
@@ -419,7 +541,7 @@ fn it_orders_composites_over_long_scalars() {
         ];
         let node = Node::Set(members.to_vec());
         assert_eq!(
-            encode::encode(&node, SCAN_LIMIT),
+            encode::encode(&node, SCAN_LIMIT).unwrap(),
             definition::encode(&node, SCAN_LIMIT),
             "{more} more"
         );
@@ -468,7 +590,7 @@ fn it_costs_what_its_bytes_do_at_any_depth() {
             );
 
             // Bytes of another layout are refused at the same cost.
-            let odd = encode::encode(&node, 1);
+            let odd = encode::encode(&node, 1).unwrap();
             let (refused, answer) = counted_steps(|| Composite::from_bytes(&odd));
             assert_eq!(answer, Err(CompositeError::NotCanonical), "{name}");
             assert!(
