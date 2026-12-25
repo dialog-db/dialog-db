@@ -115,17 +115,17 @@ fn query(concept: Json, terms: Json, names: &[&str]) -> Result<PremiseQuery> {
     Ok(PremiseQuery::new(vec![premise], names.iter().copied())?)
 }
 
-fn entries(kind: &str) -> Result<PremiseQuery> {
+fn entries() -> Result<PremiseQuery> {
     query(
-        collection(kind),
+        collection("integer:"),
         json!({ "this": var("e"), "v": { "the": var("k"), "is": var("v") } }),
         &["e", "k", "v"],
     )
 }
 
-fn values() -> Result<PremiseQuery> {
+fn relation_of(the: &str, kind: &str) -> Result<PremiseQuery> {
     query(
-        relation("x/v", "integer:"),
+        relation(the, kind),
         json!({ "this": var("e"), "v": var("v") }),
         &["e", "v"],
     )
@@ -154,7 +154,8 @@ async fn set_aside<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) ->
     Ok(rows.len())
 }
 
-/// The entry and `x/v`, asked anew and live, and nothing set aside.
+/// The entry, `x/v` and what the waiting rule concludes, each read under
+/// its own type, asked anew and live, and nothing set aside.
 async fn answers<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
@@ -165,11 +166,11 @@ async fn answers<S: PeerSpace>(
     let text = Some(Value::String("s".into()));
     assert_eq!(set_aside(branch, session).await?, 0, "before");
     for (read, expected) in [
-        (entries("integer:")?, vec![(key.clone(), one.clone())]),
-        (values()?, vec![(None, one)]),
+        (entries()?, vec![(key, one.clone())]),
+        (relation_of("x/v", "integer:")?, vec![(None, one)]),
         (
-            entries("text:")?,
-            if in_force { vec![(key, text)] } else { vec![] },
+            relation_of("k.d/c", "text:")?,
+            if in_force { vec![(None, text)] } else { vec![] },
         ),
     ] {
         let rows: Vec<PremiseRow> = branch
