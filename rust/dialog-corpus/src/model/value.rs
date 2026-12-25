@@ -12,10 +12,9 @@ use std::{
     str::FromStr,
 };
 
+use super::composite::{Body, Read};
 use crate::Blake3Hash;
-use crate::{
-    Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
-};
+use crate::{Composite, DialogCorpusError, Entity, Relation, TypeError, make_reference};
 use base58::{FromBase58, ToBase58};
 use dialog_number::{Number, Rounding};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -274,7 +273,7 @@ impl Value {
     }
 
     /// The view through which a constant or write observes stored numbers.
-    pub(crate) fn lens(&self) -> ValueDataType {
+    pub fn lens(&self) -> ValueDataType {
         match self {
             Self::Decimal(Decimal {
                 places: Some(n), ..
@@ -283,19 +282,23 @@ impl Value {
         }
     }
 
-    /// Whether a reader of `asserted`'s type observes this stored value as
-    /// `asserted`: a number is read through the lens of the asserted
-    /// number's type (the integer 4 observes a stored 4.3 as 4, and a float
-    /// observes it as 4.3), any other value as it is. A query constant
-    /// matches the rows its type reads as the constant, and a
-    /// cardinality-one assertion of a value its cell already reads as is a
+    /// Whether this stored value is `asserted` as a reader of it observes
+    /// it: a number is the number it is, whatever type holds either (the
+    /// integer 4 is a stored 4.0 and not a stored 4.3, #1145), but read
+    /// through the places of a decimal written with them (a `decimal:2`
+    /// `4.36` observes a stored `4.369` as `4.36`, R69); any other value
+    /// as it is. A query constant matches the rows that are its number,
+    /// and a cardinality-one assertion of the number its cell holds is a
     /// no-op.
     pub fn reads_as(&self, asserted: &Value) -> bool {
         if self.data_type().is_number() && asserted.data_type().is_number() {
-            return self
-                .clone()
-                .viewed_as(asserted.lens())
-                .is_some_and(|viewed| viewed.same_number(asserted));
+            return match asserted.lens() {
+                lens @ ValueDataType::DecimalPlaces(_) => self
+                    .clone()
+                    .viewed_as(lens)
+                    .is_some_and(|viewed| viewed.same_number(asserted)),
+                _ => self.same_number(asserted),
+            };
         }
         self == asserted
     }
@@ -340,6 +343,7 @@ impl Value {
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
             (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ if !self.data_type().is_number() || !other.data_type().is_number() => self == other,
             _ => match (self.number(), other.number()) {
                 (Some(a), Some(b)) => a == b,
                 _ => self == other,
@@ -515,6 +519,14 @@ impl Serialize for Value {
 
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Read::deserialize(deserializer)?
+            .value()
+            .map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Read {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(ValueVisitor)
     }
 }
@@ -560,14 +572,16 @@ impl<'de> Deserialize<'de> for Integral {
 /// unless it is negative.
 struct ValueVisitor;
 
+const TWO_TYPES: &str = "a tagged value names one type";
+
 impl<'de> de::Visitor<'de> for ValueVisitor {
-    type Value = Value;
+    type Value = Read;
 
     fn expecting(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         formatter.write_str("a value, tagged by its type entity or bare")
     }
 
-    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
         let Some(name) = map.next_key::<String>()? else {
             return Err(de::Error::custom("an empty map names no type"));
         };
@@ -608,16 +622,20 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 ValueDataType::Composite
                 | ValueDataType::Map
                 | ValueDataType::CompositeRecord
+                | ValueDataType::Tuple
                 | ValueDataType::List => {
-                    let composite: Composite = map.next_value()?;
-                    let value = Value::Composite(composite);
-                    if !kind.holds(&value) {
+                    let Body(read) = map.next_value()?;
+                    if !read.holds(kind) {
+                        let value = read.value().map_err(de::Error::custom)?;
                         return Err(de::Error::custom(format!(
                             "{value:?} is not a {}",
                             kind.uri()
                         )));
                     }
-                    value
+                    if map.next_key::<de::IgnoredAny>()?.is_some() {
+                        return Err(de::Error::custom(TWO_TYPES));
+                    }
+                    return Ok(read);
                 }
                 // Any number (`number:`) or one a sized number type holds
                 // (`natural:8` .. `float:64`), read as its bare spelling reads and
@@ -634,66 +652,66 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 }
             };
         if map.next_key::<de::IgnoredAny>()?.is_some() {
-            return Err(de::Error::custom("a tagged value names one type"));
+            return Err(de::Error::custom(TWO_TYPES));
         }
-        Ok(value)
+        Ok(Read::Value(value))
     }
 
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Read, E> {
         self.visit_string(text.to_owned())
     }
 
-    fn visit_string<E: de::Error>(self, text: String) -> Result<Value, E> {
-        Ok(match Entity::from_str(&text) {
+    fn visit_string<E: de::Error>(self, text: String) -> Result<Read, E> {
+        Ok(Read::Value(match Entity::from_str(&text) {
             Ok(entity) => Value::Entity(entity),
             Err(_) => Value::String(text),
-        })
+        }))
     }
 
-    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<Value, E> {
-        Ok(Value::Boolean(boolean))
+    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<Read, E> {
+        Ok(Read::Value(Value::Boolean(boolean)))
     }
 
-    fn visit_u64<E: de::Error>(self, natural: u64) -> Result<Value, E> {
-        Ok(Value::UnsignedInt(natural.into()))
+    fn visit_u64<E: de::Error>(self, natural: u64) -> Result<Read, E> {
+        Ok(Read::Value(Value::UnsignedInt(natural.into())))
     }
 
-    fn visit_u128<E: de::Error>(self, natural: u128) -> Result<Value, E> {
-        Ok(Value::UnsignedInt(natural))
+    fn visit_u128<E: de::Error>(self, natural: u128) -> Result<Read, E> {
+        Ok(Read::Value(Value::UnsignedInt(natural)))
     }
 
-    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<Value, E> {
+    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<Read, E> {
         self.visit_i128(integer.into())
     }
 
-    fn visit_i128<E: de::Error>(self, integer: i128) -> Result<Value, E> {
-        Ok(match u128::try_from(integer) {
+    fn visit_i128<E: de::Error>(self, integer: i128) -> Result<Read, E> {
+        Ok(Read::Value(match u128::try_from(integer) {
             Ok(natural) => Value::UnsignedInt(natural),
             Err(_) => Value::SignedInt(integer),
-        })
+        }))
     }
 
-    fn visit_f64<E: de::Error>(self, float: f64) -> Result<Value, E> {
+    fn visit_f64<E: de::Error>(self, float: f64) -> Result<Read, E> {
         if float.is_nan() {
             return Err(E::custom("NaN is not a value"));
         }
-        Ok(Value::Float(float))
+        Ok(Read::Value(Value::Float(float)))
     }
 
-    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Value, E> {
-        Ok(Value::Bytes(bytes.to_vec()))
+    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Read, E> {
+        Ok(Read::Value(Value::Bytes(bytes.to_vec())))
     }
 
-    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Value, E> {
-        Ok(Value::Bytes(bytes))
+    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Read, E> {
+        Ok(Read::Value(Value::Bytes(bytes)))
     }
 
-    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Read, A::Error> {
         let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(byte) = seq.next_element::<u8>()? {
             bytes.push(byte);
         }
-        Ok(Value::Bytes(bytes))
+        Ok(Read::Value(Value::Bytes(bytes)))
     }
 }
 
@@ -712,12 +730,7 @@ impl Value {
             Value::Decimal(_) => ValueDataType::Decimal,
             Value::Record(_) => ValueDataType::Record,
             Value::Symbol(_) => ValueDataType::Symbol,
-            Value::Composite(composite) => match composite.kind() {
-                CompositeKind::Map => ValueDataType::Map,
-                // A set is typed as the list it is kept as, in its members'
-                // order, each once.
-                CompositeKind::List | CompositeKind::Set => ValueDataType::List,
-            },
+            Value::Composite(composite) => composite.kind().data_type(),
         }
     }
 
@@ -1029,6 +1042,7 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
             ValueDataType::Composite
             | ValueDataType::Map
             | ValueDataType::CompositeRecord
+            | ValueDataType::Tuple
             | ValueDataType::List => {
                 let value = Value::Composite(Composite::from_bytes(&value)?);
                 if !value_data_type.holds(&value) {
@@ -1698,7 +1712,7 @@ pub enum ValueDataType {
     F32 = 20,
     /// A number read as the nearest double-precision float: `float:64`.
     F64 = 21,
-    /// Any composite, a map or a list: `composite:` (see [`Composite`]).
+    /// Any composite, a map, a tuple, a list or a set: `composite:` (see [`Composite`]).
     /// The band every composite is keyed under, as every number is keyed
     /// under [`Number`](Self::Number).
     Composite = 22,
@@ -1708,13 +1722,15 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list: `composite:list`, and a set, a list kept in its members'
+    /// A list: `composite:list`, and a set, its members in their
     /// order, each once. Types a slot, never a key.
     List = 25,
     /// Any finite decimal, including whole numbers.
     Decimal = 27,
     /// Decimal view with a specified number of fractional places.
     DecimalPlaces(u32) = 28,
+    /// A tuple, `[a b]`: `composite:tuple`. Types a slot, never a key.
+    Tuple = 29,
 }
 
 /// No variant takes [`ValueDataType::ATOM_REFERENCE`]'s byte.
@@ -1768,11 +1784,12 @@ impl ValueDataType {
             Self::CompositeRecord => 24,
             Self::List => 25,
             Self::Decimal | Self::DecimalPlaces(_) => 27,
+            Self::Tuple => 29,
         }
     }
 
     /// Every unparameterized type, in discriminant order.
-    pub const ALL: [ValueDataType; 27] = [
+    pub const ALL: [ValueDataType; 28] = [
         ValueDataType::Bytes,
         ValueDataType::Entity,
         ValueDataType::Boolean,
@@ -1800,6 +1817,7 @@ impl ValueDataType {
         ValueDataType::CompositeRecord,
         ValueDataType::List,
         ValueDataType::Decimal,
+        ValueDataType::Tuple,
     ];
 
     /// The entity that names this type, such as `text:`.
@@ -1833,6 +1851,7 @@ impl ValueDataType {
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
+            ValueDataType::Tuple => "composite:tuple",
         })
     }
 
@@ -1868,6 +1887,7 @@ impl ValueDataType {
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
+            ValueDataType::Tuple => "composite:tuple",
         })
     }
 
@@ -1908,6 +1928,7 @@ impl ValueDataType {
             "composite:map" => Self::Map,
             "composite:record" => Self::CompositeRecord,
             "composite:list" => Self::List,
+            "composite:tuple" => Self::Tuple,
             "decimal:" => Self::Decimal,
             _ => return None,
         })
@@ -2015,13 +2036,14 @@ impl ValueDataType {
     }
 
     /// Whether this is one of the composite types: `composite:` and the
-    /// map, the record and the list in its band.
+    /// map, the record, the tuple and the list in its band.
     pub fn is_composite(self) -> bool {
         matches!(
             self,
             ValueDataType::Composite
                 | ValueDataType::Map
                 | ValueDataType::CompositeRecord
+                | ValueDataType::Tuple
                 | ValueDataType::List
         )
     }
@@ -2066,6 +2088,7 @@ impl ValueDataType {
         match self {
             ValueDataType::Map => composite.is_map(),
             ValueDataType::CompositeRecord => composite.is_record(),
+            ValueDataType::Tuple => composite.is_tuple(),
             ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
@@ -2100,7 +2123,9 @@ impl ValueDataType {
             }
             // Every composite is keyed in the composite's band (a record's
             // storage is the map's).
-            ValueDataType::Map | ValueDataType::List => ValueDataType::Composite,
+            ValueDataType::Map | ValueDataType::Tuple | ValueDataType::List => {
+                ValueDataType::Composite
+            }
             other => other,
         }
     }
@@ -2152,6 +2177,7 @@ impl Display for ValueDataType {
             ValueDataType::Map => write!(f, "Map"),
             ValueDataType::CompositeRecord => write!(f, "CompositeRecord"),
             ValueDataType::List => write!(f, "List"),
+            ValueDataType::Tuple => write!(f, "Tuple"),
             view => write!(f, "{}", view.uri()),
         }
     }
@@ -2183,6 +2209,7 @@ impl From<&u8> for ValueDataType {
             24 => ValueDataType::CompositeRecord,
             25 => ValueDataType::List,
             27 => ValueDataType::Decimal,
+            29 => ValueDataType::Tuple,
             // A lossy fallback for infallible callers; the key-parse path
             // rejects unknown discriminants before reaching this (see
             // `varkey::value_payload_len`), so no persisted-byte path relies

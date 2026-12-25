@@ -7,7 +7,7 @@ use dialog_effects::archive::*;
 use reqwest::StatusCode;
 use std::sync::Arc;
 
-use crate::S3Error;
+use crate::fetch::fetch;
 use crate::s3::{S3, S3Invocation};
 
 #[dialog_capability::provider]
@@ -31,16 +31,15 @@ impl Provider<S3Invocation<Get>> for S3 {
     async fn execute(&self, input: S3Invocation<Get>) -> Result<Option<Vec<u8>>, ArchiveError> {
         // Concurrent readers of one block through this site join a single
         // request; see `S3::gets`. The future owns its permit, so it
-        // outlives any one caller and whoever still cares drives it.
+        // outlives any one caller and whoever still cares drives it. The
+        // last of them to be dropped aborts it.
         let key = input.permit.url.to_string();
         let permit = input.permit;
         let (status, bytes) = self
             .gets()
             .join(key, move || async move {
-                let response = permit.send().await?;
-                let status = response.status().as_u16();
-                let bytes = response.bytes().await.map_err(S3Error::from)?;
-                Ok((status, Arc::new(bytes.to_vec())))
+                let (status, bytes) = fetch(permit).await?;
+                Ok((status.as_u16(), Arc::new(bytes.to_vec())))
             })
             .await?;
 

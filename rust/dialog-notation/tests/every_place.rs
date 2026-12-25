@@ -63,23 +63,30 @@ impl<E: Writer> Replica<E> {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&mut self.analyzer, text);
+        let checked = check(&self.analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
-        let (transaction, _) = stage(self.stack.transaction(), &checked, &self.operator).await?;
+        let (transaction, _) = stage(
+            self.stack.transaction(),
+            &self.analyzer,
+            &checked,
+            &self.operator,
+        )
+        .await?;
         transaction
             .commit()
             .publish()
             .perform(&self.operator)
             .await?;
         self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
         Ok(())
     }
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -96,14 +103,14 @@ impl<E: Writer> Replica<E> {
 
     /// How many deductions `select` says it left out.
     async fn left_out(&self, select: &str) -> Result<usize> {
-        let checked = check(&mut self.analyzer.clone(), select);
+        let checked = check(&self.analyzer, select);
         let answers = dialog_notation::answer(&self.stack, &checked, &self.operator).await;
         Ok(answers.forms.iter().map(|form| form.left_out.len()).sum())
     }
 
     /// `select`, kept current.
     fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&mut self.analyzer.clone(), select)
+        let query = check(&self.analyzer, select)
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -776,7 +783,7 @@ async fn it_builds_rows_by_member_in_a_commit_with_an_effect() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{}
 (claim (:n/seen* natural) :app.n/seen)
-(effect (?t :k/card {{:f0 ?x}} :in ?l) :name :app/seen (assert (?t :n/seen* ?x)))",
+(effect (?t :k/card {{:f0 ?x}} :in ?l) @name :app/seen (assert (?t :n/seen* ?x)))",
         wide.text()
     ))
     .await?;
@@ -937,9 +944,225 @@ async fn it_answers_alike_on_two_synced_peers(
     Ok(())
 }
 
+/// A number another read bound is found by a range of stored numbers, and a
+/// cell found so is elected across every layer: it answers once for each
+/// layer that holds the number it elects, as a read of the entity does.
+#[dialog_common::test]
+async fn it_reads_a_bound_number_once_for_each_place() -> Result<()> {
+    let text = format!(
+        "{CLAIMS}
+{PLACED}
+(claim (:n/raw float) :app.n/one)
+(deduce (?t :h/i* ?v) (w:1 :n/w* ?v :in _) (?t :n/one ?v :in _))
+(deduce (?t :h/j* ?v) (?t :n/one ?v :in _) (w:1 :n/w* ?v :in _))
+(deduce (?t :h/k* ?v) (?t :n/one ?v :in _))
+(assert (w:1 :n/w* 1 :in memory:a))
+(assert (w:1 :n/w* 1 :in memory:b))"
+    );
+    let mut replica = Replica::open("").await?;
+    for form in text.lines() {
+        replica.write(form).await?;
+    }
+    // Each cell's writes, two of one number and two of another, in turn.
+    let (a, b) = ("memory:a", "memory:b");
+    let cells: [(&str, &[(&str, &str)]); 7] = [
+        ("n:1", &[("1.5", a), ("1.5", b)]),
+        ("n:2", &[("1.0", a), ("1.5", b)]),
+        ("n:3", &[("1.5", a), ("2.5", b)]),
+        ("n:4", &[("2.5", a), ("1.5", b)]),
+        ("n:5", &[("1.0", a), ("1.0", b)]),
+        ("n:6", &[("1.5", b)]),
+        ("n:7", &[("1.0", b), ("1.5", a)]),
+    ];
+    for (entity, writes) in cells {
+        for (number, layer) in writes {
+            let write = format!("(assert ({entity} :n/raw {number} :in {layer}))");
+            replica.write(&write).await?;
+        }
+    }
+    for relation in ["h/i*", "h/j*", "h/k*"] {
+        let rows = replica.rows(&each(relation)).await?;
+        for (entity, writes) in cells {
+            // The number the cell elects across the layers, as it is stored.
+            let elected = replica
+                .rows(&format!("(select ({entity} :n/raw ?v :in _))"))
+                .await?;
+            assert_eq!(elected.len(), 1, "{entity}: {elected:?}");
+            let holds = |layer: &str| {
+                writes.iter().any(|(number, at)| {
+                    *at == layer && *number != "2.5" && elected[0].contains(number)
+                })
+            };
+            for layer in [a, b] {
+                let relation = relation.replace("h/", "in/");
+                let row = format!("({entity} :{relation} {{:at {layer} :x 1}})");
+                let found = rows.iter().filter(|found| **found == row).count();
+                let expected = usize::from(holds(layer));
+                assert_eq!(found, expected, "{relation} {entity} {layer}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
     #[cfg(feature = "integration-tests")]
     pub mod s3;
+}
+
+/// A definition of `members` relations of many values, each read with a
+/// blank in `within`, beside one value that it answers.
+fn blanks(members: usize, within: &str) -> String {
+    let mut text =
+        String::from("(claim (:n/x natural) :app.n/x)\n(claim (:k/full* natural) :app.k/full)\n");
+    let mut body = String::new();
+    for at in 0..members {
+        text += &format!("(claim (:n/b{at}* natural) :app.n/b{at})\n");
+        body += &format!(" (?t :n/b{at}* _{within})");
+    }
+    format!("{text}(deduce (?t :k/full* ?x) (?t :n/x ?x{within}){body})")
+}
+
+/// Two values of each of `members` relations, and the one answered, of
+/// `record` in `layer`.
+fn filled(members: usize, record: &str, layer: &str) -> String {
+    let mut text = format!("(assert ({record} :n/x 7 :in {layer}))\n");
+    for at in 0..members {
+        text += &format!(
+            "(assert ({record} :n/b{at}* 1 :in {layer}))\n(assert ({record} :n/b{at}* 2 :in {layer}))\n"
+        );
+    }
+    text
+}
+
+/// Blank members of two values each build rows in proportion to their
+/// number, in one layer and in two: asked anew and kept current. A row for
+/// each choice of values would be `2^32` (#1390).
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
+    let select = "(select (?t :k/full* ?x))";
+    for (within, layers) in [
+        ("", &[":memory"][..]),
+        (" :in _", &[":memory"][..]),
+        (" :in _", &[":memory", "memory:a"][..]),
+    ] {
+        for members in [16, 32] {
+            let said = format!("{members} members{within} over {layers:?}");
+            let mut replica = Replica::open(&blanks(members, within)).await?;
+            let mut kept = replica.keep(select)?;
+            kept.poll(&replica.operator).await?;
+            let mut held = Vec::new();
+            for layer in layers {
+                replica.write(&filled(members, "n:1", layer)).await?;
+                let before = rows_built();
+                if let Some(rows) = kept.poll(&replica.operator).await? {
+                    held = rows.iter().map(ToString::to_string).collect();
+                }
+                let built = rows_built() - before;
+                assert!(built <= 32 * members, "a poll built {built}: {said}");
+            }
+            let before = rows_built();
+            let rows = replica.rows(select).await?;
+            let built = rows_built() - before;
+            assert_eq!(rows, ["(n:1 :k/full* 7)"], "{said}");
+            assert_eq!(held, rows, "kept: {said}");
+            assert!(
+                (members..=16 * members).contains(&built),
+                "{built} built: {said}"
+            );
+            let count = replica.rows("(select (n:1 :k/full* (count ?x)))").await?;
+            assert_eq!(count, ["(n:1 :k/full* 1)"], "{said}");
+        }
+    }
+    Ok(())
+}
+
+/// Members of other kinds whose blank can meet several rows, over records
+/// apart: optional ones, ones a rule derives, concepts, and ones whose entity
+/// is a blank. A concept read by a pattern, `{:v _}`, and an entry read with
+/// a blank key, `{_ _}`, are not among them: each binds what it meets to a
+/// variable of the body, and still builds a row a choice of values.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
+    let members = 24;
+    for (declared, member) in [
+        ("", "(?t :n/b{at}* (option _))"),
+        (
+            "(claim (:d/r{at}* natural) :app.d/r{at}) (deduce (?t :d/r{at}* ?v) (?t :n/b{at}* ?v))",
+            "(?t :d/r{at}* _)",
+        ),
+        (
+            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(?t :c/k{at}* _)",
+        ),
+        // A blank entity, beside a blank and beside a constant.
+        ("", "(_ :n/b{at}* _)"),
+        ("", "(_ :n/b{at}* 1)"),
+        ("(claim (:n/o{at} natural) :app.n/o{at})", "(_ :n/o{at} _)"),
+        (
+            "(concept (?t :c/k{at}* {:v ?v}) (?t :n/b{at}* ?v))",
+            "(_ :c/k{at}* _)",
+        ),
+    ] {
+        let mut text = String::from(
+            "(claim (:n/x natural) :app.n/x)\n(claim (:k/full* natural) :app.k/full)\n",
+        );
+        let mut body = String::new();
+        for at in 0..members {
+            let at = at.to_string();
+            text += &format!("(claim (:n/b{at}* natural) :app.n/b{at})\n");
+            text += &declared.replace("{at}", &at);
+            body += &member.replace("{at}", &at);
+        }
+        let mut replica = Replica::open(&format!(
+            "{text}(deduce (?t :k/full* ?x) (?t :n/x ?x) {body})"
+        ))
+        .await?;
+        for record in ["n:1", "n:2", "n:3"] {
+            let mut text = filled(members, record, ":memory");
+            for at in 0..members {
+                if declared.contains(":n/o") {
+                    text += &format!("(assert ({record} :n/o{at} 1))\n");
+                }
+            }
+            replica.write(&text).await?;
+        }
+        let before = rows_built();
+        let rows = replica.rows("(select (?t :k/full* ?x))").await?;
+        let built = rows_built() - before;
+        assert_eq!(
+            rows,
+            ["(n:1 :k/full* 7)", "(n:2 :k/full* 7)", "(n:3 :k/full* 7)"],
+            "{member}"
+        );
+        assert!(
+            (members..=3 * 16 * members).contains(&built),
+            "{built} built: {member}"
+        );
+    }
+    Ok(())
+}
+
+/// The same in a commit whose effect reads the definition.
+#[dialog_common::test]
+async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Result<()> {
+    let members = 32;
+    let mut replica = Replica::open(&format!(
+        "{}
+(claim (:n/seen* natural) :app.n/seen)
+(effect (?t :k/full* ?x) @name :app/seen (assert (?t :n/seen* ?x)))",
+        blanks(members, "")
+    ))
+    .await?;
+    let before = rows_built();
+    replica.write(&filled(members, "n:1", ":memory")).await?;
+    let built = rows_built() - before;
+    assert!(built <= 64 * members, "{built} built");
+    assert_eq!(
+        replica.rows("(select (?t :n/seen* ?x))").await?,
+        ["(n:1 :n/seen* 7)"]
+    );
+    Ok(())
 }

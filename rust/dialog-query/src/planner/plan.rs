@@ -1,4 +1,5 @@
 use super::fit::Check;
+use crate::attribute::Cardinality;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
@@ -22,13 +23,13 @@ use crate::try_stream;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Environment, Premise, Term};
+use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::{Arc, Mutex};
 
@@ -336,6 +337,32 @@ impl Plan {
         }
     }
 
+    /// Whether this step can answer one binding with several rows: once for
+    /// each place it lies in ([`by_place`](Self::by_place)), or once for
+    /// each value, entity or key a blank of its meets. Each such step
+    /// multiplies the rows of the others.
+    pub(crate) fn repeats(&self) -> bool {
+        // Several entities and several keys can hold one value, however many
+        // values each of them holds.
+        let blank = |query: &DynamicAttributeQuery| {
+            query.of().is_blank()
+                || query.the().is_blank()
+                || (query.cardinality() == Cardinality::Many && query.is().is_blank())
+        };
+        self.by_place()
+            || match self {
+                Plan::Scan(_, query) => blank(query),
+                Plan::OptionalScan(_, query) => blank(query.query()),
+                // A rule can conclude several rows of one entity, whatever
+                // the concept's fields say of themselves.
+                Plan::Concept(_, query) => {
+                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
+                }
+                _ => false,
+            }
+    }
+
     /// Whether this step reads facts that may reach a rule: a formula, a
     /// constraint, a resolver, and a written-only scan read none.
     pub(crate) fn reads(&self) -> bool {
@@ -450,9 +477,9 @@ where
     Env: crate::Scope<'a>,
 {
     // An anti-join. The candidates are buffered, then either the
-    // negated relation is read once with nothing bound and the
-    // candidates are hashed against it on the variables they bind (many
-    // candidates, a relation not much larger), or every candidate is
+    // negated relation is read once, given the candidates' layers alone,
+    // and the candidates are hashed against it on the variables they bind
+    // (many candidates, a relation not much larger), or every candidate is
     // evaluated through the inner plan at once, each on its own behalf,
     // and those no result came back for pass. Evaluating the inner plan
     // once per candidate instead set the pipeline up, rules and all,
@@ -484,7 +511,7 @@ where
         // may hold a number where the premise reads by an entity. Reading
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
-        // nothing, so it reads by no candidate's value.)
+        // layers alone, so it reads by no other value of a candidate.)
         let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
@@ -522,11 +549,11 @@ where
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
-/// relation once with nothing bound and hashing the candidates against
-/// it on the variables both bind. `None` when the premise cannot be
-/// read unbound (a formula needing its inputs) or when a candidate
-/// leaves one of those variables without a value, in which case the
-/// per-candidate evaluation decides.
+/// relation once, with nothing bound but the layers the candidates read it
+/// in, and hashing the candidates against it on the variables both bind.
+/// `None` when the premise cannot be read so (a formula needing its
+/// inputs) or when a candidate leaves one of those variables without a
+/// value, in which case the per-candidate evaluation decides.
 async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
@@ -543,27 +570,60 @@ where
         // a candidate binds those, never the whole.
         .leaves()
         .filter_map(|term| term.name().map(String::from))
-        // A variable any candidate binds is part of the key; a candidate
-        // that leaves it without a value (absent, from an optional
-        // premise before the negation) has no key, and the candidates
-        // then go through the per-candidate evaluation, which reads an
-        // absent value as matching nothing.
+        // A variable any candidate binds is part of the key, also one that
+        // every candidate has absent (from an optional premise before the
+        // negation): left out, it would match anything. A candidate that
+        // leaves one without a value has no key, and the candidates then go
+        // through the per-candidate evaluation, which reads an absent value
+        // as matching nothing.
         .filter(|name| {
             candidates
                 .iter()
-                .any(|candidate| candidate.value_of(name).is_some())
+                .any(|candidate| candidate.get(name).is_some())
         })
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
-    let Ok(plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
+    // A number written out is met by what is stored, which the relation's
+    // rows, read through its type, no longer say.
+    if candidates
+        .iter()
+        .any(|candidate| shared.iter().any(|name| candidate.written(name)))
+    {
+        return Ok(None);
+    }
+    // The layers the candidates read in are given to the read, one seed for
+    // each choice of them the candidates make. Which layer a read is asked
+    // in decides what it answers: asked in none, it answers each row once,
+    // in one of the layers holding it, and a rule whose body names its own
+    // layers in theirs, where the same read asked in a candidate's layer
+    // answers there too.
+    let mut layers = premise.layers();
+    layers.retain(|name| shared.contains(name));
+    let mut bound = Environment::new();
+    for name in &layers {
+        bound.add(name.clone());
+    }
+    let Ok(mut plan) = Planner::from(vec![premise]).plan(&bound) else {
         return Ok(None);
     };
+    // Planned alone, a concept read no longer sees the constant that the
+    // rule ties a variable of it to, so the values it chooses among come
+    // from the plan it stands for.
+    if let Plan::Concept(Header { narrowing, .. }, _) = inner {
+        for step in &mut plan.steps {
+            if let Plan::Concept(header, _) = step {
+                header.narrowing = narrowing.clone();
+            }
+        }
+    }
     let key = |row: &Match| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         for name in &shared {
-            let value = row.value_of(name)?;
-            let encoded = serde_ipld_dagcbor::to_vec(value).ok()?;
+            // The value's identity: two reads of one number under two types
+            // meet here as they do where a row is matched
+            // ([`Asked::met_by`](crate::matching::Asked::met_by)).
+            let encoded = row.value_of(name)?.identity_key();
             bytes.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
             bytes.extend_from_slice(&encoded);
         }
@@ -576,15 +636,38 @@ where
         };
         keys.push(found);
     }
+    let mut chosen: HashSet<Vec<&Value>> = HashSet::new();
+    let mut seeds: Vec<Result<Match, EvaluationError>> = Vec::new();
+    for candidate in candidates {
+        // Every candidate has a key, so a value for each of these.
+        let layered: Vec<&Value> = layers
+            .iter()
+            .filter_map(|name| candidate.value_of(name))
+            .collect();
+        if chosen.insert(layered.clone()) {
+            let mut seed = Match::new();
+            for (name, layer) in layers.iter().zip(layered) {
+                seed.bind(&Term::<Any>::var(name.clone()), layer.clone())?;
+            }
+            seeds.push(Ok(seed));
+        }
+    }
     let output: Pin<Box<dyn Selection + 'a>> =
-        plan.evaluate_within(Match::new().seed(), env, descent.clone());
+        plan.evaluate_within(stream::iter(seeds), env, descent.clone());
     tokio::pin!(output);
+    // Counted for each choice of layers on its own: a relation several
+    // layers hold is read once in each, and is no larger for it.
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
-    let mut read = 0usize;
+    let mut read: HashMap<Vec<Vec<u8>>, usize> = HashMap::new();
     let mut present: HashSet<Vec<u8>> = HashSet::new();
     while let Some(row) = output.try_next().await? {
-        read += 1;
-        if read > limit {
+        let layered = layers
+            .iter()
+            .filter_map(|name| Some(row.value_of(name)?.identity_key()))
+            .collect();
+        let read = read.entry(layered).or_default();
+        *read += 1;
+        if *read > limit {
             return Ok(None);
         }
         if let Some(found) = key(&row) {
@@ -620,6 +703,11 @@ where
 /// float takes that float's nearest value ([`read_literals`]), under
 /// `unless` as outside it, so `(?v = 0.1)` and `unless (?v = 0.1)` ask
 /// one question.
+///
+/// So does the value of a variable an equality ties to a constant
+/// ([`TypeEnv::tied`]): `(?v = :a)` says which value `?v` is, so a read of
+/// it under `unless` elects among values of that kind, as it does with `:a`
+/// written in the variable's place.
 pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
     if types.is_empty() {
         return premise;
@@ -640,8 +728,43 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
         Premise::Unless(Negation(Proposition::Constraint(constraint))) => Premise::Unless(
             Negation(Proposition::Constraint(read_literals(constraint, types))),
         ),
+        Premise::Unless(Negation(Proposition::Attribute(query))) => {
+            let kind = query.is().name().and_then(|name| types.tied(name));
+            let kind = kind.and_then(|kind| tied_kind(query.is(), kind));
+            Premise::Unless(Negation(Proposition::Attribute(match kind {
+                Some(kind) => Box::new((*query).with_type(kind)),
+                None => query,
+            })))
+        }
+        Premise::Unless(Negation(Proposition::Concept(query))) => {
+            let terms = query.terms.map_terms(|term| {
+                term.name()
+                    .and_then(|name| Some((name, tied_kind(term, types.tied(name)?)?)))
+                    .map_or_else(
+                        || term.clone(),
+                        |(name, kind)| Term::typed_var(name.to_string(), kind),
+                    )
+            });
+            Premise::Unless(Negation(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: query.predicate,
+            })))
+        }
         unless @ Premise::Unless(_) => unless,
     }
+}
+
+/// What `term`, a variable tied to a constant whose value is of `tied`, reads
+/// under `unless`: the values of its own type that are of `tied`. `None`
+/// where it has none of them, or no fewer than it had, so it is left as it
+/// is written.
+fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
+    let Some(own) = term.kind() else {
+        return Some(tied.clone());
+    };
+    let membership = own.primitive_part();
+    let kept = membership.intersect(tied.primitive_part())?;
+    (kept != membership).then(|| Kind::from(kept))
 }
 
 /// `constraint` with each number written out on one side of a comparison
@@ -719,8 +842,12 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
             let maybe = *boxed;
             match maybe.is().name().and_then(|name| types.get(name)) {
                 Some(kind) if !kind.is_optional() => {
-                    let kind = kind.clone();
-                    Proposition::Attribute(Box::new(maybe.into_query().with_type(kind)))
+                    let query = maybe.into_query();
+                    let query = match query.is().kind() {
+                        Some(own) if own.is_optional() => query.with_type(own.required()),
+                        _ => query,
+                    };
+                    Proposition::Attribute(Box::new(narrow_attribute(query, types)))
                 }
                 _ => Proposition::OptionalAttribute(Box::new(maybe)),
             }
@@ -734,16 +861,24 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
             // boundary is the consuming premise's job: a narrowed
             // variable arriving Absent is filtered by whichever
             // scalar slot demanded it.)
-            let terms =
-                query
-                    .terms
-                    .map_terms(|term| match term.name().and_then(|name| types.get(name)) {
-                        Some(kind) => Term::typed_var(
-                            term.name().unwrap_or_default().to_string(),
-                            kind.clone(),
-                        ),
-                        None => term.clone(),
-                    });
+            // A field of a number type keeps it where the rule meets it
+            // with another, as an attribute read does ([`narrow_attribute`]).
+            let mut terms = Parameters::new();
+            for (param, term) in query.terms.iter() {
+                let stamped = term.name().and_then(|name| {
+                    let kind = types.get(name)?;
+                    let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
+                    let kind = match own {
+                        Some(own) if crosses_number_types(&own, kind) => match kind.is_optional() {
+                            true => own.optional(),
+                            false => own,
+                        },
+                        _ => kind.clone(),
+                    };
+                    Some(Term::typed_var(name.to_string(), kind))
+                });
+                terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
+            }
             Proposition::Concept(ConceptQuery {
                 terms,
                 predicate: query.predicate,
@@ -846,20 +981,30 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
         .kind()
         .is_some_and(|own| crosses_number_types(&own, kind))
     {
-        return query.exact_numbers();
+        return query;
     }
     query.with_type(kind.clone())
+}
+
+/// The type the field `name` of `concept` declares, when it declares one.
+fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
+    let (_, field) = concept.with().iter().find(|(field, _)| *field == name)?;
+    field.content_type().map(Kind::from)
 }
 
 /// Whether `inferred` holds numbers of none of the number types `own`
 /// holds, so it is the meet of `own` with another number type
 /// ([`Primitive::meet_values`]) and not a narrowing of it.
 fn crosses_number_types(own: &Kind, inferred: &Kind) -> bool {
-    let numbers = |kind: &Kind| kind.primitive_part().intersect(Primitive::NUMERIC);
     match (numbers(own), numbers(inferred)) {
         (Some(own), Some(inferred)) => own.intersect(inferred).is_none(),
         _ => false,
     }
+}
+
+/// The number types `kind` holds, if any.
+fn numbers(kind: &Kind) -> Option<Primitive> {
+    kind.primitive_part().intersect(Primitive::NUMERIC)
 }
 
 #[cfg(test)]

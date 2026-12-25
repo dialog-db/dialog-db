@@ -8,8 +8,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::phase::{Macro, Refusal};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, check, check_forms};
+use dialog_notation::{Analyzer, Checked, Error, Step, Syntax, check, check_forms};
 
 #[path = "support/session.rs"]
 mod session;
@@ -34,6 +35,7 @@ const BUSY: &str = "(deduce (?b :board/busy true) (?b :board/view ?v))";
 
 fn checked(analyzer: &mut Analyzer, text: &str) -> Result<Checked> {
     let checked = check(analyzer, text);
+    analyzer.applied(&checked);
     if let Some(refused) = checked.refusals().next() {
         bail!("refused: {}", refused.message);
     }
@@ -63,7 +65,8 @@ fn it_keeps_a_shape_once_the_rule_reading_it_as_stored_is_retracted() -> Result<
             _ => None,
         })
         .context("the rule reading the view")?;
-    let refused = check(&mut analyzer, VIEW);
+    let refused = check(&analyzer, VIEW);
+    analyzer.applied(&refused);
     assert!(
         matches!(
             &refusal(&refused),
@@ -105,7 +108,8 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
   (?i :card/view {:html ?h})
   (?i :card/title ?t))
 (view/html (?s :card/view ?h) (?s :card/name ?n) (?h = [:p ?n]))"#;
-    let checked = check_forms(&mut analyzer, document);
+    let checked = check_forms(&analyzer, document);
+    analyzer.applied(&checked);
     let refusals: Vec<Option<Error>> = checked
         .refusals()
         .map(|diagnostic| diagnostic.refusal.clone())
@@ -117,7 +121,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
         ),
         "{refusals:?}"
     );
-    let select = check(&mut analyzer, "(select (l:1 :list/view ?v))");
+    let select = check(&analyzer, "(select (l:1 :list/view ?v))");
     assert!(
         !select
             .steps()
@@ -159,5 +163,157 @@ async fn it_breaks_neither_a_shape_nor_a_rule_it_did_not_know_reads_it() -> Resu
     let (busy, diagnostics) = theirs.submit("(select (?b :board/busy ?x))").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(busy.is_empty(), "the rule reads nothing stored: {busy:?}");
+    Ok(())
+}
+
+/// The board's view, and a rule reading it as stored, checked by the same
+/// definitions, are each accepted. Once one has landed the other is out of
+/// date, whichever it is, and checked again it is refused: it would leave a
+/// rule on the branch that answers nothing.
+#[dialog_common::test]
+fn it_tells_a_check_from_before_another_document_landed() -> Result<()> {
+    let reads_a_shape: fn(&Error) -> bool =
+        |error| matches!(error, Error::Unsupported(said) if said.contains("app.board/view"));
+    let shapes_what_is_read: fn(&Error) -> bool =
+        |error| matches!(error, Error::Shape(ShapeError::Stored { .. }));
+    for (first, second, clash) in [
+        (VIEW, BUSY, reads_a_shape),
+        (BUSY, VIEW, shapes_what_is_read),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        checked(&mut analyzer, CLAIMS)?;
+        let landing = check(&analyzer, first);
+        let waiting = check(&analyzer, second);
+        assert!(landing.refusals().next().is_none(), "{first}");
+        assert!(waiting.refusals().next().is_none(), "{second}");
+        assert!(analyzer.is_current(&landing), "{first}");
+        assert!(analyzer.is_current(&waiting), "a check changes nothing");
+
+        analyzer.applied(&landing);
+        assert!(!analyzer.is_current(&waiting), "{second}");
+        let again = check(&analyzer, second);
+        assert!(analyzer.is_current(&again), "{second}");
+        assert!(
+            refusal(&again).as_ref().is_some_and(clash),
+            "{second}: {:?}",
+            refusal(&again)
+        );
+        assert!(again.steps().is_empty(), "nothing is installed");
+    }
+    Ok(())
+}
+
+/// A document of facts and selects defines nothing, so landing it puts no
+/// other check out of date. A definition does, and so does its retraction.
+#[dialog_common::test]
+fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, CLAIMS)?;
+    checked(&mut analyzer, "(claim (:board/tag* text) :app.board/tag)")?;
+    let waiting = check(&analyzer, VIEW);
+    for facts in [
+        r#"(assert (b:1 :board/name "Home"))"#,
+        r#"(retract (b:1 :board/name "Home"))"#,
+        "(select (?b :board/name ?n))",
+        "(select (?b :board/tag* (count ?t)))",
+        "(select (?b :board/name _) (?b :board/tag* (count ?t)))",
+    ] {
+        checked(&mut analyzer, facts)?;
+        assert!(analyzer.is_current(&waiting), "{facts}");
+    }
+    let busy = checked(&mut analyzer, BUSY)?;
+    assert!(!analyzer.is_current(&waiting), "a rule landed");
+    let rule = busy
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this()),
+            _ => None,
+        })
+        .context("the rule reading the view")?;
+    let waiting = check(&analyzer, CLAIMS);
+    checked(&mut analyzer, &format!("(retract {rule})"))?;
+    assert!(!analyzer.is_current(&waiting), "a rule was retracted");
+    Ok(())
+}
+
+/// Two copies of one analyzer, each told of another document, are not taken
+/// for each other: what one checked is out of date by the other.
+#[dialog_common::test]
+fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
+    let mut one = Analyzer::new()?;
+    checked(&mut one, CLAIMS)?;
+    let mut other = one.clone();
+    let shared = check(&one, "(select (?b :board/name ?n))");
+    assert!(other.is_current(&shared), "a copy holds the same");
+    checked(&mut one, VIEW)?;
+    checked(&mut other, BUSY)?;
+    let by_one = check(&one, "(select (?b :board/name ?n))");
+    assert!(one.is_current(&by_one));
+    assert!(!other.is_current(&by_one));
+    Ok(())
+}
+
+/// A rule that folds what a select folded before is checked before or after
+/// that select landed, and answers alike: what the select asked with is not
+/// on the branch, and the rule brings its own.
+#[dialog_common::test]
+async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
+    let claims = r#"(claim (:board/tag* text) :app.board/tag)
+        (claim (:board/tags {:n any}) :app.board/tags)
+        (assert (b:1 :board/tag* "a"))
+        (assert (b:1 :board/tag* "b"))"#;
+    let select = "(select (?b :board/tag* (count ?n)))";
+    let rule = "(concept (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
+    let mut answered = Vec::new();
+    for first in ["", select] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(claims).await?;
+        if !first.is_empty() {
+            notebook.submit(first).await?;
+        }
+        notebook.submit(rule).await?;
+        answered.push(notebook.submit("(select (?b :board/tags ?v))").await?.0);
+    }
+    assert_eq!(answered[0], ["(b:1 :board/tags {:n 2})"]);
+    assert_eq!(answered[1], answered[0]);
+    Ok(())
+}
+
+/// A macro that writes its form as it is.
+#[derive(Debug)]
+struct Same;
+
+impl Macro for Same {
+    fn word(&self) -> &str {
+        "view/same"
+    }
+
+    fn expand(&self, form: &Syntax) -> Result<Syntax, Refusal> {
+        Ok(form.clone())
+    }
+}
+
+/// What a host gives an analyzer beside documents, a macro, the policies it
+/// reads views under or the commands it serves, puts what was checked
+/// without it out of date.
+#[dialog_common::test]
+fn it_puts_a_check_out_of_date_by_what_a_host_gives() -> Result<()> {
+    let analyzer = Analyzer::new()?;
+    let waiting = check(&analyzer, "(select (?b :board/name ?n))");
+    assert!(analyzer.is_current(&waiting));
+    assert!(!analyzer.clone().with_macro(Same)?.is_current(&waiting));
+    assert!(
+        !analyzer
+            .clone()
+            .with_policies(dialog_html::policies())
+            .is_current(&waiting)
+    );
+    assert!(
+        !analyzer
+            .clone()
+            .serving(["app.board/reset"])
+            .is_current(&waiting)
+    );
     Ok(())
 }

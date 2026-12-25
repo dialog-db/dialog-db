@@ -27,7 +27,7 @@ use dialog_capability::Fork;
 use dialog_capability::Site;
 
 use crate::S3Error;
-use crate::flight::Flight;
+use crate::flight::WeakFlight;
 
 /// In-flight block GETs, joined by presigned URL.
 ///
@@ -37,8 +37,11 @@ use crate::flight::Flight;
 /// operator) that redeemed it, so a request signed for someone else carries
 /// a different URL and never joins.
 ///
+/// The requests are held weakly: one that every caller dropped is aborted,
+/// and does not stay here holding its connection.
+///
 /// Mutable reads (memory cells) deliberately do not come through here.
-pub(crate) type BlockGets = Flight<String, Result<(u16, Arc<Vec<u8>>), S3Error>>;
+pub(crate) type BlockGets = WeakFlight<String, Result<(u16, Arc<Vec<u8>>), S3Error>>;
 
 /// S3 direct-access site.
 ///

@@ -66,6 +66,12 @@
 //! layer, keep theirs, and so do effects whose only premise is their
 //! command. The fixtures ported their session facts to `:in :session` at
 //! the same time.
+//! One rule of the notebook's was recorded again when an equality came to
+//! have no first side (#1435): `(unless (?old = ?k))` and
+//! `(unless (?k = ?old))` are one premise, under one identity.
+//! The four effects of the grocery and haiku todo fixtures were recorded
+//! again when their names left their bodies (#1481); an effect's label is
+//! the attribute it fires on alone.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -143,8 +149,8 @@ fn documents() -> Vec<(&'static str, String)> {
 /// The entities of the rules `text` compiles to, in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(&mut analyzer, text);
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);
     }
@@ -169,7 +175,7 @@ const BEFORE: &[(&str, &[&str])] = &[
         "grocery",
         &[
             "deduce rule:Hhkk4PePpUbF3QabKvHqVWuHLxiWcG5WHpWrHRznsAhQ",
-            "induce rule:GYU7kfYDjSiB642kT2t4vYWDjypVyGbpDZh3KhGeQh6f",
+            "induce rule:5RRxkBHgZGoyVED2NHLxHkfvG54m1TNdxz2FrVJuBgQS",
         ],
     ),
     (
@@ -177,9 +183,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:AtX9smHVGfcH1BWXhBF3WvkyFQ5TUNV52x9mbC5ttjdi",
-            "induce rule:2zX8Fxy5uTkYTx5d3PXJ4UeJeTJVEMsCcvGfLRJCYuu9",
-            "induce rule:E21mtrf6rdZyKAwZWvAbXJxhcjyod623MpzhGwdv6QF3",
+            "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
+            "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
+            "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
         ],
     ),
     (
@@ -187,9 +193,9 @@ const BEFORE: &[(&str, &[&str])] = &[
         &[
             "deduce rule:FzhLNQ5B8AnbxwQKpt2XcZXtBvgYDRcfiFtxfbyZhu45",
             "deduce rule:87jM99si9XA8Nu69y6vuSLWyC6xCPN8btKbaL4yuohfZ",
-            "induce rule:AtX9smHVGfcH1BWXhBF3WvkyFQ5TUNV52x9mbC5ttjdi",
-            "induce rule:2zX8Fxy5uTkYTx5d3PXJ4UeJeTJVEMsCcvGfLRJCYuu9",
-            "induce rule:E21mtrf6rdZyKAwZWvAbXJxhcjyod623MpzhGwdv6QF3",
+            "induce rule:v6MrmTud8eAK3oFwikvk8fqAksQNd4FPxbtsdCh24xm",
+            "induce rule:ApreTRhdkqh8THQD9qDqjgA3kHNUrtDcqpsLJAjk7DNY",
+            "induce rule:CEqne857u3e2nJuhkTruMviKHTcCEsRGuJGn9cZAPHcK",
             "deduce rule:8kMd8mYUWwGXWffqt5WYL26femKxToXqRLofaWwe4AW",
             "induce rule:K4AFSGsKjbkMo1QNwoqzyoqK72MwzLjPsCDijtTTpLJ",
         ],
@@ -228,7 +234,7 @@ const BEFORE: &[(&str, &[&str])] = &[
             "induce rule:2mMXctxGtpDe5m7QFiCvQK67UsGwtQ4dBVPyg2eoZ32n",
             "induce rule:5X4ThrQEzh8mRCdaAqZqJqT2tKdun4gNMfYZ7uLkAj6s",
             "induce rule:DGNVQVUyGgoxQjuJWWtkd7wQFBcUP38EJDtJHN4w5gLy",
-            "induce rule:Ewf7UoVQvMGtGPwb67YXbFvzYKz9dbwVPcELCCuZGvmb",
+            "induce rule:6gWmsfcWhqDwpeAFp1LVq1iVKyemH6wagUiHNG261nTT",
             "induce rule:3uGyxETPfqsaFh9bLWt8AigsEYX98xqocmieiUuwq1oA",
             "induce rule:95DTpcQX5jpTqr2uYPLvDZrZnNDwLqiVBZCsV29LN9ZK",
         ],
@@ -323,8 +329,8 @@ fn the_rules_ported_to_effect_are_what_they_were_but_their_label() -> Result<()>
             .iter()
             .find(|(fixture, _)| fixture == name)
             .ok_or_else(|| anyhow::anyhow!("no fixture {name}"))?;
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = check(&mut analyzer, text);
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(&analyzer, text);
         anyhow::ensure!(
             checked.refusals().next().is_none(),
             "{name}: {:?}",

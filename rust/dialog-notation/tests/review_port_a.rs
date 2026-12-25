@@ -37,13 +37,18 @@ const CLAIMS: &str = r#"(claim (:t/rec {:b text :a integer :c (option text)}) :x
 /// a fresh analyzer (so `text` carries its claims).
 async fn rows(notebook: &Notebook, text: &str) -> Result<Vec<Syntax>> {
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&mut analyzer, text);
+    let checked = dialog_notation::check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {}", refused.message);
     }
-    let applied = dialog_notation::apply(&notebook.branch, &checked, &notebook.operator)
-        .await
-        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    let applied = dialog_notation::apply(
+        &mut analyzer,
+        &notebook.branch,
+        &checked,
+        &notebook.operator,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     let mut found = Vec::new();
     for form in applied.answers.forms {
         found.extend(

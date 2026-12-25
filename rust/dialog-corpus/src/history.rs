@@ -80,6 +80,9 @@ pub use query::*;
 mod skip;
 pub use skip::*;
 
+mod walked;
+pub use walked::*;
+
 mod log;
 pub use log::*;
 
@@ -102,6 +105,10 @@ impl From<HistoryError> for crate::DialogCorpusError {
             HistoryError::InvalidSignature(message) => Self::InvalidSignature(message),
             HistoryError::IncompleteHistory(message) => Self::IncompleteHistory(message),
             HistoryError::InvalidReference(message) => Self::InvalidKey(message),
+            HistoryError::NewerFormat { level, reads_up_to } => {
+                Self::NewerFormat { level, reads_up_to }
+            }
+            HistoryError::UnknownField { code } => Self::UnknownField { code },
         }
     }
 }

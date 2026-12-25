@@ -44,10 +44,12 @@ fn claims(one: &str, other: &str) -> String {
 /// with.
 fn rules(claims: &str, text: &str) -> Result<Result<Vec<String>, Option<Error>>> {
     let mut analyzer = Analyzer::new()?;
-    if let Some(refused) = check(&mut analyzer, claims).refusals().next() {
+    let declared = check(&analyzer, claims);
+    if let Some(refused) = declared.refusals().next() {
         return Err(anyhow!("{claims}: {}", refused.message));
     }
-    let checked = check(&mut analyzer, text);
+    analyzer.applied(&declared);
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Ok(Err(refused.refusal.clone()));
     }
@@ -113,7 +115,7 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
                 .submit(&format!(
                     "(concept (?x :k/v* {{:a ?v}}) (?x :c/v* ({one} ?v)))
                      (deduce (?t :out/v* ?v) (?t :c/v* ({one} ?v)))
-                     (effect (?t :c/v* ({one} ?v)) :name :app/e (assert (?t :out/w* ?v)))"
+                     (effect (?t :c/v* ({one} ?v)) @name :app/e (assert (?t :out/w* ?v)))"
                 ))
                 .await
                 .map_err(|error| error.context(format!("{one} {other}")))?;
@@ -160,8 +162,9 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
 /// The message `text` is refused with beside `claims`.
 fn said(claims: &str, text: &str) -> Result<(Option<Error>, String)> {
     let mut analyzer = Analyzer::new()?;
-    check(&mut analyzer, claims);
-    let checked = check(&mut analyzer, text);
+    let declared = check(&analyzer, claims);
+    analyzer.applied(&declared);
+    let checked = check(&analyzer, text);
     let refused = checked.refusals().next();
     refused
         .map(|refused| (refused.refusal.clone(), refused.message.clone()))
@@ -184,6 +187,31 @@ fn it_says_the_type_as_written() -> Result<()> {
         "{refused:?}"
     );
     assert!(message.contains("(option (any ?v)): a member"), "{message}");
+
+    // Where no record is read the word says nothing, as `(option ?v)`
+    // says there: a head takes it, and an entry of a collection is
+    // refused as the bare one is.
+    let claims = "(claim (:s/q* {:n text :v any}) :xyz.s/q)
+        (claim (:o/r* {:n text :v (option any)}) :xyz.o/r)
+        (claim (:s/k* {text any}) :xyz.s.k)
+        (claim (:out/v* any) :xyz.out/v)";
+    let head = |value: &str| {
+        rules(
+            claims,
+            &format!(
+                "(deduce (?t :o/r* {{:n ?n :v (option {value})}}) (?t :s/q* {{:n ?n :v ?v}}))"
+            ),
+        )
+    };
+    assert!(head("?v")?.is_ok());
+    assert_eq!(head("(any ?v)")?, head("?v")?);
+    let entry = |value: &str| {
+        said(
+            claims,
+            &format!("(deduce (?t :out/v* ?v) (?t :s/k* {{?k (option {value})}}))"),
+        )
+    };
+    assert_eq!(entry("(any ?v)")?, entry("?v")?);
     Ok(())
 }
 
@@ -209,5 +237,118 @@ async fn it_keeps_an_installed_rule_beside_a_later_claim() -> Result<()> {
     let mut both = notebook.submit(read).await?.0;
     both.sort();
     assert_eq!(both, ["(t:1 :out/v* \"any\")", "(t:1 :out/v* \"text\")"]);
+    Ok(())
+}
+
+/// Over a concept no claim is written for, `(any ?v)` says nothing: a rule
+/// that reads by it is the one that writes `?v`, with one verdict, and a
+/// member read so is as much there. `(keyword ?v)` is a keyword to what it
+/// is written into, and the entity a keyword is to the rule: it is judged as
+/// `(entity ?v)` anywhere but into a `keyword`.
+#[dialog_common::test]
+fn it_types_the_value_of_a_concept_no_claim_is_written_for() -> Result<()> {
+    const CONCEPTS: &str = "(claim (:c/any any) :xyz.c/any) (claim (:c/t text) :xyz.c/t)
+        (claim (:out/any* any) :xyz.out/any) (claim (:out/text* text) :xyz.out/text)
+        (claim (:out/done* [:done]) :xyz.out/done) (claim (:out/key {text [:done]}) :xyz.out.key)
+        (concept (?t :k/v ?v) (?t :c/any ?v))
+        (concept (?t :k/r {:m ?v}) (?t :c/any ?v))
+        (concept (?t :k/own {:m ?v}) (?t :c/any ?v))";
+    let refusal =
+        |text: &str| -> Result<Option<Error>> { Ok(rules(CONCEPTS, text)?.err().flatten()) };
+    for read in ["(?t :k/v VALUE)", "(?t :k/r {:m VALUE})"] {
+        for write in [
+            "(deduce (?t :out/any* ?v) READ)",
+            "(deduce (?t :out/text* ?v) READ)",
+            "(deduce (?t :out/done* ?v) READ)",
+            "(deduce (?t :out/key {?k ?v}) (?t :c/t ?k) READ)",
+            "(effect (?t :c/t ?k) @name :app/e READ (retract (?t :out/done* ?v)))",
+            "(effect (?t :c/t ?k) @name :app/e READ (assert (?t :out/key {?k ?v})))",
+            "(concept (?t :k/new {:m ?v}) READ)",
+            "(concept (?t :k/own {:m ?v}) (?t :k/own {:m VALUE}) READ)",
+        ] {
+            let text = |value: &str| write.replace("READ", read).replace("VALUE", value);
+            let judged = |value: &str| rules(CONCEPTS, &text(value));
+            let (any, bare) = (judged("(any ?v)")?, judged("?v")?);
+            match (&any, &bare) {
+                (Err(any), Err(bare)) => assert_eq!(
+                    any.as_ref().map(std::mem::discriminant),
+                    bare.as_ref().map(std::mem::discriminant),
+                    "{}: {any:?}, {bare:?}",
+                    text("(any ?v)")
+                ),
+                _ => assert_eq!(any, bare, "{}", text("(any ?v)")),
+            }
+            let (keyword, entity) = (judged("(keyword ?v)")?, judged("(entity ?v)")?);
+            assert_eq!(keyword.is_ok(), entity.is_ok(), "{keyword:?} {entity:?}");
+            if keyword.is_ok() {
+                assert_eq!(keyword, entity, "{}", text("(keyword ?v)"));
+            }
+        }
+        let into = format!("(deduce (?t :out/text* ?v) {read})").replace("VALUE", "(keyword ?v)");
+        assert!(
+            matches!(refusal(&into)?, Some(Error::Mistyped(_))),
+            "{into}"
+        );
+        let listed =
+            format!("(effect (?t :c/t ?k) @name :app/e {read} (retract (?t :out/done* ?v)))")
+                .replace("VALUE", "(any ?v)");
+        assert!(
+            matches!(refusal(&listed)?, Some(Error::Unlisted(_))),
+            "{listed}"
+        );
+    }
+    Ok(())
+}
+
+/// A value written `(keyword ?v)` is taken into a claim of `keyword`, read
+/// of a concept no claim is written for or of a claim of `any`, whole or by
+/// member, and answers as `?v` does.
+#[dialog_common::test]
+async fn it_takes_a_value_written_a_keyword_into_a_claim_of_keyword() -> Result<()> {
+    const BASE: &str = "(claim (:c/k* keyword) :xyz.c/k) (claim (:c/any* any) :xyz.c/k)
+        (claim (:c/r* {:m any}) :xyz.c/r) (claim (:c/go text) :xyz.c/go)
+        (claim (:out/k* keyword) :xyz.out/k) (claim (:k/z* {:m keyword}) :xyz.k/z)
+        (concept (?x :k/p* ?v) (?x :c/k* ?v)) (concept (?x :k/r* {:m ?v}) (?x :c/k* ?v))
+        (assert (c:1 :c/k* :done)) (assert (c:1 :c/r* {:m :done})) (assert (c:1 :c/go \"go\"))";
+    for read in [
+        "(?x :k/p* VALUE)",
+        "(?x :k/r* {:m VALUE})",
+        "(?x :c/any* VALUE)",
+        "(?x :c/r* {:m VALUE})",
+    ] {
+        for (write, select, row) in [
+            (
+                "(deduce (?x :out/k* ?v) READ)",
+                "(select (?x :out/k* ?v))",
+                "(c:1 :out/k* :done)",
+            ),
+            (
+                "(concept (?x :k/z* {:m ?v}) READ)",
+                "(select (?x :k/z* ?v))",
+                "(c:1 :k/z* {:m :done})",
+            ),
+        ] {
+            for value in ["?v", "(any ?v)", "(keyword ?v)"] {
+                let text = write.replace("READ", read).replace("VALUE", value);
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(BASE).await?;
+                notebook
+                    .submit(&text)
+                    .await
+                    .map_err(|error| anyhow!("{text}: {error:#}"))?;
+                assert_eq!(notebook.submit(select).await?.0, [row], "{text}");
+            }
+        }
+        for form in ["assert", "retract"] {
+            let text =
+                format!("(effect (?x :c/go ?g) @name :app/e {read} ({form} (?x :out/k* ?v)))")
+                    .replace("VALUE", "(keyword ?v)");
+            assert!(
+                rules(BASE, &text)?.is_ok(),
+                "{text}: {:?}",
+                rules(BASE, &text)?
+            );
+        }
+    }
     Ok(())
 }

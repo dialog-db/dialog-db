@@ -52,18 +52,16 @@ const ASKED: &str = r#"
 "#;
 
 /// A branch, its session, and `text` checked with nothing refused.
-async fn opened(text: &str) -> Result<(Operator, Branch, Checked)> {
+async fn opened(text: &str) -> Result<(Operator, Branch, Analyzer, Checked)> {
     let (session, peer) = test_session_with_peer().await;
     let repo = test_repo(&session, &peer).await;
     let branch = repo.branch("main").open().perform(&session).await?;
-    let checked = check(
-        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
-        text,
-    );
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         return Err(anyhow!("{text} is refused: {refused:?}"));
     }
-    Ok((session, branch, checked))
+    Ok((session, branch, analyzer, checked))
 }
 
 /// Every `xyz.todo/title`, as `this` and `value`.
@@ -86,13 +84,14 @@ async fn joined<T>(task: JoinHandle<Result<T>>) -> Result<T> {
 /// `apply`, each spawned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn it_stages_answers_and_applies_in_a_spawned_task() -> Result<()> {
-    let (session, branch, checked) = opened(DOCUMENT).await?;
+    let (session, branch, analyzer, checked) = opened(DOCUMENT).await?;
     let stack = branch.stack().perform(&session).await?;
 
     let staged = tokio::spawn({
         let (session, stack, checked) = (session.clone(), stack.clone(), checked.clone());
+        let analyzer = analyzer.clone();
         async move {
-            let (_, report) = stage(stack.transaction(), &checked, &session).await?;
+            let (_, report) = stage(stack.transaction(), &analyzer, &checked, &session).await?;
             Ok(report.forms.len())
         }
     });
@@ -100,8 +99,9 @@ async fn it_stages_answers_and_applies_in_a_spawned_task() -> Result<()> {
 
     let staged = tokio::spawn({
         let (session, branch, checked) = (session.clone(), branch.clone(), checked.clone());
+        let analyzer = analyzer.clone();
         async move {
-            let (_, report) = stage(branch.transaction(), &checked, &session).await?;
+            let (_, report) = stage(branch.transaction(), &analyzer, &checked, &session).await?;
             Ok(report.forms.len())
         }
     });
@@ -109,8 +109,9 @@ async fn it_stages_answers_and_applies_in_a_spawned_task() -> Result<()> {
 
     let applied = tokio::spawn({
         let (session, branch, checked) = (session.clone(), branch.clone(), checked.clone());
+        let mut analyzer = analyzer.clone();
         async move {
-            let applied = apply(&branch, &checked, &session).await?;
+            let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
             Ok(applied.answers.forms.len())
         }
     });
@@ -127,8 +128,8 @@ async fn it_stages_answers_and_applies_in_a_spawned_task() -> Result<()> {
 /// `Read::read` of a branch, a stack and both transactions, each spawned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn it_reads_each_store_in_a_spawned_task() -> Result<()> {
-    let (session, branch, checked) = opened(DOCUMENT).await?;
-    apply(&branch, &checked, &session).await?;
+    let (session, branch, mut analyzer, checked) = opened(DOCUMENT).await?;
+    apply(&mut analyzer, &branch, &checked, &session).await?;
     let stack = branch.stack().perform(&session).await?;
 
     let read = tokio::spawn({
@@ -167,7 +168,7 @@ async fn it_reads_each_store_in_a_spawned_task() -> Result<()> {
 /// standing select and a watched view, each spawned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn it_reads_and_polls_live_in_a_spawned_task() -> Result<()> {
-    let (session, branch, checked) = opened(ASKED).await?;
+    let (session, branch, _, checked) = opened(ASKED).await?;
     let select = checked
         .steps()
         .iter()

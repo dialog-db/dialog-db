@@ -60,6 +60,10 @@ use crate::syntax::{self, Parameters, Syntax};
 pub enum Step {
     /// Facts to assert.
     Assert(ConceptStatement),
+    /// A fact about a definition under `dialog.meta/`, said on its form
+    /// with a key of no namespace, `@name :todo/card`: the engine's own to
+    /// write.
+    Relate(crate::relate::Meta),
     /// Facts to retract.
     Retract(ConceptStatement),
     /// A command to issue: facts that hold for one round.
@@ -91,14 +95,13 @@ pub enum Step {
     /// format goes whole, which encoding the rule again would not find.
     Unrule(Entity),
     /// The stored effects to revoke, `(retract (effect :todo/toggle!
-    /// :name :app.todo/flip))`: every inductive rule stored firing on
-    /// `trigger`, an attribute, whose body calls it `name`, or every one
-    /// firing on it where `name` is `None`, `:name _`. Each is retracted
-    /// as [`Unrule`](Step::Unrule) retracts a rule. They are found where
-    /// the document is applied, by the `dialog.rule/trigger` index, and
-    /// told by the name the body holds, never by a `dialog.rule/name`
-    /// fact: a peer may have written one the body does not hold. None is
-    /// no error.
+    /// @name :app.todo/flip))`: every inductive rule stored firing on
+    /// `trigger`, an attribute, that is called `name`, or every one firing
+    /// on it where `name` is `None`, `@name _`. Each is retracted as
+    /// [`Unrule`](Step::Unrule) retracts a rule. They are found where the
+    /// document is applied, by the `dialog.rule/trigger` index, and told
+    /// by the `dialog.meta/name` facts beside them: an effect of several
+    /// names is taken whole by any of them. None is no error.
     Revoke {
         /// The attribute the effects fire on.
         trigger: String,
@@ -472,6 +475,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            only: Vec::new(),
             deduced: None,
             layer: None,
             key: None,
@@ -1195,7 +1199,7 @@ fn label(key: &str) -> bool {
         })
 }
 
-/// A value, as the tree that says it. A list is said as `[a b]`, and a
+/// A value, as the tree that says it. A tuple is said as `[a b]` and a
 /// set as `#{a b}`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
@@ -1233,6 +1237,11 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
+        // Parentheses are not data without a quote, and a quoted form is
+        // the map of the form, so a list has no written form. It stays the
+        // value it is, and is shown as what has none (see
+        // `Syntax::printed`): a tree would read back as something else.
+        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -1597,7 +1606,7 @@ fn compiled_under(
             Some((trigger, name)) => Ok(vec![Step::Revoke { trigger, name }]),
             None => Err(Error::Refused(format!(
                 "{form}: an effect is revoked by its trigger and its name, `(retract (effect \
-                 :todo/toggle! :name :app.todo/flip))`"
+                 :todo/toggle! @name :app.todo/flip))`"
             ))),
         };
     }
@@ -1693,6 +1702,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
+                only: Vec::new(),
                 deduced: None,
                 layer: None,
                 key: None,
@@ -2031,6 +2041,7 @@ pub(crate) fn rule_of(
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
+                only: Vec::new(),
                 deduced: None,
                 layer: None,
                 key: None,
@@ -2045,6 +2056,21 @@ pub(crate) fn rule_of(
 /// command's.
 fn on_channel(read: &Read) -> bool {
     read.fields.iter().all(Field::on_channel)
+}
+
+/// The attribute the entry of the collection `domain` at `key` is written
+/// under, or the refusal of a key the collection cannot hold.
+pub(crate) fn entry(
+    domain: &str,
+    keyed: dialog_query::Keyed,
+    key: &str,
+) -> Result<dialog_corpus::Relation, Error> {
+    let symbol = domain
+        .parse()
+        .map_err(|error| refused("the collection", error))?;
+    dialog_query::The::collection(symbol, keyed)
+        .entry(key)
+        .map_err(|error| refused("the key", error))
 }
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
@@ -2107,7 +2133,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     }
 }
 
-/// The pattern a struct or a list is, a list written `[a b]`, and a
+/// The pattern a struct or a tuple, written `[a b]`, is, and a
 /// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
@@ -2149,8 +2175,8 @@ fn shape(
             ))),
         }
     }
-    /// The list `items` are, and `... ?run` after them for the ones
-    /// after them, as a list.
+    /// The tuple `items` are, and `... ?run` after them for the ones after
+    /// them, as a tuple.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
@@ -2176,15 +2202,15 @@ fn shape(
             }
             None => None,
         };
-        let list = ListPattern::new(
+        let tuple = ListPattern::tuple(
             items
                 .into_iter()
                 .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
         Ok(match run {
-            Some(run) => list.with_run(run),
-            None => list,
+            Some(run) => tuple.with_run(run),
+            None => tuple,
         }
         .into())
     }
@@ -2244,8 +2270,7 @@ fn shape(
                 }
                 .into()
             }
-            // `[a b]` is the list of what it holds: the data model has no
-            // tuple, so a tuple where a value stands is a list.
+            // `[a b]` is the tuple of what it holds.
             Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
             // value `syntax/read` gives as its tree, so a `?t` in it is a
@@ -2269,8 +2294,9 @@ fn shape(
                 // A record a query reports its row as holds a column only
                 // a field that may be missing binds as `(option ?c)`: the
                 // record is built, never taken apart, so the member is of
-                // any type, and left out where the column is absent.
-                if let (Syntax::Variable(variable), false) = (inner, open) {
+                // any type, and left out where the column is absent. One a
+                // read takes apart with no type is a value or absent.
+                if let Syntax::Variable(variable) = inner {
                     let Variable::Variable {
                         name: Some(named), ..
                     } = name(Some(variable))
@@ -2282,6 +2308,17 @@ fn shape(
                         dialog_query::type_system::Type::Primitive(
                             dialog_query::type_system::Primitive::ANY,
                         ),
+                    )));
+                }
+                if let Some((cases, Syntax::Variable(variable))) = crate::phase::listing(inner)
+                    && let Variable::Variable {
+                        name: Some(named), ..
+                    } = name(Some(variable))
+                {
+                    let kind = among(entity_kind().optional(), &cases)?;
+                    return Ok(Pattern::Term(Variable::<Any>::typed_var(
+                        named.to_string(),
+                        kind,
                     )));
                 }
                 let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
@@ -2344,7 +2381,17 @@ fn shape(
                 let Variable::Variable { name: named, .. } = hole else {
                     return Err(Error::Refused(format!("{node} types a constant")));
                 };
-                Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
+                let named = named.map(|named| named.to_string());
+                Pattern::Term(match crate::phase::listing(node) {
+                    Some((cases, _)) => {
+                        let kind = among(entity_kind(), &cases)?;
+                        match named {
+                            Some(name) => Variable::<Any>::typed_var(name, kind),
+                            None => Variable::<Any>::blank().with_kind(kind),
+                        }
+                    }
+                    None => typed_member(word, named)?,
+                })
             }
             // An aggregator folds the whole value a read gives, or a
             // field of a concept's head: anywhere else, it is refused.
@@ -2363,10 +2410,13 @@ fn shape(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
-            Syntax::Application(..) => {
+            // Parentheses are not data without a quote, so no list is
+            // written this way.
+            Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
-                     is quoted, `'(todo ?t)`"
+                    "{node} where a value stands: parentheses are not data without a \
+                     quote. A value of several items is `[1 2 3]`, and a form as data is \
+                     quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -2387,10 +2437,36 @@ fn shape(
     walk(form, name, open)
 }
 
+/// The engine's type of an entity, a keyword's.
+pub(crate) fn entity_kind() -> dialog_query::type_system::Type {
+    dialog_query::types::Type::Entity.into()
+}
+
+/// `kind`, an entity's, narrowed to the `cases` a listing names.
+pub(crate) fn among<S: AsRef<str>>(
+    kind: dialog_query::type_system::Type,
+    cases: &[S],
+) -> Result<dialog_query::type_system::Type, Error> {
+    let entities = cases
+        .iter()
+        .map(|case| {
+            format!("{}:", case.as_ref())
+                .parse::<Entity>()
+                .map_err(|error| refused("the case", error))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    kind.with_among(entities)
+        .ok_or_else(|| Error::Refused("a listing of no case, which holds no value".into()))
+}
+
 /// A variable of a member that may be missing, of the type `word`: what
-/// the engine reads an absent member by.
+/// the engine reads an absent member by. One that is there is read as
+/// [`typed_member`] reads it, a sized number through its size.
 fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
-    Ok(match crate::primitive::sized(word).0 {
+    if let Some(kind) = sized_number(word) {
+        return Ok(Variable::<Any>::typed_var(name, kind.optional()));
+    }
+    Ok(match word {
         "text" => Variable::<Option<String>>::var(name).into(),
         "boolean" => Variable::<Option<bool>>::var(name).into(),
         "entity" => Variable::<Option<Entity>>::var(name).into(),
@@ -2423,7 +2499,7 @@ fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
 /// float ([`sized_float`]) or a sized natural or integer, `natural8` to
 /// `integer128`: a type reading every number through the size. `None`
 /// for every other word.
-fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
+pub(crate) fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
     if !crate::phase::resolve::sized_number(word) {
         return None;
     }
@@ -2741,14 +2817,7 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 "dictionary" => dialog_query::Keyed::Dictionary,
                 _ => dialog_query::Keyed::Sequence,
             };
-            let symbol = domain
-                .parse()
-                .map_err(|error| refused("the collection", error))?;
-            entry = Some(
-                dialog_query::The::collection(symbol, keyed)
-                    .entry(key)
-                    .map_err(|error| refused("the key", error))?,
-            );
+            entry = Some(self::entry(domain, keyed, key)?);
             written["the"] = json!(format!("{domain}/entry"));
         }
         let descriptor: AttributeDescriptor =
@@ -3224,7 +3293,14 @@ impl Scope {
         let mut terms = Map::new();
         terms.insert("this".into(), self.term(&read.entity, None)?);
         for field in &read.fields {
-            let mut term = self.term(&field.term, field.kind.as_deref())?;
+            let mut term = match (&field.term, field.kind.as_deref()) {
+                // The field's attribute says its type, not which cases the
+                // read asks for.
+                (Term::Variable(_) | Term::Blank, Some(kind)) if !field.only.is_empty() => {
+                    self.typed(&field.term, kind, &field.only)?
+                }
+                (term, kind) => self.term(term, kind)?,
+            };
             if let Some((key, _)) = &field.key {
                 term = json!({ "the": self.term(key, None)?, "is": term });
             }
@@ -3310,7 +3386,9 @@ impl Scope {
             terms.insert("key".into(), self.term(key, None)?);
         }
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => self.typed(&field.term, kind)?,
+            (Term::Variable(_) | Term::Blank, Some(kind)) => {
+                self.typed(&field.term, kind, &field.only)?
+            }
             // A number read where a sized float stands is the stored
             // numbers that read as it: the engine's pin of the value under
             // the type, which scans the interval of them and keeps those.
@@ -3372,13 +3450,16 @@ impl Scope {
 
     /// `term`, a variable or a blank, as the engine's term of the claim
     /// type `kind`: what a read of a fact's value binds, read through
-    /// the claim's type.
-    fn typed(&mut self, term: &Term, kind: &str) -> Result<Json, Error> {
+    /// the claim's type, and narrowed to the cases `only` lists, if any.
+    fn typed(&mut self, term: &Term, kind: &str, only: &[String]) -> Result<Json, Error> {
         let mut term = self.term(term, Some(kind))?;
         let corpus: dialog_query::types::Type = serde_json::from_value(json!(type_uri(kind)))
             .map_err(|error| refused("the type", error))?;
-        let kind = serde_json::to_value(dialog_query::type_system::Type::from(corpus))
-            .map_err(|error| refused("the type", error))?;
+        let mut kind = dialog_query::type_system::Type::from(corpus);
+        if !only.is_empty() {
+            kind = among(kind, only)?;
+        }
+        let kind = serde_json::to_value(kind).map_err(|error| refused("the type", error))?;
         if let Some(variable) = term.get_mut("?").and_then(Json::as_object_mut) {
             variable.insert("type".into(), kind);
         }
@@ -3426,7 +3507,9 @@ impl Scope {
         // engine reads it as that type or missing. The head takes no `as`:
         // an older build's rule decoding refuses a field it does not know.
         let is = match (&field.term, field.kind.as_deref()) {
-            (Term::Variable(_) | Term::Blank, Some(kind)) => self.typed(&field.term, kind)?,
+            (Term::Variable(_) | Term::Blank, Some(kind)) => {
+                self.typed(&field.term, kind, &field.only)?
+            }
             (term, kind) => self.term(term, kind)?,
         };
         terms.insert("is".into(), is);
@@ -3508,14 +3591,19 @@ impl Scope {
             }
             // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
             // engine's `coalesce`, `is:` the source where it has a value
-            // and the fallback where it is absent.
+            // and the fallback where it is absent. `as:` is the type of what
+            // it gives: a row it gives another is no match.
             "coalesce" if result.is_none() => {
                 let mut cells = Map::new();
                 for cell in ["source", "fallback", "is"] {
                     let term = formula
                         .at(cell)
                         .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
-                    cells.insert(cell.into(), self.term(term, None)?);
+                    let term = match (cell, formula.at("as")) {
+                        ("is", Some(Term::Symbol(kind))) => self.typed(term, kind, &[])?,
+                        _ => self.term(term, None)?,
+                    };
+                    cells.insert(cell.into(), term);
                 }
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
@@ -4320,6 +4408,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         pick: None,
                         cardinality: None,
                         listed: Vec::new(),
+                        only: Vec::new(),
                         deduced: None,
                         layer: None,
                         key: None,
@@ -4347,6 +4436,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     pick: None,
                     cardinality: None,
                     listed: Vec::new(),
+                    only: Vec::new(),
                     deduced: None,
                     layer: None,
                     key: None,
@@ -4377,6 +4467,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            only: Vec::new(),
             deduced: None,
             layer: None,
             key: None,
@@ -4419,6 +4510,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            only: Vec::new(),
             deduced: None,
             layer: None,
             key: None,

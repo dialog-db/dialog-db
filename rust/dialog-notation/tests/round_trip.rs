@@ -96,6 +96,19 @@ const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/it
                                          :is {:title (text ?title) :done (boolean _) ... _}})}
          :assert #{(:memory claim/one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
 
+/// A sized number type wherever a premise says one: a member of a record,
+/// one that may be missing, and a type alone, which must hold or must not.
+const SIZED: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+                                         :is {:count (natural8 ?count)
+                                              :rest (option (integer16 ?rest))}})}
+         :assert #{(:memory claim/one {:the :demo.grocery/pair :of ?item
+                                       :is {:count ?count :rest (option ?rest)}})}})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/count :of ?item :is ?count})
+                   (_ claim/many {:the :demo.grocery/price :of ?item :is ?price})
+                   (natural8 ?count)
+                   (unless (float32 ?price))}
+         :assert #{(:memory claim/one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
+
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
 const PING: &str = r#"(claim (:demo/ping {:n text}) {:the :demo.test/ping})
@@ -132,6 +145,11 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     ensure!(refused.is_empty(), "{refused:?}");
     let mut found = Vec::new();
     for tree in &trees {
+        // What is said of a form is no part of what it expands to.
+        let tree = match tree {
+            Syntax::Said(form, _) => form,
+            tree => tree,
+        };
         // A form may stand for several rules, a view that repeats a part
         // of its markup for two: each is compared with the primitive
         // form it was, once.
@@ -161,19 +179,15 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     Ok(found)
 }
 
-/// `shown` with the label `rule` is stored under, its name and the
-/// attribute it fires on, as an effect writes them: `:on` and `:name`,
-/// part of what the rule is, which its body holds beside what it reads
-/// and writes.
+/// `shown` with the attribute `rule` fires on, as an effect writes it:
+/// `:on`, part of what the rule is, which its body holds beside what it
+/// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
-    let label = rule.label();
-    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
-        if let Some(value) = value {
-            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
-                .try_into()
-                .map_err(|_| anyhow!("one keyword"))?;
-            shown.keys.push((key.into(), keyword));
-        }
+    if let Some(trigger) = &rule.label().trigger {
+        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+            .try_into()
+            .map_err(|_| anyhow!("one keyword"))?;
+        shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
 }
@@ -498,6 +512,7 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
         ("folded", FOLDED, 1),
+        ("sized", SIZED, 2),
         // Its view repeats, and is kept as a shape: no rule of it is stored.
         ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),
         ("records", RECORDS, 2),

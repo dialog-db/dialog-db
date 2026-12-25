@@ -222,9 +222,8 @@ fn copy_rule(
 /// A constant names a number, not a spelling, through a cardinality-one
 /// scan as through a cardinality-many one: `+41` and `41.0` find the
 /// stored natural `41`, `-41` and `41.5` find nothing, and the claim
-/// found carries the number as the constant's type views it (the
-/// integer `41` for `+41`, the float `41.0` for `41.0`), as a typed
-/// bound's scan does.
+/// found carries the number as it is stored, which is the constant's
+/// number: a constant reads no row through its own type (#1145).
 #[dialog_common::test]
 async fn a_constant_of_any_number_type_finds_the_number_through_a_cardinality_one_scan()
 -> anyhow::Result<()> {
@@ -255,31 +254,31 @@ async fn a_constant_of_any_number_type_finds_the_number_through_a_cardinality_on
             for claim in results {
                 assert_eq!(
                     claim.is(),
-                    &constant,
-                    "the claim holds the number as the constant views it"
+                    &natural(41),
+                    "the claim holds the stored number"
                 );
+                assert!(claim.is().same_number(&constant));
             }
         }
     }
     Ok(())
 }
 
-/// A numeric constant matches through the lens of its own type, at
-/// every layer: over stored `4`, `4.0`, `4.3`, `-3` and `-2.5`, the
-/// natural `4` and the integer `4` find `4`, `4.0` and `4.3` (the
-/// whole lenses floor `4.3` to `4`), the float `4.0` finds the number
-/// four only, the natural `2` finds nothing (it does not see `-3`), and
-/// the integer `-3` finds `-3` and `-2.5` (floored to `-3`). The same
-/// counts come through a cardinality-many scan and a cardinality-one
-/// scan.
+/// A numeric constant finds the stored numbers that are it, whatever
+/// type holds them (#1145): over stored `4`, `4.0`, `4.3`, `-3` and
+/// `-2.5`, the natural `4`, the integer `4` and the float `4.0` find
+/// `4` and `4.0`, the float `4.3` finds `4.3`, the natural `2` finds
+/// nothing, and the integer `-3` and the float `-3.0` find `-3`. The
+/// same counts come through a cardinality-many scan and a
+/// cardinality-one scan.
 fn lens_cases() -> Vec<(Value, usize)> {
     vec![
-        (natural(4), 3),
-        (integer(4), 3),
+        (natural(4), 2),
+        (integer(4), 2),
         (float(4.0), 2),
         (float(4.3), 1),
         (natural(2), 0),
-        (integer(-3), 2),
+        (integer(-3), 1),
         (float(-3.0), 1),
     ]
 }
@@ -296,11 +295,10 @@ async fn store_lens_rows(branch: &Branch, operator: &Operator) -> anyhow::Result
     Ok(())
 }
 
-/// A numeric constant matches through the lens of its type through a
-/// cardinality-many scan and a cardinality-one scan alike (see
-/// [`lens_cases`]).
+/// A numeric constant matches by its value through a cardinality-many
+/// scan and a cardinality-one scan alike (see [`lens_cases`]).
 #[dialog_common::test]
-async fn a_constant_matches_through_the_lens_of_its_type_in_both_scans() -> anyhow::Result<()> {
+async fn a_constant_matches_by_its_value_in_both_scans() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -323,16 +321,16 @@ async fn a_constant_matches_through_the_lens_of_its_type_in_both_scans() -> anyh
     Ok(())
 }
 
-/// A numeric constant matches through the lens of its own type through
-/// a concept field too (see [`lens_cases`]), whether the field is
-/// declared `natural:`, `number:` or left untyped. The field's type is
-/// the lens the stored numbers are read through first, so under a
-/// `natural:` field no negative number is there to match: the integer
-/// `-3` and the float `-3.0` find nothing, where under `number:` or an
-/// untyped field they find `-3` and `-2.5`, and `-3` alone.
+/// A numeric constant matches by its value through a concept field too
+/// (see [`lens_cases`]), whether the field is declared `natural:`,
+/// `number:` or left untyped: a constant is the number it is, never read
+/// through the field's type (#1145), so under `natural:` the natural `4`
+/// finds `4` and `4.0` and not the `4.3` the type reads as `4`, which the
+/// float `4.3` finds. The field reads no negative number under
+/// `natural:`, so there the integer `-3` and the float `-3.0` find
+/// nothing.
 #[dialog_common::test]
-async fn a_constant_matches_through_the_lens_of_its_type_in_a_concept_field() -> anyhow::Result<()>
-{
+async fn a_constant_matches_by_its_value_in_a_concept_field() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1225,15 +1223,15 @@ async fn a_refused_typed_write_leaves_the_store_untouched() -> anyhow::Result<()
     Ok(())
 }
 
-/// A cardinality-one typed write of what the field already observes is
-/// a no-op, and of another number a supersession: an `integer:` field
-/// over a stored `4.3` observes `4`; asserting `4` through the field
-/// changes nothing (the store still holds `4.3`, a float reader of the
-/// attribute still sees `4.3`); asserting `5` supersedes `4.3` with `5`,
-/// which the integer reader observes as `5` and the float reader as
-/// `5.0`.
+/// A cardinality-one typed write of the number its cell holds is a
+/// no-op, and of another number a supersession, whatever the field's
+/// type reads (#1145): an `integer:` field over a stored `4.3` observes
+/// `4`, and asserting `4` through the field writes the integer `4`, as
+/// the cell holds the number `4.3` and not `4` (a float reader then sees
+/// `4.0`); asserting `5` supersedes it with `5`, which the integer reader observes as `5` and the float
+/// reader as `5.0`.
 #[dialog_common::test]
-async fn a_typed_cardinality_one_write_of_the_observed_number_is_a_no_op() -> anyhow::Result<()> {
+async fn a_typed_cardinality_one_write_is_a_no_op_only_over_its_number() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1271,16 +1269,12 @@ async fn a_typed_cardinality_one_write_of_the_observed_number_is_a_no_op() -> an
         assert_eq!(field_values(&source, &whole).await?, vec![integer(4)]);
         assert_eq!(
             field_values(&source, &real).await?,
-            vec![float(4.3)],
-            "asserting the observed 4 wrote nothing over 4.3"
+            vec![float(4.0)],
+            "asserting 4 superseded 4.3"
         );
         let claims = live_claims(&source, &the!("cell/value"), &who).await?;
         assert_eq!(claims.len(), 1);
-        assert_eq!(
-            claims[0].is(),
-            &float(4.3),
-            "the cell's live claim is still 4.3"
-        );
+        assert_eq!(claims[0].is(), &natural(4), "4 superseded 4.3");
     }
 
     let other = whole.edit(who.clone()).with("value", 5i64).build()?;
@@ -1371,7 +1365,7 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
         .publish()
         .perform(&operator)
         .await?;
-    let sum_rule = |n_as: Option<&str>, f_as: Option<&str>| -> Result<DeductiveRule, TypeError> {
+    let ordered = |n_as: Option<&str>, f_as: Option<&str>, first: usize| {
         let mut n = serde_json::json!({ "the": "x/n" });
         let mut f = serde_json::json!({ "the": "x/f" });
         if let Some(declared) = n_as {
@@ -1380,7 +1374,7 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
         if let Some(declared) = f_as {
             f["as"] = serde_json::Value::String(declared.into());
         }
-        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        let mut rule = serde_json::json!({
             "deduce": { "with": { "sum": { "the": "x/sum", "as": "number:" } } },
             "when": [
                 {
@@ -1400,10 +1394,16 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
                     }
                 }
             ]
-        }))
-        .expect("a well-formed rule");
+        });
+        rule["when"]
+            .as_array_mut()
+            .expect("a list of premises")
+            .rotate_left(first);
+        let descriptor: DeductiveRuleDescriptor =
+            serde_json::from_value(rule).expect("a well-formed rule");
         descriptor.compile()
     };
+    let sum_rule = |n_as, f_as| ordered(n_as, f_as, 0);
     let sums = field_concept("x/sum", Some("number:"), Some("many"));
 
     let mut raw = RuleRegistry::new();
@@ -1416,11 +1416,14 @@ async fn a_sum_adds_numbers_of_one_type_only() -> anyhow::Result<()> {
     let source = TestEnv::new(&branch, &operator, floats);
     assert_eq!(field_values(&source, &sums).await?, vec![float(6.0)]);
 
-    let mixed = sum_rule(Some("natural:"), Some("float:"));
-    assert!(
-        matches!(&mixed, Err(TypeError::TypeInference { .. })),
-        "a natural and a float share no scheme type: {mixed:?}"
-    );
+    // Whichever of the reads and the sum is written first (#1718).
+    for first in 0..2 {
+        let mixed = ordered(Some("natural:"), Some("float:"), first);
+        assert!(
+            matches!(&mixed, Err(TypeError::TypeInference { .. })),
+            "a natural and a float share no scheme type: {mixed:?}"
+        );
+    }
     Ok(())
 }
 
@@ -2324,6 +2327,61 @@ async fn decimal_write_back_preserves_digits_only_the_wider_reader_sees() -> any
         assert_eq!(
             live_claims(&source, &the!("cell/value"), &who).await?.len(),
             1
+        );
+    }
+    Ok(())
+}
+
+/// A constant in a `decimal:2` field is read in that field's places, as a
+/// variable there is (R69): over a stored `4.369`, which the field reads
+/// as `4.36`, the constant `4.36` finds the entity, and so does a variable
+/// another premise binds to `4.36`, in either premise order. Writing the
+/// number into the read and binding it elsewhere answer alike.
+#[dialog_common::test]
+async fn a_decimal_field_reads_a_constant_as_a_variable_bound_to_it() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+    let held = store(&branch, &operator, &the!("cell/value"), &[decimal("4.369")]).await?;
+    store(&branch, &operator, &the!("probe/value"), &[decimal("4.36")]).await?;
+    let cents = field_concept("cell/value", Some("decimal:2"), None);
+    let cell = serde_json::json!({
+        "assert": { "with": { "v": { "the": "cell/value", "as": "decimal:2" } } },
+        "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
+    });
+    let probe = serde_json::json!({
+        "assert": { "with": { "v": { "the": "probe/value", "as": "decimal:", "cardinality": "many" } } },
+        "where": { "this": { "?": { "name": "probe" } }, "v": { "?": { "name": "v" } } }
+    });
+    let joined = |head: &str, when: Vec<serde_json::Value>| {
+        compile(serde_json::json!({
+            "deduce": { "with": { "v": { "the": head, "cardinality": "many" } } },
+            "when": when
+        }))
+    };
+    let mut registry = RuleRegistry::new();
+    registry.register(joined(
+        "joined/cell-first",
+        vec![cell.clone(), probe.clone()],
+    )?)?;
+    registry.register(joined("joined/probe-first", vec![probe, cell])?)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+
+    assert_eq!(field_matches(&source, &cents, decimal("4.36")).await?, 1);
+    for head in ["joined/cell-first", "joined/probe-first"] {
+        let concept = field_concept(head, None, Some("many"));
+        let values = field_values(&source, &concept).await?;
+        assert_eq!(values.len(), 1, "{head}: {values:?}");
+        assert!(
+            values[0].same_number(&decimal("4.36")),
+            "{head}: {values:?}"
+        );
+        assert_eq!(
+            field_matches(&source, &concept, decimal("4.36")).await?,
+            1,
+            "{head} of {:?}",
+            held[0]
         );
     }
     Ok(())
