@@ -2850,7 +2850,11 @@ read waits for one round trip and not two.
 
 What this changes for you:
 
-- No answer changes, and nothing in the API.
+- No answer changes.
+- `CorpusExt` has a new required method, `read_shared_route`, so an
+  implementation of the trait outside this workspace has to write it.
+  `PersistentTree::read_shared_route`, which it calls here, is new and
+  public too.
 - A replica that holds part of a tree fetches less on its first read, by
   how many rules have nothing to do with the read.
 - A read of a relation some rule derives still asks for every rule to be
@@ -3249,6 +3253,39 @@ What this changes for you:
 
 Why: the order cases are written in says nothing about them, and each
 value of the narrower listing is one the claim takes.
+
+### Breaking: a body stored beside a rule's own no longer takes the rule's place
+
+[#1547](https://github.com/dialog-db/dialog-db/pull/1547), for [#1525](https://github.com/dialog-db/dialog-db/issues/1525).
+
+A rule is stored under the hash of its body. Where a peer stored other
+bytes under the same entity, the smallest of the two was read as the rule's
+body, so a rule that worked answered nothing, in a select, in a live query
+and as an effect. Now the rule is the body that hashes to the entity,
+whatever else is stored there.
+
+What this changes for you:
+
+- A rule goes on answering beside another body, and an effect goes on
+  firing, whether the other body is no rule or a rule of its own.
+- The other body is reported under `dialog.rule/error` and
+  `dialog.rule/invalid`, with a reason that begins with `beside`. **An
+  entity named there may be a rule that answers:** read the kind before you
+  call a rule broken. In Rust it is the new `RuleError::Beside`, which a
+  `match` over every `RuleError` has to name.
+- An entity with several bodies that are no rule here has a row for each
+  reason. It had one row, for the first body.
+- A commit that withdraws the other body leaves the rule firing in that
+  commit.
+- `(revoke …)` finds an effect by its own body, whatever stands beside it.
+- A commit looks for a rule's body only in the layers whose index names the
+  rule. A body alone, without the facts that name its rule, is what v0.5.0
+  leaves of a newer release's rule it withdraws, and no longer counts for a
+  layer that names the rule and holds no body of it. No release writes such a
+  layer.
+
+Why: a peer can write any bytes under any entity, and must not be able to
+turn off a rule by it.
 
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
@@ -13804,6 +13841,8 @@ and names the rule.
   an older release still drops them, so a mixed fleet differs in what
   such a rule derives until every replica upgrades.
 
+- A replica may already hold two bodies under a rule's entity. Nothing is rewritten: the rule answers again as soon as this release opens the replica, and the other body is reported. An older release reads what this one writes, and still reads the smallest body there. Nothing to run.
+- From this release on, a later one may store a rule's body in a format this one does not read beside the body in format 6, under the same entity: this release goes on answering from the body it reads, and reports the other as `beside`. A release before this one may read the other body in the rule's place, and then the rule answers nothing there.
 - A query's report: nothing stored or synced changes. An embedder runs
   nothing.
 - One number held as two types groups, counts and joins as one: nothing
