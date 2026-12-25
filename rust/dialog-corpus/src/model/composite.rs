@@ -1,12 +1,15 @@
-//! A composite: one value made of values, a map, a list or a set.
+//! A composite: one value made of values, a map, a tuple, a list or
+//! a set.
 //!
 //! A composite is atomic, as any value is: it is written and replaced whole,
-//! never edited in place. It is one of three kinds:
+//! never edited in place. It is one of four kinds:
 //!
 //! - a **map**: entries, each a key and a value. A key is any value that is
 //!   not a composite, text the usual one. A key may hold several values, so
 //!   a map is a set of entries, sorted, without repeats.
-//! - a **list**: items in order, repeats kept.
+//! - a **tuple**: items in order, repeats kept, written `[a b]`.
+//! - a **list**: items in order, repeats kept. A list and a
+//!   tuple of the same items are two values.
 //! - a **set**: members, each once, in no order of the author's: they are
 //!   kept in the order a key's values are.
 //!
@@ -23,12 +26,14 @@
 //!                                        composite and its nested values use,
 //!                                        once, sorted by bytes
 //! body      := seq(MAP) of (index · slot)   entries sorted by key, then by value
+//!            | seq(TUPLE) of slot            items in order
 //!            | seq(LIST) of slot             items in order
 //!            | seq(SET) of slot              members sorted as a key's values, each once
 //! slot      := 26 · index                 a scalar's place in the table
 //!            | 22 · body                 a nested composite, its keys in the table
 //! seq(kind) := head · count · size · offsets · items
-//! head      := kind | width << 2         width: no offsets, or 1, 2 or 4 bytes
+//! head      := low | width << 2 | high << 4   the kind's low two bits and its
+//!                                        rest; width: no offsets, or 1, 2 or 4 bytes
 //! offsets   := where each item after the first starts, from the first, big
 //!              endian, in the narrowest width that holds the last; written
 //!              when, and only when, there are more than SCAN_LIMIT items
@@ -53,8 +58,10 @@
 //!
 //! A map's [merkle reference](Composite::reference) is a map under
 //! `composite:` from each key's reference to its value's reference, or to
-//! the `set:` of its values' references when it holds several; a list's is
-//! the `list:` of its items' references; a set's is the
+//! the `set:` of its values' references when it holds several; a tuple's is
+//! the `list:` of its items' references, the type a sequence had before the
+//! two kinds were told apart; a list's is the
+//! [`LIST`](crate::identity::LIST) of its items' references; a set's is the
 //! [`SET`](crate::identity::SET) of its members' references, a type of its
 //! own, so a set held under a key is never the same value as the key
 //! holding each of its members. A nested composite is its own
@@ -78,8 +85,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::Serialize
 use thiserror::Error;
 
 use self::encode::{Node, TOKEN_REF, canonical, node, scalar};
-use self::layout::{LAYOUT, LIST, MAP, SET, Seq, TABLE, layout_of, read_varint, seq, slot_end};
-use crate::identity::{COMPOSITE, SET as SET_TYPE};
+use self::layout::{
+    LAYOUT, LIST, MAP, SET, Seq, TABLE, TUPLE, layout_of, read_varint, seq, slot_end,
+};
+use crate::identity::{COMPOSITE, LIST as LIST_TYPE, SET as SET_TYPE};
 use crate::{
     DialogCorpusError, Relation, Value, ValueDataType, ValueView, decode_value, decode_value_view,
 };
@@ -135,13 +144,72 @@ impl From<CompositeError> for DialogCorpusError {
 pub enum CompositeKind {
     /// Entries, each a key and a value. A record is a map.
     Map,
-    /// Items in order.
+    /// Items in order, written `[a b]`.
+    Tuple,
+    /// Items in order: another value than the tuple of
+    /// the same items.
     List,
     /// Members, each once, in no order of the author's.
     Set,
 }
 
-/// A map, a list or a set of values: a view over the buffer that holds
+impl CompositeKind {
+    /// The type of a composite of this kind.
+    pub fn data_type(self) -> ValueDataType {
+        match self {
+            CompositeKind::Map => ValueDataType::Map,
+            CompositeKind::Tuple => ValueDataType::Tuple,
+            // A set is typed with the list, its members in their order,
+            // each once.
+            CompositeKind::List | CompositeKind::Set => ValueDataType::List,
+        }
+    }
+}
+
+/// A value described with the values nested in it, to be made at once.
+///
+/// [`Composite::tuple`] and its like take values that are made already, and
+/// write each nested composite again into the one around it. So a value made
+/// from the inside out is written once for each level it has. A `Draft` is
+/// written once.
+#[derive(Clone, Debug)]
+pub enum Draft {
+    /// A value as it is.
+    Value(Value),
+    /// What [`Composite::map`] makes.
+    Map(Vec<(Value, Draft)>),
+    /// What [`Composite::tuple`] makes.
+    Tuple(Vec<Draft>),
+    /// What [`Composite::list`] makes.
+    List(Vec<Draft>),
+    /// What [`Composite::set`] makes.
+    Set(Vec<Draft>),
+}
+
+impl Draft {
+    /// The value this describes.
+    pub fn value(&self) -> Result<Value, CompositeError> {
+        Composite::drafted(self)
+    }
+
+    fn node(&self) -> Result<Node, CompositeError> {
+        let nodes = |items: &[Draft]| items.iter().map(Draft::node).collect::<Result<_, _>>();
+        Ok(match self {
+            Draft::Value(value) => node(value)?,
+            Draft::Map(entries) => Node::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((scalar(key)?, value.node()?)))
+                    .collect::<Result<_, CompositeError>>()?,
+            ),
+            Draft::Tuple(items) => Node::Tuple(nodes(items)?),
+            Draft::List(items) => Node::List(nodes(items)?),
+            Draft::Set(members) => Node::Set(nodes(members)?),
+        })
+    }
+}
+
+/// A map, a tuple, a list or a set of values: a view over the buffer that holds
 /// it.
 #[derive(Clone)]
 pub struct Composite {
@@ -158,12 +226,29 @@ thread_local! {
     /// How many scalars this thread has decoded out of composites, so a test
     /// can say that a read decoded only what it returned.
     static DECODED: Cell<usize> = const { Cell::new(0) };
+    /// How many bytes this thread has encoded composites into, so a test can
+    /// say that a write encoded each part once.
+    static ENCODED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many scalars this thread has decoded out of composites so far.
 #[cfg(any(test, feature = "helpers"))]
 pub(crate) fn decoded() -> usize {
     DECODED.with(Cell::get)
+}
+
+/// How many bytes this thread has encoded composites into so far.
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) fn encoded() -> usize {
+    ENCODED.with(Cell::get)
+}
+
+/// Counts `bytes` as encoded.
+fn written(bytes: &[u8]) {
+    #[cfg(any(test, feature = "helpers"))]
+    ENCODED.with(|count| count.set(count.get() + bytes.len()));
+    #[cfg(not(any(test, feature = "helpers")))]
+    let _ = bytes;
 }
 
 fn counted() {
@@ -207,6 +292,18 @@ impl Composite {
         Self::record(fields)
     }
 
+    /// The tuple of `items`, in the order given.
+    pub fn tuple<I>(items: I) -> Result<Self, CompositeError>
+    where
+        I: IntoIterator<Item = Value>,
+    {
+        let items = items
+            .into_iter()
+            .map(|item| node(&item))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::of(&Node::Tuple(items))
+    }
+
     /// The list of `items`, in the order given.
     pub fn list<I>(items: I) -> Result<Self, CompositeError>
     where
@@ -232,8 +329,18 @@ impl Composite {
         Self::of(&Node::Set(members))
     }
 
+    /// The value `draft` describes.
+    fn drafted(draft: &Draft) -> Result<Value, CompositeError> {
+        match draft {
+            Draft::Value(value) => Ok(value.clone()),
+            draft => Self::of(&draft.node()?).map(Value::Composite),
+        }
+    }
+
     fn of(node: &Node) -> Result<Self, CompositeError> {
-        Ok(Self::root(canonical(node)?.into()))
+        let bytes = canonical(node)?;
+        written(&bytes);
+        Ok(Self::root(bytes.into()))
     }
 
     /// The composite at the root of `buffer`, which holds one.
@@ -370,6 +477,7 @@ impl Composite {
     /// Which kind it is.
     pub fn kind(&self) -> CompositeKind {
         match self.seq().map(|body| body.kind) {
+            Some(TUPLE) => CompositeKind::Tuple,
             Some(LIST) => CompositeKind::List,
             Some(SET) => CompositeKind::Set,
             _ => CompositeKind::Map,
@@ -379,6 +487,11 @@ impl Composite {
     /// Whether it is a map.
     pub fn is_map(&self) -> bool {
         self.kind() == CompositeKind::Map
+    }
+
+    /// Whether it is a tuple.
+    pub fn is_tuple(&self) -> bool {
+        self.kind() == CompositeKind::Tuple
     }
 
     /// Whether it is a list.
@@ -615,21 +728,23 @@ impl Composite {
         self.get(&Value::Symbol(attribute.clone()))
     }
 
-    /// The item at `index` of a list: by its offset, or by stepping over
+    /// The item at `index` of a tuple or a list: by its offset, or by stepping over
     /// the items before it, a nested one by its size.
     pub fn item(&self, index: usize) -> Option<Value> {
         let (slot, end) = self.item_span(index)?;
         self.value_at(slot, end)
     }
 
-    /// The item at `index` of a list, its text and bytes borrowed.
+    /// The item at `index` of a tuple or a list, its text and bytes borrowed.
     pub fn item_view(&self, index: usize) -> Option<ValueView<'_>> {
         let (slot, end) = self.item_span(index)?;
         self.view_at(slot, end)
     }
 
     fn item_span(&self, index: usize) -> Option<(usize, usize)> {
-        let body = self.seq().filter(|body| body.kind == LIST)?;
+        let body = self
+            .seq()
+            .filter(|body| matches!(body.kind, TUPLE | LIST))?;
         if index >= body.count {
             return None;
         }
@@ -668,10 +783,12 @@ impl Composite {
         })
     }
 
-    /// A list's items in order, or a set's members in the order it keeps
+    /// A tuple's or a list's items in order, or a set's members in the order it keeps
     /// them, each decoded as it is reached.
     pub fn items(&self) -> impl Iterator<Item = Value> + '_ {
-        let body = self.seq().filter(|body| matches!(body.kind, LIST | SET));
+        let body = self
+            .seq()
+            .filter(|body| matches!(body.kind, TUPLE | LIST | SET));
         let mut at = body.map_or(0, |body| body.items);
         from_fn(move || {
             let body = body?;
@@ -803,6 +920,7 @@ impl Composite {
                     })
                     .collect::<Result<_, _>>()?,
             ),
+            TUPLE => Node::Tuple(parts.into_iter().map(|(_, value)| value).collect()),
             LIST => Node::List(parts.into_iter().map(|(_, value)| value).collect()),
             SET => Node::Set(parts.into_iter().map(|(_, value)| value).collect()),
             _ => return Err(CompositeError::Malformed),
@@ -834,6 +952,7 @@ impl Composite {
             cursor = end;
         }
         Some(match body.kind {
+            TUPLE => Node::Tuple(items),
             LIST => Node::List(items),
             SET => Node::Set(items),
             _ => Node::Map(entries),
@@ -842,11 +961,13 @@ impl Composite {
 
     /// Its identity: for a map, a map under `composite:` from each key's
     /// reference to its value's, or to the `set:` of its values' when it
-    /// holds several; for a list, the `list:` of its items' references;
+    /// holds several; for a tuple, the `list:` of its items' references;
+    /// for a list, the [`LIST`](crate::identity::LIST) of its items';
     /// for a set, the [`SET`](crate::identity::SET) of its members'.
     pub fn reference(&self) -> Reference {
         match self.kind() {
-            CompositeKind::List => Type::LIST.list(self.items().map(|item| item.reference())),
+            CompositeKind::Tuple => Type::LIST.list(self.items().map(|item| item.reference())),
+            CompositeKind::List => LIST_TYPE.list(self.items().map(|item| item.reference())),
             CompositeKind::Set => SET_TYPE.set(self.items().map(|member| member.reference())),
             CompositeKind::Map => {
                 let mut grouped: Vec<(Reference, Vec<Reference>)> = Vec::new();
@@ -1007,7 +1128,17 @@ impl Ord for Composite {
 impl Debug for Composite {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match self.kind() {
-            CompositeKind::List => f.debug_list().entries(self.items()).finish(),
+            CompositeKind::Tuple => f.debug_list().entries(self.items()).finish(),
+            CompositeKind::List => {
+                let mut items = f.debug_tuple("");
+                for item in self.items() {
+                    items.field(&item);
+                }
+                match self.is_empty() {
+                    true => f.write_str("()"),
+                    false => items.finish(),
+                }
+            }
             CompositeKind::Set => f.debug_set().entries(self.items()).finish(),
             CompositeKind::Map => f.debug_map().entries(self.entries()).finish(),
         }
@@ -1016,7 +1147,8 @@ impl Debug for Composite {
 
 /// A human-readable format writes a map as `{"map": [[key, value], ...]}`,
 /// its entries in canonical order (a list of pairs, since a key may hold
-/// several values), a list as `{"list": [item, ...]}` and a set as
+/// several values), a tuple as `{"tuple": [item, ...]}`, a list as
+/// `{"list": [item, ...]}` and a set as
 /// `{"set": [member, ...]}`, its members in the order it keeps them; a binary format
 /// writes its canonical bytes.
 impl Serialize for Composite {
@@ -1048,6 +1180,7 @@ impl Serialize for Composite {
         let mut map = serializer.serialize_map(Some(1))?;
         match self.kind() {
             CompositeKind::Map => map.serialize_entry("map", &Entries(self))?,
+            CompositeKind::Tuple => map.serialize_entry("tuple", &Items(self))?,
             CompositeKind::List => map.serialize_entry("list", &Items(self))?,
             CompositeKind::Set => map.serialize_entry("set", &Items(self))?,
         }
@@ -1065,11 +1198,13 @@ impl<'de> Deserialize<'de> for Composite {
         #[serde(rename_all = "lowercase")]
         enum Form {
             Map(Vec<(Value, Value)>),
+            Tuple(Vec<Value>),
             List(Vec<Value>),
             Set(Vec<Value>),
         }
         match Form::deserialize(deserializer)? {
             Form::Map(entries) => Composite::map(entries),
+            Form::Tuple(items) => Composite::tuple(items),
             Form::List(items) => Composite::list(items),
             Form::Set(members) => Composite::set(members),
         }

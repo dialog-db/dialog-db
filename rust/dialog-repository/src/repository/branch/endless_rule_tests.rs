@@ -1020,9 +1020,14 @@ fn map(entries: &[(&str, &str)]) -> Json {
 
 /// `?n` with itself after it, as text.
 fn twice() -> Json {
+    joined("n")
+}
+
+/// `?n` with the variable `after` after it, as text.
+fn joined(after: &str) -> Json {
     json!({
         "assert": "text/concatenate",
-        "where": { "first": var("n"), "second": var("n"), "is": var("m") }
+        "where": { "first": var("n"), "second": var(after), "is": var("m") }
     })
 }
 
@@ -1056,6 +1061,17 @@ async fn wrapped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
             wrapping(json!({ "match": { "list": [var("n"), var("n")] } }), vec![])?,
         ),
         ("a text", wrapping(var("m"), vec![twice()])?),
+        (
+            "every two texts",
+            wrapping(var("m"), vec![read("s/holds", "t", "k"), joined("k")])?,
+        ),
+        (
+            "every two",
+            wrapping(
+                map(&[("left", "n"), ("right", "k")]),
+                vec![read("s/holds", "t", "k")],
+            )?,
+        ),
         (
             "for each fact",
             wrapping(

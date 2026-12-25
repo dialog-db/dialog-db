@@ -8848,4 +8848,7 @@ mod endless_rules;
 mod lost_blocks;
 mod push_costs;
 mod races;
+// Native only: the cross-target job would look for its half in the browser.
+#[cfg(not(feature = "web-integration-tests"))]
+mod spawned;
 mod undecodable;

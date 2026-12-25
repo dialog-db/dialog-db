@@ -60,13 +60,13 @@ pub struct Equality {
     pub is: Pattern,
 }
 
-/// The kind a side of an equality has: a leaf's own, and a record for a
-/// map or a list, which is what a value of that shape is kept
+/// The kind a side of an equality has: a leaf's own, and any composite's
+/// for a map, a tuple or a list, which is what a value of that shape is kept
 /// as.
 fn kind_of(side: &Pattern) -> Option<Kind> {
     match side {
         Pattern::Term(term) => term.kind(),
-        _ => Some(Kind::from(ValueType::Map).union(&Kind::from(ValueType::List))),
+        _ => Some(Kind::from(ValueType::Composite)),
     }
 }
 

@@ -89,11 +89,13 @@ pub const MAX_JOINED: usize = 1_000_000;
 /// along 1,800 links, gathered into a list at each, weighs as much.
 pub const MAX_WEIGHT: usize = 32 << 20;
 
-/// How many bytes of text and composites one value may be made of. One that is written or read is not made, and may be larger.
+/// How many bytes of text and composites one value may be made of. One that is
+/// written or read is not made, and may be larger.
 ///
-/// On a cycle [`MAX_WEIGHT`] is met first, and ends the recursion. Elsewhere the row that would hold the value is no row, as where a value
-/// would nest too deep: forty rules, each making its value of the one before
-/// twice, would else make one larger than any memory.
+/// On a cycle [`MAX_WEIGHT`] ends the recursion. Elsewhere the row that would
+/// hold the value is no row, as where a value would nest too deep: forty rules,
+/// each making its value of the one before twice, would else make one larger
+/// than any memory.
 pub const MAX_WEIGHT_OF_ONE: usize = 32 << 20;
 
 /// The limits, as a test may set them.
@@ -980,9 +982,9 @@ mod tests {
         Pattern::Term(Term::var(name))
     }
 
-    /// The list of `item`, and of what `run` holds after it.
+    /// The tuple of `item`, and of what `run` holds after it.
     fn list(item: &str, run: Option<&str>) -> Pattern {
-        let list = ListPattern::new([leaf(item)]);
+        let list = ListPattern::tuple([leaf(item)]);
         Pattern::List(match run {
             Some(run) => list.with_run(Term::var(run)),
             None => list,
