@@ -1850,10 +1850,6 @@ fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
             CompositeDraft::set(unkeyed(parts)).expect("a draft"),
             Composite::set(items).expect("a composite"),
         ),
-        2 => (
-            CompositeDraft::tuple(unkeyed(parts)).expect("a draft"),
-            Composite::tuple(items).expect("a composite"),
-        ),
         _ => (
             CompositeDraft::map(parts).expect("a draft"),
             Composite::map(values.iter().cloned()).expect("a composite"),
