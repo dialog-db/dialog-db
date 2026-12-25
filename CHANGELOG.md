@@ -808,7 +808,7 @@ read in, and a reader asking where a claim is held was not told.
 
 ### A commit reads for the layers it writes to together
 
-For [#1620](https://github.com/dialog-db/dialog-db/issues/1620).
+[#1651](https://github.com/dialog-db/dialog-db/pull/1651), for [#1620](https://github.com/dialog-db/dialog-db/issues/1620).
 
 A commit that writes to several durable layers read each layer's tree in turn,
 so a replica that holds little of them waited for the remote once more for
