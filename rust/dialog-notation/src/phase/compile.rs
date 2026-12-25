@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::rule::canonical::Label;
 
 use crate::Error;
@@ -160,6 +161,11 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
                 .is_some_and(|rest| rest.starts_with('.'));
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
+        }
+        // That two rules are approved together is a member's to write,
+        // and no rule's to conclude.
+        if attribute == APPROVED_WITH && matches!(definition.kind, Kind::Deduce | Kind::Induce) {
+            return Err(Error::Approves);
         }
     }
     Ok(())

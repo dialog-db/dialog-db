@@ -1396,6 +1396,7 @@ mod tests {
             Error::Unbuilt(..) => "unbuilt",
             Error::Inert(_) => "inert",
             Error::DialogOwned(_) => "dialog-owned",
+            Error::Approves => "approves",
             Error::Derived(_) => "derived",
             Error::InvalidRelation(_) => "invalid-relation",
             Error::Unlisted(_) => "unlisted",

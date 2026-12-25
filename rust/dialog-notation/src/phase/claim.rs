@@ -63,6 +63,7 @@
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -1119,6 +1120,29 @@ pub struct Relations {
     transient: Vec<(String, String)>,
 }
 
+/// The relation a member approves two rules about syntax together by, as
+/// a document names it: `(assert (rule:A :syntax/approved-with* rule:B))`.
+pub(crate) const APPROVED: &str = "syntax/approved-with*";
+
+/// The claim of [`APPROVED`], which every document has without writing it;
+/// none for any other name. The warning that asks for an approval says the
+/// form to write, and that form is whole.
+fn approval(name: &str) -> &'static [Claim] {
+    static CLAIM: std::sync::OnceLock<Vec<Claim>> = std::sync::OnceLock::new();
+    if name != APPROVED {
+        return &[];
+    }
+    CLAIM.get_or_init(|| {
+        let written = format!("(claim (:{APPROVED} entity) :{APPROVED_WITH})");
+        crate::read(&written)
+            .ok()
+            .and_then(|forms| Syntax::try_from(forms.first()?).ok())
+            .and_then(|tree| Claim::read(&tree).ok())
+            .into_iter()
+            .collect()
+    })
+}
+
 impl Relations {
     /// No relation declared.
     pub fn new() -> Self {
@@ -1425,7 +1449,7 @@ impl Relations {
             .get(name)
             .or_else(|| self.channels.get(name))
             .map(Vec::as_slice)
-            .unwrap_or_default()
+            .unwrap_or_else(|| approval(name))
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
