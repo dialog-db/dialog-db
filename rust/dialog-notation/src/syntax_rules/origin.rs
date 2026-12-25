@@ -1,8 +1,11 @@
 //! A row of `:syntax/origin*`: which rule about syntax concluded what
 //! of a form. See [`Origin`].
 
+use std::sync::{Arc, OnceLock};
+
 use dialog_corpus::{Entity, Value};
 
+use super::engine::{Gathered, Rules};
 use super::lower::{Conclusion, ORIGIN_CONCLUDED, ORIGIN_RULE, READ_ATTRIBUTE};
 use crate::{Error, Syntax, data};
 
@@ -64,4 +67,38 @@ pub(super) fn record(concluded: Value, rule: &Entity) -> Result<Value, Error> {
         (ORIGIN_CONCLUDED, concluded),
         (ORIGIN_RULE, Value::Entity(rule.clone())),
     ])
+}
+
+/// The rows of the origin of one compile, each rule named by its entity
+/// only once they are read: telling the rules apart is a second compile of
+/// them all, and most compiles are read by nobody.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Origins(Option<Arc<Reached>>);
+
+/// What the rules of a compile concluded, and the rules.
+#[derive(Debug)]
+struct Reached {
+    rules: Rules,
+    gathered: Gathered,
+    rows: OnceLock<Vec<Origin>>,
+}
+
+impl Origins {
+    /// The rows of what `rules` concluded.
+    pub(super) fn of(rules: Rules, gathered: Gathered) -> Origins {
+        Origins(Some(Arc::new(Reached {
+            rules,
+            gathered,
+            rows: OnceLock::new(),
+        })))
+    }
+
+    /// The rows, named the first time they are asked for.
+    pub(crate) fn rows(&self) -> &[Origin] {
+        self.0.as_ref().map_or(&[], |reached| {
+            reached
+                .rows
+                .get_or_init(|| reached.rules.origins(&reached.gathered))
+        })
+    }
 }

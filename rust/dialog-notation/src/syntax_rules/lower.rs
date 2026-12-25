@@ -69,6 +69,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 
+use super::spelling::{self, Kept};
 use crate::Error;
 use crate::pattern::{REST, rest, rest_of};
 use crate::phase::{self, Core, Kind};
@@ -123,8 +124,10 @@ pub const OWNED: [&str; 6] = [
 ];
 
 /// The first name in `tree` that is under a namespace the driver keeps
-/// for itself ([`OWNED`]), as it is written: a relation, a word, a key or
-/// a text, wherever it stands, inside a quote or a backtick too. A rule
+/// for itself ([`OWNED`]), as it is written: a relation, a word or a key,
+/// wherever it stands, inside a quote or a backtick too, and a text where
+/// one names a relation, in a claim, after `:the` or in the place of the
+/// relation of a fact. Any other text is what its author says. A rule
 /// that could conclude such a relation could say what the driver alone
 /// says, which rule concluded among it, and one that could read it would
 /// read what the driver keeps of a form and not what the form is.
@@ -133,8 +136,10 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
         let name = name.trim_start_matches(':');
         OWNED.iter().any(|namespace| name.starts_with(namespace))
     };
-    let mut open = vec![tree];
-    while let Some(node) = open.pop() {
+    // Each part, with whether a text there names a relation.
+    let claim = tree.applies() == Some("claim");
+    let mut open = vec![(tree, claim)];
+    while let Some((node, names)) = open.pop() {
         match node {
             Syntax::Reference(name) if is(name) => return Some(name.clone()),
             Syntax::Constant(Value::Entity(entity)) => {
@@ -144,7 +149,9 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
                     return Some(format!(":{name}"));
                 }
             }
-            Syntax::Constant(Value::String(text)) if is(text) => return Some(text.clone()),
+            Syntax::Constant(Value::String(text)) if names && is(text) => {
+                return Some(text.clone());
+            }
             Syntax::Constant(Value::Symbol(symbol)) => {
                 let name = symbol.to_string();
                 if is(&name) {
@@ -155,17 +162,26 @@ pub(super) fn owned(tree: &Syntax) -> Option<String> {
                 if let Some(name) = operand.terms.keys().find(|name| is(name)) {
                     return Some(name.clone());
                 }
-                open.push(operator);
-                open.extend(&operand.items);
-                open.extend(operand.terms.values());
+                let word = matches!(**operator, Syntax::Reference(_));
+                open.push((operator, true));
+                for (at, item) in operand.items.iter().enumerate() {
+                    let after = at.checked_sub(1).and_then(|at| operand.items.get(at));
+                    let the = after.and_then(Syntax::as_label) == Some("the");
+                    open.push((item, claim || the || (at == 0 && !word)));
+                }
+                for (key, term) in &operand.terms {
+                    open.push((term, claim || key == "the"));
+                }
             }
             Syntax::Map(entries) => {
                 for (key, value) in entries {
-                    open.push(key);
-                    open.push(value);
+                    open.push((key, true));
+                    let the = matches!(key, Syntax::Reference(name) if name == "the")
+                        || key.as_label() == Some("the");
+                    open.push((value, claim || the));
                 }
             }
-            Syntax::Tuple(items) => open.extend(items),
+            Syntax::Tuple(items) => open.extend(items.iter().map(|item| (item, claim))),
             _ => {}
         }
     }
@@ -210,14 +226,6 @@ pub const READ_CLAIMS: &str = r#"
 (claim (:syntax/error* any) :dialog.syntax/error)
 (claim (:syntax/warning* any) :dialog.syntax/warning)
 "#;
-
-/// Whether `relation` is one a rule reads what other rules concluded
-/// about a form by: which rule concluded ([`READ`]), or what was
-/// concluded, by the relation it was concluded by. A rule that reads one
-/// is asked after the others.
-pub(super) fn reads_concluded(relation: &str) -> bool {
-    relation == READ || Conclusion::of(relation).is_some()
-}
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
 pub const ORIGIN_CONCLUDED: &str = "concluded";
@@ -370,10 +378,6 @@ pub(super) fn numbered(node: &Syntax, names: &mut Vec<String>) -> Syntax {
     })
 }
 
-/// The most orders of members that read alike which [`Read::canonical`]
-/// tries.
-const ORDERS: usize = 720;
-
 impl Read {
     /// The relations its premises read, those under `unless` among them.
     pub(super) fn reads(&self) -> impl Iterator<Item = &str> {
@@ -387,98 +391,26 @@ impl Read {
     }
 
     /// The rule as its author wrote it, in one spelling for every way of
-    /// writing it that differs by what its variables are called or by
-    /// the order of its premises, of what must not hold or of its
-    /// conclusions. Its name is no part of it.
+    /// writing it that differs by what its variables are called, by what
+    /// its relations are called where they are kept under one attribute,
+    /// or by the order of its premises, of what must not hold, of its
+    /// conclusions or of the members of a set in one of them. Its name is
+    /// no part of it.
     ///
-    /// The members of each part are put in the order of their text with
-    /// every variable written alike, and the variables are then named by
-    /// the order they are first met in. Members that read alike but for
-    /// their variables are tried in each order, up to [`ORDERS`] orders,
-    /// and the least spelling is taken; past that they stand as written.
-    pub(super) fn canonical(&self) -> String {
-        let core = &self.core;
-        let mut members: Vec<(usize, String, &Syntax)> = Vec::new();
-        for (part, of) in [&core.when, &core.unless, &core.assert]
-            .into_iter()
-            .enumerate()
-        {
-            for member in of {
-                let alike = respelled(&member.form, &mut |_| String::new()).to_string();
-                members.push((part, alike, &member.form));
-            }
-        }
-        members.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        let spelled = |order: &[usize]| -> String {
-            let mut names = Vec::new();
-            let mut text = String::new();
-            for at in order {
-                let (part, _, form) = &members[*at];
-                text.push_str(&format!("{part} {}\n", numbered(form, &mut names)));
-            }
-            text
-        };
-        // The runs of members that read alike.
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        let mut from = 0;
-        while from < members.len() {
-            let mut to = from + 1;
-            while to < members.len()
-                && (members[to].0, &members[to].1) == (members[from].0, &members[from].1)
-            {
-                to += 1;
-            }
-            if to - from > 1 {
-                runs.push((from, to));
-            }
-            from = to;
-        }
-        let written: Vec<usize> = (0..members.len()).collect();
-        let orders = runs.iter().try_fold(1usize, |orders, (from, to)| {
-            (2..=to - from)
-                .try_fold(orders, |orders, count| orders.checked_mul(count))
-                .filter(|orders| *orders <= ORDERS)
-        });
-        if runs.is_empty() || orders.is_none() {
-            return spelled(&written);
-        }
-        // Every order of each run, the runs together.
-        fn orders_of(
-            runs: &[(usize, usize)],
-            order: &mut Vec<usize>,
-            spelled: &dyn Fn(&[usize]) -> String,
-            least: &mut Option<String>,
-        ) {
-            let Some(((from, to), rest)) = runs.split_first() else {
-                let text = spelled(order);
-                if least.as_ref().is_none_or(|least| text < *least) {
-                    *least = Some(text);
-                }
-                return;
-            };
-            fn each(
-                at: usize,
-                (from, to): (usize, usize),
-                rest: &[(usize, usize)],
-                order: &mut Vec<usize>,
-                spelled: &dyn Fn(&[usize]) -> String,
-                least: &mut Option<String>,
-            ) {
-                if at == to {
-                    return orders_of(rest, order, spelled, least);
-                }
-                for other in at..to {
-                    order.swap(at, other);
-                    each(at + 1, (from, to), rest, order, spelled, least);
-                    order.swap(at, other);
-                }
-            }
-            each(*from, (*from, *to), rest, order, spelled, least);
-        }
-        let mut order = written.clone();
-        let mut least = None;
-        orders_of(&runs, &mut order, &spelled, &mut least);
-        least.unwrap_or_else(|| spelled(&written))
+    /// A rule whose parts read alike in more ways than the engine tells
+    /// apart is refused, as the engine refuses such a rule.
+    pub(super) fn canonical(&self, kept: &Kept) -> Result<String, Error> {
+        let parts = [&self.core.when, &self.core.unless, &self.core.assert]
+            .map(|part| part.iter().map(|member| &member.form).collect::<Vec<_>>());
+        spelling::spelled(&parts, kept)?.ok_or_else(|| {
+            unsupported(format!(
+                "{}: a rule whose premises read alike in more than {} ways",
+                self.name
+                    .as_deref()
+                    .unwrap_or_else(|| { self.concludes.first().map_or("a rule", String::as_str) }),
+                dialog_query::rule::canonical::SEARCH_BOUND
+            ))
+        })
     }
 }
 
@@ -579,7 +511,7 @@ impl Conclusion {
     }
 
     /// The conclusion an author's relation `label` is.
-    fn of(label: &str) -> Option<Conclusion> {
+    pub(super) fn of(label: &str) -> Option<Conclusion> {
         Conclusion::ALL
             .into_iter()
             .find(|conclusion| conclusion.written() == label)
@@ -879,29 +811,42 @@ pub(super) struct Read {
 /// reads a relation is lowered by which of the rules conclude it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Survey {
-    /// Each relation a rule concludes, with whether a rule that gathers
-    /// concludes it, and whether one that does not.
-    concluded: BTreeMap<String, (bool, bool)>,
+    /// The attributes of the relations that a rule which gathers
+    /// concludes.
+    gathered: BTreeSet<String>,
+    /// What each relation is kept under.
+    kept: Kept,
 }
 
 impl Survey {
-    /// What `rules` conclude.
-    pub(super) fn of(rules: &[Read]) -> Survey {
-        let mut concluded: BTreeMap<String, (bool, bool)> = BTreeMap::new();
-        for rule in rules {
-            for relation in &rule.concludes {
-                // What is concluded by a relation of the notation's own is
-                // read as the driver gives it, in the layer of the forms,
-                // whichever rule concludes it.
-                if Conclusion::of(relation).is_some() {
-                    continue;
-                }
-                let entry = concluded.entry(relation.clone()).or_default();
-                entry.0 |= rule.folds;
-                entry.1 |= !rule.folds;
-            }
-        }
-        Survey { concluded }
+    /// What `rules` conclude, their relations kept as `kept` says.
+    pub(super) fn of(rules: &[Read], kept: Kept) -> Survey {
+        // What is concluded by a relation of the notation's own is read as
+        // the driver gives it, in the layer of the forms, whichever rule
+        // concludes it.
+        let gathered = rules
+            .iter()
+            .filter(|rule| rule.folds)
+            .flat_map(|rule| &rule.concludes)
+            .filter(|relation| kept.reads_concluded(relation).is_none())
+            .flat_map(|relation| kept.attributes(relation))
+            .map(str::to_string)
+            .collect();
+        Survey { gathered, kept }
+    }
+
+    /// Whether a rule that gathers concludes `relation`, by whichever
+    /// name.
+    pub(super) fn gathers(&self, relation: &str) -> bool {
+        self.kept
+            .attributes(relation)
+            .into_iter()
+            .any(|the| self.gathered.contains(the))
+    }
+
+    /// What each relation is kept under.
+    pub(super) fn kept(&self) -> &Kept {
+        &self.kept
     }
 }
 
@@ -1270,13 +1215,16 @@ pub fn lower(form: &Syntax) -> Result<Lowered, Error> {
         super::record::note(&form.to_string(), &[]);
     }
     let read = read(form, &phase::Rules::prelude())?;
-    lowered(&read, &Survey::of(std::slice::from_ref(&read)))
+    lowered(
+        &read,
+        &Survey::of(std::slice::from_ref(&read), Kept::default()),
+    )
 }
 
 /// [`lower`], for the way `eval` evaluates rules.
 pub fn lower_by(form: &Syntax, eval: super::Eval) -> Result<Lowered, Error> {
     let read = read(form, &phase::Rules::prelude())?;
-    let survey = Survey::of(std::slice::from_ref(&read));
+    let survey = Survey::of(std::slice::from_ref(&read), Kept::default());
     match eval {
         super::Eval::Inverted => lowered(&read, &survey),
         super::Eval::Engine => whole::lowered(&read, &survey),
@@ -1688,7 +1636,7 @@ impl Lowering {
             });
             let gathered = read
                 .as_ref()
-                .is_some_and(|(relation, _)| survey.concluded.get(relation).is_some_and(|by| by.0));
+                .is_some_and(|(relation, _)| survey.gathers(relation));
             let unplaced = phase::applied_layer(&member.form).is_none();
             match (folded(&member.form), &read) {
                 (Some((word, into)), _) => {
@@ -1831,7 +1779,7 @@ impl Lowering {
             .and_then(|(_, relation, _)| relation.as_label().map(str::to_string));
         let gathered = reads
             .as_ref()
-            .is_some_and(|relation| survey.concluded.get(relation).is_some_and(|by| by.0));
+            .is_some_and(|relation| survey.gathers(relation));
         // What a rule that gathers concludes answers in a layer that
         // depends on the rule, and a negation reads one layer.
         if gathered {
@@ -2630,8 +2578,21 @@ mod tests {
                 Some(":syntax-form/value"),
             ),
             (
-                r#"(deduce (?f :a/b "syntax-rule/origin*") (?f :a/c ?x))"#,
+                r#"(claim (:a/b any) "syntax.rule/origin")"#,
+                Some("syntax.rule/origin"),
+            ),
+            (
+                r#"(deduce (?f :a/b {:the "syntax.rule/origin"}) (?f :a/c ?x))"#,
+                Some("syntax.rule/origin"),
+            ),
+            (
+                r#"(deduce (?f "syntax-rule/origin*" ?x) (?f :a/c ?x))"#,
                 Some("syntax-rule/origin*"),
+            ),
+            // What a rule says in words names no relation.
+            (
+                r#"(deduce (?f :syntax/error* "syntax-rule/ is mine") (?f :syntax/form `(a/c ?x)))"#,
+                None,
             ),
             (
                 "(deduce (?f :syntax/expansion* `(a/b ?x)) (?f :syntax/form `(a/c ?x)))",
@@ -2644,55 +2605,6 @@ mod tests {
         ] {
             let form = crate::parse(text)?.remove(0);
             assert_eq!(owned(&form).as_deref(), name, "{text}");
-        }
-        Ok(())
-    }
-
-    /// A rule is spelled one way whatever its variables are called and
-    /// whatever order its premises and its conclusions are written in,
-    /// members that read alike but for their variables among them, and
-    /// another rule is spelled another way.
-    #[test]
-    fn a_rule_as_written_has_one_spelling() -> Result<(), Error> {
-        let prelude = phase::Rules::prelude();
-        let spelled = |text: &str| -> Result<String, Error> {
-            Ok(read(&crate::parse(text)?.remove(0), &prelude)?.canonical())
-        };
-        let first = spelled(
-            "(deduce (?f :syntax/expansion* `(a/made ?x ?y)) :name :a/one
-               (?f :syntax/form `(a/b ?x ?y))
-               (?x :a/next ?z)
-               (?z :a/next ?y)
-               (unless (?f :syntax/form `(a/b :never :never))))",
-        )?;
-        for text in [
-            "(deduce (?g :syntax/expansion* `(a/made ?a ?b)) :name :a/two
-               (unless (?g :syntax/form `(a/b :never :never)))
-               (?c :a/next ?b)
-               (?a :a/next ?c)
-               (?g :syntax/form `(a/b ?a ?b)))",
-            "(deduce (?f :syntax/expansion* `(a/made ?x ?y))
-               (?z :a/next ?y)
-               (?f :syntax/form `(a/b ?x ?y))
-               (?x :a/next ?z)
-               (unless (?f :syntax/form `(a/b :never :never))))",
-        ] {
-            assert_eq!(spelled(text)?, first, "{text}");
-        }
-        for text in [
-            // The chain the other way round.
-            "(deduce (?f :syntax/expansion* `(a/made ?x ?y))
-               (?f :syntax/form `(a/b ?x ?y))
-               (?y :a/next ?z)
-               (?z :a/next ?x)
-               (unless (?f :syntax/form `(a/b :never :never))))",
-            // Nothing left out.
-            "(deduce (?f :syntax/expansion* `(a/made ?x ?y))
-               (?f :syntax/form `(a/b ?x ?y))
-               (?x :a/next ?z)
-               (?z :a/next ?y))",
-        ] {
-            assert_ne!(spelled(text)?, first, "{text}");
         }
         Ok(())
     }

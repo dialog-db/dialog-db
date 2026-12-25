@@ -1182,3 +1182,205 @@ fn an_expansion_is_written_with_its_star() -> Result<()> {
     }
     Ok(())
 }
+
+/// A relation is the attribute its claim keeps it under. A rule that reads
+/// what others concluded by a name of its author's own reads it as by the
+/// notation's name, and a rule that reads what such a rule concludes by a
+/// second name is asked after it all the same.
+#[dialog_common::test]
+async fn a_relation_is_read_by_any_name_it_is_claimed_by() -> Result<()> {
+    let warns = |premise: &str| {
+        format!(
+            "(deduce (?f :syntax/warning* \"W\") (?f :syntax/form `(app/overdue ?t)) {premise})"
+        )
+    };
+    let named = "(claim (:app/o* any) :dialog.syntax/origin)
+(claim (:app/e* any) :dialog.syntax/expansion)
+(claim (:app/a* entity) :demo.app/by)
+(claim (:app/b* entity) :demo.app/by)
+(deduce (?f :app/a* ?r) (?f :syntax/origin* {:concluded ?m :rule ?r}))";
+    for eval in WAYS {
+        let (operator, _profile) = test_session_with_peer().await;
+        for (premise, warned) in [
+            ("(?f :app/o* ?m)", true),
+            ("(unless (?f :app/o* _))", false),
+            ("(?f :app/e* ?m)", true),
+            ("(unless (?f :app/e* _))", false),
+            ("(?f :app/b* ?r)", true),
+            ("(unless (?f :app/b* _))", false),
+        ] {
+            let text = format!("{named}\n{OVERDUE}\n{}", warns(premise));
+            let expanded = Rules::read_by(&text, eval)?
+                .expand(&[tree("(app/overdue todo:1)")?], &operator)
+                .await?;
+            let [Ok(expanded)] = expanded.as_slice() else {
+                bail!("{eval:?} {premise}: {expanded:?}");
+            };
+            assert_eq!(
+                expanded.warnings == ["W"],
+                warned,
+                "{eval:?} {premise}: {:?}",
+                expanded.warnings
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The check of a text finds the rules about syntax by attribute too: an
+/// ordinary rule that concludes, by one name, what such a rule reads by
+/// another is evaluated with them.
+#[dialog_common::test]
+async fn the_check_of_a_text_finds_its_rules_by_attribute() -> Result<()> {
+    let (operator, _profile) = test_session_with_peer().await;
+    let text = format!(
+        "(claim (:todo/overdue boolean) :demo.todo/overdue)
+(claim (:app/e* any) :dialog.syntax/expansion)
+(claim (:app/a* any) :demo.app/expanded)
+(claim (:app/b* any) :demo.app/expanded)
+(deduce (?f :syntax/expansion* `(assert (?t :todo/overdue true)))
+  (?f :syntax/form `(app/overdue ?t)))
+(deduce (?f :app/a* ?made) (?f :app/e* ?made))
+(deduce (?f :syntax/warning* \"W\")
+  (?f :syntax/form `(app/overdue ?t))
+  (?f :app/b* ?made))
+(app/overdue todo:1)"
+    );
+    let checked =
+        dialog_notation::syntax_rules::check(&mut Analyzer::new()?, &text, &operator).await?;
+    let said: Vec<&str> = checked
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert!(checked.refusals().next().is_none(), "{said:?}");
+    assert!(said.contains(&"W"), "{said:?}");
+    Ok(())
+}
+
+/// No rule concludes what others read its conclusions by under another
+/// name either: a row given there is the driver's to say.
+#[dialog_common::test]
+fn a_rule_cannot_conclude_a_relation_of_syntax_by_another_name() -> Result<()> {
+    for the in [ORIGIN_ATTRIBUTE, "dialog.syntax/expansion"] {
+        let text = format!(
+            "(claim (:app/mine* any) :{the})
+(deduce (?f :app/mine* \"mine\") (?f :syntax/form `(app/other ?t)))"
+        );
+        for eval in WAYS {
+            let read = Rules::read_by(&text, eval);
+            assert!(
+                matches!(&read, Err(Error::DialogOwned(said)) if said == the),
+                "{eval:?} {the}: {:?}",
+                read.as_ref().map(|_| "read").map_err(ToString::to_string)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Two chains of expansions that come to one form say what is said of it
+/// once, and give it once.
+#[dialog_common::test]
+async fn a_form_two_chains_come_to_is_warned_of_once() -> Result<()> {
+    let expands = |form: &str, pattern: &str| {
+        format!("(deduce (?f :syntax/expansion* `{form}) (?f :syntax/form `{pattern}))\n")
+    };
+    let text = [
+        expands("(app/p ?t)", "(app/overdue ?t)"),
+        expands("(app/q ?t)", "(app/overdue ?t)"),
+        expands("(app/g ?t)", "(app/p ?t)"),
+        expands("(app/g ?t)", "(app/q ?t)"),
+        expands("(?t :todo/overdue true)", "(app/g ?t)"),
+        "(deduce (?f :syntax/warning* \"G\") (?f :syntax/form `(app/g ?t)))".to_string(),
+    ]
+    .concat();
+    for eval in WAYS {
+        let (operator, _profile) = test_session_with_peer().await;
+        let expanded = Rules::read_by(&text, eval)?
+            .expand(&[tree("(app/overdue todo:1)")?], &operator)
+            .await?;
+        let [Ok(expanded)] = expanded.as_slice() else {
+            bail!("{eval:?}: {expanded:?}");
+        };
+        let made: Vec<String> = expanded.forms.iter().map(ToString::to_string).collect();
+        assert_eq!(made, ["(todo:1 :todo/overdue true)"], "{eval:?}");
+        let said = expanded.warnings.iter().filter(|said| *said == "G").count();
+        assert_eq!(said, 1, "{eval:?}: {:?}", expanded.warnings);
+    }
+    Ok(())
+}
+
+/// Once a form was given several expansions, all it comes to is counted
+/// together at every step, a step that gives each of them one form that
+/// is twice as large too.
+#[dialog_common::test]
+async fn what_several_expansions_come_to_is_bounded_together() -> Result<()> {
+    let expands = |form: &str, pattern: &str| {
+        format!("(deduce (?f :syntax/expansion* `{form}) (?f :syntax/form `{pattern}))\n")
+    };
+    // `splits` steps that give two each, then six that double one form.
+    let rules = |splits: usize| {
+        let mut text = String::new();
+        for at in 0..splits {
+            for digit in 0..2 {
+                text += &expands(
+                    &format!("(app/s{} [{digit} ?a])", at + 1),
+                    &format!("(app/s{at} ?a)"),
+                );
+            }
+        }
+        text += &expands("(app/g0 ?a)", &format!("(app/s{splits} ?a)"));
+        for at in 0..6 {
+            text += &expands(
+                &format!("(app/g{} [?a ?a])", at + 1),
+                &format!("(app/g{at} ?a)"),
+            );
+        }
+        text + &expands("(assert (app:x :app/v ?a))", "(app/g6 ?a)")
+    };
+    for eval in WAYS {
+        let (operator, _profile) = test_session_with_peer().await;
+        let form = [tree("(app/s0 1)")?];
+        let alone = Rules::read_by(&rules(0), eval)?
+            .expand(&form, &operator)
+            .await?;
+        assert!(
+            matches!(alone.as_slice(), [Ok(made)] if made.forms.len() == 1),
+            "{eval:?}: {alone:?}"
+        );
+        let split = Rules::read_by(&rules(4), eval)?
+            .expand(&form, &operator)
+            .await?;
+        assert!(
+            matches!(
+                split.as_slice(),
+                [Err(Error::Endless(endless))] if endless.past.contains("parts together")
+            ),
+            "{eval:?}: {split:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A text a rule says is its author's words, though it begins as a name of
+/// the driver's own does: the rule is read and the form refused with it.
+#[dialog_common::test]
+async fn what_a_rule_says_in_words_is_no_name() -> Result<()> {
+    let text =
+        r#"(deduce (?f :syntax/error* "syntax-rule/ is mine") (?f :syntax/form `(app/no ?t)))"#;
+    for eval in WAYS {
+        let (operator, _profile) = test_session_with_peer().await;
+        let expanded = Rules::read_by(text, eval)?
+            .expand(&[tree("(app/no 1)")?], &operator)
+            .await?;
+        assert!(
+            matches!(
+                expanded.as_slice(),
+                [Err(Error::Refused(why))] if why.contains("syntax-rule/ is mine")
+            ),
+            "{eval:?}: {expanded:?}"
+        );
+    }
+    Ok(())
+}

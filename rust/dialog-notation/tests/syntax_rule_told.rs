@@ -532,3 +532,35 @@ async fn a_rule_one_way_alone_can_run_is_one_entity_however_it_is_written() -> R
     assert_eq!(rows[0], rows[2]);
     Ok(())
 }
+
+/// A rule told by how it was written is told by what its relations are
+/// kept under, as a rule the engine alone says is: one name claimed at two
+/// attributes makes two rules, and two names claimed at one make one. The
+/// members of its set are in no order.
+#[dialog_common::test]
+fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
+    let rule = |name: &str, the: &str, set: &str| {
+        format!(
+            "(claim (:{name} any) :{the})
+(deduce (?f :syntax/expansion* `(app/parted ?t [... ?x]))
+  (?f :syntax/form `(app/part {set}))
+  (?t :{name} ?z))"
+        )
+    };
+    let set = "#{(assert {:the ?t}) ... (assert ?x)}";
+    let text = rule("app/m*", "demo.app/one", set);
+    assert!(
+        Rules::read_by(&text, Eval::Engine).is_err(),
+        "the engine alone says it: it is told by the rule compiled there"
+    );
+    let told = |text: &str| -> Result<Entity> {
+        let rules = Rules::read_by(text, Eval::Inverted)?;
+        Ok(rules.told().first().context("a rule")?.clone())
+    };
+    let one = told(&text)?;
+    assert_ne!(told(&rule("app/m*", "demo.app/two", set))?, one);
+    assert_eq!(told(&rule("app/n*", "demo.app/one", set))?, one);
+    let turned = "#{... (assert ?x) (assert {:the ?t})}";
+    assert_eq!(told(&rule("app/m*", "demo.app/one", turned))?, one);
+    Ok(())
+}

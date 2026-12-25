@@ -186,6 +186,7 @@ impl Eval {
 
 pub use crate::select::empty_set;
 pub use lower::{CLAIMS, Conclusion, Lowered, lower, lower_by};
+pub(crate) use origin::Origins;
 pub use origin::{ORIGIN_ATTRIBUTE, Origin};
 
 #[cfg(feature = "repository")]
@@ -196,6 +197,7 @@ mod engine;
 mod fit;
 #[cfg(feature = "repository")]
 mod record;
+mod spelling;
 
 #[cfg(feature = "repository")]
 #[doc(hidden)]
