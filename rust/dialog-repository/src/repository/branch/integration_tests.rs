@@ -8846,5 +8846,7 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
 mod lost_blocks;
 mod push_costs;
 mod races;
+// Native only: the cross-target job would look for its half in the browser.
+#[cfg(not(feature = "web-integration-tests"))]
 mod spawned;
 mod undecodable;
