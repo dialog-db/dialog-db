@@ -480,8 +480,9 @@ What this changes for you:
   longer sets one of its rules aside in favour of a peer's conflicting
   rule that arrived in between. This holds for a cycle typed twice and
   for one through an absence test.
-- To have a rule count as new, retract it in one commit and write it in
-  a later one.
+- To have the rule answer that was set aside, retract the one it conflicts
+  with. Writing that one again afterwards closes the cycle over a rule that
+  answers, and the commit is refused.
 - A rule saved again while a peer retracts it, neither having seen the
   other, stays installed as before. The retraction takes back the
   earlier write, so the rule then counts from the save, on every replica
