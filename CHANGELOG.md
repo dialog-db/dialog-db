@@ -72,7 +72,7 @@ Why: what a replica sets aside is reported, to a standing read too.
 
 ### A live query over a keyed collection answers as a fresh one does
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).
+[#1772](https://github.com/dialog-db/dialog-db/pull/1772), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).
 
 What this changes for you:
 
