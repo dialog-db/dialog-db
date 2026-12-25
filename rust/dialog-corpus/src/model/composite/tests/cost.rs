@@ -545,3 +545,147 @@ fn it_looks_at_a_scalar_once_however_often_it_is_named() {
         assert!(*many < few + numbers, "{many} of {few}");
     }
 }
+
+/// A composite's reference as it is defined: of each part decoded.
+fn defined(value: &Value) -> Reference {
+    let Value::Composite(composite) = value else {
+        return value.reference();
+    };
+    let items = || composite.items().map(|item| defined(&item));
+    match composite.kind() {
+        CompositeKind::Tuple => Type::LIST.list(items()),
+        CompositeKind::List => LIST_TYPE.list(items()),
+        CompositeKind::Set => SET_TYPE.set(items()),
+        CompositeKind::Map => {
+            let mut grouped: Vec<(Value, Vec<Reference>)> = Vec::new();
+            for (key, value) in composite.entries() {
+                match grouped.last_mut() {
+                    Some((last, values)) if *last == key => values.push(defined(&value)),
+                    _ => grouped.push((key, vec![defined(&value)])),
+                }
+            }
+            COMPOSITE.map(grouped.into_iter().map(|(key, values)| {
+                let value = match values.as_slice() {
+                    [one] => *one,
+                    _ => Type::SET.set(values),
+                };
+                (key.reference(), value)
+            }))
+        }
+    }
+}
+
+/// `composite` as a view of a buffer that holds other scalars too.
+fn viewed(composite: &Composite) -> Composite {
+    let others = [
+        text(""),
+        text(&"y".repeat(100)),
+        Value::Composite(composite.clone()),
+    ];
+    match Composite::tuple(others).unwrap().item(2) {
+        Some(Value::Composite(view)) => view,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The walks that go by a scalar's place answer as those that decode each
+/// part: the reference, equality and the hash of views over other tables, and
+/// what is left without some parts.
+#[dialog_common::test]
+fn it_walks_a_composite_as_its_decoded_parts() {
+    let mut composites: Vec<Composite> = (1..=300)
+        .map(|seed| generate(&mut Seeded(seed), 3, false).1)
+        .collect();
+    let long = |at: usize| text(&format!("{}{at}", "x".repeat(60 + at)));
+    for count in [0, 1, 5, 9, 20] {
+        let items = || (0..count).flat_map(|at| [long(at), long(at), natural(at as u128)]);
+        composites.push(Composite::tuple(items()).unwrap());
+        composites.push(Composite::list(items()).unwrap());
+        composites.push(Composite::set(items()).unwrap());
+        let entries = (0..count).flat_map(|at| [(long(at), long(at + 1)), (long(at), long(at))]);
+        composites.push(Composite::map(entries).unwrap());
+    }
+    for (at, composite) in composites.iter().enumerate() {
+        let view = viewed(composite);
+        let value = Value::Composite(composite.clone());
+        assert_eq!(composite.reference(), defined(&value));
+        assert_eq!(view.reference(), defined(&value));
+        assert_eq!(hash(&view), hash(composite));
+        assert!(view == *composite && view == viewed(composite));
+        for other in composites.iter().skip(at).take(30) {
+            let same = composite.to_bytes() == other.to_bytes();
+            assert_eq!(view == viewed(other), same);
+        }
+
+        let kind = |kind| composite.kind() == kind;
+        for count in 0..=composite.len() + 1 {
+            let rest = match composite.kind() {
+                _ if count > composite.len() => None,
+                CompositeKind::Tuple => Composite::tuple(composite.items().skip(count)).ok(),
+                CompositeKind::List => Composite::list(composite.items().skip(count)).ok(),
+                _ => None,
+            };
+            assert_eq!(view.after(count), rest);
+            if let Some(rest) = rest {
+                let first = composite.items().take(count);
+                assert_eq!(rest.preceded_by(first).as_ref(), Ok(composite));
+            }
+        }
+        if !kind(CompositeKind::Map) {
+            assert_eq!(view.without([]), None);
+            assert_eq!(view.with([]), Err(CompositeError::Malformed));
+            assert_eq!(view.key_types().count(), 0);
+            continue;
+        }
+        assert_eq!(view.preceded_by([]), Err(CompositeError::Malformed));
+        let types: Vec<_> = composite.entries().map(|(key, _)| key.stratum()).collect();
+        assert_eq!(view.key_types().collect::<Vec<_>>(), types);
+        for (key, _) in composite.entries() {
+            assert!(view.has(&key));
+            let kept = composite.entries().filter(|(held, _)| *held != key);
+            let taken = composite.entries().filter(|(held, _)| *held == key);
+            let rest = view.without([&key]).unwrap();
+            assert_eq!(rest, Composite::map(kept).unwrap());
+            assert!(!rest.has(&key));
+            assert_eq!(rest.with(taken).as_ref(), Ok(composite));
+        }
+    }
+}
+
+/// Each walk looks at a long scalar as often for a composite that names it
+/// 3,000 times as for one that names it 30 times.
+#[dialog_common::test]
+fn it_walks_past_a_scalar_it_has_seen() {
+    const LENGTH: usize = 20_000;
+    let long = |at: usize| text(&format!("{}{}", "x".repeat(LENGTH), at % 3));
+    let looked = |times: usize| {
+        let number = |at: usize| natural(at as u128);
+        let tuple = Composite::tuple((0..times).map(long)).unwrap();
+        let list = Composite::list((0..times).map(long)).unwrap();
+        let map = Composite::map(
+            (0..times).flat_map(|at| [(long(at), number(at)), (number(at), long(at))]),
+        )
+        .unwrap();
+        let mut costs = Vec::new();
+        for composite in [&tuple, &list, &map] {
+            let (view, other) = (viewed(composite), viewed(composite));
+            costs.push(counted_bytes(|| view.reference()).0);
+            costs.push(counted_bytes(|| hash(&view)).0);
+            costs.push(counted_bytes(|| assert!(view == other)).0);
+        }
+        for composite in [&tuple, &list] {
+            costs.push(counted_bytes(|| composite.after(1).unwrap()).0);
+            costs.push(counted_bytes(|| composite.preceded_by([number(1)]).unwrap()).0);
+        }
+        costs.push(counted_bytes(|| map.without([&number(1)]).unwrap()).0);
+        costs.push(counted_bytes(|| map.with([(text("a"), number(1))]).unwrap()).0);
+        costs
+    };
+    let (few, many) = (looked(30), looked(3_000));
+    for (few, many) in few.iter().zip(&many) {
+        assert!(*few >= 3 * LENGTH, "{few}");
+        // The numbers beside them are more, of at most 20 bytes each.
+        let numbers = 3_000 * 20 * 24;
+        assert!(*many < few + numbers, "{many} of {few}");
+    }
+}

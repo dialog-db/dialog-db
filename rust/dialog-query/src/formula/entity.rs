@@ -23,7 +23,7 @@
 use dialog_effects::branch::invalid_name;
 use merkle_reference::{Reference, Type};
 
-use crate::corpus::Entity;
+use crate::corpus::{Entity, ValueDataType};
 use crate::{Formula, Value, formula::Input, identity};
 
 /// The type of derived entities, `id:`.
@@ -65,8 +65,8 @@ pub fn record(of: &Value) -> Option<Entity> {
         return None;
     }
     if composite
-        .entries()
-        .any(|(key, _)| !matches!(key, Value::String(_)))
+        .key_types()
+        .any(|kind| kind != ValueDataType::String)
     {
         return None;
     }

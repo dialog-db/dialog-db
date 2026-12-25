@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### Taking a composite apart costs no copy for each name of a scalar
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+
+To bind the rest of a map or a list (`...?rest`), to build a value around one,
+to hash a composite, to compare two and to derive its reference each took the
+whole of a scalar at every name of it. They look at it once now and go by its
+place after that. So `...?rest` over a peer's 1 MB, which took a gigabyte for
+each 1,000 names of a long text, takes memory in proportion to its bytes.
+
+What this changes for you:
+
+- New on `Composite`: `after(count)` (a tuple or a list without its first
+  items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
+  `key_types()`. None decodes the parts it keeps. Use them where you would
+  collect `items()` or `entries()` into another composite.
+- A map pattern that names a key by another number type than the map gives it
+  (`3.0` for `3`) leaves that entry out of the rest. It was bound both by name
+  and in the rest.
+- References, equality and the order of composites are as before. What `Hash`
+  writes is not, and nothing stores it.
+
+Why: a query that met such a value paid for it at each row, and an ordinary
+pattern could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and every reference is as it was.
+
 ### A composite reads a scalar once, however often it names it
 
 [#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
