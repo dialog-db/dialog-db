@@ -212,6 +212,16 @@ async fn held<S: PeerSpace>(
     Ok(values)
 }
 
+/// Whether `found` are the numbers `expected`, however each is spelled: a
+/// session layer keeps a 5 as the type that wrote it.
+fn alike(found: &[Value], expected: &[Value]) -> bool {
+    found.len() == expected.len()
+        && found
+            .iter()
+            .zip(expected)
+            .all(|(found, expected)| found.reads_as(expected))
+}
+
 /// What a cell holds, the type written through, the number written, and
 /// what the cell then holds.
 type Case = (Vec<Value>, Option<&'static str>, Value, Vec<Value>);
@@ -281,7 +291,7 @@ async fn compares_through_the_type<S: PeerSpace>(
                 let stack = holding(peers, &before, layer).await?;
                 write(&stack, env, writer, lens, &value, layer).await?;
                 let found = held(&stack, env, layer).await?;
-                if found != after {
+                if !alike(&found, &after) {
                     wrong.push(format!(
                         "{value:?} through {lens:?} over {before:?} in {layer} by {writer:?}: \
                          {found:?}, not {after:?}"
@@ -375,10 +385,10 @@ async fn it_compares_each_of_two_numbers_one_commit_writes() -> Result<()> {
             }
             stack.assert(changes).perform(env).await?;
             stack.settle(env).await?;
-            assert_eq!(
-                held(&stack, env, layer).await?,
-                vec![after.clone()],
-                "{writes:?} in {layer}"
+            let found = held(&stack, env, layer).await?;
+            assert!(
+                alike(&found, std::slice::from_ref(&after)),
+                "{writes:?} in {layer}: {found:?}, not {after:?}"
             );
         }
     }

@@ -49,10 +49,7 @@ fn ways(claim: &str, number: &str, layer: &str) -> [(&'static str, Vec<String>);
     };
     let touch = format!("(:p/touch! {{:item p:1 :to {number}}})");
     [
-        (
-            "assert",
-            vec![format!("(assert {})", write("p:1", number))],
-        ),
+        ("assert", vec![format!("(assert {})", write("p:1", number))]),
         (
             "effect of a number",
             vec![effect("", number), touch.clone()],
