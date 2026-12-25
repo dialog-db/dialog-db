@@ -26,7 +26,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Segment, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Error, Segment};
 use dialog_query::SetPatternError;
 
 /// How many keys a costly rule looks for that no form here has.

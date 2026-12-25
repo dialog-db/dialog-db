@@ -46,11 +46,12 @@ use super::ahead;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
-use super::lower::{self, FOLDS};
+use super::lower;
 use super::reading::{Reading, Readings};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
+use crate::phase::expand::SHAPES;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
@@ -68,6 +69,11 @@ const WRITTEN: &str = "syntax/";
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     let read = lower::read(rule, &phase::Rules::prelude())?;
+    // The name is no part of the rule, and is held to what any rule's is.
+    let named = read.core.keys.iter().find(|(key, _)| key == "name");
+    if let Some((key, name)) = named.filter(|(_, name)| name.as_label().is_none()) {
+        return Err(Error::Unnamed(key.clone(), name.to_string()));
+    }
     let stored = defined(&read.core, &attributes(claims)).map_err(|error| match error {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
@@ -98,11 +104,6 @@ pub(super) fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
     }
     let mut when = Vec::new();
     for member in &core.when {
-        let read = phase::fact_parts(&member.form);
-        if read.is_some_and(|(_, _, value)| FOLDS.iter().any(|fold| value.applies() == Some(fold)))
-        {
-            return Err(unsupported(&member.form, "a premise that gathers values"));
-        }
         when.push(premise(&member.form, kept)?);
     }
     for member in &core.unless {
@@ -164,7 +165,7 @@ pub struct Compiled {
 /// `approvals` has them, by the entities they are stored under.
 /// An approval that a rule makes, and that the author of the form did not write,
 /// is among what the form comes to: a caller has to refuse it, as
-/// [`check_on`](super::check_on) does.
+/// [`check`](super::check()) does.
 pub async fn expand_stored<E: Reader>(
     forms: &[Syntax],
     rules: &mut SyntaxRules,
@@ -364,7 +365,7 @@ pub(super) fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
 
 /// The rule as the driver reads it, which is refused where it does not say
 /// the same rule: a value may hold what no text says.
-fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
+pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
     let Definition::Deduce(body) = rule.definition() else {
         return Err(Error::Refused(format!(
             "{} concludes nothing",
@@ -421,6 +422,9 @@ fn named(rule: &Definition) -> BTreeSet<(String, bool)> {
     let read = rule.when.iter().filter_map(|member| match member {
         Member::Holds(Premise::Fact(fact)) | Member::Unless(Premise::Fact(fact)) => {
             Some((&fact.the, fact.pick))
+        }
+        Member::Holds(Premise::Gathered(read)) | Member::Unless(Premise::Gathered(read)) => {
+            Some((&read.the, read.pick))
         }
         _ => None,
     });
@@ -482,9 +486,13 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     else {
         // A formula, a constraint or a test of a type stands as it is written.
         let sides = phase::formula_parts(written).map(|(input, _, output)| [input, output]);
+        let asks = |kind: &str| TYPES.contains(&kind) || SHAPES.contains(&kind);
         let is_type = || {
-            phase::written_type(written)
-                .is_some_and(|(kind, _)| TYPES.contains(&kind) && written.applies() == Some(kind))
+            written.applies().is_some_and(asks)
+                && matches!(
+                    written.operand().map(|operand| operand.items.as_slice()),
+                    Some([Syntax::Variable(_) | Syntax::Blank])
+                )
         };
         return match sides {
             Some(sides) if sides.iter().any(|side| side.applies() == Some(QUOTE)) => {
@@ -596,6 +604,10 @@ fn data(form: &Form) -> Result<Value, Error> {
                 let key = match (key, key.field_name()) {
                     (Form::Symbol(word), _) if word == REST => symbol(REST)?,
                     (_, Some(name)) => Value::String(name.to_string()),
+                    // A name that is also a type's word is read as a label.
+                    (Form::Label(name), _) if is_name(name) => Value::String(name.clone()),
+                    (Form::Variable(name), _) => symbol(&format!("?{name}"))?,
+                    (Form::Blank, _) => symbol("_")?,
                     // One key is stored of `:a` and `"a"`, and a rule tells
                     // them apart: the name is what is read back.
                     (Form::Text(text), _) if !is_name(text) => Value::String(text.clone()),
@@ -807,7 +819,8 @@ fn text(value: &Value) -> Option<String> {
                     key if word(key) == Some(REST) => {
                         rest = Some(format!("{REST} {}", text(&value)?));
                     }
-                    _ => return None,
+                    // A variable, or a blank.
+                    key => parts.push(format!("{} {}", text(key)?, text(&value)?)),
                 }
             }
             parts.extend(rest);

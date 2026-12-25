@@ -25,7 +25,8 @@
 //!    `S = R((key member))`, where `key` is the text of the key it is under
 //!    and each variable in it is `?`.
 //! 2. A variable stands in a premise at a path, the tuple of the steps to it:
-//!    the index of an item, or the key of an entry. Its place is
+//!    the index of an item, or the key of an entry. Where the key is a
+//!    variable, the step to the key is `?=` and to its value `?`. Its place is
 //!    `P = h(S, R(path))`.
 //! 3. Its first colour is `h(P…)` over its places, sorted.
 //! 4. In a round each place gives `h(P, c(y)…)`, over the variables `y` of
@@ -149,7 +150,19 @@ fn renamed(
     if composite.is_map() {
         let mut entries = Vec::new();
         for (key, held) in composite.entries() {
-            path.push(key.clone());
+            // A key that is a variable is found as `?=` and its entry as `?`:
+            // no other key is either.
+            let variable = word(&key).and_then(word::variable).map(str::to_string);
+            let (key, step) = match variable {
+                Some(variable) => {
+                    path.push(step_of_key("?=")?);
+                    let renamed = name(&variable, path)?.value()?;
+                    path.pop();
+                    (renamed, step_of_key("?")?)
+                }
+                None => (key.clone(), key),
+            };
+            path.push(step);
             entries.push((key, renamed(&held, mode, path, name)?));
             path.pop();
         }
@@ -180,6 +193,10 @@ fn renamed(
         CompositeKind::Set => Draft::Set(replaced),
         _ => Draft::Tuple(replaced),
     })
+}
+
+fn step_of_key(word: &str) -> Result<Value, WriteError> {
+    symbol(word).ok_or_else(|| WriteError::Name(word.to_string()))
 }
 
 /// The step to `member`, the one at `at` of a set: a tuple of its place and of

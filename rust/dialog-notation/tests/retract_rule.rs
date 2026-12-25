@@ -15,12 +15,11 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::live::Live;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
-use dialog_notation::{
-    Analyzer, ApplyError, Checked, Did, Error, Step, apply, check, check_forms, compile, parse,
-};
+use dialog_notation::{Analyzer, ApplyError, Checked, Did, Error, Step, apply, compile, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 

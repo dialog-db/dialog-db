@@ -1692,7 +1692,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{BINDINGS_ASKED, lift_head};
-    use crate::{Analyzer, Error, check, parse};
+    use crate::check::check;
+    use crate::{Analyzer, Error, parse};
 
     /// A head fold's refusal asks once of each variable whether a premise
     /// binds it, however many premises name it: `?a` below is named by

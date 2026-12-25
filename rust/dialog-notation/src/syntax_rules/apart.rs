@@ -20,7 +20,8 @@ use dialog_query::DeductiveRule;
 use dialog_query::query::PremiseQuery;
 
 use super::lower::READ_CLAIMS;
-use crate::{Analyzer, Error, Step, check};
+use crate::check::check;
+use crate::{Analyzer, Error, Step};
 
 /// The field of a pair that holds the rule that concluded something the
 /// other did not.

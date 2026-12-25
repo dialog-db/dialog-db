@@ -6,7 +6,8 @@
 use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step};
 
 #[path = "support/session.rs"]
 mod session;

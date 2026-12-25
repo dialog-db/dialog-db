@@ -14,8 +14,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Definition, Relations};
-use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -667,7 +668,7 @@ const MADE_UNDER: &str = "
 fn accepted(sends: bool) -> Result<String> {
     let parsed = dialog_notation::parse_document(TODO);
     let analyzer = Analyzer::new()?;
-    let checked = dialog_notation::check_forms(&analyzer, TODO);
+    let checked = dialog_notation::compiler::check_forms(&analyzer, TODO);
     let lines: Vec<&str> = TODO.lines().collect();
     let mut kept = String::new();
     for (at, _) in parsed.trees.iter().enumerate() {

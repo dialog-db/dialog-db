@@ -10,8 +10,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{Macro, Refusal};
-use dialog_notation::{Analyzer, Error, Parameters, Segment, Syntax, check};
+use dialog_notation::{Analyzer, Error, Parameters, Segment, Syntax};
 
 #[path = "support/session.rs"]
 mod session;

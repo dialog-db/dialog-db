@@ -7,7 +7,7 @@
 
 use anyhow::{Result, bail};
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Checked, Error, Severity, Step, apply, syntax_rules};
+use dialog_notation::{Analyzer, Checked, Error, Segment, Severity, Step, apply, syntax_rules};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
 #[cfg(target_arch = "wasm32")]
@@ -61,9 +61,11 @@ async fn asked(ask: &str) -> Result<(Vec<Vec<String>>, usize)> {
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?;
-    let facts = syntax_rules::check(&analyzer, &format!("{CLAIMS}{FACTS}"), &operator).await?;
+    let facts =
+        syntax_rules::check_written(&analyzer, &format!("{CLAIMS}{FACTS}"), &operator).await?;
     apply(&mut analyzer, &branch, &facts, &operator).await?;
-    let checked = syntax_rules::check(&analyzer, &format!("{RULES}{ask}"), &operator).await?;
+    let checked =
+        syntax_rules::check_written(&analyzer, &format!("{RULES}{ask}"), &operator).await?;
     if let Some(refused) = checked.refusals().next() {
         bail!("{ask}: {}", refused.message);
     }
@@ -84,7 +86,7 @@ async fn asked(ask: &str) -> Result<(Vec<Vec<String>>, usize)> {
 async fn refusal(ask: &str) -> Result<Error> {
     let (operator, _) = test_session_with_peer().await;
     let text = format!("{CLAIMS}{RULES}{ask}");
-    let checked = syntax_rules::check(&Analyzer::new()?, &text, &operator).await?;
+    let checked = syntax_rules::check_written(&Analyzer::new()?, &text, &operator).await?;
     assert!(checked.steps().is_empty(), "{ask}");
     let mut refused = checked.refusals().filter_map(|said| said.refusal.clone());
     match (refused.next(), refused.next()) {
@@ -278,7 +280,7 @@ async fn a_select_that_no_rule_answers_takes_one_expansion() -> Result<()> {
     // With one expansion it compiles to its one query.
     let (operator, _) = test_session_with_peer().await;
     let text = format!("{CLAIMS}{RULES}{ask} (app/titled ?t))");
-    let checked = syntax_rules::check(&Analyzer::new()?, &text, &operator).await?;
+    let checked = syntax_rules::check_written(&Analyzer::new()?, &text, &operator).await?;
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -300,7 +302,7 @@ async fn a_select_by_stored_rules_is_kept_current() -> Result<()> {
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?;
     for text in [format!("{CLAIMS}{RULES}"), FACTS.to_string()] {
-        let checked = syntax_rules::check_on(&analyzer, &branch, &text, &operator).await?;
+        let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
         apply(&mut analyzer, &branch, &checked, &operator).await?;
     }
     let query = |checked: &Checked| match checked.steps() {
@@ -313,7 +315,7 @@ async fn a_select_by_stored_rules_is_kept_current() -> Result<()> {
         "(select (?t :todo/title ?x) (app/over ?t))",
         "(select (?t :todo/title ?x) (?t :todo/done true))",
     ] {
-        let checked = syntax_rules::check_on(&analyzer, &branch, ask, &operator).await?;
+        let checked = syntax_rules::check(&analyzer, &branch, ask, &operator).await?;
         kept.push(live.standing(query(&checked)?)?);
     }
     let sorted = |rows: Vec<_>| {
@@ -327,7 +329,7 @@ async fn a_select_by_stored_rules_is_kept_current() -> Result<()> {
     assert_eq!(sorted(first), [TITLES[0], TITLES[2]]);
 
     let more = "(assert (t:4 :todo/dropped true)) (retract (t:3 :todo/done true))";
-    let more = syntax_rules::check_on(&analyzer, &branch, more, &operator).await?;
+    let more = syntax_rules::check(&analyzer, &branch, more, &operator).await?;
     apply(&mut analyzer, &branch, &more, &operator).await?;
     let mut all = TITLES.map(String::from).to_vec();
     all.sort();
@@ -339,5 +341,148 @@ async fn a_select_by_stored_rules_is_kept_current() -> Result<()> {
         bail!("the other select did not move");
     };
     assert_eq!(sorted(moved), &TITLES[..1]);
+    Ok(())
+}
+
+/// Checked form by form, a form refused for what its premise means either way
+/// leaves the others as they are, with all that uses what it defines refused
+/// too. A select beside them is still one query.
+#[dialog_common::test]
+async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let over = "(select (?t :todo/title ?x) (app/over ?t))";
+    let mut analyzer = Analyzer::new()?;
+    let facts = format!("{CLAIMS}{FACTS}");
+    let facts = syntax_rules::check(&analyzer, &branch, &facts, &operator).await?;
+    apply(&mut analyzer, &branch, &facts, &operator).await?;
+    // Two values for a relation of one, and a select that no rule answers.
+    let two = "(concept (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
+    let uses = "(select (?t :todo/card ?c))";
+    let read = "(select (?t :todo/title ?s) ({:text ?s} syntax/read {:at ?n :tree ?tree}) \
+                (app/over ?t))";
+    let text = format!("{RULES}{over}{two}{uses}{read}{over}");
+    let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;
+    let refused: Vec<&Error> = checked
+        .refusals()
+        .filter_map(|said| said.refusal.as_ref())
+        .collect();
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Shape(_), _, Error::Unsupported(why)] if why.contains("syntax/read")
+        ),
+        "{refused:?}"
+    );
+    // The last select repeats the first, which is the one query.
+    let mut queries = checked.steps().iter().filter_map(|step| match step {
+        Step::Query(query) => Some(&**query),
+        _ => None,
+    });
+    let (Some(query), None) = (queries.next(), queries.next()) else {
+        bail!("one query: {:?}", checked.steps());
+    };
+    let mut kept = Live::new(branch.clone()).standing(query)?;
+    let answered = kept.poll(&operator).await?.unwrap_or_default();
+    let mut rows: Vec<String> = answered.iter().map(ToString::to_string).collect();
+    rows.sort();
+    let mut titles = TITLES[..3].to_vec();
+    titles.sort();
+    assert_eq!(rows, titles);
+    Ok(())
+}
+
+/// A form that expands to one fact of several relations answers in a select
+/// as the fact does: held, reported, under `unless`, and as one of two
+/// expansions.
+#[dialog_common::test]
+async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
+    let rules = "(deduce (?f :syntax/expansion* `(?t :todo/done true :todo/dropped true))
+                   (?f :syntax/form `(app/both ?t)))
+                 (deduce (?f :syntax/expansion* `(?t :todo/title ?x :todo/done true))
+                   (?f :syntax/form `(app/listed ?t ?x)))
+                 (deduce (?f :syntax/expansion* `(?t :todo/done true :todo/dropped true))
+                   (?f :syntax/form `(app/either ?t)))
+                 (deduce (?f :syntax/expansion* `(?t :todo/exact 5))
+                   (?f :syntax/form `(app/either ?t)))";
+    for (form, fact) in [
+        (
+            "(select (?t :todo/title ?x) (app/both ?t))",
+            "(select (?t :todo/title ?x) (?t :todo/done true :todo/dropped true))",
+        ),
+        (
+            "(select (?t :todo/title ?x) (unless (app/both ?t)))",
+            "(select (?t :todo/title ?x) (unless (?t :todo/done true :todo/dropped true)))",
+        ),
+        (
+            "(select (app/listed ?t ?x))",
+            "(select (?t :todo/title ?x :todo/done true))",
+        ),
+    ] {
+        let (formed, warned) = asked(&format!("{rules}{form}")).await?;
+        let (written, _) = asked(fact).await?;
+        assert!(written.iter().any(|rows| !rows.is_empty()), "{fact}");
+        assert_eq!(warned, 0, "{form}");
+        assert_eq!(formed, written, "{form}");
+    }
+    let (answers, warned) = asked(&format!(
+        "{rules}(select (?t :todo/title ?x) (app/either ?t))"
+    ))
+    .await?;
+    // t:3 is done and dropped, and t:2 has the size.
+    let rows = vec![TITLES[1].to_string(), TITLES[2].to_string()];
+    assert_eq!(answers, [rows]);
+    assert_eq!(warned, 1);
+    Ok(())
+}
+
+/// A form that reads what a macro of an earlier document declares, or reads
+/// by one, stands beside a refusal it is judged again for: the macro's use
+/// writes neither name.
+#[dialog_common::test]
+async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let earlier = "(claim (:c/base natural) :xyz.c/base)
+         (deduce {:when #{(?f :syntax/form `(app/mk ?a))}
+                  :assert #{(?f :syntax/expansion* `(claim (:k/made natural) :xyz.k/made))
+                            (?f :syntax/expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
+         (concept (?f :syntax/expansion* `(concept (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
+                  (?f :syntax/form `(app/rd ?a ?b)))";
+    let earlier = syntax_rules::check(&analyzer, &branch, earlier, &operator).await?;
+    assert_eq!(earlier.refusals().next(), None);
+    apply(&mut analyzer, &branch, &earlier, &operator).await?;
+    for (declares, reader) in [
+        (
+            "(app/mk :k/other)",
+            "(concept (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
+        ),
+        (
+            "(app/mk :k/other)",
+            "(select (?x :c/two ?v) (?x :k/made ?v))",
+        ),
+        (
+            "(claim (:k/told natural) :xyz.k/told)",
+            "(app/rd :c/reader :c/two)",
+        ),
+    ] {
+        let text = format!(
+            "{declares}
+             (concept (?x :c/two ?v) (?x :c/nowhere ?v))
+             (concept (?x :c/two ?v) (?x :c/base ?v))
+             {reader}"
+        );
+        let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(refused.as_slice(), [refusal]
+                if refusal.path[..1] == [Segment::Item(1)]
+                    && refusal.message.starts_with(":c/nowhere ")),
+            "{text}: {refused:?}"
+        );
+    }
     Ok(())
 }

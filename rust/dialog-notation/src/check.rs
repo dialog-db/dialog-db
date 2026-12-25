@@ -293,17 +293,20 @@ impl Checked {
                 by.insert(*retracts);
             }
         }
-        // Of a form that stands for several rules, all go or none.
+        // Of a form that stands for several rules, all go or none, whether the
+        // compiler made them of it or a rule about syntax did.
         let mut found = Retracted::default();
         for (rule, (by, written)) in &taken {
             let of_one = |at: &usize| {
                 let from = self.repeats.iter().filter(|(form, _)| form == at);
-                let from: BTreeSet<usize> =
-                    from.map(|(_, earlier)| *earlier).chain([*at]).collect();
+                let from = from.map(|(_, earlier)| *earlier).chain([*at]);
+                let from: BTreeSet<usize> = from.map(|at| self.written.form_of(at)).collect();
                 self.steps
                     .iter()
                     .zip(&self.step_forms)
-                    .filter(|(step, form)| from.contains(form) && !folds(step))
+                    .filter(|(step, form)| {
+                        from.contains(&self.written.form_of(**form)) && !folds(step)
+                    })
                     .filter_map(|(step, _)| installs(step))
                     .all(|other| taken.contains_key(&other))
             };
@@ -414,7 +417,7 @@ impl Checked {
 /// nothing, and defines nothing. To check it form by form, see
 /// [`check_forms`].
 pub fn check(analyzer: &Analyzer, text: &str) -> Checked {
-    checked(analyzer, parse_document(text))
+    check_parsed(analyzer, parse_document(text))
 }
 
 /// [`check`] of `trees`, forms already built rather than read from text:
@@ -424,7 +427,7 @@ pub fn check(analyzer: &Analyzer, text: &str) -> Checked {
 /// a word, open a form or start a comment. A diagnostic says where by
 /// the way to its node alone: there is no text.
 pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
-    checked(
+    check_parsed(
         analyzer,
         crate::parse::Parsed {
             trees,
@@ -434,21 +437,9 @@ pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
     )
 }
 
-/// [`check_trees`], of trees that rules about syntax made of a text's forms,
-/// with what `written` says of them.
-#[cfg(feature = "repository")]
-pub(crate) fn check_made(analyzer: &Analyzer, trees: Vec<Syntax>, written: Written) -> Checked {
-    checked(
-        analyzer,
-        crate::parse::Parsed {
-            trees,
-            written,
-            diagnostics: Vec::new(),
-        },
-    )
-}
-
-fn checked(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
+/// [`check`] of a text already parsed, or of trees with what `written` says
+/// of them.
+pub(crate) fn check_parsed(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
     let again = parsed.clone();
     let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
     let Retracted { gone, refused } = checked.retracted();
@@ -475,7 +466,7 @@ fn checked(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
     checked
 }
 
-/// [`checked`], of a document read as if its forms `passed` were not
+/// [`check_parsed`], of a document read as if its forms `passed` were not
 /// written.
 fn checked_without(
     analyzer: &Analyzer,
@@ -1145,24 +1136,35 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
 ///
 /// A form the reader cannot read is no form: the forms after it are
 /// counted from where it would have been.
+#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
 pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
-    let mut checked = check_forms_without(analyzer, text, BTreeSet::new());
+    check_forms_parsed(analyzer, &parse_document(text), &BTreeSet::new())
+}
+
+/// [`check_forms`] of a text already parsed, read as if its forms `without`
+/// were not written.
+pub(crate) fn check_forms_parsed(
+    analyzer: &Analyzer,
+    parsed: &crate::parse::Parsed,
+    without: &BTreeSet<usize>,
+) -> Checked {
+    let mut checked = check_forms_without(analyzer, parsed, without.clone());
     let Retracted { mut gone, refused } = checked.retracted();
-    let parted: BTreeSet<usize> = refused.keys().copied().collect();
-    if !parted.is_empty() {
+    let parted: BTreeSet<usize> = refused.keys().chain(without).copied().collect();
+    if !refused.is_empty() {
         // The retractions refused retract nothing.
-        checked = check_forms_without(analyzer, text, parted.clone());
+        checked = check_forms_without(analyzer, parsed, parted.clone());
         gone = checked.retracted().gone;
     }
     if !gone.is_empty() {
         let passed = gone.union(&parted).copied().collect();
-        let mut standing = check_forms_without(analyzer, text, passed);
+        let mut standing = check_forms_without(analyzer, parsed, passed);
         standing.retracted();
         standing.put_back(checked, &gone);
         checked = standing;
     }
     if !refused.is_empty() {
-        checked.refuse(refused, &parse_document(text).trees);
+        checked.refuse(refused, &parsed.trees);
     }
     checked
 }
@@ -1173,10 +1175,14 @@ pub fn check_forms(analyzer: &Analyzer, text: &str) -> Checked {
 /// A form refused once the document is analyzed, by the compiler, for what
 /// it clashes with or for what is said of it, defines nothing for the others
 /// either: they are read again without it, until a read refuses none so.
-fn check_forms_without(analyzer: &Analyzer, text: &str, mut passed: BTreeSet<usize>) -> Checked {
+fn check_forms_without(
+    analyzer: &Analyzer,
+    parsed: &crate::parse::Parsed,
+    mut passed: BTreeSet<usize>,
+) -> Checked {
     let mut late: Vec<Vec<(usize, Diagnostic)>> = Vec::new();
     loop {
-        match read_forms(analyzer, text, &passed) {
+        match read_forms(analyzer, parsed, &passed) {
             Ok(mut checked) => {
                 for (at, mut diagnostic) in late.into_iter().rev().flatten() {
                     diagnostic.span = diagnostic.place(&checked.written);
@@ -1192,16 +1198,16 @@ fn check_forms_without(analyzer: &Analyzer, text: &str, mut passed: BTreeSet<usi
     }
 }
 
-/// One read of the forms of `text` but `passed`: what they come to, or the
+/// One read of the forms of `parsed` but `passed`: what they come to, or the
 /// refusals of those refused once all were analyzed, each with its form.
 fn read_forms(
     before: &Analyzer,
-    text: &str,
+    parsed: &crate::parse::Parsed,
     passed: &BTreeSet<usize>,
 ) -> Result<Checked, Vec<(usize, Diagnostic)>> {
     let mut trial = before.clone();
     let analyzer = &mut trial;
-    let (mut checked, trees, mut relations) = Checked::of(before, parse_document(text));
+    let (mut checked, trees, mut relations) = Checked::of(before, parsed.clone());
     relations.retain(|at, _| !passed.contains(at));
     checked.whole = false;
     analyzer.retract_first(&trees, passed);

@@ -4,12 +4,11 @@
 //! macro is named under a namespace, `app/query`: a macro word without
 //! one is the dialog core's (D2), and is refused at the check.
 //!
-//! A macro word has one definition in force, the clauses one document
-//! writes for it, whatever each clause is named: several clauses of a
-//! word are not refused, and a form is taken by its head word's
-//! definition, whose clauses are its candidates. A refused clause is no
-//! clause, and the word's other clauses are kept. A later document's
-//! definition replaces it whole.
+//! A macro word is defined by the rules that take a form of it, and each has
+//! its say. A refused clause is no clause, and the word's other clauses are
+//! kept. A definition in a later document stands beside the one the branch
+//! stores. The expander under the check, which the tests with no branch ask,
+//! has one definition in force, the clauses one document writes.
 
 #![allow(deprecated)]
 
@@ -17,7 +16,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Checked, Error, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Checked, Error, Syntax, read};
 
 #[path = "support/session.rs"]
 mod session;
@@ -137,26 +137,45 @@ fn a_rule_for_a_word_of_the_prelude_is_refused_as_the_cores() {
     );
 }
 
-/// Clauses named apart are the one definition of their word, each a
-/// candidate for its form, not two definitions refused. Which candidate
-/// of an unstarred word takes the form is, for now, the first written
-/// (the interim selection the A2 election in #1127 replaces): written
-/// the other way round, the other one takes it.
+/// The titles `notebook` holds of the card.
+async fn titles(notebook: &mut Notebook) -> Result<Vec<String>> {
+    Ok(notebook
+        .submit("(select (card:a :card/title* ?t))")
+        .await?
+        .0)
+}
+
+/// `titles` as a select answers them.
+fn titled(titles: &[&str]) -> Vec<String> {
+    let row = |title: &&str| format!(r#"(card:a :card/title* "{title}")"#);
+    titles.iter().map(row).collect()
+}
+
+/// The claim and the rules of [`titling`] where a card has many titles, so that
+/// what each rule of a word says is seen.
+fn many(text: &str) -> String {
+    text.replace(":card/title ", ":card/title* ")
+        .replace("(claim (:card/title text)", "(claim (:card/title* text)")
+}
+
+/// Clauses named apart are the rules of their word, and each has its say,
+/// whichever is written first. That two give a form different expansions is
+/// warned of at the form.
 #[dialog_common::test]
-async fn the_clauses_of_a_definition_apply_in_the_order_written() -> Result<()> {
+async fn every_clause_of_a_definition_applies_in_any_order() -> Result<()> {
     for (first, second) in [("one", "two"), ("two", "one")] {
         let mut notebook = Notebook::open().await?;
-        let document = format!(
-            "{CARDS}{}{}(app/title)\n(select (card:a :card/title ?t))",
+        let document = many(&format!(
+            "{CARDS}{}{}(app/title)",
             titling("app/title", "app/first", first),
             titling("app/title", "app/second", second),
-        );
-        let (report, diagnostics) = notebook.submit(&document).await?;
+        ));
+        let (_, diagnostics) = notebook.submit(&document).await?;
         assert!(
-            diagnostics.iter().all(|said| said.refusal.is_none()),
+            matches!(diagnostics.as_slice(), [said] if said.refusal.is_none()),
             "{diagnostics:?}"
         );
-        assert_eq!(report, [format!(r#"(card:a :card/title "{first}")"#)]);
+        assert_eq!(titles(&mut notebook).await?, titled(&["one", "two"]));
     }
     Ok(())
 }
@@ -179,30 +198,33 @@ fn analyzed(checked: &Checked) -> String {
         .join("\n")
 }
 
-/// A later document's definition of a word an earlier document defined
-/// replaces it whole, every clause of it whatever each is named: the use
-/// expands by the new definition alone.
+/// A definition of a word in a later document stands beside the one stored
+/// before it, as two rules of one relation do, until that one is retracted.
 #[dialog_common::test]
-async fn a_later_document_replaces_a_words_definition_whole() -> Result<()> {
+async fn a_later_definition_stands_beside_the_stored_one_until_it_is_retracted() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(&format!(
-            "{CARDS}{}{}",
-            titling("app/title", "app/first", "one"),
-            titling("app/title", "app/second", "two"),
-        ))
-        .await?;
-    let (report, diagnostics) = notebook
-        .submit(&format!(
-            "{}(app/title)\n(select (card:a :card/title ?t))",
-            titling("app/title", "app/title", "three")
-        ))
-        .await?;
+    let first = many(&titling("app/title", "app/first", "one"));
+    notebook.submit(&many(CARDS)).await?;
+    notebook.submit(&first).await?;
+    let second = many(&titling("app/title", "app/first", "two"));
+    let (_, diagnostics) = notebook.submit(&format!("{second}(app/title)")).await?;
     assert!(
-        diagnostics.iter().all(|said| said.refusal.is_none()),
+        matches!(diagnostics.as_slice(), [said] if said.refusal.is_none()),
         "{diagnostics:?}"
     );
-    assert_eq!(report, [r#"(card:a :card/title "three")"#]);
+    assert_eq!(titles(&mut notebook).await?, titled(&["one", "two"]));
+
+    let written = Syntax::try_from(&read(&first)?[0])?;
+    let stored = dialog_notation::syntax_rules::stored(&written, &[])?;
+    notebook
+        .submit(&format!("(retract {})", stored.entity()))
+        .await?;
+    notebook
+        .submit("(retract (card:a :card/title* \"one\")) (retract (card:a :card/title* \"two\"))")
+        .await?;
+    let (_, diagnostics) = notebook.submit("(app/title)").await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(titles(&mut notebook).await?, titled(&["two"]));
     Ok(())
 }
 

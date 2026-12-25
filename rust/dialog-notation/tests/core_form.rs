@@ -16,8 +16,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
-use dialog_notation::{Analyzer, check};
+use anyhow::{Context as _, Result};
+use dialog_notation::Analyzer;
+use dialog_notation::compiler::check;
 
 #[path = "support/session.rs"]
 mod session;
@@ -28,6 +29,51 @@ const EFFECTS: &str = include_str!("fixtures/core-form.clj");
 
 /// The core form with a key for each kind of effect.
 const KEYS: &str = include_str!("fixtures/core-form-keys.clj");
+
+/// The rules of either shape for a `do` that only deduces or only writes, as a
+/// branch reads them. There every rule that takes a form has its say, where the
+/// expander the fixtures were written for lets the more specific one alone take
+/// it, and does not read these.
+const ALONE: &str = "(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
+                   (?deduce collection/member _)
+                   (unless (?assert collection/member _))
+                   (unless (?retract collection/member _))}
+         :assert #{(?f :syntax/expansion* `(deduce {:when   #{... ?premise}
+                                    :assert #{... ?deduce}}))}
+         :name   :do/deduce})
+
+; Writing alone. One that asserts and retracts is taken by both, which say
+; one `induce` of it.
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
+                   (?assert collection/member _)
+                   (unless (?deduce collection/member _))}
+         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
+                                    :assert  #{... ?assert}
+                                    :retract #{... ?retract}}))}
+         :name   :do/write})
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
+                   (?retract collection/member _)
+                   (unless (?deduce collection/member _))}
+         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
+                                    :assert  #{... ?assert}
+                                    :retract #{... ?retract}}))}
+         :name   :do/write-retracting})";
+
+/// `shape` with [`ALONE`] in the place of its rules of the kind.
+fn on_a_branch(shape: &str) -> Result<String> {
+    let (before, after) = shape
+        .split_once("; Deducing alone.")
+        .context("the rules of one kind")?;
+    let (_, after) = after
+        .split_once("; A form over `do` writes")
+        .context("the forms over it")?;
+    Ok(format!(
+        "{before}\n{ALONE}\n\n; A form over `do` writes{after}"
+    ))
+}
 
 /// Items, their tags, what is derived of them, and the commands that add
 /// one and retag one.
@@ -177,6 +223,7 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
             "(app/do {:retract #{(?i :item/tag* ?n)} :deduce #{(?i :item/known ?n)} :when #{(?i :item/fresh ?n)}})",
         ),
     ] {
+        let shape = on_a_branch(shape)?;
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!("{ITEMS}\n{shape}\n{asserting}\n{retracting}"))
@@ -267,6 +314,7 @@ fn it_counts_the_rules_each_shape_takes() {
 #[dialog_common::test]
 async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
     for (shape, retag) in [(EFFECTS, RETAG_EFFECTS), (KEYS, RETAG_KEYS)] {
+        let shape = on_a_branch(shape)?;
         let mut notebook = Notebook::open().await?;
         let (_, said) = notebook
             .submit(&format!("{ITEMS}\n{shape}\n{}", rules(retag)))

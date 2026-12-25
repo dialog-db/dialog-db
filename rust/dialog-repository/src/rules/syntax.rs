@@ -69,12 +69,13 @@ type Place = (Relation, Entity);
 
 /// The rules about syntax read so far of one revision of a branch.
 ///
-/// Opened by [`Branch::syntax_rules`]. A clone holds what was read, and reads
-/// on by itself.
+/// Opened by [`Branch::syntax_rules`], or of no branch, by
+/// [`SyntaxRules::unstored`]. A clone holds what was read, and reads on by
+/// itself.
 #[derive(Clone, Debug)]
 pub struct SyntaxRules {
-    /// The branch, at the revision read.
-    at: Source,
+    /// The branch, at the revision read, where there is one.
+    at: Option<Source>,
     rules: BTreeMap<Entity, SyntaxRule>,
     set_aside: BTreeMap<Entity, RuleError>,
     /// The rules set aside for what others of the set say.
@@ -93,7 +94,7 @@ impl Branch {
     /// The rules about syntax the branch stores at the revision it is at now,
     /// none read yet.
     pub fn syntax_rules(&self) -> SyntaxRules {
-        SyntaxRules::of(Source::from(self.clone()))
+        SyntaxRules::of(Some(Source::from(self.clone())))
     }
 }
 
@@ -206,8 +207,14 @@ fn joint(rules: &BTreeMap<Entity, SyntaxRule>) -> BTreeMap<Entity, RuleError> {
 }
 
 impl SyntaxRules {
+    /// The rules of no branch: those given to [`lay`](Self::lay) alone, with
+    /// nothing read.
+    pub fn unstored() -> Self {
+        SyntaxRules::of(None)
+    }
+
     /// The rules of `at`, none read yet.
-    fn of(at: Source) -> Self {
+    fn of(at: Option<Source>) -> Self {
         SyntaxRules {
             at,
             rules: BTreeMap::new(),
@@ -511,8 +518,11 @@ impl SyntaxRules {
             + Holds
             + ConditionalSync,
     {
+        let Some(at) = &self.at else {
+            return Ok(selectors.into_iter().map(|_| Vec::new()).collect());
+        };
         try_join_all(selectors.into_iter().map(|selector| async move {
-            let select = Select::from_view(self.at.as_view(), selector);
+            let select = Select::from_view(at.as_view(), selector);
             let rows: Vec<FactView> = select.perform(env).await?.try_collect().await?;
             let mut facts = Vec::with_capacity(rows.len());
             for row in rows {
@@ -556,7 +566,7 @@ where
         + Holds
         + ConditionalSync,
 {
-    let mut rules = SyntaxRules::of(at);
+    let mut rules = SyntaxRules::of(Some(at));
     let own: BTreeSet<Entity> = (written.iter()).map(|rule| rule.entity().clone()).collect();
     // One the commit withdraws is not there after it.
     rules.read.extend(withdrawn);

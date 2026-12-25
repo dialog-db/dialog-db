@@ -50,7 +50,7 @@ const FACTS: &str = r#"
 async fn checked(text: &str) -> Result<Checked> {
     let (operator, _) = test_session_with_peer().await;
     let analyzer = Analyzer::new()?;
-    Ok(syntax_rules::check(&analyzer, text, &operator).await?)
+    Ok(syntax_rules::check_written(&analyzer, text, &operator).await?)
 }
 
 /// What `text`, beside the rules and the facts, answers to `ask`, sorted,
@@ -63,7 +63,7 @@ async fn answers(text: &str, ask: &str) -> Result<(Vec<String>, Vec<String>)> {
     let mut warned = Vec::new();
     let mut rows = Vec::new();
     for text in [&format!("{RULES}{text}"), FACTS, ask] {
-        let checked = syntax_rules::check(&analyzer, text, &operator).await?;
+        let checked = syntax_rules::check_written(&analyzer, text, &operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -323,7 +323,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
         .collect();
     let mut analyzer = Analyzer::new()?;
     for text in [RULES, FACTS] {
-        let checked = syntax_rules::check_on(&analyzer, &branch, text, &operator).await?;
+        let checked = syntax_rules::check(&analyzer, &branch, text, &operator).await?;
         apply(&mut analyzer, &branch, &checked, &operator).await?;
     }
     for (premise, tasks) in [
@@ -336,7 +336,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
                (?t :todo/title ?title) {premise})
              (select (?t :todo/ended {{:title ?title}}))"
         );
-        let checked = syntax_rules::check_on(&analyzer, &branch, &text, &operator).await?;
+        let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{premise}: {}", refused.message);
         }
@@ -351,7 +351,7 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
         let other = session.branch("main").open().perform(&operator).await?;
         let mut facts = Analyzer::new()?;
         for text in [RULES, FACTS] {
-            let checked = syntax_rules::check(&facts, text, &operator).await?;
+            let checked = syntax_rules::check_written(&facts, text, &operator).await?;
             apply(&mut facts, &other, &checked, &operator).await?;
         }
         let applied = apply(&mut analyzer, &other, &checked, &operator).await?;
@@ -444,7 +444,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     };
     let (operator, _) = test_session_with_peer().await;
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = syntax_rules::check(&analyzer, &view("(app/over ?t)"), &operator).await?;
+    let checked = syntax_rules::check_written(&analyzer, &view("(app/over ?t)"), &operator).await?;
     assert!(checked.steps().is_empty());
     let refused: Vec<_> = checked.refusals().collect();
     let [said] = refused.as_slice() else {
@@ -459,7 +459,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
         said.refusal
     );
     let denied = view("(unless (app/over ?t))");
-    let checked = syntax_rules::check(&analyzer, &denied, &operator).await?;
+    let checked = syntax_rules::check_written(&analyzer, &denied, &operator).await?;
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -470,7 +470,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
         "{RULES}(concept (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
          (concept (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
     );
-    let checked = syntax_rules::check(&analyzer, &round, &operator).await?;
+    let checked = syntax_rules::check_written(&analyzer, &round, &operator).await?;
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",

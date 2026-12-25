@@ -1,5 +1,5 @@
 //! What a document costs that uses rules a branch stores
-//! (`syntax_rules::check_on`).
+//! (`check`).
 //!
 //! ```sh
 //! cargo build -p dialog-notation --example expander_corpus
@@ -21,7 +21,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use anyhow::{Result, ensure};
-use dialog_notation::syntax_rules::check_on;
+use dialog_notation::check;
 use dialog_notation::{Analyzer, Checked, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use tokio::runtime::{Builder, Runtime};
@@ -105,7 +105,7 @@ pub fn run(count: usize, kind: &str) -> Result<()> {
     let text = claims() + &rules(count);
     let started = Instant::now();
     step_store(&runtime, async {
-        let checked = check_on(&author, &branch, &text, &env).await?;
+        let checked = check(&author, &branch, &text, &env).await?;
         ensure!(checked.refusals().next().is_none(), "the rules are refused");
         apply(&mut author, &branch, &checked, &env).await?;
         Ok(())
@@ -124,7 +124,7 @@ pub fn run(count: usize, kind: &str) -> Result<()> {
     };
     let analyzer = Analyzer::new()?;
     for (round, text) in documents.iter().enumerate() {
-        let check = check_on(&analyzer, &branch, black_box(text), &env);
+        let check = check(&analyzer, &branch, black_box(text), &env);
         let started = Instant::now();
         let checked: Checked = match round {
             0 => step_first(&runtime, check),
