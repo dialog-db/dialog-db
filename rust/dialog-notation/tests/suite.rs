@@ -204,6 +204,8 @@ mod narrowing;
 mod not_accepted;
 #[path = "notation.rs"]
 mod notation;
+#[path = "number_bounds.rs"]
+mod number_bounds;
 #[path = "number_grid.rs"]
 mod number_grid;
 #[path = "number_meet.rs"]
@@ -222,6 +224,8 @@ mod optional_layer;
 mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
+#[path = "own_name.rs"]
+mod own_name;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]

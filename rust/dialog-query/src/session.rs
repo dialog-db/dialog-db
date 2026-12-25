@@ -5,8 +5,8 @@ pub mod dependencies;
 /// Registry for deductive rules, indexed by conclusion entity.
 pub mod rule_registry;
 pub use dependencies::{
-    Absence, AbsenceInCycle, AggregationViolation, Closure, ElectedCycle, Named, Polarity,
-    ProgramAnalysis, Quarantine, QuarantineReason, RuleNames, Tested, TypedCycle,
+    Absence, AbsenceInCycle, AggregationViolation, Closure, Deepening, ElectedCycle, Named,
+    Polarity, ProgramAnalysis, Quarantine, QuarantineReason, RuleNames, Tested, TypedCycle,
 };
 pub use rule_registry::*;
 

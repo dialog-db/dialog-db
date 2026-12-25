@@ -12,6 +12,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 mod beside_an_entry;
 mod on_a_loop;
+mod wrapping;
 
 use std::slice::from_ref;
 

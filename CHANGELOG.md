@@ -379,41 +379,6 @@ What this changes for you:
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
 
-### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
-
-[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
-[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
-
-A short name may be claimed over several attributes, each of a type, and a
-read of it says which it means by the type of its value, `(?t :c/v*
-(text ?v))`. A claim of `keyword` or `any` could not be named so, as
-neither word was taken around a variable.
-
-What this changes for you:
-
-- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
-  member of its record, in a select, a rule, a concept and an effect.
-  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
-  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
-  and no `:is` of the core form, where it would say nothing, and a member of
-  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
-  is.
-- Of several claims a typed read fits, the one whose type is exactly the
-  one written is read: `(text ?v)` reads the claim of `text` beside one of
-  `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
-  Each was refused, `Error::Several`, and nothing told the two apart. A
-  read that writes no type is refused as before.
-- A claim added later can change what the same text means. With a claim of
-  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
-  name too, it reads that one. A rule installed before keeps the claim it was
-  written with, and the same `deduce` written again is another rule beside
-  it, so both answer until the first is retracted.
-- The rule is the one that reads the same claim by a name of its own, so
-  no identity is new and none moves.
-
-Why: what a claim may declare, a read has to be able to name, or the claim
-cannot be read once its name is shared.
-
 ### Breaking: a stored rule can say how its relation elects
 
 [#1413](https://github.com/dialog-db/dialog-db/pull/1413), for
@@ -507,6 +472,41 @@ its own, so a second rule of the relation was not compared with it.
   the relation answers there without its candidates.
 - A peer's rule whose elector is refused here is set aside whole and reported
   under `dialog.rule/invalid`.
+
+### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
+
+[#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
+[#1311](https://github.com/dialog-db/dialog-db/issues/1311).
+
+A short name may be claimed over several attributes, each of a type, and a
+read of it says which it means by the type of its value, `(?t :c/v*
+(text ?v))`. A claim of `keyword` or `any` could not be named so, as
+neither word was taken around a variable.
+
+What this changes for you:
+
+- `(keyword ?v)` and `(any ?v)` are taken as the value of a fact and as a
+  member of its record, in a select, a rule, a concept and an effect.
+  `(keyword ?v)` types `?v` as the entity a keyword is, and `(any ?v)` says
+  nothing of it: each chooses a claim. `(any ?v)` is no premise of its own
+  and no `:is` of the core form, where it would say nothing, and a member of
+  `any` that may be missing, `(option (any ?v))`, is refused as `(option ?v)`
+  is.
+- Of several claims a typed read fits, the one whose type is exactly the
+  one written is read: `(text ?v)` reads the claim of `text` beside one of
+  `any`, and `(keyword ?v)` the claim of `keyword` beside one of `entity`.
+  Each was refused, `Error::Several`, and nothing told the two apart. A
+  read that writes no type is refused as before.
+- A claim added later can change what the same text means. With a claim of
+  `any` alone, `(text ?v)` reads through it; once a claim of `text` has the
+  name too, it reads that one. A rule installed before keeps the claim it was
+  written with, and the same `deduce` written again is another rule beside
+  it, so both answer until the first is retracted.
+- The rule is the one that reads the same claim by a name of its own, so
+  no identity is new and none moves.
+
+Why: what a claim may declare, a read has to be able to name, or the claim
+cannot be read once its name is shared.
 
 ### Breaking: a history says which revisions it has no record of, and a dropped merge leaves its record
 
@@ -1373,7 +1373,7 @@ What this changes for you:
 - **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
 - **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
-- **Unchanged:** a comparison with a bound, `(?v <= 3)`, still reads a stored number through the bound's type (#1174).
+- **Unchanged:** a comparison with a bound, `(?v <= 3)`, compares the number the claim's type reads: a stored `3.5` is within it under `integer` and not under `float`, and `3.0` bounds as `3` does (#1174).
 
 Why: a number is one value whatever type holds it (R78). Two spellings of one rule share an identity, so they have to answer alike, or every content-addressed cache and rule equality is wrong (#1145).
 
@@ -3462,6 +3462,31 @@ would refuse is refused at the check.
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
 
+### A rule that compares a `float` read finds a number that rounds to the bound
+
+[#1667](https://github.com/dialog-db/dialog-db/pull/1667), closing #1174.
+
+A `float` read gives a number as the float nearest it, so it gives a stored
+natural `9007199254740993` as `9007199254740992`. With the comparison
+`(?v <= 9007199254740992)` a select answered that row, and a `deduce`, a rule
+or a concept with the same body did not.
+
+What this changes for you:
+
+- Such a rule or concept answers the row, as the select does. Only a number
+  that no `float` holds, beside a bound that is the float it reads as, is
+  affected: a whole number past 2^53, or a long decimal.
+- A store begun on 0.2 or earlier and not migrated keys each number type
+  apart, and is read only until `Branch::migrate` runs. There a comparison
+  over a `float` read now reads the whole relation; before, it missed the
+  numbers held as another type. A store begun on 0.3.0 or later is not
+  affected.
+
+Why: the comparison was also used to narrow what is read from the store, as if
+each stored number were the float it reads as. The store is now read up to the
+float beyond the bound, and the comparison decides, as it already did for
+`float32` and `float64`.
+
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 
 [#1250](https://github.com/dialog-db/dialog-db/pull/1250), fixing
@@ -3646,6 +3671,40 @@ What this changes for you:
   `dialog.n.h.<hash>/max`, shows another hash.
 
 Why: an identity follows what a thing means, never how it is written.
+
+### Breaking: a rule that wraps its own answer again is refused where it is saved
+
+[#1656](https://github.com/dialog-db/dialog-db/pull/1656), for [#1563](https://github.com/dialog-db/dialog-db/issues/1563).
+
+`(concept (?t :k/n {:left ?n}) (?t :k/n ?n))`, beside `(claim (:k/n any) :app.k/n)`,
+puts what `:k/n` holds in a value of `:k/n`, which it then reads again, a level
+deeper each time. It was saved without a word, and every read then set its rule
+aside. The commit now refuses it.
+
+What this changes for you:
+
+- A commit that closes such a cycle is refused, `CommitError::InvalidRule` with
+  the new `RuleError::Deepens`, and nothing is written. The message names the
+  relation. Conclude under another name, or read from a relation of another
+  name. The cycle may go through other rules, stored before or written with it.
+  Which keys a value is put under and read from is not compared, so a cycle
+  that would come to an end after a round is refused too.
+- A match over `RuleError` needs an arm for `Deepens`.
+- Nothing that answered in full is refused. Two rules of which one wraps a value
+  and the other takes it out again are saved as before.
+- Not covered yet: a cycle through an absence test that makes no value deeper is
+  still saved, and a rule of it set aside by every read
+  ([#1638](https://github.com/dialog-db/dialog-db/issues/1638)).
+
+Why: a rule that can never answer should be refused while its author can still
+change it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and no rule has another identity. A rule of this
+shape that a replica already holds, or that a peer sends, is set aside and
+reported as before. It refuses no commit, not even one that writes it again. A
+new rule that closes such a cycle with it is refused.
 
 ### Breaking: a variable is checked by everything `=` ties it to, at any distance
 
