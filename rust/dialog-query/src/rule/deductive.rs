@@ -802,9 +802,7 @@ impl DeductiveRule {
 
     /// The layer the write this head concludes spells (`in:`), when it
     /// spells one: a constant, or a variable of the body. `None` for a
-    /// write naming no layer, whose deduced facts lie where what they
-    /// were deduced from lies (see
-    /// [`deduced_layer`](crate::concept::query::deduced_layer)).
+    /// write naming no layer.
     pub(crate) fn write_layer(&self) -> Option<&Term<Entity>> {
         match self.origin() {
             Some(origin) => match origin.rule.writes() {

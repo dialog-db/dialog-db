@@ -73,12 +73,17 @@ impl DeclaredClaim {
         );
         let mut relations = Relations::new();
         relations.declare(claim.clone());
-        let (fact, _) = resolve::fact(
+        let (mut fact, _) = resolve::fact(
             &Member::at(read, Vec::new()),
             &relations,
             resolve::Role::Read,
         )
         .map_err(|(_, error)| error)?;
+        // A claim says no layer, and neither does its descriptor: a read
+        // that names none reads the primary.
+        if claim.layer.is_none() {
+            fact.layer = Syntax::Blank;
+        }
         let read = crate::primitive::read(&crate::phase::compile::engine_read(&fact)?)?;
         let [field] = read.fields.as_slice() else {
             return Err(Error::Refused(format!(
