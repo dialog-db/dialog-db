@@ -1152,30 +1152,12 @@ fn whole_from(count: &str, from: &str, when: Vec<Json>) -> Result<DeductiveRule>
     Ok(serde_json::from_value(rule)?)
 }
 
-/// The rows of the concept: its thing, its mark and its count.
-async fn wholes<S: PeerSpace>(
-    branch: &Branch,
-    session: &Peer<S, Session>,
-    query: ConceptQuery,
-) -> Result<BTreeSet<(String, String, String)>> {
-    let found = branch
-        .query()
-        .select(query)
-        .perform(session)
-        .try_vec()
-        .await?;
-    Ok(found.iter().map(whole_row).collect())
-}
-
-fn whole_row(row: &ConceptConclusion) -> (String, String, String) {
-    let held = |name: &str| format!("{:?}", row.source().value_of(name));
-    (row.entity().to_string(), held("mark"), held("count"))
-}
-
 /// A rule that concludes a concept of several fields whole from itself, one
 /// higher each time, is left out and reported, whether the count holds one
-/// value or many. One that ends, along links, answers a row for each mark of
-/// each thing with the count its links give.
+/// value or many. One that ends, along links, answers what each thing holds.
+///
+/// Each field is read as its own relation: a read of the concept leaves out
+/// the rows a stored rule concludes of it from itself (#1635).
 async fn whole_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     for count in ["one", "many"] {
         let repo = test_repo(session, peer).await;
@@ -1200,26 +1182,26 @@ async fn whole_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         arrive(&main, session, facts).await?;
         main.refresh(session).await?;
 
-        let mut terms = Parameters::new();
-        for name in ["this", "mark", "name", "count"] {
-            terms.insert(name.into(), Term::var(name));
+        let mut reads = Vec::new();
+        for the in ["w/count", "w/mark", "w/name"] {
+            let mut query = asking(the, None)?;
+            if the == "w/count" {
+                let field = json!({ "the": the, "cardinality": count });
+                query.predicate = serde_json::from_value(json!({ "with": { "x": field } }))?;
+            }
+            let expected: Rows = (0..=50u128)
+                .flat_map(|at| match the {
+                    "w/count" => vec![(at, at)],
+                    "w/mark" => vec![(at, 1), (at, 2), (at, 3)],
+                    _ => vec![(at, 9)],
+                })
+                .map(|(at, is)| (format!("t:{at}"), is))
+                .collect();
+            let mut subscription = main.subscribe(query.clone());
+            let first = subscription.poll(session).await?.expect("an answer");
+            assert_eq!(rows(&first.asserted), expected, "{the}, {count}");
+            reads.push((the, query, expected, subscription));
         }
-        let query = ConceptQuery {
-            predicate: serde_json::from_value(whole(count))?,
-            terms,
-        };
-        let expected: BTreeSet<_> = (0..=50u128)
-            .flat_map(|at| (1..=3u128).map(move |mark| (at, mark)))
-            .map(|(at, mark)| {
-                let held = |number| format!("{:?}", Some(&Value::UnsignedInt(number)));
-                (format!("t:{at}"), held(mark), held(at))
-            })
-            .collect();
-        let mut subscription = main.subscribe(query.clone());
-        let first = subscription.poll(session).await?.expect("an answer");
-        let live: BTreeSet<_> = first.asserted.iter().map(whole_row).collect();
-        assert_eq!(live, expected, "{count}");
-        assert_eq!(wholes(&main, session, query.clone()).await?, expected);
         assert_left_out(&main, session, &[]).await?;
 
         let endless = whole_from(count, "this", vec![])?;
@@ -1228,12 +1210,18 @@ async fn whole_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
             .from(&other)
             .perform(session)
             .await?;
-        assert_eq!(wholes(&main, session, query).await?, expected, "{count}");
-        if let Some(next) = subscription.poll(session).await? {
-            assert!(
-                next.asserted.is_empty() && next.retracted.is_empty(),
-                "{count}"
+        for (the, query, expected, mut subscription) in reads {
+            assert_eq!(
+                answered(&main, session, query).await?,
+                expected,
+                "{the}, {count}"
             );
+            if let Some(next) = subscription.poll(session).await? {
+                assert!(
+                    next.asserted.is_empty() && next.retracted.is_empty(),
+                    "{the}, {count}"
+                );
+            }
         }
         assert_left_out(&main, session, &[endless.this()]).await?;
     }

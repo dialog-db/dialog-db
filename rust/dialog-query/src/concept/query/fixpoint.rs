@@ -86,7 +86,7 @@ use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::pin::pin;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// One derived conclusion: operand name to value. Operands resolved
 /// to `Absent` (optional fields) are omitted.
@@ -321,7 +321,28 @@ pub struct InMemoryAnswerTable {
     /// What the rows the recursion made weigh, those staged with them, where
     /// it makes any.
     weight: Option<Weight>,
+    /// The rows of the total by the thing they are about, of each concept
+    /// [`index`](Self::index) was asked to keep them of.
+    about: BTreeMap<Entity, AboutEach>,
 }
+
+/// The keys ([`row_key`]) of the rows about each thing.
+type AboutEach = HashMap<Entity, BTreeSet<Vec<u8>>>;
+
+/// How many rows of a concept are walked sooner than an index of them is
+/// kept.
+const INDEXED_FROM: usize = 256;
+
+/// The thing `row` is about.
+fn thing(row: &Row) -> Option<&Entity> {
+    match row.get(THIS) {
+        Some(Value::Entity(this)) => Some(this),
+        _ => None,
+    }
+}
+
+/// The operand that holds the thing a row is about.
+const THIS: &str = "this";
 
 /// The rules a recursion was evaluated without.
 #[derive(Clone, Debug, Default)]
@@ -443,6 +464,36 @@ impl InMemoryAnswerTable {
         answers(self.delta.get(concept))
     }
 
+    /// Keeps the rows of `concept` by the thing they are about from here on,
+    /// once there are enough of them. A rule that reads the recursion more
+    /// than once joins each new row with those about one thing, in each of as
+    /// many rounds as the recursion takes.
+    fn index(&mut self, concept: &Entity) {
+        let Some(rows) = self.total.get(concept) else {
+            return;
+        };
+        if rows.len() < INDEXED_FROM || self.about.contains_key(concept) {
+            return;
+        }
+        let mut about = AboutEach::new();
+        for (key, places) in rows {
+            if let Some(this) = thing(&places.first.row) {
+                let keys = about.entry(this.clone()).or_default();
+                keys.insert(key.clone());
+            }
+        }
+        self.about.insert(concept.clone(), about);
+    }
+
+    /// The rows of `concept` about `this`, as [`total_rows`](Self::total_rows)
+    /// gives them, where they are kept so.
+    fn rows_about(&self, concept: &Entity, this: &Entity) -> Option<Vec<&Answer>> {
+        let keys = self.about.get(concept)?.get(this);
+        let rows = self.total.get(concept)?;
+        let places = keys.into_iter().flatten().filter_map(|key| rows.get(key));
+        Some(places.flat_map(Places::iter).collect())
+    }
+
     /// Whether the total holds the row of `key` ([`row_key`]).
     fn holds(&self, concept: &Entity, key: &[u8]) -> bool {
         self.total
@@ -454,13 +505,23 @@ impl InMemoryAnswerTable {
     /// lies. Between evaluations the delta and staging areas are drained,
     /// so the total is the only place a retained row lives.
     fn remove(&mut self, concept: &Entity, row: &Row) {
+        let key = row_key(row);
         let removed = self
             .total
             .get_mut(concept)
-            .and_then(|rows| rows.remove(&row_key(row)));
+            .and_then(|rows| rows.remove(&key));
         let Some(places) = removed else {
             return;
         };
+        if let Some(about) = self.about.get_mut(concept)
+            && let Some(this) = thing(row)
+            && let Some(keys) = about.get_mut(this)
+        {
+            keys.remove(&key);
+            if keys.is_empty() {
+                about.remove(this);
+            }
+        }
         if let Some(made) = &mut self.made {
             made.drops(concept, &places.first.row, places.given);
         }
@@ -646,6 +707,12 @@ impl InMemoryAnswerTable {
                 }
             }
         }
+        for mut keys in self.about.into_values().flat_map(HashMap::into_values) {
+            while let Some(key) = keys.pop_first() {
+                drop(key);
+                turn.took(1).await;
+            }
+        }
     }
 }
 
@@ -717,9 +784,16 @@ impl AnswerTable for InMemoryAnswerTable {
         self.delta = mem::take(&mut self.staged);
         for (concept, rows) in &self.delta {
             let total = self.total.entry(concept.clone()).or_default();
+            let mut about = self.about.get_mut(concept);
             for (key, raised) in rows {
                 match total.entry(key.clone()) {
                     Entry::Vacant(row) => {
+                        if let Some(about) = &mut about
+                            && let Some(this) = thing(&raised.first.row)
+                        {
+                            let keys = about.entry(this.clone()).or_default();
+                            keys.insert(key.clone());
+                        }
                         if let Some(made) = &mut self.made {
                             made.holds(concept, &raised.first.row, raised.given);
                         }
@@ -1629,7 +1703,7 @@ async fn join_rest<'a, Env>(
     split: &SplitRule,
     mut base: Vec<Premise>,
     mut siblings: Vec<usize>,
-    held: &mut Siblings<'_>,
+    held: &mut Siblings<'_, '_>,
     mut partials: Vec<Match>,
     mut scope: Environment,
     stages: &mut Stages,
@@ -1688,6 +1762,10 @@ where
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
                 })?;
+            let plan = match split.stored {
+                true => plan.reading_stored(),
+                false => plan,
+            };
             let mut rows = HashMap::new();
             partials = look_up(&plan, &of, &mut rows, partials, env, descent).await?;
             scope.absorb(&plan.binds);
@@ -1734,9 +1812,9 @@ where
 /// occurrence's rows (an index into the split's occurrences).
 enum Stage {
     Plan(Conjunction),
-    /// Lookups of what is stored about the entity a variable holds, kept
-    /// with their rows by the entity.
-    Lookup(Conjunction, Term<Entity>, HashMap<Entity, Vec<Match>>),
+    /// Lookups of what is stored of the entity a variable holds, kept with
+    /// their rows by the entity.
+    Lookup(Conjunction, Term<Any>, HashMap<Entity, Vec<Match>>),
     Sibling(usize),
 }
 
@@ -1744,24 +1822,30 @@ enum Stage {
 #[derive(Default)]
 struct Stages {
     settled: Vec<Stage>,
-    /// Whether to keep the rows of lookups by an entity: a rule that makes
-    /// values asks for those of the same few again for each it makes.
+    /// Whether to keep the rows of lookups by an entity: a rule of a recursion
+    /// that makes values asks for those of the same few again for each made.
     keeping: bool,
+    /// Whether the rule makes values, which are then bounded.
+    makes: bool,
 }
 
-/// The variable whose entity `premise` looks up what is stored about, where
-/// `scope` binds that and not what is looked up.
-fn looks_up(premise: &Premise, scope: &Environment) -> Option<Term<Entity>> {
+/// The variable whose entity `premise` looks up what is stored of, about it or
+/// of what names it, where `scope` binds that and not what is looked up.
+fn looks_up(premise: &Premise, scope: &Environment) -> Option<Term<Any>> {
     let Premise::Assert(Proposition::Attribute(read)) = premise else {
         return None;
     };
-    let of = read.of();
-    let bound = of.name().is_some_and(|name| scope.contains(name));
-    let open = read.is().name().is_none_or(|name| !scope.contains(name));
+    let of: Term<Any> = read.of().clone().into();
+    let binds = |term: &Term<Any>| term.name().is_some_and(|name| scope.contains(name));
+    let by = match (binds(&of), binds(read.is())) {
+        (true, false) => of,
+        (false, true) if of.name().is_some() => read.is().clone(),
+        _ => return None,
+    };
     let named = read.the().name().is_none_or(|name| !scope.contains(name));
     let cited = read.cause().name().is_some_and(|name| scope.contains(name));
     let layered = read.layer().name().is_some_and(|name| scope.contains(name));
-    (named && bound && open && !cited && !layered).then(|| of.clone())
+    (named && !cited && !layered).then_some(by)
 }
 
 /// Each of `partials` with every row `plan` yields for the entity it holds
@@ -1769,7 +1853,7 @@ fn looks_up(premise: &Premise, scope: &Environment) -> Option<Term<Entity>> {
 /// for as long as a recursion is evaluated.
 async fn look_up<'a, Env>(
     plan: &Conjunction,
-    of: &Term<Entity>,
+    of: &Term<Any>,
     held: &mut HashMap<Entity, Vec<Match>>,
     partials: Vec<Match>,
     env: &'a Env,
@@ -1778,16 +1862,15 @@ async fn look_up<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let of: Term<Any> = of.clone().into();
     let mut next = Vec::new();
     for partial in partials {
-        let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(&of) else {
+        let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(of) else {
             next.extend(evaluate_stage(plan, vec![partial], env, descent).await?);
             continue;
         };
         if !held.contains_key(&entity) {
             let mut about = Match::eager();
-            about.bind(&of, Value::Entity(entity.clone()))?;
+            about.bind(of, Value::Entity(entity.clone()))?;
             let rows = evaluate_stage(plan, vec![about], env, descent).await?;
             held.insert(entity.clone(), rows);
         }
@@ -1869,9 +1952,55 @@ impl<'t> ByEntity<'t> {
     }
 }
 
+/// The rows an occurrence is joined with.
+enum Total<'t> {
+    /// These.
+    Rows(Vec<&'t Answer>),
+    /// All the table holds of the concept, gathered where they are walked.
+    Held {
+        table: &'t InMemoryAnswerTable,
+        concept: Entity,
+        rows: OnceLock<Vec<&'t Answer>>,
+    },
+}
+
+impl<'t> Total<'t> {
+    /// What `table` holds for each occurrence of `split`.
+    fn each(split: &SplitRule, table: &'t InMemoryAnswerTable) -> Vec<Self> {
+        let concepts = split.occurrences.iter();
+        let concepts = concepts.map(|read| ProgramAnalysis::node(&read.predicate));
+        concepts
+            .map(|concept| Total::Held {
+                table,
+                concept,
+                rows: OnceLock::new(),
+            })
+            .collect()
+    }
+
+    fn rows(&self) -> &[&'t Answer] {
+        match self {
+            Total::Rows(rows) => rows,
+            Total::Held {
+                table,
+                concept,
+                rows,
+            } => rows.get_or_init(|| table.total_rows(concept)),
+        }
+    }
+
+    /// Those about `this`, where the table keeps them so.
+    fn about(&self, this: &Entity) -> Option<Vec<&'t Answer>> {
+        match self {
+            Total::Rows(_) => None,
+            Total::Held { table, concept, .. } => table.rows_about(concept, this),
+        }
+    }
+}
+
 /// The rows of one round that each occurrence is joined with.
-struct Siblings<'t> {
-    totals: &'t [Vec<&'t Answer>],
+struct Siblings<'s, 't> {
+    totals: &'s [Total<'t>],
     /// Those of an occurrence joined more than once, by the entity it is
     /// joined about.
     by_entity: HashMap<usize, ByEntity<'t>>,
@@ -1879,8 +2008,8 @@ struct Siblings<'t> {
     joined: BTreeSet<usize>,
 }
 
-impl<'t> Siblings<'t> {
-    fn new(totals: &'t [Vec<&'t Answer>]) -> Self {
+impl<'s, 't> Siblings<'s, 't> {
+    fn new(totals: &'s [Total<'t>]) -> Self {
         Siblings {
             totals,
             by_entity: HashMap::new(),
@@ -1918,6 +2047,13 @@ impl<'t> Siblings<'t> {
                     next.push(joined);
                 }
             };
+            let this = about.iter().find(|(operand, _)| *operand == THIS);
+            if let Some((_, this)) = this
+                && let Some(rows) = totals[index].about(this)
+            {
+                rows.into_iter().for_each(&mut add);
+                continue;
+            }
             // Grouping the rows costs one walk over them, as joining once
             // does.
             if let Some((operand, _)) = about.first()
@@ -1925,7 +2061,7 @@ impl<'t> Siblings<'t> {
             {
                 self.by_entity
                     .entry(index)
-                    .or_insert_with(|| ByEntity::of(operand, &totals[index]));
+                    .or_insert_with(|| ByEntity::of(operand, totals[index].rows()));
             }
             let grouped = self.by_entity.get(&index).and_then(|by| {
                 let (_, entity) = about.iter().find(|(operand, _)| *operand == by.operand)?;
@@ -1936,7 +2072,7 @@ impl<'t> Siblings<'t> {
                     rows.into_iter().flatten().for_each(|row| add(row));
                     others.iter().for_each(|row| add(row));
                 }
-                None => totals[index].iter().for_each(|row| add(row)),
+                None => totals[index].rows().iter().for_each(|row| add(row)),
             }
         }
         next
@@ -2146,6 +2282,11 @@ where
                 if split.occurrences.is_empty() {
                     continue;
                 }
+                if split.occurrences.len() > 1 {
+                    for read in &split.occurrences {
+                        table.index(&ProgramAnalysis::node(&read.predicate));
+                    }
+                }
                 // What a rule derives is staged once it has fired for
                 // every occurrence: a round reads the tables the previous
                 // round left either way, and they are borrowed while it
@@ -2157,19 +2298,7 @@ where
                     .as_ref()
                     .filter(|made| made.links().is_some())
                     .map(|made| (made, making.contains(&split.rule.compiled_identity())));
-                // One occurrence alone reads the delta, and no total. The
-                // totals grow with the rounds, so a long recursion would
-                // gather every row it holds once for each of its rounds.
-                let totals: Vec<Vec<&Answer>> = match split.occurrences.len() {
-                    1 => vec![Vec::new()],
-                    _ => split
-                        .occurrences
-                        .iter()
-                        .map(|occurrence| {
-                            table.total_rows(&ProgramAnalysis::node(&occurrence.predicate))
-                        })
-                        .collect(),
-                };
+                let totals = Total::each(split, table);
                 for delta_index in 0..split.occurrences.len() {
                     let read = ProgramAnalysis::node(&split.occurrences[delta_index].predicate);
                     let delta = table.delta_rows(&read);
@@ -2190,7 +2319,8 @@ where
                                 .entry((node.clone(), at, delta_index))
                                 .or_insert_with(|| Stages {
                                     settled: Vec::new(),
-                                    keeping: making.contains(&split.rule.compiled_identity()),
+                                    keeping: !making.is_empty(),
+                                    makes: making.contains(&split.rule.compiled_identity()),
                                 }),
                             &mut turn,
                             env,
@@ -2252,7 +2382,7 @@ where
             if split.occurrences.is_empty() {
                 continue;
             }
-            let mut totals: Vec<Vec<&Answer>> = Vec::with_capacity(split.occurrences.len());
+            let mut totals: Vec<Total<'_>> = Vec::with_capacity(split.occurrences.len());
             for read in &split.occurrences {
                 let concept = ProgramAnalysis::node(&read.predicate);
                 let mut rows = table.total_rows(&concept);
@@ -2267,7 +2397,7 @@ where
                     }
                     rows = firsts;
                 }
-                totals.push(rows);
+                totals.push(Total::Rows(rows));
             }
             let makes = making.contains(&split.rule.compiled_identity());
             let linked = Some((made, makes));
@@ -2275,14 +2405,15 @@ where
                 member,
                 split,
                 0,
-                &totals[0],
+                totals[0].rows(),
                 &totals,
                 linked,
                 (table, Limit::large()),
                 &mut steps,
                 &mut Stages {
                     settled: Vec::new(),
-                    keeping: makes,
+                    keeping: !making.is_empty(),
+                    makes,
                 },
                 turn,
                 env,
@@ -2303,7 +2434,7 @@ async fn fire_occurrence<'a, Env>(
     split: &SplitRule,
     delta_index: usize,
     delta: &[&Answer],
-    totals: &[Vec<&Answer>],
+    totals: &[Total<'_>],
     linked: Option<(&Made, bool)>,
     (table, limit): (&InMemoryAnswerTable, Limit),
     steps: &mut HashSet<Step>,
@@ -2327,7 +2458,7 @@ where
     // are taken out of it.
     let mut weighs = 0;
     for row in delta {
-        let mut matched = match stages.keeping {
+        let mut matched = match stages.makes {
             true => Match::bounded(),
             false => Match::eager(),
         };
@@ -2659,17 +2790,13 @@ where
     for node in &nodes {
         let member = &members[node];
         let split = member.rules.last().expect("a rule put in last");
-        let totals: Vec<Vec<&Answer>> = split
-            .occurrences
-            .iter()
-            .map(|read| table.total_rows(&ProgramAnalysis::node(&read.predicate)))
-            .collect();
+        let totals = Total::each(split, table);
         let none = &mut HashSet::new();
         let derived = fire_occurrence(
             member,
             split,
             0,
-            &totals[0],
+            totals[0].rows(),
             &totals,
             None,
             (&with, limit),
@@ -2677,6 +2804,7 @@ where
             &mut Stages {
                 settled: Vec::new(),
                 keeping: true,
+                makes: true,
             },
             &mut turn,
             env,
@@ -3562,11 +3690,7 @@ where
 
         // The body is joined from the head outwards, so a row of the table
         // is read where the premises before it lead to it.
-        let totals: Vec<Vec<&Answer>> = split
-            .occurrences
-            .iter()
-            .map(|occurrence| table.total_rows(&ProgramAnalysis::node(&occurrence.predicate)))
-            .collect();
+        let totals = Total::each(split, table);
         let complete = join_rest(
             member,
             split,
