@@ -4,7 +4,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
+use crate::corpus::{CompositeError, CompositeKind, Value};
 
 /// A part of the grammar, as an error names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,14 +95,13 @@ pub enum ReadError {
         /// The key.
         key: String,
     },
-    /// The value says a definition, in another way than the one it is written
-    /// in.
-    #[error("{found} is written {written} in a definition")]
+    /// A part is written in another way than the one a definition has for it.
+    #[error("{found} is written another way in a definition: {instead}")]
     Spelling {
-        /// The first part that differs.
+        /// The part, cut short where it is long.
         found: String,
-        /// What stands there in the definition's own value.
-        written: String,
+        /// How it is written.
+        instead: &'static str,
     },
     /// A struct of the grammar lacks a key.
     #[error("{form} has no `:{key}`")]
@@ -131,36 +130,12 @@ impl ReadError {
             found: shown(found),
         }
     }
-}
 
-/// The first part in which `found` differs from `written`: the least one that
-/// holds the whole difference, but for a set, whose members do not answer to
-/// each other.
-pub(super) fn differing(found: &Value, written: &Value) -> ReadError {
-    if let (Value::Composite(one), Value::Composite(other)) = (found, written)
-        && one.kind() == other.kind()
-        && !one.is_set()
-    {
-        let parts = |held: &Composite| -> Vec<(Option<Value>, Value)> {
-            if held.is_map() {
-                let entries = held.entries();
-                entries.map(|(key, value)| (Some(key), value)).collect()
-            } else {
-                held.items().map(|item| (None, item)).collect()
-            }
-        };
-        let (ones, others) = (parts(one), parts(other));
-        let mut differ = ones.iter().zip(&others).filter(|(one, other)| one != other);
-        if ones.len() == others.len()
-            && let (Some((one, other)), None) = (differ.next(), differ.next())
-            && one.0 == other.0
-        {
-            return differing(&one.1, &other.1);
+    pub(super) fn spelling(found: &Value, instead: &'static str) -> Self {
+        ReadError::Spelling {
+            found: shown(found),
+            instead,
         }
-    }
-    ReadError::Spelling {
-        found: shown(found),
-        written: shown(written),
     }
 }
 
