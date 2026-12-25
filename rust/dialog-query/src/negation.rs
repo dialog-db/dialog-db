@@ -83,6 +83,7 @@ mod tests {
     use super::Negation;
     use crate::error::EvaluationError;
     use crate::planner::{Conjunction, Planner};
+    use crate::rule::DeduceDescriptor;
     use crate::selection::Match;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -205,6 +206,109 @@ mod tests {
             .try_collect()
             .await?;
         assert_eq!(kept.len(), ASKED / 4);
+        Ok(())
+    }
+
+    /// How the rules of a chain of negated facts are written.
+    #[derive(Clone, Copy, Debug)]
+    enum Chain {
+        /// One rule for each relation, the last read of what nothing holds.
+        Plain,
+        /// A second rule beside each, which reads what nothing holds.
+        Alternatives,
+        /// The last rule reads the first relation again.
+        Closed,
+    }
+
+    /// The facts read to answer the first of a chain of `length` relations,
+    /// each holding where a fact of two relations, one of them the next of
+    /// the chain, does not.
+    async fn facts_read(chain: Chain, length: usize) -> anyhow::Result<(usize, usize)> {
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let read = |the: &str| {
+            serde_json::json!({
+                "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                "where": { "of": var("x"), "is": var("a") }
+            })
+        };
+        let mut rules = RuleRegistry::new();
+        for at in 0..length {
+            let next = match (at + 1 == length, chain) {
+                (false, _) => format!("nots/r{}", at + 1),
+                (true, Chain::Closed) => "nots/r0".to_string(),
+                (true, _) => "p/none".to_string(),
+            };
+            let head = serde_json::json!([{
+                "attribute": { "the": format!("nots/r{at}"), "cardinality": "many" },
+                "of": var("x"),
+                "is": var("a")
+            }]);
+            let negated = serde_json::json!({
+                "deduce": head,
+                "when": [read("p/a")],
+                "unless": [{
+                    "assert": { "with": {
+                        "next": { "the": next, "cardinality": "many" },
+                        "held": { "the": "p/yes", "cardinality": "many" }
+                    } },
+                    "where": { "this": var("x"), "next": var("a"), "held": var("a") }
+                }]
+            });
+            rules.register(serde_json::from_value::<DeduceDescriptor>(negated)?.compile()?)?;
+            if matches!(chain, Chain::Alternatives) {
+                let beside = serde_json::json!({ "deduce": head, "when": [read("p/none")] });
+                rules.register(serde_json::from_value::<DeduceDescriptor>(beside)?.compile()?)?;
+            }
+        }
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        // Enough that each relation is read whole, and some that lack one.
+        for at in 0..24 {
+            let of: Entity = format!("id:{at:05}").parse()?;
+            transaction = transaction.assert(the!("p/a").of(of.clone()).is(5u32));
+            if at < 20 {
+                transaction = transaction.assert(the!("p/yes").of(of).is(5u32));
+            }
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, rules);
+        let first: Proposition = serde_json::from_value(serde_json::json!({
+            "assert": { "with": { "a": { "the": "nots/r0", "cardinality": "many" } } },
+            "where": { "this": var("x"), "a": var("a") }
+        }))?;
+        let plan = Planner::from(vec![Premise::Assert(first)]).plan(&Environment::new())?;
+        let rows: Vec<Match> = plan
+            .evaluate(Match::new().seed(), &source)
+            .try_collect()
+            .await?;
+        Ok((rows.len(), source.streamed()))
+    }
+
+    /// Each relation of a chain is read twice at most, however long the chain
+    /// is: the outermost negation asks for its relations once more about the
+    /// fewer candidates one of them leaves, and none below it does.
+    #[dialog_common::test]
+    async fn it_reads_a_chain_of_negated_facts_in_step_with_its_length() -> anyhow::Result<()> {
+        // What `p/a` and `p/yes` hold.
+        const EACH: usize = 24 + 20;
+        for chain in [Chain::Plain, Chain::Alternatives, Chain::Closed] {
+            for length in [5, 10, 20, 40] {
+                let (rows, read) = facts_read(chain, length).await?;
+                // Every other relation holds of each thing, from the last,
+                // and the ones between only of what lacks `p/yes`. A closed
+                // chain is broken at one rule, which says which are which.
+                match chain {
+                    Chain::Closed => assert!(matches!(rows, 0 | 4 | 24), "{length}: {rows}"),
+                    _ => assert_eq!(rows, if length % 2 == 0 { 4 } else { 24 }, "{chain:?}"),
+                }
+                assert!(
+                    read <= 2 * EACH * length,
+                    "{chain:?} of {length}: {read} facts read"
+                );
+            }
+        }
         Ok(())
     }
 }
