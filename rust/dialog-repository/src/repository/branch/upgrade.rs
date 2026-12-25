@@ -757,8 +757,8 @@ impl UpgradeRules<'_> {
             // Where a rule stays under the entity, every body that moves
             // is withdrawn from it, each on its own: one rule may have
             // left more than one body there (in two formats, say), and a
-            // body left behind beside the rule that stays makes two
-            // bodies under its entity, so neither fires. The entity keeps
+            // body left behind beside the rule that stays would be
+            // reported there for good. The entity keeps
             // the indexes the rule that stays reads by.
             let kept_here = kept.contains(&stored.of);
             if kept_here {
