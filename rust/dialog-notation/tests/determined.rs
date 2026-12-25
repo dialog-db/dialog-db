@@ -10,8 +10,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
 use dialog_notation::live::Live;
+use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
-use dialog_notation::view::shape::{ShapeError, Shaped, Subscription};
+use dialog_notation::view::shape::{ShapeError, Shaped, Subscription, ValueHost};
 use dialog_notation::{Analyzer, Error, Step, check};
 
 #[path = "support/session.rs"]
@@ -354,6 +355,120 @@ async fn it_stands_a_member_under_two_keys_at_its_least() -> Result<()> {
         on_here, r#"{:name "Errands" :items [{:title "Milk"} {:title "Eggs"}]}"#,
         "Milk once, at its least key, \"a\", before Eggs at \"c\""
     );
+    Ok(())
+}
+
+/// A page that shows the key of each entry's entity, kept as facts change.
+struct Keyed {
+    view: String,
+    leveled: Leveled,
+    mount: Mount,
+    host: ValueHost,
+}
+
+impl Keyed {
+    async fn open(notebook: &Notebook, view: &str) -> Result<Self> {
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let checked = check(
+            &analyzer,
+            &format!(
+                "{LISTED} (claim (:list/keys any) :app.list/keys)
+                 (deduce (?l :list/keys {{:rows [{view}) (?l :list/name _))
+                 (select (list:1 :list/keys ?v))"
+            ),
+        );
+        let subscription: Subscription = checked
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some((**subscription).clone()),
+                _ => None,
+            })
+            .with_context(|| format!("{view}: {:?}", checked.refusals().collect::<Vec<_>>()))?;
+        let leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+        let mut keyed = Self {
+            view: view.to_string(),
+            mount: Mount::new(leveled.chains().to_vec())?,
+            host: subscription.shaped.host(),
+            leveled,
+        };
+        keyed.poll(notebook).await?;
+        Ok(keyed)
+    }
+
+    async fn poll(&mut self, notebook: &Notebook) -> Result<String> {
+        let changes = self.leveled.poll(&notebook.operator).await?;
+        self.host.apply(&self.mount.apply(changes)?)?;
+        Ok(self
+            .host
+            .value()
+            .map(|value| value.to_string())
+            .unwrap_or_default())
+    }
+
+    /// What it shows, which is what a page opened now shows.
+    async fn shown(&mut self, notebook: &Notebook) -> Result<String> {
+        let live = self.poll(notebook).await?;
+        let anew = Self::open(notebook, &self.view)
+            .await?
+            .poll(notebook)
+            .await?;
+        assert_eq!(live, anew, "{}", self.view);
+        Ok(live)
+    }
+}
+
+/// An entity under two keys shows the least of them, in a set as in a keyed
+/// list and in a row inside another, whichever was written first and on both
+/// of two replicas that wrote one each; and the least of what is left when
+/// that one goes. In a set it was the greatest (#1561).
+#[dialog_common::test]
+async fn it_shows_the_least_key_of_a_member_under_two() -> Result<()> {
+    let set = "... #{{:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
+    let keyed = "... {?k {:of ?t :key ?k}}]}) (?l :list/item {?k ?t}";
+    let inside = "... #{{:name ?n :in [... #{{:of ?t :key ?k}}]}}]})
+        (?l :list/item {?k ?t}) (?t :todo/title ?n";
+    for [first, second] in [["a", "b"], ["b", "a"]] {
+        let mut opened = Notebook::open_branches(&["here", "there"])
+            .await?
+            .into_iter();
+        let (Some(mut here), Some(mut there)) = (opened.next(), opened.next()) else {
+            bail!("two branches");
+        };
+        for replica in [&mut here, &mut there] {
+            replica.submit(LISTED).await?;
+        }
+        here.submit(&format!(
+            r#"(assert (list:1 :list/name "Errands")) (assert (todo:1 :todo/title "Milk"))
+               (assert (list:1 :list/item {{"{first}" todo:1}}))"#
+        ))
+        .await?;
+        let mut views = Vec::new();
+        for replica in [&here, &there] {
+            for view in [set, keyed, inside] {
+                views.push(Keyed::open(replica, view).await?);
+            }
+        }
+        there
+            .submit(&format!(
+                r#"(assert (list:1 :list/item {{"{second}" todo:1}}))"#
+            ))
+            .await?;
+        pull(&mut there, &here).await?;
+        pull(&mut here, &there).await?;
+        for (at, view) in views.iter_mut().enumerate() {
+            let replica = if at < 3 { &here } else { &there };
+            let shown = view.shown(replica).await?;
+            assert!(shown.contains(r#":key "a""#), "{}: {shown}", view.view);
+            assert!(!shown.contains(r#":key "b""#), "{}: {shown}", view.view);
+        }
+        here.submit(r#"(retract (list:1 :list/item {"a" todo:1}))"#)
+            .await?;
+        for view in &mut views[..3] {
+            let shown = view.shown(&here).await?;
+            assert!(shown.contains(r#":key "b""#), "{}: {shown}", view.view);
+        }
+    }
     Ok(())
 }
 

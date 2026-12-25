@@ -83,9 +83,6 @@ struct Kept {
     /// What the chain holds, where it shares levels: what a row of a
     /// shared level that goes had under it.
     held: Option<LevelReplica>,
-    /// For each level, the holes its rows are ordered by: a member under
-    /// two keys of one collection holds both, and stands at the least.
-    order: Vec<Vec<String>>,
 }
 
 /// A view's chains, each kept by a level subscription.
@@ -101,8 +98,8 @@ impl Leveled {
     /// The chains `lowered` names, each kept over `live`, its branch or
     /// the stack over it, whose layers each level reads: what a shape's
     /// levels ([`Shaped`](super::shape::Shaped)) are kept by. The check
-    /// determined every hole of a shape's rows but those its rows are
-    /// ordered by ([`Kept::one`]).
+    /// determined every hole of a shape's rows but those a level names as
+    /// its `least` ([`Kept::one`]).
     pub(crate) fn over(live: &Live, view: &str, lowered: Vec<Lowered>) -> Result<Self, LiveError> {
         let mut chains = Vec::new();
         let mut kept = Vec::new();
@@ -129,7 +126,6 @@ impl Leveled {
                 standing,
                 said: false,
                 held: None,
-                order: line.chain.order.clone(),
             });
             chains.push(line.chain);
         }
@@ -414,13 +410,10 @@ impl Kept {
         for hole in &self.levels[depth].holes {
             match folded.get(&column(&hole.field)) {
                 Some(value) => {
-                    let order = self
-                        .order
-                        .get(depth)
-                        .is_some_and(|order| order.contains(&hole.field));
+                    let least = self.levels[depth].least.contains(&hole.field);
                     holes.insert(
                         hole.field.clone(),
-                        self.one(&hole.field, value.as_ref(), order)?,
+                        self.one(&hole.field, value.as_ref(), least)?,
                     );
                 }
                 None if !only_changed => {
@@ -433,9 +426,9 @@ impl Kept {
     }
 
     /// The one value a hole's distinct values are: none for none, and of
-    /// several the one [`chosen`] gives. A hole the rows are `ordered` by
-    /// may hold several: a member under two keys of one collection stands
-    /// at its least key, on every replica alike.
+    /// several the one [`chosen`] gives. One of a level's `least` may hold
+    /// several: a member under two keys of one collection stands once, at
+    /// its least key, on every replica alike.
     ///
     /// Under a shape the check determines every other hole from the row's
     /// identity by what the engine elects (a cardinality-one read, a
@@ -450,7 +443,7 @@ impl Kept {
         &self,
         hole: &str,
         values: Option<&Value>,
-        ordered: bool,
+        least: bool,
     ) -> Result<Option<Value>, LowerError> {
         let Some(values) = values else {
             return Ok(None);
@@ -459,7 +452,7 @@ impl Kept {
             .ok()
             .flatten()
             .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
-        Ok(chosen(hole, items, !ordered))
+        Ok(chosen(hole, items, !least))
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below

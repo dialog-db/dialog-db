@@ -54,6 +54,8 @@ pub struct Level {
     /// The fields that tell its rows apart under one row of the level
     /// above.
     pub key: Vec<String>,
+    /// The holes whose value the key leaves open: of several, the least.
+    pub least: Vec<String>,
     /// Its holes.
     pub holes: Vec<Hole>,
 }
