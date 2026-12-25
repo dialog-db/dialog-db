@@ -963,7 +963,7 @@ async fn it_sets_aside_a_rule_a_head_of_which_negates_itself() -> Result<()> {
             "where": { "this": variable("this"), "v": variable("v") }
         })
     };
-    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "v": text("l/title", "many"), "w": text("l/note", "many") } },
         "when": [read("s/title"), {
             "assert": { "with": { "w": text("s/title", "many") } },

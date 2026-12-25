@@ -514,6 +514,13 @@ impl RuleGraph {
         self.concluded().filter(move |name| is_entry(name, whole))
     }
 
+    /// Whether a rule held reads every entry of the collection `half`
+    /// names.
+    pub(crate) fn reads_whole(&self, half: &str) -> bool {
+        let whole = format!("{half}*");
+        self.listed(|names| names.to.get(&*whole)).next().is_some()
+    }
+
     /// The rules held that wait for `name`.
     pub(crate) fn awaiting(&self, name: &str) -> impl Iterator<Item = (&Entity, &RuleNames)> {
         self.listed_rules(move |names| names.needing.get(name))
@@ -706,6 +713,14 @@ pub(crate) fn collection_of(name: &str) -> Option<String> {
     Some(format!("{domain}/{half}"))
 }
 
+/// The name of the keyed collection `name` is, or is an entry of.
+pub(crate) fn half_of(name: &str) -> Option<String> {
+    match name.ends_with("/_symbol") || name.ends_with("/_position") {
+        true => Some(name.to_string()),
+        false => collection_of(name),
+    }
+}
+
 /// Whether the relation `name` is an entry of the collection `half` names,
 /// or one of the entries it does (`domain/_symbol`, `domain/_symbol*`).
 fn is_entry(name: &str, half: &str) -> bool {
@@ -738,6 +753,15 @@ impl<'g> Program<'g> {
     /// reads those.
     fn entries(&self, name: &str) -> Option<&'g str> {
         let entries = collection_of(name)? + "*";
+        let read = |names: &'g Names| names.to.get_key_value(&*entries);
+        self.held().find_map(read).map(|(entries, _)| &**entries)
+    }
+
+    /// The name of every entry of the collection `name` is or is an entry
+    /// of, where a rule reads those: whatever is concluded under `name`
+    /// joins a cycle through it, though `name` be on none.
+    fn whole(&self, name: &str) -> Option<&'g str> {
+        let entries = half_of(name)? + "*";
         let read = |names: &'g Names| names.to.get_key_value(&*entries);
         self.held().find_map(read).map(|(entries, _)| &**entries)
     }
@@ -905,6 +929,11 @@ fn recurring<'g>(held: &'g [Arc<RuleGraph>], own: &'g RuleGraph) -> Recurring<'g
     }
     // Of the names around, those no other leads to and those that lead to
     // no other are on no cycle, and so on until each left is both.
+    let whole: Vec<&str> = starts
+        .iter()
+        .filter_map(|name| program.whole(name))
+        .collect();
+    starts.extend(whole);
     starts.retain(|name| program.leads_to(name));
     if starts.is_empty() {
         return Recurring::On(program, starts);

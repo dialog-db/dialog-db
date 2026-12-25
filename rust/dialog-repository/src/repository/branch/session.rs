@@ -66,6 +66,7 @@ use crate::rules::error::need_unread;
 use crate::rules::error::{Hydrated, RuleError, judge, laid, source as rule_source, stored_as};
 use crate::rules::graph::{
     Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph, collection_of,
+    half_of,
 };
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
@@ -5873,12 +5874,27 @@ impl<'a> QueryEnv<'a> {
                     }
                 }
             }
+            // What may be concluded once `own` is written.
+            let mut concluded: Vec<Arc<str>> = own.concluded().cloned().collect();
             for name in &waiting {
                 let held = lines.iter().map(|line| &*line.graph);
                 let held = held.chain(layers.iter().map(|graph| &**graph));
                 for (_, names) in held.flat_map(|held| held.awaiting(name)) {
+                    concluded.extend(names.concludes().cloned());
                     let names = names.every();
                     queue.extend(names.filter(|name| !seen.contains(*name)).cloned());
+                }
+            }
+            // A cycle through every entry of a collection takes in each rule
+            // concluding one, so where a rule reads a collection whole its
+            // entries are followed from any of them.
+            let halves: BTreeSet<String> = concluded.iter().filter_map(|n| half_of(n)).collect();
+            for half in halves {
+                let whole: Arc<str> = format!("{half}*").into();
+                if !seen.contains(&whole)
+                    && self.read_whole(&mut lines, &layers, &half.into()).await?
+                {
+                    queue.push(whole);
                 }
             }
             if queue.is_empty() {
@@ -5900,12 +5916,62 @@ impl<'a> QueryEnv<'a> {
         Ok(graphs)
     }
 
+    /// Whether some rule of `lines` or `layers` reads every entry of the
+    /// collection `half` names: the rules filed under its key by the `reads`
+    /// index, which a read of one relation is not. No body is read, and a
+    /// line that lists none is asked once.
+    async fn read_whole(
+        &self,
+        lines: &mut [LineGraph],
+        layers: &[Arc<RuleGraph>],
+        half: &Arc<str>,
+    ) -> Result<bool, EvaluationError> {
+        let held = lines.iter().map(|line| &*line.graph);
+        let mut held = held.chain(layers.iter().map(|graph| &**graph));
+        if held.any(|graph| graph.reads_whole(half)) {
+            return Ok(true);
+        }
+        let Ok(on) = format!("on:{half}").parse::<Entity>() else {
+            return Ok(false);
+        };
+        let asked: Vec<usize> = (0..lines.len())
+            .filter(|at| !lines[*at].graph.probed(half))
+            .collect();
+        // As for the rules that wait: an index this replica can neither read
+        // nor fetch now is no reason to refuse the commit.
+        let (view, unheld) = self.noting_unheld();
+        let found = try_join_all(asked.iter().map(|at| {
+            let selector = Selector::new()
+                .the(reads_attr())
+                .is(Value::Entity(on.clone()));
+            let (view, source) = (&view, &self.sources[*at]);
+            async move { view.select_tree(source, selector).await }
+        }))
+        .await
+        .map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")));
+        let Some(found) = unheld.pass(found)? else {
+            return Ok(false);
+        };
+        let mut read = false;
+        for (at, facts) in asked.into_iter().zip(found) {
+            match facts.is_empty() {
+                true => lines[at].more().probe(half, Vec::new()),
+                false => read = true,
+            }
+        }
+        Ok(read)
+    }
+
     /// Read where the `reads` index of each of `lines` lists what `own`
-    /// concludes, and no rule found there: what is not held is fetched.
+    /// concludes, and the collection that is of, and no rule found there:
+    /// what is not held is fetched.
     async fn reach_reads(&self, lines: &[LineGraph], own: &RuleGraph) {
         let asked = lines.iter().zip(&self.sources).flat_map(|(line, source)| {
-            let asked = |name: &&Arc<str>| !collection_half(name) && !line.graph.probed(name);
-            let names = own.concluded().filter(asked);
+            let halves = own.concluded().filter_map(|name| half_of(name));
+            let halves = halves.collect::<BTreeSet<_>>().into_iter().map(Arc::from);
+            let names = own.concluded().filter(|name| !collection_half(name));
+            let names = names.cloned().chain(halves);
+            let names = names.filter(|name: &Arc<str>| !line.graph.probed(name));
             names.map(move |name| (source, name))
         });
         join_all(asked.map(|(source, name)| async move {
@@ -6263,14 +6329,7 @@ impl<'a> QueryEnv<'a> {
             }
         }
         let (view, _) = self.noting_unheld();
-        let dbg_own = crate::rules::graph::RuleGraph::written(&rules);
         if let Ok(whole) = view.commits_recursion(layers, rules, &waiting).await {
-            if *caused != whole {
-                eprintln!("DBG own {:?}", dbg_own.held().0);
-                for graph in view.rules_around(&dbg_own, |_| false).await.unwrap() {
-                    eprintln!("DBG held {:?}", graph.held().0);
-                }
-            }
             assert_eq!(
                 *caused, whole,
                 "a commit is judged as every rule held says (cleared: {cleared})"

@@ -142,58 +142,90 @@ async fn it_resolves_a_relation_and_its_entry_alike() -> Result<()> {
     Ok(())
 }
 
-/// An entry on a cycle of its own, beside a rule concluding the relation
-/// under its name: the relation reads what both derive.
+/// An entry on a cycle of its own, beside a rule deriving it from a stored
+/// fact: from outside the collection, or another entry of it, read by
+/// either name. Both names of the entry read what is derived, in whatever
+/// order the rules come.
 #[dialog_common::test]
-async fn it_reads_a_relation_whose_entry_recurs() -> Result<()> {
+async fn it_reads_an_entry_that_recurs_beside_what_it_is_derived_from() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    let repo = test_repo(&operator, &profile).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    branch
-        .transaction()
-        .assert(AttributeStatement {
-            the: "x/e".parse::<Relation>()?,
-            of: "id:a".parse()?,
-            is: Value::String("three".into()),
-            cardinality: Some(Cardinality::Many),
-        })
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
-    let recurring: DeduceDescriptor = serde_json::from_value(json!({
-        "deduce": [{
-            "attribute": entries("l"), "of": variable("this"),
-            "key": { "text:": "title" }, "is": variable("v")
-        }],
-        "when": [{
+    let at = |key: &str| {
+        json!({
             "assert": { "with": { "a": entries("l") } },
-            "where": { "this": variable("this"), "a": variable("v"), "a/key": { "text:": "title" } }
-        }]
-    }))?;
-    let recurring = recurring.compile()?;
-    for rules in [
-        [recurring.clone(), rule(false)?],
-        [rule(false)?, recurring.clone()],
+            "where": { "this": variable("this"), "a": variable("v"), "a/key": { "text:": key } }
+        })
+    };
+    let attribute = |the: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": variable("this"), "is": variable("v") }
+        })
+    };
+    let concept = |the: &str| {
+        json!({
+            "assert": { "with": { "a": title(the) } },
+            "where": { "this": variable("this"), "a": variable("v") }
+        })
+    };
+    let compile = |entry: bool, when: Json| -> Result<DeductiveRule> {
+        let head = match entry {
+            true => json!({
+                "attribute": entries("l"), "of": variable("this"),
+                "key": { "text:": "title" }, "is": variable("v")
+            }),
+            false => json!({
+                "attribute": title("l/title"), "of": variable("this"), "is": variable("v")
+            }),
+        };
+        let descriptor: DeduceDescriptor =
+            serde_json::from_value(json!({ "deduce": [head], "when": [when] }))?;
+        Ok(descriptor.compile()?)
+    };
+    let mut wrong = Vec::new();
+    for (stored, from, when) in [
+        ("x/e", "outside, an attribute", attribute("x/e")),
+        ("l/note", "the relation, an attribute", attribute("l/note")),
+        ("l/note", "the relation, a concept", concept("l/note")),
+        ("l/note", "the entry, a concept", at("note")),
     ] {
-        let mut registry = RuleRegistry::new();
-        for rule in rules {
-            registry.register(rule)?;
-        }
-        let source = TestEnv::new(&branch, &operator, registry);
-        for (field, key) in [(title("l/title"), None), (entries("l"), Some("k"))] {
-            let mut terms = json!({ "this": variable("this"), "a": variable("a") });
-            if let Some(key) = key {
-                terms["a/key"] = variable(key);
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        branch
+            .transaction()
+            .assert(AttributeStatement {
+                the: stored.parse::<Relation>()?,
+                of: "id:a".parse()?,
+                is: Value::String("three".into()),
+                cardinality: Some(Cardinality::Many),
+            })
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        for (entry, reversed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut rules = vec![compile(true, at("title"))?, compile(entry, when.clone())?];
+            if reversed {
+                rules.reverse();
             }
-            let read: Proposition = serde_json::from_value(json!({
-                "assert": { "with": { "a": field } }, "where": terms
-            }))?;
-            let query = PremiseQuery::new(vec![Premise::Assert(read)], ["a"])?;
-            let rows = query.perform(&source).try_vec().await?;
-            let rows: Vec<_> = rows.iter().map(|row| row.get("a").cloned()).collect();
-            assert_eq!(rows, [Some(Value::String("three".into()))], "{field}");
+            let mut registry = RuleRegistry::new();
+            for rule in rules {
+                registry.register(rule)?;
+            }
+            let source = TestEnv::new(&branch, &operator, registry);
+            for (name, premise) in [("relation", concept("l/title")), ("entry", at("title"))] {
+                let read: Proposition = serde_json::from_value(premise)?;
+                let query = PremiseQuery::new(vec![Premise::Assert(read)], ["v"])?;
+                let rows = query.perform(&source).try_vec().await?;
+                let rows: Vec<_> = rows.iter().map(|row| row.get("v").cloned()).collect();
+                if rows != [Some(Value::String("three".into()))] {
+                    wrong.push(format!(
+                        "from {from}, headed by the entry {entry}, reversed {reversed}, \
+                         the {name}: {rows:?}"
+                    ));
+                }
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

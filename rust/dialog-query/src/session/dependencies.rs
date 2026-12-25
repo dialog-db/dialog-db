@@ -2458,7 +2458,7 @@ impl ProgramAnalysis {
     fn gathers(read: &AttributeQuery) -> Option<ConceptDescriptor> {
         match read.the() {
             Term::Constant(_) => read.relation_read().map(|(query, _)| query.predicate),
-            _ => read.collection_read().map(|(query, _, _)| query.predicate),
+            _ => read.entries_read().map(|(query, _, _)| query.predicate),
         }
     }
 
