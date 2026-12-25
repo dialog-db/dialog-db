@@ -1796,6 +1796,34 @@ R48 agreed claims lose `:in`).
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
 
+### A count, a length and any other number a premise makes equals a stored number of its value
+
+[#1740](https://github.com/dialog-db/dialog-db/pull/1740), for [#1440](https://github.com/dialog-db/dialog-db/issues/1440).
+
+Numbers of different types are compared by their exact value (#1120), and a
+count was not: `(?b :board/limit ?n) (?b :board/score* (count ?n))` with
+`:board/limit` an `integer` was refused as one that would match nothing. A
+length, `(?w text/length ?n)`, was taken by the check in a select and matched
+no integer and no float, and a rule of it failed as it was applied. Both now
+join as a natural that is read does: a count of 3 is the integer 3 and the
+float 3.0.
+
+What this changes for you:
+
+- A count tied to an `integer`, a `float` or a sized number, by one variable or
+  by `=`, is taken at the check, where it was refused (`Error::Refused`).
+- **Results differ**: a select that ties a `text/length` to an integer or a
+  float answers the rows where they are one number, where it answered none.
+- A rule, a concept or a view of such premises compiles, where
+  the check took some orders of them and the apply failed.
+- A variable that a premise makes a natural and another reads as another number
+  type is written into a claim of either, as one read as both is.
+- What is no number, a text, a boolean, an entity, a symbol or bytes, is still
+  refused beside a count or a length.
+
+Why: whether two numbers are one was decided by how each was written, and the
+reason given for the refusal was not true.
+
 ### Breaking: a tie between two values read from different layers is broken by the values alone
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
@@ -14852,6 +14880,10 @@ and names the rule.
 - A form refused late ([#1648](https://github.com/dialog-db/dialog-db/pull/1648)):
   nothing stored changes, and nothing has to be run.
 
+- **Numbers a premise makes** (#1740): nothing stored changes, and no rule
+  changes its identity. A rule tying a count or a length to a number of another
+  type, written by this release, is set aside and reported by an older one that
+  cannot type it.
 - A tuple and a list: a stored `[1 2]` keeps its bytes, its keys and its
   reference, and reads as the tuple it is. A rule a build of 0.6 stored that
   says `list` for a tuple, in a pattern, in the type of a variable (one that
