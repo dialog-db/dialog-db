@@ -1511,6 +1511,9 @@ impl AttributeQueryAll {
                         };
                         let pushed = match view {
                             None => Some((value, bound.inclusive)),
+                            // A number that reads below a float is itself
+                            // below it, and one that reads above it above.
+                            Some(Type::Float) if !bound.inclusive => Some((value, false)),
                             Some(view) => widened(view, &value, lower),
                         };
                         if let Some((value, inclusive)) = pushed {
@@ -2090,6 +2093,22 @@ mod tests {
         assert_eq!(upper.value, Value::Float(30.0));
         assert!(!upper.inclusive);
         assert!(selector.value_lower().is_none());
+
+        // An inclusive one reaches the next float: a decimal just above 30
+        // reads as `30.0` too.
+        let kind = Kind::from(Type::Float)
+            .with_interval(&Value::UnsignedInt(30), false, true)
+            .expect("numeric admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::from(the!("person/age")),
+            Term::<Entity>::var("e"),
+            Term::var("v").with_kind(kind),
+            Term::var("cause"),
+        );
+        let selector = Selector::<Constrained>::try_from(&query)?;
+        let upper = selector.value_upper().expect("the bound is pushed");
+        assert_eq!(upper.value, Value::Float(30f64.next_up()));
+        assert!(upper.inclusive);
 
         // Both sides of a two-sided interval push together.
         let kind = Kind::from(Type::UnsignedInt)
