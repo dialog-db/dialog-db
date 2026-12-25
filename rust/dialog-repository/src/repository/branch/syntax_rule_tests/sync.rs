@@ -12,11 +12,11 @@ const OTHERS: usize = 1500;
 /// The round trips to find the rules of one operator on a replica that holds
 /// no block: the root of the tree, the way to the index and its leaf, and the
 /// way to the rules and their leaf, the two sharing the root.
-const TRIPS: usize = 5;
+const TRIPS: usize = 3;
 
 /// The most trips each further step through a relation takes, a lookup and
 /// the rules it finds.
-const STEP: usize = 4;
+const STEP: usize = 2;
 
 /// The rules `operators` take part by, read by a replica that holds nothing,
 /// with the blocks fetched in each round trip.
@@ -85,7 +85,6 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
         assert_eq!(rules.rules().count(), OTHERS);
         let every = env.fetched_blocks().0;
         assert!(first * 4 < every, "{first} blocks of {every}");
-        eprintln!("ROUNDS {order:?} one {one:?} blocks {first} of {every}");
     }
     for order in Order::ALL {
         let written = all.clone();
@@ -97,10 +96,8 @@ async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> R
         let (used, two) = cold(&env, &branch, order, &["app/twice"]).await?;
         assert_eq!(used, entities(&twice));
         assert!(two.len() <= TRIPS, "{order:?}: {two:?}");
-        eprintln!("ROUNDS two {two:?}");
         let (used, steps) = cold(&env, &branch, order, &["app/do"]).await?;
         assert_eq!(used, entities([&does, &tells, &why]));
-        eprintln!("ROUNDS steps {steps:?}");
         assert!(steps.len() <= TRIPS + 2 * STEP, "{order:?}: {steps:?}");
     }
     Ok(())

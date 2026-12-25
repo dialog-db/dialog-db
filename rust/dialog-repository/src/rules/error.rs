@@ -237,16 +237,16 @@ pub enum RuleError {
         beyond: Vec<String>,
     },
     /// The rule about syntax is on a cycle of rules through an `unless` or a
-    /// fold: what it concludes rests on it not being concluded. Each rule of
-    /// the cycle is set aside while all of them are held.
+    /// fold: what it concludes rests on it not being concluded. The newest rule
+    /// of the cycle is set aside while the others are held.
     SyntaxCycle {
         /// The relations of the cycle.
         cycle: Vec<String>,
     },
-    /// The rule about syntax reads what a rule with a fold concludes, under an
-    /// `unless`, by a pattern of its value or into a fold of its own, which the
-    /// notation's driver does not evaluate yet. The rule that reads is set
-    /// aside, and stands again once no rule there gathers the relation.
+    /// Two rules about syntax cannot be used together: one concludes a fold as
+    /// the relation, and the other reads it under an `unless`, by a pattern of
+    /// its value or into a fold of its own, which the notation's driver does
+    /// not evaluate yet. The newer of them is set aside.
     ReadsGathered {
         /// The relation.
         relation: String,
@@ -578,8 +578,9 @@ impl Display for RuleError {
             ),
             RuleError::ReadsGathered { relation } => write!(
                 f,
-                "the rule reads :{relation}, which a rule with a fold concludes, under an \
-                 `unless`, by a pattern or into a fold, which is not supported yet"
+                "a rule with a fold concludes :{relation}, and another reads it under an \
+                 `unless`, by a pattern or into a fold, which is not supported yet: the newer \
+                 of the two is set aside"
             ),
             RuleError::Absent => {
                 f.write_str("an index names it as a rule about syntax, and it holds none")

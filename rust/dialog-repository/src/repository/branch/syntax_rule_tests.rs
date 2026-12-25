@@ -418,6 +418,42 @@ async fn it_refuses_a_rule_that_closes_a_cycle_at_the_commit() -> Result<()> {
     Ok(())
 }
 
+/// A rule that worked goes on working beside one a peer adds that cannot be
+/// used with it, and an author is refused that one.
+#[dialog_common::test]
+async fn it_keeps_the_rule_that_reads_what_a_newer_one_counts() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let read = rule(
+        [
+            reads_form("app/part"),
+            unless(fact("app.part/n", symbol("_"))),
+        ],
+        fact("dialog.syntax/warning", text("no parts")),
+    )?;
+    let count = rule(
+        [reads_form("app/part")],
+        fact("app.part/n", list([symbol("count"), symbol("?x")])),
+    )?;
+    commit(&branch, &session, read.clone()).await?;
+    let refused = commit(&branch, &session, count.clone()).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule { rule, reason: RuleError::ReadsGathered { relation } })
+                if rule == count.entity() && relation == "app.part/n"
+        ),
+        "{refused:?}"
+    );
+    assert!(stored(&branch, &session, count.entity()).await?.is_empty());
+    arrive(&branch, &session, facts_of(&count)).await?;
+    let (used, aside) = taken(&branch, &session, &["app/part"]).await?;
+    assert_eq!(used, entities([&read]));
+    assert_eq!(aside, vec![(count.entity().clone(), "reads-gathered")]);
+    Ok(())
+}
+
 /// What a peer wrote and is no rule here is set aside and reported. The
 /// branch opens, its other facts read, and every other rule takes part, the
 /// good one a peer listed under more operators among them.
@@ -453,7 +489,8 @@ async fn it_sets_aside_what_a_peer_wrote_and_uses_the_rest() -> Result<()> {
     bad.push((SOURCE.parse()?, greet.entity().clone(), text("other")));
     bad.push(index(OPERATOR, greet.entity(), "operator:app/other")?);
     let (one, two) = joint()?;
-    bad.extend([facts_of(&one), facts_of(&two)].concat());
+    commit(&branch, &session, one.clone()).await?;
+    bad.extend(facts_of(&two));
     arrive(&branch, &session, bad).await?;
 
     let branch = repo.branch("main").load().perform(&session).await?;
@@ -480,15 +517,10 @@ async fn it_sets_aside_what_a_peer_wrote_and_uses_the_rest() -> Result<()> {
         expected.iter().map(|(entity, _)| entity).collect()
     );
 
-    // Every rule of a cycle, by whichever operator it is come to.
+    // The newest rule of a cycle, so the one that worked goes on working.
     let (used, aside) = taken(&branch, &session, &["app/pair"]).await?;
-    assert_eq!(used, BTreeSet::new());
-    let mut both = vec![
-        (one.entity().clone(), "cycle"),
-        (two.entity().clone(), "cycle"),
-    ];
-    both.sort();
-    assert_eq!(aside, both);
+    assert_eq!(used, entities([&one]));
+    assert_eq!(aside, vec![(two.entity().clone(), "cycle")]);
 
     // The report says each body that is no rule, and the index facts.
     expected.retain(|(entity, _)| *entity != absent);

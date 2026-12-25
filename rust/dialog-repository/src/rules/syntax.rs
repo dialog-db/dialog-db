@@ -10,8 +10,9 @@
 //!    that conclude it and the rules that read it. For each one of them reads,
 //!    the rules that conclude it. So on until nothing new is named.
 //!
-//! The lookups of one step are asked together, so a step costs one trip to a
-//! remote and not one for each rule. Where an expansion holds an operator not
+//! The lookups of one step are asked together, and then the rules they list, so
+//! a step costs two waits of a remote for each level of the tree a replica
+//! lacks, and not two for each rule. Where an expansion holds an operator not
 //! asked for yet, the compile takes it too.
 //!
 //! Every read is of the revision the set was opened at. Two replicas at one
@@ -31,22 +32,29 @@
 //! ([`SyntaxRules::unread`]).
 //!
 //! Rules that are each good can be bad together, where one concludes a relation
-//! unless another holds and the other the reverse. Every rule of such a cycle
-//! is set aside. Each rule of a cycle leads to all the others, so a set that
-//! holds one holds the cycle, and which rules are set aside does not depend on
-//! the operators asked for.
+//! unless another holds and the other the reverse. The newest is set aside, and
+//! the next, until the others can be used together, as rules over data are
+//! ([`Installed`]): a rule that worked goes on working whatever a peer adds.
+//! Each rule of a cycle leads to all the others, so a set that holds one holds
+//! the cycle, and which rules are set aside does not depend on the operators
+//! asked for.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
 
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{DialogCorpusError, Entity, Fact, Relation, Selector, Value};
+use dialog_corpus::{
+    DialogCorpusError, Entity, Fact, FactView, Relation, Selector, Value, pass_over,
+};
 use dialog_effects::archive::{Get, Load as ArchiveLoad};
 use dialog_effects::blob::Load as BlobLoad;
+use dialog_query::concept::query::Installed;
 use dialog_query::definition::syntax::{FOLLOWED, SyntaxRule, operator_entity};
 use dialog_query::rule::statement::on_entity;
+use dialog_query::selection::Standing;
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
@@ -70,6 +78,8 @@ pub struct SyntaxRules {
     set_aside: BTreeMap<Entity, RuleError>,
     /// The rules set aside for what others of the set say.
     parted: BTreeMap<Entity, SyntaxRule>,
+    /// When each rule was committed. One that is not there is not yet.
+    installed: BTreeMap<Entity, Installed>,
     /// What stood at each place looked up.
     found: BTreeMap<Place, Vec<Entity>>,
     /// Every entity read, whatever it is.
@@ -111,6 +121,89 @@ fn listed(operator: &str) -> Option<Place> {
     Some((operator_attr(), operator_entity(operator)?))
 }
 
+/// The rules of `rules` that cannot be used together, each with why: those on
+/// a cycle of relations through an `unless` or a fold
+/// ([`RuleError::SyntaxCycle`]), and those of which one reads what another
+/// folds as the driver cannot ([`RuleError::ReadsGathered`]).
+fn joint(rules: &BTreeMap<Entity, SyntaxRule>) -> BTreeMap<Entity, RuleError> {
+    let mut leads: BTreeMap<&Relation, BTreeSet<&Relation>> = BTreeMap::new();
+    for rule in rules.values() {
+        for concluded in rule.concludes() {
+            leads.entry(concluded).or_default().extend(rule.reads());
+        }
+    }
+    // Every relation each one rests on, through any number of rules.
+    let rests: BTreeMap<&Relation, BTreeSet<&Relation>> = (leads.keys())
+        .map(|the| {
+            let mut met = BTreeSet::new();
+            let mut open: Vec<&Relation> = leads[the].iter().copied().collect();
+            while let Some(next) = open.pop() {
+                if met.insert(next) {
+                    open.extend(leads.get(next).into_iter().flatten().copied());
+                }
+            }
+            (*the, met)
+        })
+        .collect();
+    let round = |one: &Relation, other: &Relation| {
+        let rests = |one, other| rests.get(one).is_some_and(|met| met.contains(other));
+        rests(one, other) && rests(other, one)
+    };
+    // The relations that rest on themselves through a rule that needs one
+    // of them absent or whole.
+    let parted: BTreeSet<&Relation> = (rules.values())
+        .flat_map(|rule| {
+            let strict = match rule.gathers() {
+                true => rule.reads(),
+                false => rule.denies(),
+            };
+            (rule.concludes().iter())
+                .flat_map(move |concluded| strict.iter().map(move |read| (concluded, read)))
+        })
+        .filter(|(concluded, read)| round(concluded, read))
+        .map(|(concluded, _)| concluded)
+        .collect();
+    let mut bad = BTreeMap::new();
+    for (entity, rule) in rules {
+        let cycle: BTreeSet<&Relation> = (parted.iter())
+            .filter(|the| {
+                let on = |one: &Relation| one == **the || round(one, the);
+                rule.concludes().iter().any(on) && rule.reads().iter().any(on)
+            })
+            .flat_map(|the| rests[the].iter().filter(|other| round(the, other)))
+            .copied()
+            .collect();
+        if !cycle.is_empty() {
+            let cycle = cycle.into_iter().map(|the| format!(":{the}")).collect();
+            bad.insert(entity.clone(), RuleError::SyntaxCycle { cycle });
+        }
+    }
+    // A rule that gathers, and one that reads what it concludes under an
+    // `unless`, by a pattern or into a fold.
+    let gathered: BTreeSet<&Relation> = (rules.values())
+        .filter(|rule| rule.gathers())
+        .flat_map(SyntaxRule::concludes)
+        .collect();
+    let strict = |rule: &SyntaxRule, the: &Relation| {
+        let (denies, opens) = (rule.denies(), rule.opens());
+        rule.reads().contains(the)
+            && (rule.gathers() || denies.contains(the) || opens.contains(the))
+    };
+    for the in gathered {
+        if !rules.values().any(|rule| strict(rule, the)) {
+            continue;
+        }
+        for (entity, rule) in rules {
+            if strict(rule, the) || rule.gathers() && rule.concludes().contains(the) {
+                let relation = the.to_string();
+                let error = RuleError::ReadsGathered { relation };
+                bad.entry(entity.clone()).or_insert(error);
+            }
+        }
+    }
+    bad
+}
+
 impl SyntaxRules {
     /// The rules of `at`, none read yet.
     fn of(at: Source) -> Self {
@@ -119,6 +212,7 @@ impl SyntaxRules {
             rules: BTreeMap::new(),
             set_aside: BTreeMap::new(),
             parted: BTreeMap::new(),
+            installed: BTreeMap::new(),
             found: BTreeMap::new(),
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
@@ -192,7 +286,7 @@ impl SyntaxRules {
             });
             let listings = self.select(selectors, env).await?;
             let listings: Vec<Vec<Entity>> = (listings.into_iter())
-                .map(|facts| facts.into_iter().map(|fact| fact.of).collect())
+                .map(|facts| facts.into_iter().map(|(fact, _)| fact.of).collect())
                 .collect();
             let entities: BTreeSet<Entity> = (listings.iter().flatten())
                 .filter(|entity| !self.read.contains(entity))
@@ -232,85 +326,37 @@ impl SyntaxRules {
         self.rules.get(entity).or_else(|| self.parted.get(entity))
     }
 
-    /// Sets aside every rule on a cycle of relations through an `unless` or a
-    /// fold ([`RuleError::SyntaxCycle`]), and every one that reads what a rule
-    /// with a fold concludes as the driver cannot
-    /// ([`RuleError::ReadsGathered`]).
+    /// Sets aside the newest of the rules that cannot be used together, until
+    /// the others can ([`joint`]).
     fn part_joint(&mut self) {
-        let mut leads: BTreeMap<&Relation, BTreeSet<&Relation>> = BTreeMap::new();
-        for rule in self.rules.values() {
-            for concluded in rule.concludes() {
-                leads.entry(concluded).or_default().extend(rule.reads());
-            }
+        for (entity, rule) in take(&mut self.parted) {
+            self.set_aside.remove(&entity);
+            self.rules.insert(entity, rule);
         }
-        // Every relation each one rests on, through any number of rules.
-        let rests: BTreeMap<&Relation, BTreeSet<&Relation>> = (leads.keys())
-            .map(|the| {
-                let mut met = BTreeSet::new();
-                let mut open: Vec<&Relation> = leads[the].iter().copied().collect();
-                while let Some(next) = open.pop() {
-                    if met.insert(next) {
-                        open.extend(leads.get(next).into_iter().flatten().copied());
-                    }
-                }
-                (*the, met)
+        let bad = joint(&self.rules);
+        let mut open: Vec<(Installed, Entity)> = (bad.into_keys())
+            .map(|entity| {
+                let installed = self.installed.get(&entity).cloned();
+                (installed.unwrap_or(Installed::Pending), entity)
             })
             .collect();
-        let round = |one: &Relation, other: &Relation| {
-            let rests = |one, other| rests.get(one).is_some_and(|met| met.contains(other));
-            rests(one, other) && rests(other, one)
-        };
-        // The relations that rest on themselves through a rule that needs one
-        // of them absent or whole.
-        let parted: BTreeSet<&Relation> = (self.rules.values())
-            .flat_map(|rule| {
-                let strict = match rule.gathers() {
-                    true => rule.reads(),
-                    false => rule.denies(),
-                };
-                (rule.concludes().iter())
-                    .flat_map(move |concluded| strict.iter().map(move |read| (concluded, read)))
-            })
-            .filter(|(concluded, read)| round(concluded, read))
-            .map(|(concluded, _)| concluded)
-            .collect();
-        let mut cyclic = Vec::new();
-        for (entity, rule) in &self.rules {
-            let cycle: BTreeSet<&Relation> = (parted.iter())
-                .filter(|the| {
-                    let on = |one: &Relation| one == **the || round(one, the);
-                    rule.concludes().iter().any(on) && rule.reads().iter().any(on)
-                })
-                .flat_map(|the| rests[the].iter().filter(|other| round(the, other)))
-                .copied()
-                .collect();
-            if !cycle.is_empty() {
-                let cycle = cycle.into_iter().map(|the| format!(":{the}")).collect();
-                cyclic.push((entity.clone(), RuleError::SyntaxCycle { cycle }));
-            }
-        }
-        let gathered: BTreeSet<&Relation> = (self.rules.values())
-            .filter(|rule| rule.gathers())
-            .flat_map(SyntaxRule::concludes)
-            .collect();
-        for (entity, rule) in &self.rules {
-            let strict = |the: &Relation| {
-                rule.gathers() || rule.denies().contains(the) || rule.opens().contains(the)
+        open.sort();
+        // What is bad together is bad among these alone, so each is taken with
+        // those before it.
+        let mut taken: BTreeMap<Entity, SyntaxRule> = BTreeMap::new();
+        for (_, entity) in open {
+            let Some(rule) = self.rules.remove(&entity) else {
+                continue;
             };
-            let mut read = rule.reads().iter();
-            if let Some(the) = read.find(|the| gathered.contains(the) && strict(the))
-                && !cyclic.iter().any(|(held, _)| held == entity)
+            taken.insert(entity.clone(), rule);
+            if let Some(error) = joint(&taken).remove(&entity)
+                && let Some(rule) = taken.remove(&entity)
             {
-                let relation = the.to_string();
-                cyclic.push((entity.clone(), RuleError::ReadsGathered { relation }));
+                self.set_aside.insert(entity.clone(), error);
+                self.parted.insert(entity, rule);
             }
         }
-        for (entity, error) in cyclic {
-            if let Some(rule) = self.rules.remove(&entity) {
-                self.parted.insert(entity.clone(), rule);
-            }
-            self.set_aside.insert(entity, error);
-        }
+        self.rules.extend(taken);
     }
 
     /// Every rule read that takes part, by its entity.
@@ -346,9 +392,9 @@ impl SyntaxRules {
     }
 
     /// Notes what `entity`, holding `facts` under `dialog.rule/source`, is.
-    fn judge(&mut self, entity: Entity, facts: Vec<Fact>) {
+    fn judge(&mut self, entity: Entity, facts: Vec<(Fact, Standing)>) {
         let mut errors = Vec::new();
-        for fact in &facts {
+        for (fact, standing) in facts {
             // Bytes are the body of an ordinary rule, which concludes facts
             // and takes no part in a compile.
             if matches!(fact.is, Value::Bytes(_)) {
@@ -357,6 +403,8 @@ impl SyntaxRules {
             match judge_definition(&entity, &fact.is) {
                 // One value alone is what the entity names.
                 Ok(rule) => {
+                    let installed = Installed::Committed(standing);
+                    self.installed.insert(entity.clone(), installed);
                     self.rules.insert(entity.clone(), rule);
                     self.read.insert(entity);
                     return;
@@ -390,7 +438,7 @@ impl SyntaxRules {
         &self,
         selectors: impl IntoIterator<Item = Selector<Constrained>>,
         env: &Env,
-    ) -> Result<Vec<Vec<Fact>>, DialogCorpusError>
+    ) -> Result<Vec<Vec<(Fact, Standing)>>, DialogCorpusError>
     where
         Env: Provider<Get>
             + Provider<ArchiveLoad>
@@ -403,8 +451,18 @@ impl SyntaxRules {
     {
         try_join_all(selectors.into_iter().map(|selector| async move {
             let select = Select::from_view(self.at.as_view(), selector);
-            let facts = select.to_owned().perform(env).await?;
-            facts.try_collect().await
+            let rows: Vec<FactView> = select.perform(env).await?.try_collect().await?;
+            let mut facts = Vec::with_capacity(rows.len());
+            for row in rows {
+                match row.to_owned() {
+                    Ok(fact) => facts.push((fact, Standing::new(row.standing()))),
+                    Err(DialogCorpusError::CorruptEntry(reason)) => {
+                        pass_over(row.key(), reason);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(facts)
         }))
         .await
     }
@@ -444,24 +502,11 @@ where
     rules.read.extend(withdrawn);
     rules.follow(open, env).await?;
     rules.part_joint();
-    // One it writes that sets another aside is refused as one set aside is.
-    let gathered: BTreeMap<String, &Entity> = (rules.rules.iter())
-        .filter(|(entity, rule)| own.contains(*entity) && rule.gathers())
-        .flat_map(|(entity, rule)| {
-            rule.concludes()
-                .iter()
-                .map(move |the| (the.to_string(), entity))
-        })
-        .collect();
-    let refused = rules.parted.keys().find_map(|entity| {
-        let reason = rules.set_aside.get(entity)?;
-        let rule = match reason {
-            _ if own.contains(entity) => entity,
-            RuleError::ReadsGathered { relation } => gathered.get(relation)?,
-            _ => return None,
-        };
-        Some((rule.clone(), reason.clone()))
-    });
+    // What a commit writes is the newest, so it is what is set aside.
+    let refused = (rules.parted.keys())
+        .find(|entity| own.contains(*entity))
+        .and_then(|entity| rules.set_aside.get_key_value(entity))
+        .map(|(entity, reason)| (entity.clone(), reason.clone()));
     match refused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
         None => Ok(()),
