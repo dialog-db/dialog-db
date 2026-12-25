@@ -791,9 +791,13 @@ What this changes for you:
   concept with no claim that gives a record whole. It is no match, and is not
   reported.
 - The same where an equality takes the value apart, `(?x :any/v* ?w)
-  (?w = {:a ?a})`, and where a `coalesce` stands between, as its source or its
-  fallback. These stored values their claim does not hold: an `induce` and an
-  effect wrote them.
+  (?w = {:a ?a})`, and where a `coalesce` stands between, as its source.
+  These stored values their claim does not hold: an `induce` and an effect
+  wrote them.
+- A fallback taken out so is not narrowed, as narrowing it would take away the
+  rows whose source is there. One of another type is still written where the
+  source is missing
+  ([#1640](https://github.com/dialog-db/dialog-db/issues/1640)).
 - A member written into two types no value is of both, `{:v ?a :w ?a}` into a
   text and a natural, is refused at the check, `Error::Mistyped`, as it is for
   a value read alone. Such a rule stored what one of the two claims does not

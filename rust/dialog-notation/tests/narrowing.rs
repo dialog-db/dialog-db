@@ -371,7 +371,7 @@ const RECORDS: &str = r#"
 /// is written as one read alone is, however deep the pattern is and whatever
 /// it is written into: from a claim of `any`, from a member or an entry of
 /// one, through a concept with no claim that gives the record whole, by an
-/// equality, and as the source or the fallback of a `coalesce`. A
+/// equality, and as the source of a `coalesce`. A
 /// value of another type is no match, so it is neither concluded nor stored
 /// nor reported.
 #[dialog_common::test]
@@ -444,11 +444,6 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
             vec![r#"{:v "f"}"#, r#"{:v "p"}"#, r#"{:v "t"}"#],
         ),
         (
-            "(?x :any/v* {:a ?f}) (?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?a)",
-            "(?x :out/t* {:v ?a})",
-            vec![r#"{:v "p"}"#, r#"{:v "t"}"#],
-        ),
-        (
             "(?x :any/v* {:r ?w}) (?w = {:a ?a})",
             "(?x :out/t* {:v ?a})",
             vec![r#"{:v "deep"}"#],
@@ -491,6 +486,45 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
                 .collect();
             assert_eq!(rows, expected, "{rule}");
         }
+    }
+    Ok(())
+}
+
+/// A fallback of another type takes no row away whose source is there: what a
+/// pattern takes out as the fallback of a `coalesce` alone is not narrowed.
+/// Where the source is missing it is written as it is, as before (#1640).
+#[dialog_common::test]
+async fn it_keeps_the_row_of_a_source_whose_fallback_does_not_fit() -> Result<()> {
+    for read in [
+        "(?x :any/odd* {:a ?f})",
+        "(?x :any/odd* {:a ?g}) (?f = ?g)",
+        "(?x :any/odd* ?w) (?w = {:a ?f})",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(RECORDS).await?;
+        notebook
+            .submit(
+                "(assert (x:2 :any/odd* {:a 1})) (assert (x:2 :out/o \"here\"))
+                 (assert (x:3 :any/odd* {:a \"f\"}))",
+            )
+            .await?;
+        notebook
+            .submit(&format!(
+                "(deduce (?x :out/t* {{:v ?a}}) {read} (?x :out/o (option ?u))
+                   ({{:source ?u :fallback ?f}} coalesce ?a))"
+            ))
+            .await?;
+        let (mut rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                "(x:1 :out/t* {:v 1})",
+                r#"(x:2 :out/t* {:v "here"})"#,
+                r#"(x:3 :out/t* {:v "f"})"#,
+            ],
+            "{read}"
+        );
     }
     Ok(())
 }
