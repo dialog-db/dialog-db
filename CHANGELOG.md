@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Checking a document with a chain of refusals takes one short pass a link
 
-For [#1141](https://github.com/dialog-db/dialog-db/issues/1141).
+[#1672](https://github.com/dialog-db/dialog-db/pull/1672), for [#1141](https://github.com/dialog-db/dialog-db/issues/1141).
 
 `check_forms` leaves out each form it refuses and judges the others again, as
 one that reads what the refused form defined is refused too. It judged every
@@ -27,8 +27,8 @@ the refused form defined, and once none of those is refused, every form.
 What this changes for you:
 
 - A document where a form is refused, and others for it, is checked faster:
-  400 concepts that each read the one before, the first refused, take 1.5
-  seconds where they took 49.
+  400 concepts that each read the one before, the first refused, take about
+  a second where they took 49.
 - What is refused, and what is said of it, is the same.
 
 Why: an editor checks a document as it is written, when a definition others
