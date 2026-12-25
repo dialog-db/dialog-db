@@ -11,7 +11,7 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
-//! | `(effect head :name name attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation :name name attribute…})`, the head's relation its trigger (`syntax/effect`); no head, no `:name` or no write, refused | `effect` |
+//! | `(effect head attribute… premise… (assert fact)… (retract fact)…)` | `(induce {:when #{head premise…} :assert #{fact…} :retract #{fact…} :on relation attribute…})`, the head's relation its trigger (`syntax/effect`); no head or no write, refused | `effect` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept (?s :rel {:f ?h}) premise… (?h = [:h1 …]))`, a head field bound to a list by one `=`, whatever the field | `(concept (?s :rel {:f [:h1 …]}) premise…)`, the list in the head and put wherever else `?h` is written (`syntax/bound`); bound twice, refused `Error::BoundTwice`; read where the list cannot stand, `Error::Unsubstituted` | `bound` |
 //! | `(concept (?s :rel {:rank (max ?rank) …}) premise…)`, one field of the head's record `(max ?var)` | `(deduce* …)` keeping every candidate record of each subject and its rank, many-valued, and the concept reading the candidate of the greatest rank (`claim/max`) as the whole record: design A3 | `max-field` |
@@ -20,12 +20,12 @@
 //! | `(view/html head attribute… premise…)` | `(concept head attribute… premise…)`, its markup in its head and each handler in it the event a page posts, checked as a page reads them: a built-in macro, not a rule about syntax ([`builtin`], `phase/view.rs`) | `view/html` |
 //!
 //! An attribute is a keyword and a value written right after the head,
-//! `:name :grocery/flip`: the pattern `... {?key ?value}` tells it from
+//! `:the :demo.grocery/entry`: the pattern `... {?key ?value}` tells it from
 //! a premise, which is no keyword ([`crate::pattern::matches_in`]), and
 //! it is a key of the core form beside `:when`, a fact about the
-//! definition and not part of it. An effect's `:on` and `:name` are the
-//! exception: an `induce` written with `:on` is labeled with both, which
-//! are part of what it is (`phase/compile.rs`, `label`).
+//! definition and not part of it. An effect's `:on` is the exception:
+//! an `induce` written with it is labeled with it, which is part of what it
+//! is (`phase/compile.rs`, `label`).
 //!
 //! A document may write rules about syntax of its own, in the same
 //! spelling ([`Rules::define`]); they expand through the same steps. A

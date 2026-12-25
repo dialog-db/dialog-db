@@ -75,11 +75,9 @@ fn from_title(head: &str) -> InductiveRule {
     .expect("the rule compiles")
 }
 
-/// The effect under test: `derived/tag` from a title, called `app/flip`
-/// and firing on `doc/title`.
+/// The effect under test: `derived/tag` from a title, firing on `doc/title`.
 fn effect() -> Result<InductiveRule> {
     Ok(from_title("derived/tag").labeled(Label {
-        name: Some("app/flip".into()),
         trigger: Some("doc/title".into()),
     })?)
 }
@@ -522,7 +520,6 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 
     // An effect arriving after the revocation sleeps as it arrives.
     let late = from_title("derived/late").labeled(Label {
-        name: Some("app/late".into()),
         trigger: Some("doc/title".into()),
     })?;
     let mut changes = Changes::new();

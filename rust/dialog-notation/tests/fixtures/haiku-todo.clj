@@ -90,7 +90,7 @@
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
 (effect (?task :todo/create! {:list ?list :title ?title :position ?position})
-  :name :todo/add
+  @name :todo/add
 
   ({:todo ?task} entity/from ?todo)
   (assert (?todo :todo/title ?title :todo/status :todo))
@@ -103,7 +103,7 @@
 
 ; No receipt is wanted, so the rule does not bind the invocation.
 (effect (_ :todo/complete! {:todo ?todo})
-  :name :todo/mark-done
+  @name :todo/mark-done
 
   (assert (?todo :todo/status :done)))
 
@@ -113,7 +113,7 @@
   {:the :app.todo/rename})
 
 (effect (?task :todo/rename! {:todo ?todo :title ?title})
-  :name :todo/retitle
+  @name :todo/retitle
 
   (assert (?todo :todo/title ?title))
   (assert (?task :command/status! :done)))
