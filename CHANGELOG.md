@@ -3311,6 +3311,31 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A cold read waits for fewer round trips: its scans set out at once
+
+[#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
+
+A read of a relation waited to learn whether a rule derives it before it read
+the facts stored for it, which it reads whatever the answer. The scan now sets
+out while that question is on its way. And the size of a range, which the plan
+goes by, is read along both its ends together.
+
+What this changes for you:
+
+- A read on a replica that has yet to fetch what it asks for waits for one or
+  two round trips fewer: 5 where it waited for 6 over three relations and one
+  layer, 2 where it waited for 3 when it reads ahead, and 3 where it waited
+  for 5 for the one entity with two values over three layers. It answers the
+  same.
+- Where no rule derives a relation it reads, it fetches the same blocks. Where
+  one does, the scan that set out may have asked for a few blocks the read
+  does not need: in 8 of 396 reads drawn at random.
+- A read that its reader lets go of no longer keeps the other reads of its
+  query from looking ahead: they held 16 rows ahead where they may hold 256.
+
+Why: the answer decides how the read goes on, and never whether the stored
+facts are read.
+
 ### Breaking: `effect` writes an inductive rule fired by one relation and called by a name, and `(retract (effect …))` revokes it
 
 [#1140](https://github.com/dialog-db/dialog-db/pull/1140) (target notation
