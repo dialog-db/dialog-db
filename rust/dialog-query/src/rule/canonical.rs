@@ -3211,51 +3211,33 @@ mod tests {
         assert_eq!(blank.encode(), unbound.encode(), "one body");
     }
 
-    /// A one-valued attribute read in a layer variable it alone names
-    /// reads one value a layer (R45): the variable is kept, so the rule is
-    /// not the one reading the layer as a blank, which elects across
-    /// every layer. A many-valued read spells it as a blank. A
-    /// body stored in the blank spelling, as
-    /// every once-used layer was before, decodes under the identity it
-    /// was stored under.
+    /// An attribute read in a layer variable it alone names finds the facts
+    /// stored in each layer (R45): the variable is kept, so the rule is not
+    /// the one whose layer is a blank, which finds what rules deduce too,
+    /// and elects across every layer.
     #[dialog_common::test]
-    fn it_keeps_the_layer_a_one_valued_read_alone_names() {
-        let read = |cardinality: &str, layer: Value| {
-            json!({
-                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
-                "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
-            })
-        };
-        let free = || json!({ "?": { "name": "layer" } });
-        let blank = || json!({ "?": {} });
-
-        let each = rule(vec![knows("this", "friend"), read("one", free())]);
-        let every = rule(vec![knows("this", "friend"), read("one", blank())]);
-        assert_ne!(each.this(), every.this(), "a layer each, not elected");
-        let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
-        assert_eq!(
-            stored.this(),
-            every.this(),
-            "the blank spelling keeps its identity"
-        );
-
-        let many = rule(vec![knows("this", "friend"), read("many", free())]);
-        let many_blank = rule(vec![knows("this", "friend"), read("many", blank())]);
-        assert_eq!(
-            many.this(),
-            many_blank.this(),
-            "a many-valued read blanks it"
-        );
+    fn it_keeps_the_layer_a_read_alone_names() {
+        for cardinality in ["one", "many"] {
+            let read = |layer: Value| {
+                json!({
+                    "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
+                    "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
+                })
+            };
+            let each = read(json!({ "?": { "name": "layer" } }));
+            let blank = read(json!({ "?": {} }));
+            let each = rule(vec![knows("this", "friend"), each]);
+            let every = rule(vec![knows("this", "friend"), blank]);
+            assert_ne!(each.this(), every.this(), "{cardinality}: each layer's");
+            let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
+            assert_eq!(stored.this(), every.this(), "{cardinality}: its identity");
+        }
     }
 
-    /// A read saying nothing of its layer and one across every layer are
-    /// two rules, since a read within a layer fills the first alone
-    /// (#1139): two identities, each its own once stored and read back.
-    /// The first spells no `in`, as every body stored before did, so
-    /// those keep their identity. A layer variable a many-valued read
-    /// alone names reads each layer, so it is the second.
+    /// A read whose layer is a blank and one with no layer are one read
+    /// across every layer: one identity and one body, which spells no `in`.
     #[dialog_common::test]
-    fn it_tells_a_read_of_every_layer_from_one_naming_none() {
+    fn it_spells_a_blank_layer_as_none() {
         for cardinality in ["one", "many"] {
             let read = |layer: Option<Value>| {
                 let mut read = json!({
@@ -3267,18 +3249,10 @@ mod tests {
                 }
                 rule(vec![knows("this", "friend"), read])
             };
-            let unsaid = read(None);
-            let every = read(Some(json!({ "?": {} })));
-            assert_ne!(unsaid.this(), every.this(), "{cardinality}");
-            for rule in [&unsaid, &every] {
-                let stored = DeductiveRule::decode(&rule.encode()).expect("decodes");
-                assert_eq!(stored.this(), rule.this(), "{cardinality}");
-                assert_eq!(stored.encode(), rule.encode(), "{cardinality}");
-            }
-            if cardinality == "many" {
-                let free = read(Some(json!({ "?": { "name": "layer" } })));
-                assert_eq!(free.this(), every.this());
-            }
+            let none = read(None);
+            let blank = read(Some(json!({ "?": {} })));
+            assert_eq!(none.this(), blank.this(), "{cardinality}: one identity");
+            assert_eq!(none.encode(), blank.encode(), "{cardinality}: one body");
         }
     }
 

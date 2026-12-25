@@ -558,7 +558,8 @@ struct ReadTerms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "Term::is_blank"
+        skip_serializing_if = "Term::is_blank",
+        deserialize_with = "super::attribute::in_layer"
     )]
     layer: Term<Entity>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]

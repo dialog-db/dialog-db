@@ -17,10 +17,9 @@
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause` and `deduced` when they are not the plain blank. `in`
-//! is left out for a read that says nothing of its layer, which reads in
-//! the layer its rule is read in; a blank `in`, `{ "?": {} }`, reads
-//! across every layer, whatever layer the rule is read in.
+//! value, `cause` and `deduced` when they are not the plain blank. `in` is
+//! left out for a read across every layer; a blank one, `{ "?": {} }`, is
+//! read as the same.
 //! `deduced` says whether a fact was deduced: `true` reads deduced facts
 //! only, `false` written facts only, a variable both, binding which each
 //! row is; left out, both.
@@ -73,7 +72,8 @@ struct Terms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "Term::is_blank"
+        skip_serializing_if = "Term::is_blank",
+        deserialize_with = "in_layer"
     )]
     layer: Term<Entity>,
     #[serde(
@@ -82,6 +82,18 @@ struct Terms {
         deserialize_with = "boolean"
     )]
     deduced: Term<bool>,
+}
+
+/// An `in` term as stored. A blank one, `{ "?": {} }`, is the plain blank
+/// one left out is, so the two are one read.
+pub(super) fn in_layer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Term<Entity>, D::Error> {
+    let term = Term::<Entity>::deserialize(deserializer)?;
+    Ok(match term.is_blank() {
+        true => Term::blank(),
+        false => term,
+    })
 }
 
 /// A `deduced` term as stored: a variable, or a constant that is a
@@ -184,7 +196,6 @@ pub(crate) mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use crate::attribute::every_layer;
     use crate::optional::OptionalAttributeQuery;
     use crate::proposition::Proposition;
     use crate::selective::{Ranking, Selective};
@@ -195,7 +206,7 @@ pub(crate) mod tests {
     /// reads, small enough to name each case: the relation constant or
     /// a variable, the entity a variable or constant, the value a
     /// variable, blank or constant, the cause blank or a variable, the
-    /// layer blank, every one, a variable or constant, one or many claims, a pick
+    /// layer blank, a variable or constant, one or many claims, a pick
     /// for a read of one, and optional or not.
     pub(crate) fn every_read() -> Vec<(String, Proposition)> {
         let alice: Entity = "id:alice".parse().expect("an entity");
@@ -219,7 +230,6 @@ pub(crate) mod tests {
         ];
         let layers = [
             ("in=blank", Term::<Entity>::blank()),
-            ("in=every", every_layer()),
             ("in=var", Term::<Entity>::var("layer")),
             ("in=const", Term::<Entity>::from(layer.clone())),
         ];
@@ -311,28 +321,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// A read across every layer spells its `in` and one saying nothing
-    /// of its layer spells none, and each is read back as itself, plain
-    /// and optional.
+    /// A read across every layer spells no `in`, and one spelled with a
+    /// blank `in` is read back as the same, plain and optional.
     #[dialog_common::test]
-    fn it_tells_every_layer_from_no_layer_said() {
+    fn it_reads_a_blank_layer_as_none() {
         for (name, proposition) in every_read() {
+            if !name.contains("in=blank") {
+                continue;
+            }
             let json = serde_json::to_value(&proposition)
                 .unwrap_or_else(|error| panic!("{name}: spells: {error}"));
-            let spelled = json["where"].get("in").cloned();
-            if name.contains("in=every") {
-                assert_eq!(spelled, Some(serde_json::json!({ "?": {} })), "{name}");
-            } else if name.contains("in=blank") {
-                assert_eq!(spelled, None, "{name}");
-            }
-            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
-            let read: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
-            let layer = |proposition: &Proposition| match proposition {
-                Proposition::Attribute(query) => query.layer().clone(),
-                Proposition::OptionalAttribute(query) => query.query().layer().clone(),
+            assert_eq!(json["where"].get("in"), None, "{name}");
+            let mut blank = json.clone();
+            blank["where"]["in"] = serde_json::json!({ "?": {} });
+            let read: Proposition = serde_json::from_value(blank).expect("reads back");
+            let layer = match &read {
+                Proposition::Attribute(query) => query.layer(),
+                Proposition::OptionalAttribute(query) => query.query().layer(),
                 other => panic!("{name}: an attribute read, not {other:?}"),
             };
-            assert_eq!(layer(&read), layer(&proposition), "{name}");
+            assert_eq!(*layer, Term::blank(), "{name}");
+            assert_eq!(serde_json::to_value(&read).expect("spells"), json, "{name}");
         }
     }
 
@@ -469,15 +478,14 @@ pub(crate) mod tests {
 
     /// A blank carrying a type is spelled with it and read back with it,
     /// not as the plain blank, in each position whose term can carry
-    /// one: the value, the entity and the layer. A cause's term has a
-    /// fixed type, so a blank of it is the plain blank.
+    /// one: the value and the entity. A cause's term and a layer's have a
+    /// fixed type, so a blank of either is the plain blank.
     #[dialog_common::test]
     fn it_keeps_a_typed_blank_through_its_spelling() {
         use crate::corpus::Type as ValueType;
         use crate::type_system::Type;
         let value = Term::<Any>::blank().with_kind(Type::from(ValueType::String));
         let entity = Term::<Entity>::blank().with_kind(Type::from(ValueType::Entity).optional());
-        let layer = Term::<Entity>::blank().with_kind(Type::from(ValueType::Entity).optional());
         assert_ne!(
             value,
             Term::<Any>::blank(),
@@ -494,8 +502,7 @@ pub(crate) mod tests {
             value.clone(),
             Term::blank(),
             Some(Cardinality::Many),
-        )
-        .with_layer(layer.clone());
+        );
         let proposition = Proposition::Attribute(Box::new(query));
         for (encoding, read) in [
             (
@@ -525,11 +532,6 @@ pub(crate) mod tests {
                 read.of(),
                 &entity,
                 "{encoding}: the entity's blank keeps its type"
-            );
-            assert_eq!(
-                read.layer(),
-                &layer,
-                "{encoding}: the layer's blank keeps its type"
             );
         }
         assert_eq!(

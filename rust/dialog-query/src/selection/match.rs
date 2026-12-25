@@ -1137,7 +1137,7 @@ fn one_number(held: &Binding, incoming: &Binding) -> Option<Option<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::{Entity, Value};
+    use crate::corpus::Value;
     use dialog_corpus::history::Edition;
 
     /// Two rows joined set-at-a-time (a merge join's) agree on a variable

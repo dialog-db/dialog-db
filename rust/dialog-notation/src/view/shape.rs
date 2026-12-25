@@ -39,6 +39,7 @@ use super::lower::{Hole, Level, Line};
 use super::mount::{Chain, Edit, Holes, Path, RowKey};
 use super::plan::{Condition, Layer, Layered, Why};
 use crate::Error;
+use crate::primitive::{IN, OPTIONAL};
 use crate::syntax::{Parameters, Syntax};
 
 mod said;
@@ -577,12 +578,11 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         {
             value = shown;
             if let Syntax::Application(_, operand) = &premises[at]
-                && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label)
-                && let [inner] = wrapper.items.as_slice()
+                && let Some(required) = operand.terms.get(&label).and_then(required)
             {
                 let mut read = premises[at].clone();
                 if let Syntax::Application(_, operand) = &mut read {
-                    operand.terms.insert(label, filled(inner, &renamed));
+                    operand.terms.insert(label, filled(&required, &renamed));
                 }
                 premises.push(read);
             }
@@ -594,13 +594,35 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
         }
         value = shown;
         if let Syntax::Application(_, operand) = &mut premises[at]
-            && let Some(Syntax::Application(_, wrapper)) = operand.terms.get(&label).cloned()
-            && let [inner] = wrapper.items.as_slice()
+            && let Some(required) = operand.terms.get(&label).and_then(required)
         {
-            operand.terms.insert(label, inner.clone());
+            operand.terms.insert(label, required);
         }
     }
     (value, premises)
+}
+
+/// `term`, a field read optional, read as required: `(:optional …)` taken
+/// off, under the layer the read names where it names one. `None` for any
+/// other term.
+fn required(term: &Syntax) -> Option<Syntax> {
+    let Syntax::Application(operator, wrapper) = term else {
+        return None;
+    };
+    let [inner] = wrapper.items.as_slice() else {
+        return None;
+    };
+    match operator.as_label()? {
+        OPTIONAL => Some(inner.clone()),
+        IN => Some(Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: vec![required(inner)?],
+                terms: wrapper.terms.clone(),
+            },
+        )),
+        _ => None,
+    }
 }
 
 /// The field and the variable of `premise` where it reads one field
@@ -609,17 +631,13 @@ fn optional_read(premise: &Syntax) -> Option<(String, String)> {
     let Syntax::Application(_, operand) = premise else {
         return None;
     };
-    operand.terms.iter().find_map(|(label, term)| match term {
-        Syntax::Application(operator, wrapper)
-            if operator.as_label() == Some("optional") && wrapper.items.len() == 1 =>
-        {
-            match names(&wrapper.items[0]).as_slice() {
-                [variable] => Some((label.clone(), variable.clone())),
-                _ => None,
-            }
-        }
-        _ => None,
-    })
+    operand
+        .terms
+        .iter()
+        .find_map(|(label, term)| match names(&required(term)?).as_slice() {
+            [variable] => Some((label.clone(), variable.clone())),
+            _ => None,
+        })
 }
 
 /// The field, the member and the variable of `premise` where it reads a
@@ -645,11 +663,14 @@ fn optional_member(premise: &Syntax) -> Option<(String, Syntax, String)> {
 }
 
 /// The record a field's term reads, under the wrappers a read puts
-/// around it, `(:one {…})`.
+/// around it, `(:one {…})`, the layer it names among them.
 fn record_of(term: &Syntax) -> Option<&Syntax> {
     match term {
         Syntax::Map(_) => Some(term),
-        Syntax::Application(_, wrapper) if wrapper.items.len() == 1 && wrapper.terms.is_empty() => {
+        Syntax::Application(operator, wrapper)
+            if wrapper.items.len() == 1
+                && (wrapper.terms.is_empty() || operator.as_label() == Some(IN)) =>
+        {
             record_of(&wrapper.items[0])
         }
         _ => None,

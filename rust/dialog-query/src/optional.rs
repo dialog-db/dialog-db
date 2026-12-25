@@ -441,24 +441,6 @@ mod tests {
         Ok(())
     }
 
-    /// An optional read within a layer ([`LAYER`]) requires the layer
-    /// bound, as it does the entity: a positive member of the rule binds
-    /// it first. Any other optional read leaves its layer optional.
-    #[dialog_common::test]
-    fn it_requires_the_layer_a_rule_is_read_within() {
-        let within = optional_nickname().with_layer(Term::var(LAYER));
-        let schema = within.schema();
-        assert_eq!(
-            schema.get("in").expect("in field").requirement,
-            Requirement::required()
-        );
-        let free = optional_nickname().with_layer(Term::var("where"));
-        assert_eq!(
-            free.schema().get("in").expect("in field").requirement,
-            Requirement::Optional
-        );
-    }
-
     /// A pinned Present value with no matching fact is a mismatch,
     /// not absence: zero rows, no fallback.
     #[dialog_common::test]

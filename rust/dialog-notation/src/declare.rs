@@ -137,7 +137,8 @@ pub struct Line {
     /// write may leave it out.
     pub optional: bool,
     /// `in:`, the layer: a label's name, `channel` for `:channel`, a
-    /// variable as written, `?layer`, or `_` for every layer.
+    /// variable as written, `?layer`, or `_` for every layer. `memory` where
+    /// a read says none.
     pub layer: Option<String>,
     /// The key, where the line is over a collection.
     pub key: Option<Key>,

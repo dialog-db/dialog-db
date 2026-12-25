@@ -1272,32 +1272,13 @@ struct Folding {
     word: &'static str,
     folded: String,
     grouped: bool,
-    /// Whether the read names the layer it folds in a definition's body.
-    /// The fold's rule reads that layer, and its rows lie in none a reader
-    /// could name, so they are read across every layer, `:in _`: a read
-    /// naming none would be filled by the layer the definition is read in,
-    /// which holds no fold.
-    named: bool,
 }
 
 impl Folding {
-    /// Where the fold's relation is read: what follows its value.
-    fn layer(&self) -> &'static str {
-        match self.named {
-            true => " :in _",
-            false => "",
-        }
-    }
-
     /// The read of the fold's relation binding `into`, a subject with no
     /// value left out.
     fn read(&self, into: &str) -> Result<Syntax, Error> {
-        parsed(&format!(
-            "({} :{} ?{into}{})",
-            self.subject,
-            self.folded,
-            self.layer()
-        ))
+        parsed(&format!("({} :{} ?{into})", self.subject, self.folded))
     }
 
     /// The premises binding `into` to the fold of a group, its identity
@@ -1326,9 +1307,8 @@ impl Folding {
             }
         };
         premises.push(author(parsed(&format!(
-            "(?s :{} (option ?h){})",
-            self.folded,
-            self.layer()
+            "(?s :{} (option ?h))",
+            self.folded
         ))?));
         premises.push(author(parsed(&format!(
             "({{:source ?h :fallback {fallback}}} coalesce ?o)"
@@ -1513,7 +1493,6 @@ fn folding(
         word,
         folded,
         grouped,
-        named: *layer != memory,
     })
 }
 

@@ -455,93 +455,6 @@ fn reports_a_group(items: &[Syntax]) -> bool {
     })
 }
 
-/// The fields of `read`, a read as the engine reads it.
-fn fact_terms(read: &Syntax) -> BTreeMap<String, Syntax> {
-    read.operand()
-        .map(|operand| operand.terms.clone())
-        .unwrap_or_default()
-}
-
-/// Whether a field of `terms` is read where it may be missing.
-fn optional(terms: &BTreeMap<String, Syntax>) -> bool {
-    // The layer the field is read in is written around the rest.
-    fn missing(term: &Syntax) -> bool {
-        match (term, term.operand().map(|operand| operand.items.as_slice())) {
-            (Syntax::Application(operator, _), Some([inner])) => {
-                operator.as_label() == Some(crate::primitive::OPTIONAL)
-                    || (operator.as_label() == Some(crate::primitive::IN) && missing(inner))
-            }
-            _ => false,
-        }
-    }
-    terms.values().any(missing)
-}
-
-/// `read`, the premises as the engine reads them, with every read of a
-/// subject in one domain read in one with a field of it that may be
-/// missing: Dialog-DB refuses the rule that reports such a field read
-/// beside another read of the subject's (`RequiredHeadFromOptional`,
-/// `rust/dialog-query/src/rule/analyzer.rs:603`), and answers it read in
-/// one.
-fn together(read: Vec<Syntax>) -> Vec<Syntax> {
-    let mut kept: Vec<Syntax> = Vec::new();
-    let mut rest = read;
-    while !rest.is_empty() {
-        let mut first = rest.remove(0);
-        if first
-            .operand()
-            .is_some_and(|operand| optional(&operand.terms))
-        {
-            let mut others = Vec::new();
-            for other in std::mem::take(&mut rest) {
-                match beside(&mut first, &other) {
-                    Some(merged) => merged.extend(fact_terms(&other)),
-                    None => others.push(other),
-                }
-            }
-            rest = others;
-            let mut earlier = Vec::new();
-            for other in std::mem::take(&mut kept) {
-                match beside(&mut first, &other) {
-                    Some(merged) => merged.extend(fact_terms(&other)),
-                    None => earlier.push(other),
-                }
-            }
-            kept = earlier;
-        }
-        kept.push(first);
-    }
-    kept
-}
-
-/// The fields of `other`, where `read` is to be read beside them: both
-/// reads of one subject in one domain, one of them of a field that may
-/// be missing, and neither gathering (`(distinct ?x)` is a read of its
-/// own, grouped by the rest).
-fn beside<'a>(other: &'a mut Syntax, read: &Syntax) -> Option<&'a mut BTreeMap<String, Syntax>> {
-    let gathers = |terms: &BTreeMap<String, Syntax>| {
-        terms
-            .values()
-            .any(|term| super::wrapped(term, "distinct").is_some())
-    };
-    let (Syntax::Application(operator, operand), Syntax::Application(read_operator, read_operand)) =
-        (&mut *other, read)
-    else {
-        return None;
-    };
-    let together = matches!(&**operator, Syntax::Reference(_))
-        && operator == read_operator
-        && operand.items == read_operand.items
-        && operand.items.len() == 1
-        && !gathers(&operand.terms)
-        && !gathers(&read_operand.terms)
-        && read_operand
-            .terms
-            .keys()
-            .all(|key| !operand.terms.contains_key(key));
-    together.then_some(&mut operand.terms)
-}
-
 /// A select's first part, a fact of several relations, as its row
 /// reports it.
 struct Row {
@@ -617,7 +530,7 @@ impl Asking<'_> {
                 return Err((at, Error::Unknown(item.to_string())));
             }
         }
-        Ok(together(read))
+        Ok(read)
     }
 
     /// Where `first`, a select's first part, is a fact of several
