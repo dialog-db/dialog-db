@@ -1,0 +1,1 @@
+(assert (page:1 :z/title "T")) (assert (page:1 :z/has* room:1)) (assert (room:1 :z/has* m:1)) (assert (m:1 :z/by ann:1)) (assert (m:2 :z/by ann:1)) (assert (m:3 :z/by bob:1)) (assert (page:1 :z/block* pin:1)) (assert (pin:1 :z/by ann:1)) (assert (page:1 :z/block* pin:2)) (assert (pin:2 :z/by bob:1))

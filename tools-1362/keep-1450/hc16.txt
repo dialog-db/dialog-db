@@ -1,0 +1,3 @@
+(?p :z/title _) (?p :z/has* ?r) (?r :z/has* ?m) (?m :z/by ?a) (?p :z/block* ?k) (?k :z/by ?a) (?view = [:main [:ul ... #{[:li [:b ?a]]}]])
+(?p :z/title _) (?p :z/has* ?r) (?r :z/has* ?m) (?m :z/by ?a) (?p :z/block* ?k) (?k :z/by ?a) (?view = [:main [:ul ... #{[:li [:b ?a] [:ul ... #{[:li [:b ?m] [:ul ... #{[:li ?r]}]]}]]}]])
+(?p :z/title _) (?p :z/has* ?r) (?r :z/has* ?m) (?m :z/by ?a) (?p :z/block* ?k) (?k :z/by ?a) (?view = [:main [:ul ... #{[:li [:b ?a] [:ul ... #{[:li [:b ?m] [:ul ... #{[:li ?r]}]]}] [:ul ... #{[:li ?k]}]]}]])

@@ -1,0 +1,2 @@
+(?p :z/title _) (?v5 :z/has* ?v2) (?v5 :z/tag* ?v7) (?v6 :z/tag* ?v7) (?v6 :z/name ?v8) (?v6 :z/tag* ?v10) (?v9 :z/tag* ?v10) (?v11 :z/by ?v9) (?v11 :z/tag* ?v12) (?v2 :z/by ?v11) (?view = [:main [:ul ... #{[:li [:b ?v2] [:ul ... #{[:li [:b ?v8] [:ul ... #{[:li [:b ?v12]]}]]}]]}]])
+(?p :z/title _) (?v12 :z/has* ?v6) (?v12 :z/tag* ?v3) (?v1 :z/tag* ?v3) (?v1 :z/name ?v5) (?v1 :z/tag* ?v11) (?v10 :z/tag* ?v11) (?v8 :z/by ?v10) (?v8 :z/tag* ?v7) (?v6 :z/by ?v8) (?view = [:main [:ul ... #{[:li [:b ?v6] [:ul ... #{[:li [:b ?v5] [:ul ... #{[:li [:b ?v7]]}]]}]]}]])

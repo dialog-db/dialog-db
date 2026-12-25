@@ -32,3 +32,9 @@ It does not see:
 It holds my reading of points 1 to 4 of section 2 in `design/views/differential-subscriptions.md`: a hidden variable that a row's own way and that of a list inside it both go through tells the row apart, but what the rows above determine opens no new way. If the maintainer decides point 4 otherwise, change it in `levels`.
 
 At b728a2e41, `hand` gives 6 `WRONG` of 11, and `run.sh <worktree> 330000 1500 2 24 loops` gives 8.
+
+## Names
+
+`names.sh <worktree> SEED COUNT [NAMINGS]` in `keep-1450` draws each view as it is and with its variables named anew. Whether a row stood depended on the names at e31691b42. `rings.py` makes the views, up to eleven premises over variables that mostly no row shows; the views of `gen.py`, `ways2.py` and `ways3.py` do not show the fault. At e31691b42 seeds 1 and 7, 400 views each, give one `WRONG` each. `?p` keeps its name, since the probe asks for the view of `?p`.
+
+`hc14` to `hc16` with `hf14` to `hf16` are three pages by hand: a list put inside a row's empty list, a ring under two namings, and what a list on every way to a row does to what is in the lists.
