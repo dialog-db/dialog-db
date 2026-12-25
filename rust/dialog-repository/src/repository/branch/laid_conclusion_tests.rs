@@ -15,6 +15,7 @@ use dialog_corpus::{Changes, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::notation::fold;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{
@@ -62,16 +63,16 @@ fn counting() -> Result<DeductiveRule> {
                 "fold": { "apply": "count" }
             }],
             "when": [{
-                "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
+                "assert": { "the": { "symbol:": "doc/title" }, "cardinality": "one" },
                 "where": {
-                    "this": { "?": { "name": "this" } },
-                    "title": { "?": { "name": "title" } }
+                    "of": { "?": { "name": "this" } },
+                    "is": { "?": { "name": "title" } }
                 }
             }]
         }))?;
         Ok(stored.compile()?)
     };
-    let name = dialog_query::notation::fold::name(&under("dialog.n.f.a/count")?);
+    let name = fold::name(&under("dialog.n.f.a/count")?);
     under(&name.expect("a fold by count has a name"))
 }
 

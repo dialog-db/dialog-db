@@ -329,12 +329,16 @@ async fn holding<S: PeerSpace>(
     if let Some(declared) = declared {
         field["as"] = json!(declared);
     }
+    let constant = is.get("?").is_none();
     let premise = json!({
         "assert": { "with": { "value": field } },
         "where": { "this": variable("p"), "value": is, "value/key": variable("key") }
     });
     let premise = Premise::Assert(serde_json::from_value::<Proposition>(premise)?);
-    let query = PremiseQuery::new(vec![premise], ["p", "key", "value"])?.this("p")?;
+    // A number written out binds nothing to select.
+    let selected = ["p", "key", "value"];
+    let selected = &selected[..if constant { 2 } else { 3 }];
+    let query = PremiseQuery::new(vec![premise], selected.iter().copied())?.this("p")?;
     let rows = branch
         .query()
         .select(query)
