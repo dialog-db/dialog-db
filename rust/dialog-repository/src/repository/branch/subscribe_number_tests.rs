@@ -390,7 +390,8 @@ fn cycling(head: &[&str]) -> Result<DeductiveRule> {
 /// A one-valued cell holds a `1`. A claim beside it that its `natural` type
 /// does not read, a text or a `-3`, takes no part in the cell: wherever it
 /// comes from, while it is there and once it is taken back, the entity
-/// answers. A `1.5` beside it is read as `1`, and is not the number `1`.
+/// answers. A `1.5` beside it is read as `1`, so the entity answers for the
+/// number `1` too (#1592).
 /// Each is asked through a concept on a cycle of rules, live and anew, and
 /// answers as the concept on none does.
 async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
@@ -405,7 +406,6 @@ async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                 Value::SignedInt(-3),
                 Value::Float(1.5),
             ] {
-                let read = matches!(beside, Value::Float(_));
                 let beside = fact(&cell, &held, beside);
                 index += 1;
                 let branch = repo
@@ -497,9 +497,7 @@ async fn beside_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
                             .try_vec()
                             .await?;
                         let off = entities(&off);
-                        // The `1.5` is the newer number while it is there.
-                        let found = !(read && present && *written_out);
-                        assert_eq!(off.contains(&held), found, "on no cycle: {case}");
+                        assert!(off.contains(&held), "on no cycle: {case}");
                         assert_eq!(anew, off, "asked anew: {case}");
                         assert_eq!(*standing, off, "live: {case}");
                     }

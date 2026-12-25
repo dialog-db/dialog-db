@@ -213,8 +213,9 @@ fn cells() -> Vec<Vec<(Value, &'static str)>> {
 
 /// The rows a read of `value` gives of `claims`, oldest first, by the
 /// definition alone: of those that `natural` reads, the newest under `one`,
-/// each its number as read, or met as stored where `value` is a constant.
-/// Every claim takes part in a read that is not `typed`.
+/// each its number as read, or met by it where `value` is a constant
+/// (#1592). Every claim takes part in a read that is not `typed`, as it is
+/// stored.
 fn answered(
     claims: &[&(Value, &str)],
     one: bool,
@@ -234,11 +235,81 @@ fn answered(
     standing
         .into_iter()
         .filter_map(|stored| match value {
-            Term::Constant(asked) => stored.same_number(asked).then_some(None),
+            Term::Constant(asked) => {
+                let met = match typed {
+                    true => read(stored).is_some_and(|read| read.same_number(asked)),
+                    false => stored.same_number(asked),
+                };
+                met.then_some(None)
+            }
             _ => Some(read(stored)),
         })
         .map(|value| format!("{value:?} in {layer}"))
         .collect()
+}
+
+/// A number another read binds, met in each layer that holds what the claim's
+/// type reads as it: a row for each, under the layer it was elected in.
+async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
+    let env = &peers.0;
+    let mut wrong = Vec::new();
+    for claims in cells() {
+        let stack = holding(&peers, &claims, None).await?;
+        let mut changes = Changes::new();
+        dialog_query::the!("ask/value")
+            .of(entity("doc:1"))
+            .is(1u32)
+            .at(entity("memory:"))
+            .assert(&mut changes);
+        stack.assert(changes).perform(env).await?;
+        stack.settle(env).await?;
+        for (cardinality, one) in [("one", true), ("many", false)] {
+            let value = Term::typed_var("value", Kind::from(Type::UnsignedInt));
+            let ask = AttributeQuery::new(
+                Term::<Relation>::from(Relation::from(
+                    "ask/value".parse::<dialog_corpus::Relation>()?,
+                )),
+                Term::var("this"),
+                value.clone(),
+                Term::blank(),
+                Some(Cardinality::Many),
+            );
+            let read = concept(pair(cardinality, Some(var("layer")))?, &value, true);
+            let query = PremiseQuery::new(
+                vec![
+                    Premise::Assert(Proposition::from(ask)),
+                    Premise::Assert(read),
+                ],
+                ["this", "value", "layer"],
+            )?;
+            let found: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+            let mut found: Vec<String> = found
+                .iter()
+                .map(|row| format!("{:?}", row.get("layer").map(Value::to_string)))
+                .collect();
+            found.sort();
+            let mut expected = Vec::new();
+            for layer in LAYERS {
+                let held: Vec<_> = claims.iter().filter(|(_, at)| *at == layer).collect();
+                let one_asked = Term::Constant(Value::UnsignedInt(1));
+                if !answered(&held, one, &one_asked, layer, true).is_empty() {
+                    expected.push(format!("{:?}", Some(layer.to_string())));
+                }
+            }
+            if found != expected {
+                wrong.push(format!(
+                    "{claims:?} {cardinality}: {found:?}, not {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
 }
 
 async fn scenario<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
@@ -341,4 +412,18 @@ async fn it_reads_a_number_in_each_layer_as_its_type_does() -> Result<()> {
 async fn it_reads_a_number_in_each_layer_as_its_type_does_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     scenario(filesystem_session_with_peer(root.path()).await?).await
+}
+
+#[dialog_common::test]
+async fn it_joins_a_number_in_the_layer_that_holds_it() -> Result<()> {
+    joined(test_session_with_peer().await).await
+}
+
+/// The same on the filesystem provider. A wasm build has no filesystem:
+/// there `it_joins_a_number_in_the_layer_that_holds_it` asks it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_joins_a_number_in_the_layer_that_holds_it_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    joined(filesystem_session_with_peer(root.path()).await?).await
 }
