@@ -279,7 +279,11 @@ async fn one_rule_written_more_than_once_is_no_conflict() -> Result<()> {
         .join("\n");
         let all = expanded(&together, "(app/overdue ?x)", eval).await??;
         assert_eq!(all.forms, alone.forms, "{eval:?}");
-        assert_eq!(all.through, ["app/late"], "{eval:?}");
+        assert_eq!(
+            Rules::read_by(&together, eval)?.names(&all.through),
+            ["app/late"],
+            "{eval:?}"
+        );
 
         let before = format!("{DO_CLAIMS}\n{DO_PARTS}");
         let alone = expanded(&format!("{before}\n{INDUCE}"), RETAG, eval).await??;
@@ -305,7 +309,11 @@ async fn a_rule_with_no_name_is_said_by_its_relation_and_its_entity() -> Result<
     for eval in WAYS {
         for spelling in [SMALLEST_NO_NAME, SMALLEST_NO_NAME_OTHER_VARIABLES] {
             let expanded = expanded(spelling, "(app/overdue ?x)", eval).await??;
-            assert_eq!(expanded.through, std::slice::from_ref(&said), "{eval:?}");
+            assert_eq!(
+                Rules::read_by(spelling, eval)?.names(&expanded.through),
+                std::slice::from_ref(&said),
+                "{eval:?}"
+            );
         }
     }
     Ok(())

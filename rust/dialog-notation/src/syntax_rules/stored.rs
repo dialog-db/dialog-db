@@ -76,11 +76,14 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
 
 /// The entity each of `rules` is stored under, where `claims` say what the
 /// relations it names are kept under. `None` for one with no stored form.
-pub(super) fn entities(rules: &[lower::Read], claims: &[String]) -> Vec<Option<Entity>> {
+pub(super) fn entities<'a>(
+    rules: impl IntoIterator<Item = &'a lower::Read>,
+    claims: &[String],
+) -> Vec<Option<Entity>> {
     let claims: Vec<Syntax> = claims.iter().filter_map(|claim| one(claim).ok()).collect();
     let kept = attributes(&claims);
     rules
-        .iter()
+        .into_iter()
         .map(|rule| Some(defined(&rule.core, &kept).ok()?.entity().clone()))
         .collect()
 }

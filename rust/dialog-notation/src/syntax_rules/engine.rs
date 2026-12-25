@@ -87,6 +87,9 @@ pub struct Rules {
     /// What tells each rule about syntax from another, by its place in
     /// `lowered`: see [`Rules::told`].
     told: OnceLock<Vec<Entity>>,
+    /// The same of single rules, each worked out alone the first time it
+    /// is asked: see [`Rules::told_of`].
+    told_alone: Vec<OnceLock<Entity>>,
     /// The rules as they were read and the claims written beside them:
     /// what tells a rule from another is what it is stored as, and that is
     /// worked out when it is first asked.
@@ -110,6 +113,9 @@ pub struct Rules {
     /// two rounds, so what the forms of one word are asked is built
     /// once and serves every later round of that word.
     asked: Mutex<HashMap<Vec<String>, Arc<Asked>>>,
+    /// What is kept of each rule laid over a round, whichever words the
+    /// round is of: a rule two words need is read back once.
+    kept: KeptRules,
     /// Each pattern the rules read a form by, once, with the attributes
     /// the forms that fit it are kept under.
     patterns: Vec<Read>,
@@ -768,7 +774,7 @@ enum Settled {
     /// that says so, and of the core forms it stands for, in order;
     /// neither where no rule concludes anything about the form.
     Made {
-        expansions: Vec<(usize, String)>,
+        expansions: Vec<(usize, usize)>,
         results: Vec<usize>,
     },
     /// The form is refused.
@@ -789,8 +795,9 @@ pub enum Outcome {
     Made {
         /// Its expansions, each with the rule that concluded it, in the
         /// order of their text. Where several rules conclude one
-        /// expansion it is the one of them named first.
-        expansions: Vec<(Syntax, String)>,
+        /// expansion it is the one of them named first. A rule is said by
+        /// its place ([`Rules::said_as`]).
+        expansions: Vec<(Syntax, usize)>,
         /// The core forms it stands for: its claims, its inductions, then
         /// its deductions, each kind in the order of their text.
         results: Vec<Syntax>,
@@ -811,8 +818,10 @@ pub struct Expanded {
     pub forms: Vec<Syntax>,
     /// The rules whose expansions it went through, in order: where a form
     /// has several expansions, those of every one of them, a step of each
-    /// at a time.
-    pub through: Vec<String>,
+    /// at a time. Each is said by its place among the rules, and
+    /// [`Rules::names`] says what they are called: a rule with no name is
+    /// compiled again to be named, which only who reads it pays for.
+    pub through: Vec<usize>,
     /// What rules said about it, or about a form on the way, without
     /// refusing it.
     pub warnings: Vec<String>,
@@ -1099,6 +1108,7 @@ impl Rules {
         // What tells a rule from another is what it is stored as, which is
         // worked out when it is first asked.
         let told = OnceLock::new();
+        let told_alone = lowered.iter().map(|_| OnceLock::new()).collect();
 
         // Only a copy the driver made concludes a relation the driver
         // reads back, whatever a rule was written as: a rule that reached
@@ -1216,6 +1226,7 @@ impl Rules {
             same,
             said,
             told,
+            told_alone,
             written: Written {
                 read,
                 spelled: spellings,
@@ -1227,6 +1238,7 @@ impl Rules {
             given: kept(ORIGIN_ATTRIBUTE, "many")?,
             given_by: given_by()?,
             asked: Mutex::default(),
+            kept: KeptRules::new(),
             patterns,
             by_word,
             by_name,
@@ -1258,7 +1270,10 @@ impl Rules {
     /// Where a later release stores such a rule, it is told by the entity it
     /// is stored under from then on, and an approval of it is written again.
     pub fn told(&self) -> &[Entity] {
-        self.told.get_or_init(|| self.told_whole())
+        self.told.get_or_init(|| {
+            let every: Vec<usize> = (0..self.lowered.len()).collect();
+            self.told_apart_from(&every)
+        })
     }
 
     /// These rules, each told by the entity of `told` at its place: the one
@@ -1268,13 +1283,30 @@ impl Rules {
         self
     }
 
-    /// [`told`](Self::told), worked out.
-    fn told_whole(&self) -> Vec<Entity> {
+    /// What tells `rule` from another ([`told`](Self::told)), the other
+    /// rules left as they are: to say one rule is no reason to compile
+    /// them all again.
+    fn told_of(&self, rule: usize) -> &Entity {
+        match self.told.get() {
+            Some(told) => &told[rule],
+            None => self.told_alone[rule].get_or_init(|| {
+                let mut told = self.told_apart_from(&[rule]);
+                told.remove(0)
+            }),
+        }
+    }
+
+    /// What tells each of `rules` from another ([`told`](Self::told)),
+    /// worked out.
+    fn told_apart_from(&self, rules: &[usize]) -> Vec<Entity> {
         let written = &self.written;
-        stored::entities(&written.read, &written.claims)
+        let read = rules.iter().map(|rule| &written.read[*rule]);
+        stored::entities(read, &written.claims)
             .into_iter()
-            .zip(&written.spelled)
-            .map(|(stored, spelled)| stored.unwrap_or_else(|| told_as_written(spelled)))
+            .zip(rules)
+            .map(|(stored, rule)| {
+                stored.unwrap_or_else(|| told_as_written(&written.spelled[*rule]))
+            })
             .collect()
     }
 
@@ -1287,40 +1319,43 @@ impl Rules {
     ///
     /// Without `told`, a rule with a name is said by the name alone.
     fn said(&self, rule: usize, told: bool) -> String {
-        let entities = self.told();
-        let entity = &entities[rule];
-        let alike = || {
-            self.lowered
-                .iter()
-                .zip(entities)
-                .filter(move |(_, other)| *other == entity)
-                .map(|(rule, _)| rule)
-        };
-        let whole = entity.to_string();
-        let segment: String = whole
-            .rsplit_once(':')
-            .map_or(whole.as_str(), |(_, hash)| hash)
-            .chars()
-            .take(SEGMENT)
+        let entity = self.told_of(rule);
+        // One rule in two spellings applies the same words in both, so
+        // only the rules that do are told.
+        let words = |rule: usize| self.lowered[rule].words.iter().collect::<BTreeSet<_>>();
+        let applied = words(rule);
+        let alike: Vec<&Lowered> = (0..self.lowered.len())
+            .filter(|other| words(*other) == applied && self.told_of(*other) == entity)
+            .map(|other| &self.lowered[other])
             .collect();
-        match alike().filter_map(|rule| rule.name.as_deref()).min() {
-            Some(name) if told => format!("{name}#{segment}"),
+        let segment = || -> String {
+            let whole = entity.to_string();
+            whole
+                .rsplit_once(':')
+                .map_or(whole.as_str(), |(_, hash)| hash)
+                .chars()
+                .take(SEGMENT)
+                .collect()
+        };
+        match alike.iter().filter_map(|rule| rule.name.as_deref()).min() {
+            Some(name) if told => format!("{name}#{}", segment()),
             Some(name) => name.to_string(),
             None => {
-                let relation = alike()
+                let relation = alike
+                    .iter()
                     .flat_map(|rule| rule.relations.iter())
                     .min()
                     .map_or("rule", String::as_str);
-                format!("{relation}#{segment}")
+                format!("{relation}#{}", segment())
             }
         }
     }
 
-    /// What `rule` is called where the driver says which rules a form
-    /// went through: its name, or, for a rule with no name, the relation
-    /// it concludes and the first characters of what tells it from
-    /// another ([`said`](Self::said)).
-    fn called(&self, rule: usize) -> String {
+    /// What the rule at `rule` is called where the driver says which
+    /// rules a form went through: its name, or, for a rule with no name,
+    /// the relation it concludes and the first characters of what tells
+    /// it from another ([`said`](Self::said)).
+    pub fn said_as(&self, rule: usize) -> String {
         let first = self.same[rule];
         let name = self
             .lowered
@@ -1333,6 +1368,12 @@ impl Rules {
             Some(name) => name.to_string(),
             None => self.said(rule, false),
         }
+    }
+
+    /// What each of `rules` is called ([`said_as`](Self::said_as)): the
+    /// names of [`Expanded::through`], in order.
+    pub fn names(&self, rules: &[usize]) -> Vec<String> {
+        rules.iter().map(|rule| self.said_as(*rule)).collect()
     }
 
     /// Whether some rule's pattern applies `word`.
@@ -1609,7 +1650,7 @@ impl Rules {
             ask,
             later,
             laid: layer,
-            kept: KeptRules::new(),
+            kept: self.kept.beside(),
         });
         let mut kept = self.kept_asked();
         if kept.len() >= ASKED {
@@ -1737,15 +1778,20 @@ impl Rules {
         approvals: &Approvals<'_>,
         env: &E,
     ) -> Result<Vec<(usize, Vec<String>)>, Error> {
-        let told = self.told();
         let apart = apart()?;
         let memory = Ephemeral::new();
         let mut places: HashMap<Entity, usize> = HashMap::new();
-        let disagree: BTreeSet<&Entity> = candidates
+        // The rules that concluded, each once and by what tells it apart.
+        let concluding: BTreeSet<usize> = candidates
             .iter()
-            .flat_map(|(_, concluded)| concluded.iter().map(|(_, _, rule)| &told[*rule]))
+            .flat_map(|(_, concluded)| concluded.iter().map(|(_, _, rule)| *rule))
             .collect();
-        for (one, other) in approvals.among(&disagree, env).await? {
+        let mut disagree: BTreeMap<&Entity, usize> = BTreeMap::new();
+        for rule in concluding {
+            disagree.entry(self.told_of(rule)).or_insert(rule);
+        }
+        let entities: BTreeSet<&Entity> = disagree.keys().copied().collect();
+        for (one, other) in approvals.among(&entities, env).await? {
             for (one, other) in [(&one, &other), (&other, &one)] {
                 let with = approved()?
                     .resolve(Value::Entity(other.clone()))
@@ -1764,7 +1810,7 @@ impl Rules {
                 .map_err(|error| refused("the entity of a form", error))?;
             let mut with = Vec::with_capacity(concluded.len() * 2);
             for (kind, value, rule) in concluded {
-                with.extend(self.given(kind, value, Some(&told[rule]))?);
+                with.extend(self.given(kind, value, Some(self.told_of(rule)))?);
             }
             places.insert(this.clone(), at);
             memory
@@ -1800,9 +1846,9 @@ impl Rules {
                 let Some(Value::Entity(entity)) = pair.get(field) else {
                     return Err(unread());
                 };
-                told.iter()
-                    .position(|told| told == entity)
-                    .map(|rule| (self.said(rule, true), entity.clone()))
+                disagree
+                    .get(entity)
+                    .map(|rule| (self.said(*rule, true), entity.clone()))
                     .ok_or_else(unread)
             };
             let mut names = [named(ONE)?, named(OTHER)?];
@@ -2055,7 +2101,7 @@ impl Rules {
 
     /// The refusal of `form`, which the pattern `read` gave up matching.
     fn gave_up_on(&self, form: &Syntax, read: &Read, gave_up: GaveUp) -> Error {
-        let rules: Vec<String> = read.rules.iter().map(|rule| self.called(*rule)).collect();
+        let rules: Vec<String> = read.rules.iter().map(|rule| self.said_as(*rule)).collect();
         match gave_up {
             GaveUp::Budget => spent(form, &rules),
         }
@@ -2308,7 +2354,7 @@ impl Rules {
                 // has come to is counted at every step after the first
                 // that gave several.
                 let result = result.and_then(|()| match walk.several {
-                    true => walk.together(written, walk.held()),
+                    true => walk.together(self, written, walk.held()),
                     false => Ok(()),
                 });
                 walk.made = 0;
@@ -2375,20 +2421,20 @@ impl Rules {
             // The forms it stands for as results come before those its
             // expansions come to.
             next.place.push(at + 1);
-            next.through.push(rule.clone());
+            next.through.push(rule);
             walk.through.push(rule);
             if next.form == chain.form || next.seen.contains(&next.form) {
-                return Err(Error::Cycle(written.to_string(), next.through));
+                return Err(Error::Cycle(written.to_string(), self.names(&next.through)));
             }
             if next.through.len() > STEPS {
-                return Err(endless(written, steps_past(), next.through));
+                return Err(endless(written, steps_past(), self.names(&next.through)));
             }
             if let Some(past) = past(&next.form, walk.parts) {
-                return Err(endless(written, past, next.through));
+                return Err(endless(written, past, self.names(&next.through)));
             }
             if walk.several {
                 walk.made += next.form.extent().1;
-                walk.together(written, walk.made)?;
+                walk.together(self, written, walk.made)?;
             }
             next.seen.push(chain.form.clone());
             walk.whole.push(next);
@@ -2468,7 +2514,12 @@ impl Rules {
             let refused = |why: String| {
                 Error::Several(
                     node.to_string(),
-                    quoted(expansions.iter().map(|(_, rule)| rule.clone()).collect()),
+                    quoted(
+                        expansions
+                            .iter()
+                            .map(|(_, rule)| self.said_as(*rule))
+                            .collect(),
+                    ),
                     format!("it is written inside {written}, and {why}: {ADVICE}"),
                 )
             };
@@ -2510,7 +2561,7 @@ impl Rules {
         walk: &mut Walk,
         site: Site,
         mut made: Syntax,
-        rule: String,
+        rule: usize,
         written: &Syntax,
     ) -> Result<(), Error> {
         let Site {
@@ -2525,20 +2576,20 @@ impl Rules {
             .expect("a site is a part of its form")
             .clone();
         named_apart(&mut made, || walk.tag(written, &place, count))?;
-        through.push(rule.clone());
+        through.push(rule);
         walk.through.push(rule);
         if made == node || seen.contains(&made) {
-            return Err(Error::Cycle(written.to_string(), through));
+            return Err(Error::Cycle(written.to_string(), self.names(&through)));
         }
         if count >= STEPS {
-            return Err(endless(written, steps_past(), through));
+            return Err(endless(written, steps_past(), self.names(&through)));
         }
         let mut found = Vec::new();
         self.site(&made, &mut path.clone(), &mut found);
         let found = placed(&made, path.len(), &place, found)?;
         *part_mut(&mut walk.forms[within], &path).expect("a site is a part of its form") = made;
         if let Some(past) = past(&walk.forms[within], walk.parts) {
-            return Err(endless(written, past, through));
+            return Err(endless(written, past, self.names(&through)));
         }
         // What stands in the place now is one step further along the chain;
         // a form inside it starts a chain of its own.
@@ -2773,7 +2824,7 @@ impl Rules {
             made.value().map_err(|error| match error {
                 Error::Refused(why) => Error::Refused(format!(
                     "{form}: what {} concludes of it is no form: {why}",
-                    self.called(rows[at].rule)
+                    self.said_as(rows[at].rule)
                 )),
                 error => error,
             })
@@ -2826,11 +2877,15 @@ impl Rules {
             let expansions = forms_of(Conclusion::Expansion)?
                 .into_iter()
                 .map(|(at, rules)| {
-                    let rule = rules
-                        .into_iter()
-                        .map(|rule| self.called(rule))
-                        .min()
-                        .expect("a rule concluded the expansion");
+                    // One rule alone is not named: a name can take a
+                    // compile to work out.
+                    let rule = match rules.as_slice() {
+                        [rule] => *rule,
+                        _ => rules
+                            .into_iter()
+                            .min_by_key(|rule| self.said_as(*rule))
+                            .expect("a rule concluded the expansion"),
+                    };
                     (at, rule)
                 })
                 .collect();
@@ -2868,7 +2923,12 @@ impl Rules {
                 let Some(Value::String(reason)) = record.get("reason") else {
                     return None;
                 };
-                Some(match record.get("at").and_then(|part| tree(part).ok()) {
+                // At the form itself, `{:at ?form …}`, the entity is one the
+                // driver made up, and the form is told beside the text.
+                let part = record.get("at").filter(
+                    |at| !matches!(at, Value::Entity(at) if at.to_string().starts_with("form:")),
+                );
+                Some(match part.and_then(|part| tree(part).ok()) {
                     Some(part) => format!("{part}: {reason}"),
                     None => reason.clone(),
                 })
@@ -3148,7 +3208,7 @@ struct Chain {
     /// Every form it was before.
     seen: Vec<Syntax>,
     /// The rules whose expansions it went through, in order.
-    through: Vec<String>,
+    through: Vec<usize>,
 }
 
 /// `forms` in the order of `places`, a form that stands twice kept where
@@ -3200,7 +3260,7 @@ struct Walk {
     /// for.
     whole: Vec<Chain>,
     /// The rules whose expansions it went through, in order.
-    through: Vec<String>,
+    through: Vec<usize>,
     warnings: Vec<String>,
     /// What was said of each form it was whole.
     said: Vec<(Syntax, String)>,
@@ -3237,7 +3297,7 @@ impl Walk {
 
     /// Refuse `written` where what it came to, `parts` parts together, is
     /// past what it may grow to.
-    fn together(&self, written: &Syntax, parts: usize) -> Result<(), Error> {
+    fn together(&self, rules: &Rules, written: &Syntax, parts: usize) -> Result<(), Error> {
         match parts > self.parts {
             true => Err(endless(
                 written,
@@ -3246,7 +3306,7 @@ impl Walk {
                      parts together",
                     self.parts
                 ),
-                self.through.clone(),
+                rules.names(&self.through),
             )),
             false => Ok(()),
         }
@@ -3369,7 +3429,7 @@ struct Site {
     /// the written form, and each that gave what stands here.
     count: usize,
     /// The rules of those expansions, in order.
-    through: Vec<String>,
+    through: Vec<usize>,
     /// The forms that stood here before, each expanded by a step of the
     /// chain: a step that gives one of them again goes round.
     seen: Vec<Syntax>,
@@ -3726,12 +3786,13 @@ mod tests {
     }
 
     /// A compile does not work out what tells its rules apart, a second
-    /// compile of them all: not where every rule has a name and none reads
-    /// which rule concluded, a rule that reads what was concluded among
-    /// them. Reading the rows of its origin does.
+    /// compile of them: not where none reads which rule concluded, a rule
+    /// with no name and one that reads what was concluded among them.
+    /// Reading the rows of its origin does, and so does saying the name
+    /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(deduce (?f :syntax/expansion* `(assert (?t :app/x 1))) :name :app/one
+        let text = "(deduce (?f :syntax/expansion* `(assert (?t :app/x 1)))
                (?f :syntax/form `(app/one ?t)))
              (deduce (?f :syntax/expansion* `(assert (?t :app/y 1))) :name :app/other
                (?f :syntax/form `(app/one ?t))
@@ -3745,6 +3806,17 @@ mod tests {
                 .await?;
             assert!(matches!(expanded.as_slice(), [Ok(_)]), "{expanded:?}");
             assert!(rules.told.get().is_none(), "{eval:?}: told by the compile");
+            assert!(
+                rules.told_alone.iter().all(|told| told.get().is_none()),
+                "{eval:?}: a rule told by the compile"
+            );
+            let through = expanded.iter().flatten().flat_map(|form| &form.through);
+            let names = rules.names(&through.copied().collect::<Vec<_>>());
+            assert!(
+                matches!(names.as_slice(), [name] if name.starts_with("syntax/expansion*#")),
+                "{eval:?}: {names:?}"
+            );
+            assert!(rules.told.get().is_none(), "{eval:?}: told to name one");
             let origins = super::super::Origins::of(rules, gathered);
             assert_eq!(origins.rows().len(), 1, "{eval:?}");
         }
