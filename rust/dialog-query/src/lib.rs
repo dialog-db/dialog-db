@@ -187,6 +187,10 @@ mod elect_write_tests;
 #[cfg(test)]
 mod fold_write_tests;
 
+/// A read of a derived relation as an input of a merge on its entity.
+#[cfg(test)]
+mod merge_order_tests;
+
 /// A typed read of a relation a rule deduces, pinned as tests.
 #[cfg(test)]
 mod deduced_typed_read_tests;
