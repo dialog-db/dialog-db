@@ -547,8 +547,11 @@ What this changes for you:
 - A rule laid over a query that the branch already holds keeps its place
   there too. It counted as the newest.
 - A rule or a fact this replica retracts in a layer it cannot read whole
-  fires no effect once the layer reads. The commit that retracted it had
-  run the rules over that already.
+  fires no effect once the layer reads: the commit that retracted it has
+  run the rules over that already. A build between
+  [#1498](https://github.com/dialog-db/dialog-db/pull/1498) and this change
+  fired the effects a second time, or, for a retracted rule, where the commit
+  fires none.
 - `ConceptRules::install_at` keeps the first install of a rule installed
   twice, not the last.
 - New: `FactView::first_standing`, since when a fact has held.
