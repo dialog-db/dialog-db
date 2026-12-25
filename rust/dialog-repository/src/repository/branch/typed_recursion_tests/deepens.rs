@@ -181,53 +181,6 @@ async fn accepted_scenario<S: PeerSpace>(
             }
         ]
     }))?;
-    // The loop that puts a value deeper reads itself through no absence
-    // test. The one that does moves no value.
-    let sets = |is: serde_json::Value, when: serde_json::Value| {
-        order.rule(serde_json::json!({
-            "deduce": [{
-                "attribute": { "the": "x/set", "cardinality": "many" },
-                "of": { "?": { "name": "this" } },
-                "is": is
-            }],
-            "when": when
-        }))
-    };
-    let set = |is: serde_json::Value| {
-        serde_json::json!({
-            "assert": { "the": { "symbol:": "x/set" }, "cardinality": "many" },
-            "where": { "of": { "?": { "name": "this" } }, "is": is }
-        })
-    };
-    let under = |key: &str, value: serde_json::Value| serde_json::json!({ "match": { "map": [[{ "text:": key }, value]] } });
-    let one = |the: &str, is: serde_json::Value| {
-        serde_json::json!({
-            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
-            "where": { "of": { "?": { "name": "this" } }, "is": is }
-        })
-    };
-    let loops = vec![
-        sets(
-            under("b", held(1)),
-            serde_json::json!([set(under("a", held(0)))]),
-        )?,
-        order.rule(serde_json::json!({
-            "deduce": [{
-                "attribute": { "the": "x/i" },
-                "of": { "?": { "name": "this" } },
-                "is": 1
-            }],
-            "when": [set(serde_json::json!({ "?": {} }))]
-        }))?,
-        sets(
-            under("z", serde_json::json!(1)),
-            serde_json::json!([
-                one("x/n", held(0)),
-                { "unless": { "the": { "symbol:": "x/i" }, "cardinality": "one" },
-                  "where": { "of": { "?": { "name": "this" } }, "is": 1 } }
-            ]),
-        )?,
-    ];
     let programs = [
         vec![
             moving(order, ("y/w", 1), ("x/v", 0))?,
@@ -240,7 +193,6 @@ async fn accepted_scenario<S: PeerSpace>(
             moving(order, ("y/w", 0), ("x/s", 0))?,
         ],
         vec![bounded],
-        loops,
     ];
     for (at, rules) in programs.iter().enumerate() {
         let branch = seeded(&repo, operator, &format!("accepted-{at}")).await?;

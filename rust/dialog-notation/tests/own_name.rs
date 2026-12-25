@@ -60,6 +60,8 @@ async fn it_refuses_a_concept_over_the_relation_of_its_name() -> Result<()> {
         "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/o ?o) (?t :k/n ?n))",
         "(concept (?t :k/n {:left ?n :right ?o}) (?t :k/n ?n) (?t :k/o ?o))",
         "(concept (?t :k/n {:left ?n}) (?t :k/up ?u) (?u :k/n ?n))",
+        // Read if it is there.
+        "(deduce (?t :k/n {:left (option ?n)}) (?t :k/up ?u) (?t :k/n (option ?n)))",
     ] {
         refused(&[CLAIM, other, up, definition], "app.k/n").await?;
     }
@@ -73,6 +75,40 @@ async fn it_refuses_one_through_another_concept() -> Result<()> {
     let own = "(concept (?t :k/n {:left ?n}) (?t :k/m {:v ?n}))";
     refused(&[CLAIM, second, own], "app.k/n").await?;
     refused(&[CLAIM, &format!("{second}\n{own}")], "app.k/n").await
+}
+
+/// Of three rules, whichever is saved last of those that close the cycle,
+/// also where one of them is on a cycle that is broken already.
+#[dialog_common::test]
+async fn it_refuses_one_in_every_order_of_saving() -> Result<()> {
+    let claims = "(claim (:k/y any) :app.k/y)\n(claim (:k/z any) :app.k/z)";
+    let rules = [
+        "(deduce (?t :k/z {:left ?v}) (?t :k/y {:left {:left ?v}}))",
+        "(deduce (?t :k/y {:left ?v}) (?t :k/z {:left ?v}))",
+        "(deduce (?t :k/z {:left {:left ?v}}) (?t :k/y ?v))",
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut book = Notebook::open().await?;
+        book.submit(claims).await?;
+        let mut refused = Vec::new();
+        for at in order {
+            if let Err(error) = book.submitted(rules[at]).await {
+                refused.push(format!("{error:#}"));
+            }
+        }
+        assert!(
+            matches!(&refused[..], [one] if one.contains("deepens: ")),
+            "{order:?}: {refused:?}"
+        );
+    }
+    Ok(())
 }
 
 /// Of a member it wraps again.
@@ -130,6 +166,26 @@ async fn it_saves_what_ran_before() -> Result<()> {
     }
     let (rows, _) = book.submit("(select (?t :k/a ?v))").await?;
     assert_eq!(rows, ["(t:1 :k/a 3)"]);
+
+    // The value is one that facts of another relation hold.
+    let mut book = Notebook::open().await?;
+    book.submit(CLAIM).await?;
+    book.submit("(claim (:k/i integer) :app.k/i)").await?;
+    book.submit("(deduce (?t :k/n {:left ?n}) (?t :k/n ?n) (?t :k/i ?n))")
+        .await?;
+
+    // The rule that puts a value deeper is on a loop that runs, and the
+    // absence is tested on another.
+    let mut book = Notebook::open().await?;
+    for text in [
+        "(claim (:k/s* any) :app.k/s)\n(claim (:k/i integer) :app.k/i)\n\
+         (claim (:k/q any) :app.k/q)",
+        "(deduce (?t :k/s* {:b {:c ?x}}) (?t :k/s* {:a ?x}))",
+        "(deduce (?t :k/i 1) (?t :k/s* _))",
+        "(deduce (?t :k/s* {:z 1}) (?t :k/q ?q) (unless (?t :k/i 1)))",
+    ] {
+        book.submit(text).await?;
+    }
 
     let mut book = Notebook::open().await?;
     book.submit("(claim (:k/n* any) :app.k/n)\n(assert (t:1 :k/n* 3))")

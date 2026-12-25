@@ -146,8 +146,8 @@ pub enum RuleError {
     /// time round. A commit writing it is refused, for the first of its
     /// rules, by identity, over which reads would set a rule of such a cycle
     /// aside that they do not already. Whether the keys it is put under are
-    /// those it is read from is not looked at. One a peer wrote is set aside as any rule of a cycle is
-    /// ([`RuleError::Cycle`]).
+    /// those it is read from is not looked at. One a peer wrote is set aside
+    /// as any rule of a cycle is ([`RuleError::Cycle`]).
     ///
     /// A cycle that makes no value deeper is not refused, and one through
     /// a formula is not either: reads set a rule of it aside.

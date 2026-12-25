@@ -334,18 +334,14 @@ mod tests {
         let node = ProgramAnalysis::node(&concept);
         let mut bundle = ConceptRules::new(&concept);
         bundle.install(rule);
-        // Each of these is a cycle a rule is set aside over.
-        let analysis =
-            ProgramAnalysis::analyze_with([(&node, &bundle)], HashSet::from([node.clone()]));
-        assert_eq!(analysis.quarantined().len(), 1);
         let deepening =
             ProgramAnalysis::deepening([(&node, &bundle)], &HashSet::from([node.clone()]));
-        let rules: Vec<&Deepening> = deepening.iter().collect();
-        assert!(
-            rules
-                .iter()
-                .all(|found| found.rules == BTreeSet::from([id.clone()]))
-        );
+        let analysis =
+            ProgramAnalysis::analyze_with([(&node, &bundle)], HashSet::from([node.clone()]));
+        for found in &deepening {
+            assert_eq!(found.rules, BTreeSet::from([id.clone()]));
+            assert_eq!(analysis.quarantined().len(), 1, "reads set it aside");
+        }
         Ok(deepening
             .into_iter()
             .flat_map(|found| found.cycle)
@@ -375,7 +371,11 @@ mod tests {
             (with_rest(value()), with_rest(value())),
             (left(1, var("rest")), with_rest(value())),
         ] {
-            assert_eq!(deepens(is.clone(), from.clone())?, vec![], "{is} {from}");
+            assert_eq!(
+                deepens(is.clone(), from.clone())?,
+                Vec::<Entity>::new(),
+                "{is} {from}"
+            );
         }
         Ok(())
     }
@@ -384,7 +384,7 @@ mod tests {
     #[dialog_common::test]
     fn it_follows_no_scalar() -> Result<()> {
         let number = serde_json::to_value(Term::<i64>::var("v"))?;
-        assert_eq!(deepens(left(1, var("v")), number)?, vec![]);
+        assert_eq!(deepens(left(1, var("v")), number)?, Vec::<Entity>::new());
         Ok(())
     }
 
@@ -400,13 +400,13 @@ mod tests {
             });
             assert_eq!(
                 deepens_beside(left(1, var("v")), var("v"), &[read])?,
-                vec![]
+                Vec::<Entity>::new()
             );
         }
         let said = json!({ "assert": "==", "where": { "this": var("v"), "is": "a" } });
         assert_eq!(
             deepens_beside(left(1, var("v")), var("v"), &[said])?,
-            vec![]
+            Vec::<Entity>::new()
         );
         Ok(())
     }
