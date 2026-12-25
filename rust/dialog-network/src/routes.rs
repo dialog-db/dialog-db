@@ -348,6 +348,7 @@ mod tests {
 
     use super::*;
     use dialog_capability::did;
+    use std::task::{Context, Waker};
 
     struct Fixed(Did, Vec<Route>);
 
@@ -439,5 +440,17 @@ mod tests {
         assert!(!later.by(&one, &subject, &block), "served to another");
         drop(served);
         assert_eq!(routes.lock().noting.len(), 1, "an ended one is forgotten");
+    }
+
+    #[dialog_common::test]
+    fn it_waits_for_a_block_asked_after_it() {
+        let routes = Routes::new();
+        routes.ask();
+        let mut asked = Box::pin(routes.asked());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(asked.as_mut().poll(&mut context).is_pending());
+        // A clone shares the registry, as every reader of an environment does.
+        routes.clone().ask();
+        assert!(asked.as_mut().poll(&mut context).is_ready());
     }
 }
