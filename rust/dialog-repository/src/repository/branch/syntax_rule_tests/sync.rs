@@ -41,7 +41,10 @@ async fn cold(
 #[dialog_common::test]
 async fn it_fetches_the_rules_of_an_operator_on_a_replica_that_holds_none() -> Result<()> {
     let greet = expands("app/greet", "app/say")?;
-    let twice = [expands("app/twice", "app/a")?, expands("app/twice", "app/b")?];
+    let twice = [
+        expands("app/twice", "app/a")?,
+        expands("app/twice", "app/b")?,
+    ];
     let does = rule([reads_form("app/do")], fact("app.do/part", symbol("?x")))?;
     let tells = rule(
         [

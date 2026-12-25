@@ -68,8 +68,8 @@ pub struct SyntaxRules {
     at: Source,
     rules: BTreeMap<Entity, SyntaxRule>,
     set_aside: BTreeMap<Entity, RuleError>,
-    /// The rules set aside for a cycle.
-    cyclic: BTreeMap<Entity, SyntaxRule>,
+    /// The rules set aside for what others of the set say.
+    parted: BTreeMap<Entity, SyntaxRule>,
     /// What stood at each place looked up.
     found: BTreeMap<Place, Vec<Entity>>,
     /// Every entity read, whatever it is.
@@ -118,7 +118,7 @@ impl SyntaxRules {
             at,
             rules: BTreeMap::new(),
             set_aside: BTreeMap::new(),
-            cyclic: BTreeMap::new(),
+            parted: BTreeMap::new(),
             found: BTreeMap::new(),
             read: BTreeSet::new(),
             whole: BTreeSet::new(),
@@ -156,7 +156,7 @@ impl SyntaxRules {
         let named = new.iter().filter_map(|name| listed(name));
         self.follow(named.chain(always()).collect(), env).await?;
         self.whole.extend(new);
-        self.part_cycles();
+        self.part_joint();
         Ok(true)
     }
 
@@ -229,12 +229,14 @@ impl SyntaxRules {
 
     /// The rule of `entity`, on a cycle or not.
     fn rule(&self, entity: &Entity) -> Option<&SyntaxRule> {
-        self.rules.get(entity).or_else(|| self.cyclic.get(entity))
+        self.rules.get(entity).or_else(|| self.parted.get(entity))
     }
 
     /// Sets aside every rule on a cycle of relations through an `unless` or a
-    /// fold ([`RuleError::SyntaxCycle`]).
-    fn part_cycles(&mut self) {
+    /// fold ([`RuleError::SyntaxCycle`]), and every one that reads what a rule
+    /// with a fold concludes as the driver cannot
+    /// ([`RuleError::ReadsGathered`]).
+    fn part_joint(&mut self) {
         let mut leads: BTreeMap<&Relation, BTreeSet<&Relation>> = BTreeMap::new();
         for rule in self.rules.values() {
             for concluded in rule.concludes() {
@@ -287,9 +289,25 @@ impl SyntaxRules {
                 cyclic.push((entity.clone(), RuleError::SyntaxCycle { cycle }));
             }
         }
+        let gathered: BTreeSet<&Relation> = (self.rules.values())
+            .filter(|rule| rule.gathers())
+            .flat_map(SyntaxRule::concludes)
+            .collect();
+        for (entity, rule) in &self.rules {
+            let strict = |the: &Relation| {
+                rule.gathers() || rule.denies().contains(the) || rule.opens().contains(the)
+            };
+            let mut read = rule.reads().iter();
+            if let Some(the) = read.find(|the| gathered.contains(the) && strict(the))
+                && !cyclic.iter().any(|(held, _)| held == entity)
+            {
+                let relation = the.to_string();
+                cyclic.push((entity.clone(), RuleError::ReadsGathered { relation }));
+            }
+        }
         for (entity, error) in cyclic {
             if let Some(rule) = self.rules.remove(&entity) {
-                self.cyclic.insert(entity.clone(), rule);
+                self.parted.insert(entity.clone(), rule);
             }
             self.set_aside.insert(entity, error);
         }
@@ -394,11 +412,11 @@ impl SyntaxRules {
 
 /// Refuse a rule of `written`, which a commit writes to `at` as it withdraws
 /// the rules `withdrawn`, that closes a cycle through an `unless` or a fold
-/// with the rules there ([`RuleError::SyntaxCycle`]): a peer's is set aside,
+/// with the rules there ([`RuleError::SyntaxCycle`]), or that cannot be used
+/// beside them ([`RuleError::ReadsGathered`]): a peer's is set aside,
 /// and the commit's own is refused where its author can act. Only a rule that
-/// both concludes a relation of its author's and reads one can close a cycle,
-/// so no other costs a read.
-pub(crate) async fn refuse_cycles<Env>(
+/// concludes or reads a relation of its author's can, so no other costs a read.
+pub(crate) async fn refuse_joint<Env>(
     at: Source,
     written: Vec<SyntaxRule>,
     withdrawn: BTreeSet<Entity>,
@@ -414,25 +432,37 @@ where
         + Holds
         + ConditionalSync,
 {
-    let links = |rule: &SyntaxRule| !rule.concludes().is_empty() && !rule.reads().is_empty();
     let mut rules = SyntaxRules::of(at);
     let mut open = BTreeSet::new();
     let own: BTreeSet<Entity> = (written.iter()).map(|rule| rule.entity().clone()).collect();
     for rule in written {
-        if links(&rule) {
-            open.extend(onward(&rule));
-        }
+        open.extend(onward(&rule));
         rules.read.insert(rule.entity().clone());
         rules.rules.insert(rule.entity().clone(), rule);
     }
     // One the commit withdraws is not there after it.
     rules.read.extend(withdrawn);
     rules.follow(open, env).await?;
-    rules.part_cycles();
-    let refused = (rules.cyclic.keys())
-        .find(|entity| own.contains(*entity))
-        .cloned();
-    match refused.and_then(|rule| rules.set_aside.remove_entry(&rule)) {
+    rules.part_joint();
+    // One it writes that sets another aside is refused as one set aside is.
+    let gathered: BTreeMap<String, &Entity> = (rules.rules.iter())
+        .filter(|(entity, rule)| own.contains(*entity) && rule.gathers())
+        .flat_map(|(entity, rule)| {
+            rule.concludes()
+                .iter()
+                .map(move |the| (the.to_string(), entity))
+        })
+        .collect();
+    let refused = rules.parted.keys().find_map(|entity| {
+        let reason = rules.set_aside.get(entity)?;
+        let rule = match reason {
+            _ if own.contains(entity) => entity,
+            RuleError::ReadsGathered { relation } => gathered.get(relation)?,
+            _ => return None,
+        };
+        Some((rule.clone(), reason.clone()))
+    });
+    match refused {
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
         None => Ok(()),
     }

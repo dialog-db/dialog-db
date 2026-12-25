@@ -47,6 +47,7 @@ fn it_reads_and_writes_what_stands_in_a_form() {
             "`(x/y ... (z/w ?id ?n) ?head ?last)",
         ),
         ("`(app/e #{})", "`(x/y ?new ?new)"),
+        ("`(app/e #{(... _) (x ?a)} [?a ... ?b ?c])", "`(x ... 1 ?a)"),
     ] {
         let written = rule(pattern, expansion);
         assert_eq!(read(&written).write().as_ref(), Ok(&written), "{pattern}");
@@ -71,8 +72,8 @@ fn it_refuses_a_spread_of_nothing_and_a_set_outside_a_quote() {
     }
     assert!(matches!(
         Definition::read(&rule("#{?a}", "true")),
-        Err(ReadError::Expected {
-            expected: Part::Shape,
+        Err(ReadError::Newer {
+            what: "a pattern of a set",
             ..
         })
     ));
@@ -161,6 +162,51 @@ fn it_tells_apart_sets_that_pair_their_variables_otherwise() {
         of("`(app/x #{(p ?0 ?1) (p ?1 ?0) (p ?2 ?3) (p ?3 ?2)})"),
         of("`(app/x #{(p ?0 ?1) (p ?1 ?2) (p ?2 ?3) (p ?3 ?0)})"),
     );
+}
+
+/// Members of sets inside sets, and of the two sides of an `=`.
+#[dialog_common::test]
+fn it_numbers_what_stands_in_sets_inside_sets() {
+    let with = |when: &str| {
+        read(&value(&format!(
+            "(deduce {{:when #{{{when}}}
+                      :assert #{{(_ claim/many {{:the :a/b :of _ :is `(y #{{?0 ?1 ?2 ?3}})}})}}}})"
+        )))
+    };
+    for when in [
+        "(_ claim/one {:the :a/c :of _ :is `(x #{#{?0 (q ?1)} #{?2 (q ?3)}} #{(r ?0) (r ?3)})})",
+        "(`(x #{?0 ?1} ?2) = `(x #{?2 ?3} ?0))",
+        "(unless (`(x #{?0 (p ?1)}) = `(x #{?2 (p ?3)})))",
+    ] {
+        let mut found = Vec::new();
+        for order in permutations(["a", "b", "c", "d"]) {
+            let named = (0..4).fold(when.to_string(), |text, at| {
+                text.replace(&format!("?{at}"), &format!("?{}", order[at]))
+            });
+            let mut rule = with(&named);
+            if let (Definition::Deduce(rule), Definition::Deduce(all)) =
+                (&mut rule, read(&rule_of_all(order)))
+            {
+                rule.assert = all.assert;
+            }
+            found.push(rule.canonical().expect("a canonical value"));
+        }
+        assert!(found.windows(2).all(|pair| pair[0] == pair[1]), "{when}");
+        assert_eq!(
+            read(&found[0]).canonical().as_ref(),
+            Ok(&found[0]),
+            "{when}"
+        );
+    }
+}
+
+/// A rule that concludes the set of the variables `names`.
+fn rule_of_all(names: [&str; 4]) -> Value {
+    let [a, b, c, d] = names;
+    value(&format!(
+        "(deduce {{:when #{{}}
+                  :assert #{{(_ claim/many {{:the :a/b :of _ :is `(y #{{?{a} ?{b} ?{c} ?{d}}})}})}}}})"
+    ))
 }
 
 fn permutations(names: [&str; 4]) -> Vec<[&str; 4]> {
@@ -378,11 +424,11 @@ fn it_refuses_a_rule_that_is_no_rule_about_syntax() {
     }));
 }
 
-/// A rule whose variables nothing tells apart takes work that grows with the
-/// cube of how many there are. A reader does it for what a peer wrote, so it is
-/// bounded, and by a count that is the same under every naming.
+/// Many variables that nothing tells apart are numbered alike under every
+/// naming. What takes too much is refused, which the tests of
+/// [`Definition::canonical`] hold.
 #[dialog_common::test]
-fn it_refuses_a_rule_that_takes_too_much_to_number() {
+fn it_numbers_many_variables_that_nothing_tells_apart() {
     let alike = |count: usize, name: &dyn Fn(usize) -> String| {
         let member = |at: usize| {
             let name = name(at);
@@ -401,10 +447,10 @@ fn it_refuses_a_rule_that_takes_too_much_to_number() {
     };
     let forward = |at: usize| format!("v{at}");
     let backward = |at: usize| format!("w{}", 999 - at);
-    let few = alike(24, &forward).expect("few enough");
-    assert_eq!(alike(24, &backward), Ok(few));
-    for name in [&forward as &dyn Fn(usize) -> String, &backward] {
-        assert_eq!(alike(256, name), Err(CanonicalError::Alike));
+    for count in [24, 256] {
+        let numbered = alike(count, &forward);
+        assert!(numbered.is_ok(), "{count}");
+        assert_eq!(alike(count, &backward), numbered, "{count}");
     }
 }
 

@@ -232,11 +232,11 @@ fn it_writes_each_production_as_it_read_it() {
         "[... (entity _)]",
         "(option (text ?0))",
         "(option [?0])",
-        "`(app/greet ?0 ~(text ?1))",
+        "`(app/greet ?0 (text ?1) ~?1)",
         "`(1 ... ?1)",
-        "`(1 ... ~(text ?1))",
+        "`(1 (... ?1) ... _)",
         "`()",
-        "`((1 ?0) [2 ?1] {:a (3 _) ... _} ~(option ?2) ~'(4))",
+        "`((1 ?0) [2 ?1] {:a (3 _) ... _} (option ?2) '(4) #{5} unquote)",
         "'[1 2]",
         "'#{1 2}",
         "'{:a 1}",
@@ -297,8 +297,6 @@ fn it_holds_every_value_as_a_constant() {
         assert_eq!(read_back(&written), constant(), "{text}");
         for beside in [
             Shape::Tuple(items(vec![constant(), variable("1")])),
-            Shape::List(items(vec![constant(), variable("1")])),
-            Shape::List(items(vec![Shape::Tuple(items(vec![constant()]))])),
             Shape::Record {
                 entries: vec![(Value::String("a".into()), constant())],
                 rest: None,
@@ -308,6 +306,82 @@ fn it_holds_every_value_as_a_constant() {
             let written = shape_written(beside.clone());
             assert_eq!(read_back(&written), beside, "{text} in {written:?}");
         }
+    }
+}
+
+/// Under a backtick all is data but a variable, a blank and `...`. What would
+/// be read as another thing there has no spelling beside a variable, and is
+/// refused by its own error.
+#[dialog_common::test]
+fn it_holds_data_under_a_backtick_bare() {
+    let constant = |text: &str| Shape::Term(Term::Constant(value(text)));
+    let beside = |part: Shape| Shape::List(items(vec![part, variable("1")]));
+    for text in [
+        "1",
+        "a",
+        ":a",
+        "()",
+        "(f 1)",
+        "([1 2] 3)",
+        "[]",
+        "{:a 1}",
+        "{:a 1 :a 2}",
+        "#{1 (2)}",
+        "quote",
+        "(quote a)",
+        "(unquote a)",
+        "(quasiquote (unquote a))",
+        "option",
+        "(text a)",
+    ] {
+        let written = shape_written(beside(constant(text)));
+        assert_eq!(written, reading(&format!("`({text} ?1)")), "{text}");
+        assert_eq!(read_back(&written), beside(constant(text)), "{text}");
+    }
+    let of_type = |term: fn(Option<Kind>) -> Term| {
+        let kind = TypeWord::new(ValueType::String).map(Kind::Type);
+        Shape::Term(term(kind))
+    };
+    for (part, found) in [
+        (constant("?0"), "(quote ?0)"),
+        (constant("_"), "(quote _)"),
+        (constant("..."), "(quote ...)"),
+        (constant("(text ?0)"), "(quote (text ?0))"),
+        (constant("[{:a #{_}}]"), "(quote [{\"a\" #{_}}])"),
+        (of_type(|kind| Term::Blank { kind }), "(text _)"),
+        (
+            of_type(|kind| Term::Variable {
+                name: "1".into(),
+                kind,
+            }),
+            "(text ?1)",
+        ),
+        (Shape::Optional(Box::new(variable("1"))), "(option ?1)"),
+    ] {
+        for held in [part.clone(), Shape::Tuple(items(vec![part.clone()]))] {
+            let refused = with_shape(beside(held)).write();
+            assert_eq!(refused, Err(WriteError::Quoted(found.into())));
+        }
+    }
+}
+
+/// What the grammar is to have is refused as newer, and not as malformed.
+#[dialog_common::test]
+fn it_says_that_a_part_is_newer() {
+    for (is, has) in [
+        ("[?1 ... ?2 ?3]", "items after the rest"),
+        ("[?1 ... _ 3]", "items after the rest"),
+        ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
+        ("[?1 ... {}]", "a pattern after `...`"),
+        ("[?1 ... 2]", "a pattern after `...`"),
+        ("#{... ?1}", "a pattern of a set"),
+        ("`#{:a ... (f ?1)}", "a pattern of a set"),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            "{is}: {refused:?}"
+        );
     }
 }
 
@@ -324,6 +398,11 @@ fn variable(name: &str) -> Shape {
 
 /// The value of a definition that reads `is`.
 fn shape_written(is: Shape) -> Value {
+    with_shape(is).write().expect("a value")
+}
+
+/// A definition that reads `is`.
+fn with_shape(is: Shape) -> Definition {
     let Ok(Definition::Deduce(mut rule)) = Definition::read(&reading("_")) else {
         panic!("a deduction");
     };
@@ -331,7 +410,7 @@ fn shape_written(is: Shape) -> Value {
         panic!("a fact");
     };
     fact.is = is;
-    Definition::Deduce(rule).write().expect("a value")
+    Definition::Deduce(rule)
 }
 
 fn read_back(value: &Value) -> Shape {
@@ -398,17 +477,15 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(text ?1 ?2)", Part::Term),
         ("...", Part::Term),
         ("?", Part::Term),
-        ("[... ?1 2]", Part::Rest),
+        ("[... ... ?1]", Part::Term),
         ("[1 ...]", Part::Rest),
-        ("[1 ... 2]", Part::Rest),
-        ("[1 ... [?1]]", Part::Rest),
+        ("`(1 ... )", Part::Rest),
+        ("{... [?1]}", Part::Rest),
         ("{?1 2}", Part::Key),
         ("`#{1}", Part::Shape),
-        ("`(1 ~(text ?1) ~)", Part::Shape),
+        ("`(1 ?)", Part::Term),
     ] {
-        // `~` alone cannot be typed in the test's own text.
-        let is = is.replace(" ~)", " (unquote))");
-        expected(reading(&is), part);
+        expected(reading(is), part);
     }
     for (is, part) in [
         ("(count 1)", Part::Fold),
@@ -580,7 +657,7 @@ fn it_reads_or_refuses_any_value_put_in_any_place() {
     let whole = value(
         "(induce {:when #{(:memory claim/one {:the {:domain :a.b :name ?0 :by :position} :of ?1
                                               :is {:a [(text ?2) ... _] ... ?3}})
-                          (unless (?2 = `(f ~(text _) [1])))
+                          (unless (?2 = `(f _ [1])))
                           ({:of ?2} text/length ?4)}
                   :assert #{(:memory claim/many {:the :c/d :of ?1 :is (list ?2 by ?0)})}
                   :retract #{(?5 claim/one {:the :c/d :of ?1 :is (option '(1))})}
@@ -682,17 +759,10 @@ fn it_refuses_another_way_to_write_a_definition() {
     for (is, at) in [
         ("'1", "(quote 1)"),
         ("[?1 '1]", "(quote 1)"),
-        ("`(1 ~'2)", "(quote 2)"),
         ("`1", "(quasiquote 1)"),
         ("`?1", "(quasiquote ?1)"),
         ("`[?1]", "(quasiquote [?1])"),
         ("`{:a ?1}", "(quasiquote {\"a\" ?1})"),
-        ("`~(text ?1)", "(quasiquote (unquote (text ?1)))"),
-        ("`(~?1)", "(unquote ?1)"),
-        ("`(~1)", "(unquote 1)"),
-        ("`(~[?1])", "(unquote [?1])"),
-        ("`(~`(?1))", "(unquote (quasiquote (?1)))"),
-        ("`(f unquote)", "unquote"),
         ("([:todo :done] ?1)", "[:todo :done]"),
         ("([:done :done] ?1)", "[:done :done]"),
     ] {
@@ -917,13 +987,14 @@ fn fact(layer: &str, the: &str, of: &str, is: &str) -> String {
 /// `count` names, in an order that `turn` decides.
 fn names(count: usize, turn: usize) -> Vec<String> {
     let mut left: Vec<usize> = (0..count).collect();
-    let mut seed = turn;
+    let mut seed = turn as u64;
     let mut names = Vec::new();
     while !left.is_empty() {
         seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963);
-        names.push(format!("v{}", left.remove((seed >> 33) % left.len())));
+        let at = (seed >> 33) % left.len() as u64;
+        names.push(format!("v{}", left.remove(at as usize)));
     }
     names
 }
@@ -969,10 +1040,7 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
     };
     let rules = [
         (fact("_", ":a/b", "{0}", "[{1} (text {2}) ... {3}]"), 4),
-        (
-            fact("_", ":a/b", "{0}", "`({1} ~(text {2}) (quote {3}))"),
-            4,
-        ),
+        (fact("_", ":a/b", "{0}", "`({1} (text {2}) (quote {3}))"), 4),
         (
             fact(
                 "{1}",
@@ -1052,6 +1120,28 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_eq!(input("[1]"), input("'[1]"));
 }
 
+/// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.
+/// So a rule that says one has the bytes of a rule that says another, and is
+/// read back as one that says neither by its spelling.
+#[dialog_common::test]
+fn it_writes_one_number_in_one_way() {
+    let of = |number: Value| {
+        let canonical = with_shape(Shape::Term(Term::Constant(number))).canonical();
+        let Ok(Value::Composite(canonical)) = canonical else {
+            panic!("a composite");
+        };
+        canonical
+    };
+    let one = of(Value::UnsignedInt(5));
+    for number in [Value::Float(5.0), Value::SignedInt(5)] {
+        let other = of(number.clone());
+        assert_eq!(other.to_bytes(), one.to_bytes(), "{number:?}");
+        let read = read_back(&Value::Composite(other));
+        assert_eq!(read, Shape::Term(Term::Constant(Value::UnsignedInt(5))));
+    }
+    assert_ne!(of(Value::Float(5.5)).to_bytes(), one.to_bytes());
+}
+
 /// A premise that says no layer is written with the one it reads, `:memory`,
 /// or `:channel` where its relation ends with `!`. So there is one way to
 /// write it, and `_`, which reads every layer, is another rule.
@@ -1117,6 +1207,11 @@ fn it_says_each_part_in_one_way() {
             "(_ claim/one {:the :x/y :of {1} :is _ :deduced {3}})",
             "(_ claim/one {:the :x/y :of {1} :is _})",
         ),
+        ("({1} = {2}) ({2} = {1})", "({1} = {2})"),
+        (
+            "(unless ({1} = {2})) (unless ({2} = {1}))",
+            "(unless ({1} = {2}))",
+        ),
         // One premise, once the variables that each names once are blanks.
         (
             "(_ claim/one {:the :x/y :of {1} :is {3}}) (_ claim/one {:the :x/y :of {1} :is {4}})",
@@ -1164,21 +1259,68 @@ fn it_numbers_as_the_format_says() {
     assert_eq!(
         [ring, read].map(|value| value.reference().to_string()),
         [
-            "5b76c893e265b15d0614821d4dd3dc4c093123d64851f9c21179af5dd334ba25",
+            "4c289b1b83856cbe44baa43d22a4dc79767aea8bab07c3286ba38366bb5fc074",
             "fdb9d45d876206750d539d8d1a99b9da6804961ed58389eb77eef291b3e9251f",
         ]
     );
 }
 
-/// Variables that nothing tells apart and that are no mirrors of each other
-/// have each of their orders tried, up to a bound.
+/// The items of `{0}`, named from `from`, each of three tags that differ. With
+/// `linked` no two items are the same either.
+fn tagged(from: usize, items: usize, linked: bool) -> (String, usize) {
+    let mut said = String::new();
+    let differ = |one: usize, other: usize| format!("(unless ({{{one}}} = {{{other}}})) ");
+    for item in 0..items {
+        let at = from + item * 4;
+        said.push_str(&fact("_", ":l/item", "{0}", &format!("{{{at}}}")));
+        for tag in at + 1..at + 4 {
+            said.push_str(&fact(
+                "_",
+                ":i/tag",
+                &format!("{{{at}}}"),
+                &format!("{{{tag}}}"),
+            ));
+            for other in at + 1..tag {
+                said.push_str(&differ(other, tag));
+            }
+        }
+        for other in (0..item).filter(|_| linked) {
+            said.push_str(&differ(from + other * 4, at));
+        }
+    }
+    (said, from + items * 4)
+}
+
+/// Many variables that do the same are numbered without each of their orders
+/// tried: in pieces of their own, joined, and one beside the other.
 #[dialog_common::test]
-fn it_refuses_a_rule_with_too_many_orders_to_try() {
-    let sizes: Vec<usize> = (3..10).collect();
-    let (premises, count) = rings(&sizes);
-    let mut said = premises;
-    for (at, name) in names(count, 0).iter().enumerate() {
-        said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+fn it_numbers_many_variables_that_do_the_same() {
+    let (branches, from) = branches(100, 2);
+    let (items, count) = tagged(from, 6, false);
+    for (premises, count) in [
+        tagged(1, 12, false),
+        tagged(1, 8, true),
+        rings(&[3, 4, 5, 6, 7, 8, 9]),
+        rings(&[100]),
+        (branches + &items, count),
+    ] {
+        let one = canonical_of(&premises, &names(count, 0));
+        assert_eq!(canonical_of(&premises, &names(count, 5)), one);
+    }
+}
+
+/// What is done to number one rule has a bound.
+#[dialog_common::test]
+fn it_refuses_a_rule_that_takes_too_much_to_number() {
+    let mut said = String::new();
+    for at in 0..3_000 {
+        let next = (at + 1) % 3_000;
+        said.push_str(&fact(
+            "_",
+            ":ring/next",
+            &format!("?{at}"),
+            &format!("?{next}"),
+        ));
     }
     let definition = Definition::read(&holding(&said)).expect("a definition");
     assert_eq!(definition.canonical(), Err(CanonicalError::Alike));

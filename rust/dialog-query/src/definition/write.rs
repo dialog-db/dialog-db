@@ -253,28 +253,14 @@ pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
         Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, shape)?)),
         Shape::List(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
         Shape::Optional(held) => list(vec![words(word::OPTION)?, shape(held)?]),
-        // Each of these stands under a quasiquote alone.
         Shape::Set(_) | Shape::Spread(_) => unwritable(Part::Shape, format!("{held:?}")),
-    }
-}
-
-/// Whether `held` stands under a quasiquote as it is, with no unquote.
-pub(super) fn stands_quoted(held: &Shape) -> bool {
-    match held {
-        Shape::Record { .. } | Shape::Tuple(_) | Shape::List(_) | Shape::Set(_) => true,
-        Shape::Term(Term::Variable { kind, .. } | Term::Blank { kind }) => kind.is_none(),
-        // A list that opens with this word would be an unquoted term.
-        Shape::Term(Term::Constant(value)) => {
-            bare(value) && word::word(value) != Some(word::UNQUOTE)
-        }
-        Shape::Optional(_) | Shape::Spread(_) => false,
     }
 }
 
 /// A member of a set as it is written under a quasiquote. A list that holds
 /// `... ?0` and nothing else would be read as the spread, so it has no value
 /// there.
-fn set_member(held: &Shape) -> Result<Draft, WriteError> {
+fn member_of_set(held: &Shape) -> Result<Draft, WriteError> {
     let spread = |held: &Items| match (held.first.as_slice(), &held.rest) {
         ([], Some(_)) => true,
         ([Shape::Spread(_)], None) => true,
@@ -287,7 +273,7 @@ fn set_member(held: &Shape) -> Result<Draft, WriteError> {
     }
 }
 
-/// The parts of a list or a tuple as they are written under a quasiquote.
+/// The items of a list or a tuple as they are written under a quasiquote.
 fn quoted_sequence(items: &Items) -> Result<Vec<Draft>, WriteError> {
     let mut written = Vec::with_capacity(items.first.len());
     for (at, held) in items.first.iter().enumerate() {
@@ -313,17 +299,26 @@ fn quoted_sequence(items: &Items) -> Result<Vec<Draft>, WriteError> {
     Ok(written)
 }
 
-/// `held` as it is written under a quasiquote.
+/// `held` as it is written under a quasiquote, where all is data but a
+/// variable, a blank and `...`.
 fn quoted(held: &Shape) -> Result<Draft, WriteError> {
     match held {
         Shape::Record { entries, rest } => record(entries, rest.as_ref(), quoted),
         Shape::Tuple(items) => Ok(Draft::Tuple(quoted_sequence(items)?)),
         Shape::List(items) => list(quoted_sequence(items)?),
         Shape::Set(members) => Ok(Draft::Set(
-            members.iter().map(set_member).collect::<Result<_, _>>()?,
+            members
+                .iter()
+                .map(member_of_set)
+                .collect::<Result<_, _>>()?,
         )),
-        held if stands_quoted(held) => shape(held),
-        held => list(vec![words(word::UNQUOTE)?, shape(held)?]),
+        Shape::Term(Term::Constant(value)) if !word::holds_mark(value) => {
+            Ok(Draft::Value(value.clone()))
+        }
+        Shape::Term(Term::Variable { kind: None, .. } | Term::Blank { kind: None }) => shape(held),
+        held => Err(WriteError::Quoted(super::error::shown(
+            &shape(held)?.value()?,
+        ))),
     }
 }
 

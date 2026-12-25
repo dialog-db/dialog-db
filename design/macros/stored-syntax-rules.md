@@ -53,17 +53,10 @@ an error of its own.
 
 `derives` and `reads` are the indexes every rule has. `operator` is new.
 
-## What this does not depend on
+## A claim is closed
 
-He is considering that a claim be a shortcut for a concept and an effect, so
-that a premise refers to something open and not to one relation. Not decided.
-Storing, the entity, syncing, `dialog.rule/operator` and setting aside do not
-ask what a premise's relation resolves to. **Two things do:** the relations of
-an author's own under `derives` and `reads`, and the conversion that puts a
-relation in place of the name written. Each is worked out in one function
-(`SyntaxRule::of` and the conversion's resolver), from the value alone. A change
-there moves the entities of the rules that name a relation of their author's,
-and no other rule.
+Decided 2026-12-25: a name resolves to one relation. So the relation a premise
+names is known when the rule is stored, and it stands in the value.
 
 ## Calls
 
@@ -75,11 +68,14 @@ and no other rule.
 2. **The version stands in the value, `:version "1"`, and in the entity.** Both
    are his; the key and its spelling were confirmed on 12-24.
 3. **A version counts the newest construct a rule uses. [mine, provisional]**
-   With him on a card. It stands in one function, `Definition::version`. Not
-   taken: one number for the whole grammar, which renames every rule each time.
-4. **A number is stored as written, `4`.** How a number seen through a claim's
-   type is stored is open again: he rejected `(integer 4)` and the typed
-   variable tied by `=` (2026-12-25, 09:57Z). Nothing here depends on it.
+   So only a rule that uses an addition gets the higher number. It stands in one
+   function, `Definition::version`. Not taken: one number for the whole grammar,
+   which renames every rule each time.
+4. **A written number carries its lens, `(integer 4)`, in what a rule
+   concludes.** Agreed by him on 2026-12-25 for writes: the stored rule keeps
+   the relation and not the claim, so the number has to say how it is meant. An
+   author still writes `4`. For a number in a premise the same form waits for a
+   test on the lead's branch. **Not built here:** the grammar still refuses it.
 5. **The grammar gains a set and `... SHAPE`, under a quasiquote alone. [mine]**
    #1669 lets `...` stand only last and before a variable, and has no set. Most
    rules about syntax write `#{…}` in what they conclude. In a list `...` and
@@ -87,19 +83,18 @@ and no other rule.
    they are one member, `(... SHAPE)`. A list in a set that says `...` and
    nothing else would be read as that, and is refused. Not taken: the one-node
    form everywhere, which would change values #1669 already writes.
-6. **Variables inside a set are numbered by colour, not by place. [mine]** The
-   place of a member among others rests on the names in it, so its step in a
-   path is the reference of the member with each variable blanked. Members that
-   differ in their variables alone share a place, and the search of #1696 tells
-   them apart. No value without a set changes.
+6. **Variables inside a set are numbered by what they stand beside. [mine]** A
+   member of a set that holds a variable is given a place of its own in the
+   graph #1696 numbers, and so is the premise that holds the set. Both are left
+   out of the final numbers. No value without such a set changes.
 7. **A name in an expansion is stored as written. [mine]** `:app/greeting` in
    the template is resolved where the form is used, as it is today for a rule
    in the same text. A relation the rule itself reads or concludes is resolved
    when the rule is stored. Not taken: resolving inside the template, which
    would need the template's meaning before it is compiled.
-8. **No index of the relations of syntax. [mine]** Every such rule concludes one
-   of them, so `on:dialog.syntax/expansion` would find them all. The cost: a
-   question "which rules conclude an expansion" is a scan of `operator`.
+8. **The relations of syntax a rule reads are indexed, the ones it concludes are
+   not. [mine]** A rule that reads `:syntax/expansion` and names no operator is
+   found by that read alone, so it is looked up with every form.
 9. **A rule is found by operator, then to a fixpoint: [mine]** for each relation
    a rule concludes, the rules that conclude it and the rules that read it; for
    each it reads, the rules that conclude it. The spike did not look up the
@@ -107,14 +102,21 @@ and no other rule.
    into an expansion.
 10. **A rule for an operator with no namespace is refused at the commit, and a
     peer's is set aside** (specification 001).
-11. **What cannot be read is set aside, but for a newer version. [mine]** What
-    does not decode, is not canonical, or is not what its entity names is no
-    rule on any replica, so leaving it out converges. One of a newer version is
-    a rule a newer replica applies, so forms of its operator are refused here
-    until this replica can read it, and every other form compiles. Not taken:
-    setting it aside too, by which two releases compile one form two ways. The
-    cost: a peer that can write can stop one operator, which it can also do with
-    a rule that disagrees.
+11. **What cannot be read is set aside, a newer version too. [mine, his to
+    decide]** Every other rule keeps working, and the operator's rules that this
+    release can read still apply. `SyntaxRules::unread` says which rules an
+    operator leads to that were set aside, so a compile can warn. The cost: two
+    releases can compile one form two ways. The alternative is to refuse the
+    forms of that operator until the replica is upgraded, by which a peer that
+    can write can stop an operator.
+12. **Rules that are bad only together are set aside together. [mine]** A cycle
+    of relations of authors' own through an `unless` or a fold takes out every
+    rule on it, so replicas that hold the same rules agree. Separately, a rule
+    that reads under an `unless`, by a pattern or into a fold what a rule with a
+    fold concludes is set aside, since the driver cannot evaluate it yet. An
+    author's commit that would cause either is refused.
+13. **A peer's rule is bounded. [mine]** 64 KiB for the value, and the bound on
+    work that #1696 sets for the numbering.
 
 ## What the review will test, answered first
 

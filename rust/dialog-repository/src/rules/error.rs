@@ -243,6 +243,14 @@ pub enum RuleError {
         /// The relations of the cycle.
         cycle: Vec<String>,
     },
+    /// The rule about syntax reads what a rule with a fold concludes, under an
+    /// `unless`, by a pattern of its value or into a fold of its own, which the
+    /// notation's driver does not evaluate yet. The rule that reads is set
+    /// aside, and stands again once no rule there gathers the relation.
+    ReadsGathered {
+        /// The relation.
+        relation: String,
+    },
     /// An index names the entity as a rule about syntax, and it holds none.
     Absent,
 }
@@ -365,6 +373,7 @@ impl RuleError {
             RuleError::SyntaxInLayer { .. } => "syntax-in-layer",
             RuleError::Misindexed { .. } => "misindexed",
             RuleError::SyntaxCycle { .. } => "cycle",
+            RuleError::ReadsGathered { .. } => "reads-gathered",
             RuleError::Absent => "absent",
         }
     }
@@ -385,6 +394,7 @@ impl RuleError {
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
                 | RuleError::SyntaxCycle { .. }
+                | RuleError::ReadsGathered { .. }
         )
     }
 
@@ -565,6 +575,11 @@ impl Display for RuleError {
                 "the rule closes a cycle through {} with an absence test or a fold, so each rule \
                  of the cycle is set aside",
                 cycle.join(" ")
+            ),
+            RuleError::ReadsGathered { relation } => write!(
+                f,
+                "the rule reads :{relation}, which a rule with a fold concludes, under an \
+                 `unless`, by a pattern or into a fold, which is not supported yet"
             ),
             RuleError::Absent => {
                 f.write_str("an index names it as a rule about syntax, and it holds none")

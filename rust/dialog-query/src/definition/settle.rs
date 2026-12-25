@@ -210,7 +210,12 @@ fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
     let turns = match constraint.is {
         _ if left != right => left,
         Comparison::Equal => {
-            let key = |side: &Shape| blanked(&shape(side)?.value()?);
+            // Where only the names tell the sides apart, they put them in some
+            // order, so that a premise said both ways is said twice.
+            let key = |side: &Shape| -> Result<_, WriteError> {
+                let side = shape(side)?.value()?;
+                Ok((blanked(&side)?, *side.reference().as_bytes()))
+            };
             key(&constraint.right)? < key(&constraint.left)?
         }
         is => matches!(is, Comparison::Greater | Comparison::GreaterOrEqual),

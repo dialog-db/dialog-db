@@ -75,6 +75,7 @@ pub struct SyntaxRule {
     concludes: BTreeSet<Relation>,
     reads: BTreeSet<Relation>,
     denies: BTreeSet<Relation>,
+    opens: BTreeSet<Relation>,
     gathers: bool,
 }
 
@@ -189,6 +190,7 @@ impl SyntaxRule {
         let mut operators = BTreeSet::new();
         let mut reads = BTreeSet::new();
         let mut denies = BTreeSet::new();
+        let mut opens = BTreeSet::new();
         for member in when {
             let (Member::Holds(premise) | Member::Unless(premise)) = member;
             let Premise::Fact(Fact { the, is, .. }) = premise else {
@@ -214,6 +216,9 @@ impl SyntaxRule {
                 reads.insert(the.clone());
                 if matches!(member, Member::Unless(_)) {
                     denies.insert(the.clone());
+                }
+                if !matches!(is, Shape::Term(_)) {
+                    opens.insert(the.clone());
                 }
             }
         }
@@ -254,6 +259,7 @@ impl SyntaxRule {
             concludes,
             reads,
             denies,
+            opens,
             gathers,
         })
     }
@@ -292,6 +298,12 @@ impl SyntaxRule {
     /// The relations among [`reads`](Self::reads) it says do not hold.
     pub fn denies(&self) -> &BTreeSet<Relation> {
         &self.denies
+    }
+
+    /// The relations among [`reads`](Self::reads) whose value it takes apart by
+    /// a pattern.
+    pub fn opens(&self) -> &BTreeSet<Relation> {
+        &self.opens
     }
 
     /// Whether it concludes a fold, which needs all of what it reads.
