@@ -80,17 +80,17 @@ pub const FEW: [usize; 2] = [60, 100];
 pub const FEW_CHAIN: usize = 30;
 
 /// Entities with a fact in each stored relation.
-const ENTITIES: usize = 40;
+pub(crate) const ENTITIES: usize = 40;
 
 /// How many trees each operation runs over, each of a seed of its own.
 pub const TREES: u64 = 4;
 
-fn concept(the: &str) -> Json {
+pub(crate) fn concept(the: &str) -> Json {
     json!({ "with": { "name": { "the": the, "as": "text:" } } })
 }
 
 /// The rule that `to` is `from`.
-fn copy(from: &str, to: &str) -> Result<DeductiveRule> {
+pub(crate) fn copy(from: &str, to: &str) -> Result<DeductiveRule> {
     let variable = |name: &str| json!({ "?": { "name": name } });
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": concept(to),
@@ -112,7 +112,7 @@ fn link_of(links: usize) -> String {
     }
 }
 
-fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
+pub(crate) fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
     Ok(Instruction::Assert(
         Fact {
             the: the.parse()?,
@@ -153,8 +153,9 @@ async fn fill_few(site: &Site, unused: usize) -> Result<Space> {
 }
 
 /// Fill `site` with a space whose primary declares `depth` layers and holds
-/// `unused` rules nothing reads. With no layer, the primary holds the chain.
-async fn fill(site: &Site, depth: usize, unused: usize) -> Result<Space> {
+/// `unused` rules nothing reads, and each layer `beside`. With no layer, the
+/// primary holds the chain.
+pub(crate) async fn fill(site: &Site, depth: usize, unused: usize, beside: usize) -> Result<Space> {
     let (operator, branch) = (&site.operator, &site.branch);
     let layers = &LAYERS[..depth];
     if !layers.is_empty() {
@@ -184,7 +185,7 @@ async fn fill(site: &Site, depth: usize, unused: usize) -> Result<Space> {
     }
     for (at, layer) in layers.iter().enumerate() {
         let layer: Entity = layer.parse()?;
-        for index in 0..UNUSED {
+        for index in 0..beside {
             let name = format!("{at}-{index}/name");
             copy(&format!("source-{name}"), &format!("unrelated-{name}"))?
                 .at(layer.clone())
@@ -211,7 +212,7 @@ async fn fill(site: &Site, depth: usize, unused: usize) -> Result<Space> {
     Ok(space)
 }
 
-async fn commit(stack: &Stack, operator: &Operator, changes: Changes) -> Result<()> {
+pub(crate) async fn commit(stack: &Stack, operator: &Operator, changes: Changes) -> Result<()> {
     stack
         .transaction()
         .integrate(changes)
@@ -232,7 +233,7 @@ fn moved(to: &str) -> Result<Changes> {
     Ok(changes)
 }
 
-async fn read(stack: &Stack, operator: &Operator, the: &str) -> Result<()> {
+pub(crate) async fn read(stack: &Stack, operator: &Operator, the: &str) -> Result<()> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("name".into(), Term::var("name"));
@@ -413,17 +414,17 @@ async fn operations(
     let outcome = async {
         let (space, operations, name) = match shape {
             Shape::Layers(depth) => (
-                fill(&site, depth, UNUSED_PRIMARY).await?,
+                fill(&site, depth, UNUSED_PRIMARY, UNUSED).await?,
                 Operation::ALL.as_slice(),
                 depth.to_string(),
             ),
             Shape::Lean(depth) => (
-                fill(&site, depth, 0).await?,
+                fill(&site, depth, 0, UNUSED).await?,
                 Operation::READS.as_slice(),
                 format!("{depth}-lean"),
             ),
             Shape::Bare => (
-                fill(&site, 0, UNUSED_PRIMARY).await?,
+                fill(&site, 0, UNUSED_PRIMARY, 0).await?,
                 Operation::BARE.as_slice(),
                 "0".to_string(),
             ),

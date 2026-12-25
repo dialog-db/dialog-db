@@ -121,8 +121,16 @@ and repeatable.
   engine can
   merge the ranges of the two fields or look the second up for each entity,
   which is a round trip after another.
+- **follow** (`src/follow.rs`): a replica that holds only the root does two
+  things, one after the other: a read or the first poll of a live query and
+  then the commit of a fact (`read-fact`, `poll-fact`), a read and then the
+  commit of a rule (`read-rule`), and two commits (`fact-fact`). Over no
+  layer, one and three, with 0, 30 and 400 rules nothing reads in the primary
+  and in each layer (`read-fact-3-400`), on demand and ahead. A phase is the
+  two together, and `:second` the round trips of the second alone, since what
+  the first leaves behind decides what the second waits for.
 
-`merge`, `layers`, `commit`, `documents` and `numbers` run on `none` alone: they exist
+`merge`, `layers`, `commit`, `documents`, `numbers` and `follow` run on `none` alone: they exist
 for the chain, which no link model changes.
 
 Each module's docs state what its phases read and write against the
@@ -147,7 +155,7 @@ DIALOG_TREE_FANOUT_N=5 cargo run -p dialog-soak --release -- run --network mobil
 
 The join, catch-up and writer scenarios seed the same space
 (`--entities`, `--commits`, `--members`) before their measured phases;
-`merge`, `layers`, `commit`, `documents` and `numbers` make spaces of their own and take
+`merge`, `layers`, `commit`, `documents`, `numbers` and `follow` make spaces of their own and take
 none of the three.
 
 Network presets: `none` (counts only), `localhost`, `broadband`, `mobile`
@@ -168,8 +176,8 @@ cargo run -p dialog-soak --release -- sweep --out-dir target/soak-new --fanouts 
 cargo run -p dialog-soak --release -- compare soak/baseline target/soak-new
 ```
 
-The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents,numbers`)
-over every profile (`merge`, `layers`, `commit`, `documents` and `numbers` over `none` alone), each
+The sweep runs every scenario (`--scenarios join,catchup,writer,merge,layers,commit,documents,numbers,follow`)
+over every profile (`merge`, `layers`, `commit`, `documents`, `numbers` and `follow` over `none` alone), each
 configuration three times, and keeps the median run. Under the default fixed seed the repeats must agree (the same seeded root,
 and on `none` the same requests, bytes, duplicates, blob opens and chain in
 every phase) or the sweep fails: something the seed does not reach moved the

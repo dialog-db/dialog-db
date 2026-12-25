@@ -56,11 +56,14 @@ pub enum Kind {
     /// A cold replica asks for the entities that hold one number
     /// ([`crate::numbers`]).
     Numbers,
+    /// A cold replica does a second thing after a first
+    /// ([`crate::follow`]).
+    Follow,
 }
 
 impl Kind {
     /// Every scenario, in sweep order.
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Join,
         Kind::CatchUp,
         Kind::Writer,
@@ -69,16 +72,22 @@ impl Kind {
         Kind::Commit,
         Kind::Documents,
         Kind::Numbers,
+        Kind::Follow,
     ];
 
     /// Whether the scenario runs over shaped links too. The merge, the
-    /// layers, the commit, the documents and the numbers exist for their
+    /// layers, the commit, the documents, the numbers and the pairs exist for their
     /// exact chains, which the unshaped profile counts; a sweep over a shaped
     /// one would have no baseline to gate.
     pub fn shaped(&self) -> bool {
         match self {
             Kind::Join | Kind::CatchUp | Kind::Writer => true,
-            Kind::Merge | Kind::Layers | Kind::Commit | Kind::Documents | Kind::Numbers => false,
+            Kind::Merge
+            | Kind::Layers
+            | Kind::Commit
+            | Kind::Documents
+            | Kind::Numbers
+            | Kind::Follow => false,
         }
     }
 
@@ -93,6 +102,7 @@ impl Kind {
             Kind::Commit => "commit",
             Kind::Documents => "documents",
             Kind::Numbers => "numbers",
+            Kind::Follow => "follow",
         }
     }
 }
@@ -106,7 +116,7 @@ impl FromStr for Kind {
             .find(|kind| kind.label() == name)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit, documents or numbers)"
+                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit, documents, numbers or follow)"
                 )
             })
     }
@@ -604,6 +614,7 @@ pub async fn run(scenario: Scenario) -> Result<Report> {
         Kind::Commit => crate::commit::phases(&scenario, &mut phases).await,
         Kind::Documents => crate::documents::phases(&scenario, &mut phases).await,
         Kind::Numbers => crate::numbers::phases(&scenario, &mut phases).await,
+        Kind::Follow => crate::follow::phases(&scenario, &mut phases).await,
     };
     unlink();
     let space = outcome?;
