@@ -148,8 +148,9 @@ enum Asked {
 }
 
 /// One negated fact takes no more round trips than a negation of each of its
-/// relations, nor than the read of a concept of both took before (`concept`, for each of [`ASKED`], on demand and ahead, as [`Asked`]
-/// lists them), and leaves out exactly what holds both.
+/// relations, nor than the read of a concept of both took before (`concept`,
+/// for each of [`ASKED`], on demand and ahead, as [`Asked`] lists them), and
+/// leaves out exactly what holds both.
 async fn no_dearer(layers: &[&str], concept: [[[u64; 4]; 2]; 4]) -> Result<()> {
     let layers: Vec<Entity> = layers
         .iter()
