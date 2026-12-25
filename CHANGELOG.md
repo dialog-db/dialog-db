@@ -821,7 +821,8 @@ What this changes for you:
   fetches the same blocks.
 - A commit stays all or nothing: refused for one layer, it moves no layer and
   not the primary, and the error is that of the first layer that fails, in the
-  order of the writes.
+  order of the writes. That layer alone is then set aside; what was found out
+  about the layers behind it is dropped, and they read as before.
 
 Why: what one layer's writes read does not depend on what another's do, so
 nothing has to wait.
