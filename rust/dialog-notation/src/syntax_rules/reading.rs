@@ -27,10 +27,10 @@ const SETS: usize = 16;
 /// How many rules the sets an environment holds have in all: a rule read
 /// takes about a quarter of a megabyte, with what the driver keeps of the
 /// forms it was asked about. A set of more is read at each check.
-const RULES: usize = 256;
+pub(super) const RULES: usize = 256;
 
 /// What an environment holds [`Readings`] under.
-const HELD: &str = "dialog-notation/syntax-rules";
+pub(super) const HELD: &str = "dialog-notation/syntax-rules";
 
 /// Why the driver refuses each rule it read by itself, `None` for one it
 /// does not refuse.
@@ -45,6 +45,14 @@ pub(super) struct Reading {
     pub(super) refused: BTreeMap<Entity, String>,
     /// What is known of rules of the set read by themselves.
     alone: Alone,
+}
+
+impl Reading {
+    /// Whether the driver refuses none of the rules, by itself or beside the
+    /// others.
+    pub(super) fn is_whole(&self) -> bool {
+        self.refused.is_empty() && self.alone.values().all(Option::is_none)
+    }
 }
 
 /// What tells a set of rules from another.
@@ -140,7 +148,7 @@ impl Readings {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use anyhow::Result;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use dialog_peer::{Peer, Session};
@@ -152,14 +160,15 @@ mod tests {
     use super::*;
     use crate::{Analyzer, Syntax, apply, phase};
 
-    type Env = Peer<VolatileSpace, Session>;
+    pub(in crate::syntax_rules) type Env = Peer<VolatileSpace, Session>;
 
-    const CLAIMS: &str = "(claim (:app/greeting text) :demo.app/greeting)
+    pub(in crate::syntax_rules) const CLAIMS: &str =
+        "(claim (:app/greeting text) :demo.app/greeting)
         (claim (:app/name text) :demo.app/name)";
 
     const USE: &str = "(app/greet person:1 \"hello\")";
 
-    fn greet(relation: &str) -> String {
+    pub(in crate::syntax_rules) fn greet(relation: &str) -> String {
         format!(
             "(deduce {{
               :when   #{{(?f :syntax/form `(app/greet ?who ?what))}}
@@ -191,11 +200,11 @@ mod tests {
         Ok(defined(&read.core, &attributes(&[]))?)
     }
 
-    fn tree(text: &str) -> Result<Syntax> {
+    pub(in crate::syntax_rules) fn tree(text: &str) -> Result<Syntax> {
         Ok(crate::parse(text)?.remove(0))
     }
 
-    async fn opened() -> Result<(Env, Branch)> {
+    pub(in crate::syntax_rules) async fn opened() -> Result<(Env, Branch)> {
         let (env, peer) = test_session_with_peer().await;
         let repository = test_repo(&env, &peer).await;
         let branch = repository.branch("main").open().perform(&env).await?;
@@ -209,7 +218,11 @@ mod tests {
         Ok(())
     }
 
-    async fn store(branch: &Branch, rule: SyntaxRule, env: &Env) -> Result<()> {
+    pub(in crate::syntax_rules) async fn store(
+        branch: &Branch,
+        rule: SyntaxRule,
+        env: &Env,
+    ) -> Result<()> {
         #[allow(deprecated)]
         (branch.transaction().assert(rule).commit().publish())
             .perform(env)
@@ -217,7 +230,7 @@ mod tests {
         Ok(())
     }
 
-    fn read(env: &Env) -> usize {
+    pub(in crate::syntax_rules) fn read(env: &Env) -> usize {
         Readings::of(env).kept().read
     }
 

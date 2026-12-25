@@ -69,8 +69,9 @@ type Place = (Relation, Entity);
 
 /// The rules about syntax read so far of one revision of a branch.
 ///
-/// Opened by [`Branch::syntax_rules`].
-#[derive(Debug)]
+/// Opened by [`Branch::syntax_rules`]. A clone holds what was read, and reads
+/// on by itself.
+#[derive(Clone, Debug)]
 pub struct SyntaxRules {
     /// The branch, at the revision read.
     at: Source,

@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
         }
         ["stored", rules, document] => stored_cost::run(rules.parse()?, document),
         _ => anyhow::bail!(
-            "expander_corpus cost RULES [STEP [FORMS]] | stored RULES none|WORDS|chain|sets"
+            "expander_corpus cost RULES [STEP [FORMS]] | stored RULES none|WORDS|chain|spare|sets"
         ),
     }
 }
