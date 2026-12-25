@@ -315,7 +315,10 @@ async fn merges_past_a_dropped_base<S: PeerSpace>(
     )]));
     let made: Result<_, CommitError> = commit.merge().perform(&two.env).await;
     made?;
-    assert!(two.holes().await?.is_empty(), "the merge with the head that won");
+    assert!(
+        two.holes().await?.is_empty(),
+        "the merge with the head that won"
+    );
     lines.meet(two).await
 }
 
