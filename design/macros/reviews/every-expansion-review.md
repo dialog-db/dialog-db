@@ -11,7 +11,20 @@ and run with `cargo test -p dialog-notation --test zz_probe -- --nocapture`.
 The probe prints; it asserts nothing. The outcomes below were the same under
 both evaluators unless one is named.
 
-Verdict: **not ready**. F1 to F3 first. F4 needs a decision.
+Verdict at `3aa3670b`: **not ready**. F1 to F3 first. F4 needs a decision.
+
+**Second look, at `9b8c871c`: F1, F2, F3, F5, F6 and F7 are fixed**, by the same
+probe under both evaluators. The new spelling of a rule adds no cost to reading
+a rule of 6 to 96 alike premises beyond the noise. Open:
+
+- F4, with the maintainer. The changelog now says what still stops a text.
+- F3 in part: one rule with no `:name` still makes every compile tell the rules
+  apart, the second compile F3 is about: with 60 unnamed rules, 344 to 358 ms
+  to read and expand one form, against 70 to 100 ms with 60 named ones.
+- F8, not looked into by either side.
+- Its full suites and instruction counts, which were still running.
+
+What follows is the first look.
 
 ## Must fix
 

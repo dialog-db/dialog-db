@@ -611,3 +611,36 @@ async fn joint() -> Result<()> {
     .await?;
     Ok(())
 }
+#[test]
+fn sixth() {
+    let c = "(claim (:app/p* any) :demo.app/p)\n(claim (:app/q* any) :demo.app/q)\n";
+    for (label, two) in [("each read twice", true), ("each read once", false)] {
+        for n in [6usize, 16, 32, 64, 96] {
+            let body: String = (0..n)
+                .map(|i| {
+                    format!(" (?t :app/p* ?v{i})")
+                        + &if two {
+                            format!(" (?t :app/q* ?v{i})")
+                        } else {
+                            String::new()
+                        }
+                })
+                .collect();
+            let t = format!(
+                "{c}(deduce (?f :syntax/expansion* `(app/z ?t)) :name :app/r (?f :syntax/form `(app/w ?t)){body})"
+            );
+            let a = std::time::Instant::now();
+            let r = Rules::read_by(&t, Eval::Inverted);
+            println!(
+                "&& {label} {n}: {} bytes, {:?} {}",
+                t.len(),
+                a.elapsed(),
+                r.err().map_or("ok".into(), |e| e
+                    .to_string()
+                    .chars()
+                    .take(120)
+                    .collect::<String>())
+            );
+        }
+    }
+}
