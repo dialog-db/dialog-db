@@ -52,6 +52,8 @@ mod conformance;
 mod core_form;
 #[path = "core_writes.rs"]
 mod core_writes;
+#[path = "cycle_pick.rs"]
+mod cycle_pick;
 #[path = "deep_chain.rs"]
 mod deep_chain;
 #[path = "deep_keyed_chain.rs"]
@@ -302,6 +304,8 @@ mod view;
 mod view_shapes;
 #[path = "views.rs"]
 mod views;
+#[path = "whole_record.rs"]
+mod whole_record;
 #[path = "within.rs"]
 mod within;
 #[path = "writes.rs"]
