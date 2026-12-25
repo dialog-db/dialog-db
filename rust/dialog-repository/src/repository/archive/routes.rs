@@ -125,15 +125,18 @@ pub(crate) async fn once_asked<Read: Future>(
     read: Read,
     ahead: impl Future<Output = ()>,
 ) -> Read::Output {
-    let before = routes.asked();
+    let asked = routes.asked();
+    let ahead = async {
+        asked.await;
+        ahead.await;
+    };
     let (mut read, mut ahead) = (pin!(read), pin!(ahead));
-    let (mut asked, mut ended) = (false, false);
+    let mut ended = false;
     poll_fn(|context| {
         if let Poll::Ready(answer) = read.as_mut().poll(context) {
             return Poll::Ready(answer);
         }
-        asked |= routes.asked() != before;
-        if asked && !ended {
+        if !ended {
             ended = ahead.as_mut().poll(context).is_ready();
         }
         Poll::Pending
@@ -228,7 +231,7 @@ mod tests {
         let turn = Kept::new(0);
         let read = async {
             stored(3).await;
-            routes.note_asked();
+            routes.ask();
             poll_fn(|context| {
                 turn.set(turn.get() + 1);
                 context.waker().wake_by_ref();
@@ -249,7 +252,7 @@ mod tests {
     async fn it_does_not_wait_for_what_is_ahead() {
         let routes = Routes::new();
         let read = async {
-            routes.note_asked();
+            routes.ask();
             stored(1).await
         };
         assert_eq!(once_asked(&routes, read, pending()).await, "read");

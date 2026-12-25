@@ -2273,11 +2273,7 @@ What this changes for you:
 - A fact a pull brings in a durable layer fires the effects on it, at the
   first commit through the stack after the pull, as one in the primary does.
   It fired nothing itself, and was read when another premise came. An
-  `induce` fires on it too. Two cases still lose it
-  ([#1370](https://github.com/dialog-db/dialog-db/issues/1370)): a commit on
-  the branch alone made between the pull and that commit, and a layer whose
-  tree does not read then, as on a replica that is offline. The commit
-  lands, and the layer is logged. Where both replicas wrote the layer, that
+  `induce` fires on it too. Where both replicas wrote the layer, that
   first commit reads both sides; one after it reads one side alone until the
   two are merged, and an effect that needed the other loses its firing, as
   before.
@@ -6136,6 +6132,72 @@ Why: layers are written under the `dialog.` namespace, which nothing an applicat
 #### Compatibility and migration
 
 - Nothing stored changes, and nothing is rewritten. Pointers the stack wrote before stay as they are and read as before. A pointer an application or a rule wrote earlier that names a tree this replica can read is used as before; one naming a tree it cannot read is now reported, and when it is the layer's newest the layer stands at it and refuses reads and writes that take it, where the stack failed to open. A stored rule whose head writes a pointer stays stored and its firings are set aside. An older release reads what this one writes; it would still accept an application's pointer write. A peer's pointer at a tree no replica holds still fails a pull that follows a download asking for it (`PullError::Unbrought`), as an older release's pull failed; a `MinimalRanges` pull lands it by reference, and the layer then stands at it when it is the newest. A pointer written beside a claim this replica cannot read is the same two facts an older release reads, and the revisions minted while such a claim stands carry an origin an older release reads as any other writer's; an older release that takes such a primary elects one claim under `last` and, on its next write into the layer, supersedes the other, as it did before. A head an older release published with a plain `Branch::push`, naming a tree it never uploaded, stays as it is: no command of this release uploads that tree by itself. Replicas of this release that adopt that claim stand the layer at it and refuse writes into the layer, `LayerUnread`, while their commits into the primary land, where an older release failed every commit. Once the replica that holds the tree upgrades and writes into the layer again, its push carries the new tree whole, since the remote does not hold the tree of the claim it replaces, and the layer reads whole from there. A remote an older release left holding a tree's root without blocks under it is not repaired: a push of this release takes a root the remote holds to stand for the whole tree.
+
+### What a durable layer receives fires its effects, whatever commit comes first
+
+For [#1370](https://github.com/dialog-db/dialog-db/issues/1370).
+
+A fact a pull brings in a durable layer fires the effects on it at the first
+commit through the stack. Two commits could take that firing away: one on
+the branch alone, which reads no layer, and one through the stack while a
+layer's tree does not read, as on a replica that is offline. Both moved the
+mark that says how far the rules ran past what they had not run over. Such a
+commit now writes down what is owed, and the first commit that can read it
+fires it, once.
+
+What this changes for you:
+
+- What a layer received fires at the first commit through a stack at which
+  the layer reads, however many commits came before.
+- The effects stored in a layer that does not read wait with it. At the first
+  commit at which it reads they run over what the primary and every layer
+  came to hold meanwhile, what this replica wrote there included, and over
+  nothing older. The effects of every other layer fire as usual.
+- What a commit writes into a session or memory layer, or sends as a command,
+  while a layer does not read is not kept for that layer's effects.
+- A commit on the branch alone reads no layer, so an effect stored in one
+  does not fire on what such a commit writes, as before. The exception is an
+  effect whose layer was away already: it runs later over everything written
+  since it last ran, and cannot leave that commit out.
+- A layer two replicas moved is pointed at two trees, and one may not read.
+  The effects the other holds go on, and those only the unread one holds wait
+  for it. What ran is known by effect, so none runs again over what it ran
+  over, whichever tree holds it later, and none waits for another layer that
+  is away.
+- A tree the rules already ran over may be gone, held by no store. What
+  arrived since cannot then be told from what they ran over: none of it
+  fires, it is logged, and the rules go on from where the layer stands. That
+  is for good, even where the remote is sent the tree later. Where the tree
+  could not be asked for now, it waits.
+- A layer withdrawn while something of it is owed is owed nothing after the
+  next commit through a stack. Declared again, it fires on what arrives from
+  then on.
+- An effect of a layer can fire a second time where another handle commits on
+  the branch between the first writer's head and its mark, as an effect of
+  the primary can, before and after this change.
+- A commit that owes nothing writes nothing more. One that does makes one
+  more local write.
+- The first commit through a stack after such a pull takes fewer round
+  trips: where the commit's own facts land, and what the effects the pull
+  wakes read, is read beside what the layers received. This holds for the
+  rows that still wait in the root of a layer's tree, as those of a small
+  pull do. What a larger pull brought besides is read ahead once it is known,
+  for up to 1,024 facts of it, and beyond that an effect reads as it fires. A
+  pull that wakes no effect reads nothing for one, and nothing is read ahead
+  where this replica holds what the layers received.
+
+Why: what a replica received should not go unanswered for the order in which
+its commits happened to come.
+
+#### Compatibility and migration
+
+- A replica keeps what is owed in a local cell of its own, `owed`, beside the
+  mark. It is not synced, nothing stored is rewritten, and there is nothing
+  to run.
+- An older release does not read the cell. It moves the mark and leaves the
+  cell, and what the cell holds then counts for nothing: what was owed is
+  lost, as that release loses it, and nothing fires twice.
+- What an older release already passed over does not fire after the upgrade.
 
 ### Breaking: a view is written `(view/html …)`, a display macro that expands to a concept
 

@@ -10,6 +10,7 @@ use futures_util::future::join_all;
 use futures_util::join;
 use thiserror::Error;
 
+use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::resolve::resolve;
 use crate::repository::branch::transaction::ahead::{foretell_dispatch, foretell_pointer};
 use crate::repository::branch::transaction::{Reads, probe_lines};
@@ -290,9 +291,13 @@ impl SyncStack<'_> {
         // What that dispatch reads first is known here, so it is asked for
         // beside the merges, where the sync asks a remote for anything.
         if moved || every.iter().any(|line| !line.contested.is_empty()) {
+            let declarations = Declarations::none();
             let reads = Reads {
                 composite: &composite,
                 durables: &every,
+                stacked: true,
+                asleep: &[],
+                declarations: &declarations,
             };
             let ahead = async { Box::pin(foretell_dispatch(view.clone(), reads, env)).await };
             once_asked(&Routes::of(env), Box::pin(landing), ahead).await?;

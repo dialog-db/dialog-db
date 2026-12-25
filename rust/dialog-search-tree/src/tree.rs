@@ -582,6 +582,39 @@ where
         }
     }
 
+    /// The keys that wait in the buffers of the root, in key order, where
+    /// this replica holds the root: nothing is fetched. `None` where it does
+    /// not, or where the root is a leaf.
+    ///
+    /// A write lands in these buffers and leaves them only when a flush
+    /// pushes it down, so of what one tree received since another they hold
+    /// the newest part, and all of it while that is little.
+    pub async fn root_buffered<Env>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<Vec<Vec<u8>>>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return Ok(None);
+        };
+        let reading = self.reading.clone().locally();
+        let read = reading.read::<PersistentNode<Key, Value>>(root);
+        let Some(node) = read.perform(env).await? else {
+            return Ok(None);
+        };
+        let NodeBody::Index(index) = node.body() else {
+            return Ok(None);
+        };
+        let mut buffered = Vec::new();
+        index.any_novelty_key::<Key>(|key| {
+            buffered.push(key.to_vec());
+            false
+        })?;
+        Ok(Some(buffered))
+    }
+
     /// Returns an async stream over entries with keys within the provided
     /// range.
     ///

@@ -14,8 +14,10 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::future::{Future, poll_fn};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::task::Poll;
 
 use dialog_capability::Did;
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Holds, held_key};
@@ -86,7 +88,7 @@ type Noted = Arc<Mutex<Vec<(NetworkAddress, Did, HashSet<Blake3Hash>)>>>;
 #[derive(Clone, Default)]
 pub struct Routes {
     inner: Arc<Mutex<Registry>>,
-    /// The blocks asked of a remote so far (see [`asked`](Self::asked)).
+    /// How many blocks were asked of a remote.
     asked: Arc<AtomicU64>,
 }
 
@@ -141,18 +143,6 @@ impl Routes {
         env.hold(key().to_string(), Arc::new(self.clone()));
     }
 
-    /// How many blocks reads through these routes have asked a remote for,
-    /// of any subject: it moves as a read is about to wait for one, and not
-    /// when the local store answers, however long that takes.
-    pub fn asked(&self) -> u64 {
-        self.asked.load(Ordering::Relaxed)
-    }
-
-    /// Note that a block is about to be asked of a remote.
-    pub fn note_asked(&self) {
-        self.asked.fetch_add(1, Ordering::Relaxed);
-    }
-
     fn lock(&self) -> MutexGuard<'_, Registry> {
         self.inner
             .lock()
@@ -197,6 +187,24 @@ impl Routes {
             id,
             noted,
         }
+    }
+
+    /// Say that a block is asked of a remote: what a hydration says before
+    /// it asks.
+    pub fn ask(&self) {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Wait until a block is asked of a remote, from this call on: for work
+    /// that pays only beside a round trip. This wakes nobody, so it is polled
+    /// together with the work that asks, after it.
+    pub fn asked(&self) -> impl Future<Output = ()> + use<> {
+        let asked = self.asked.clone();
+        let before = asked.load(Ordering::Relaxed);
+        poll_fn(move |_| match asked.load(Ordering::Relaxed) == before {
+            true => Poll::Pending,
+            false => Poll::Ready(()),
+        })
     }
 
     /// Say that `subject`'s repository at `address` served `block`: what a
@@ -340,6 +348,7 @@ mod tests {
 
     use super::*;
     use dialog_capability::did;
+    use std::task::{Context, Waker};
 
     struct Fixed(Did, Vec<Route>);
 
@@ -353,16 +362,6 @@ mod tests {
         fn routes(&self) -> Vec<Route> {
             self.1.clone()
         }
-    }
-
-    /// Clones share the count of what was asked of a remote.
-    #[dialog_common::test]
-    fn it_counts_what_was_asked_of_a_remote() {
-        let routes = Routes::new();
-        let clone = routes.clone();
-        assert_eq!(routes.asked(), 0);
-        clone.note_asked();
-        assert_eq!(routes.asked(), 1);
     }
 
     fn unavailable(name: &str) -> Route {
@@ -441,5 +440,17 @@ mod tests {
         assert!(!later.by(&one, &subject, &block), "served to another");
         drop(served);
         assert_eq!(routes.lock().noting.len(), 1, "an ended one is forgotten");
+    }
+
+    #[dialog_common::test]
+    fn it_waits_for_a_block_asked_after_it() {
+        let routes = Routes::new();
+        routes.ask();
+        let mut asked = Box::pin(routes.asked());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(asked.as_mut().poll(&mut context).is_pending());
+        // A clone shares the registry, as every reader of an environment does.
+        routes.clone().ask();
+        assert!(asked.as_mut().poll(&mut context).is_ready());
     }
 }

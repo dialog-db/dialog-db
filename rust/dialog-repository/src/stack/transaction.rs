@@ -268,7 +268,7 @@ impl StackPublish<&Branch> {
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
         let batch = Box::pin(self.commit.perform(env)).await?;
-        batch.publish().perform(env).await
+        Box::pin(batch.publish().perform(env)).await
     }
 }
 
@@ -278,7 +278,7 @@ impl StackPublish<TransactionBatch> {
     /// [`StackBatchPublish::perform`].
     pub async fn perform<Env: StackEnv>(self, env: &Env) -> Result<InvocationReport, CommitError> {
         let batch = Box::pin(self.commit.perform(env)).await?;
-        batch.publish().perform(env).await
+        Box::pin(batch.publish().perform(env)).await
     }
 }
 
