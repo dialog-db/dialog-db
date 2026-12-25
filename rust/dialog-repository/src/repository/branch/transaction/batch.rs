@@ -160,7 +160,7 @@ pub struct TransactionBatch {
     /// retract that only it holds: retracted from it once the publish
     /// lands, so what a transaction read is what its publish leaves.
     overlay: Ephemeral,
-    overlay_retractions: Vec<Fact>,
+    overlay_retractions: Vec<Withdrawn>,
     /// The stack the chain was committed through, as its last link read
     /// it. [`transaction`](Self::transaction) carries it to where the
     /// chain leaves the layers and hands it to the next link; the publish
@@ -198,6 +198,21 @@ pub struct TransactionBatch {
     /// what the stack's layer names stand for (see
     /// [`layout`](crate::stack::layout)).
     declared: Vec<Written>,
+}
+
+/// Facts a link of a chain retracts from the session overlay.
+struct Withdrawn {
+    /// How many ticks of the chain's shares come before them: what those
+    /// write into the session, these take out again.
+    after: usize,
+    facts: Vec<Fact>,
+}
+
+impl Withdrawn {
+    /// `facts`, retracted after `after` ticks; none for no fact.
+    fn after(after: usize, facts: Vec<Fact>) -> Option<Self> {
+        (!facts.is_empty()).then_some(Self { after, facts })
+    }
 }
 
 /// The facts `changes` retracts that `overlay` holds. A transaction's
@@ -339,11 +354,52 @@ impl TransactionBatch {
     /// published, until a link declares the layer again. A durable layer an
     /// earlier link declares that the stack did not hold is not among them:
     /// the stack builds it once the chain publishes.
+    ///
+    /// On a chain committed on the branch alone it reads the branch's
+    /// session overlay as it stands now, as the chain leaves it.
     pub fn transaction(mut self) -> Transaction<TransactionBatch> {
+        // Again: the session may have moved since the last link.
+        self.read_session();
         match self.carried() {
             Some(stack) => Transaction::on(self).with_stack(stack),
             None => Transaction::on(self),
         }
+    }
+
+    /// Read the branch's session overlay under the staged view, as a commit
+    /// on the branch does: what a later link and a read of the batch read of
+    /// it is what the publish of the chain so far would leave. It is the
+    /// overlay itself, shared, while no link has moved it.
+    fn read_session(&mut self) {
+        // Through a stack `session:` is the stack's own layer, not the
+        // branch's overlay, and no link writes into this one.
+        let own = session_layer();
+        let written =
+            self.stack.is_none() && self.shares.iter().flatten().any(|(layer, _)| *layer == own);
+        if self.overlay_retractions.is_empty() && !written {
+            self.snapshot.read_under(self.overlay.clone());
+            return;
+        }
+        let session = self.overlay.extending(Changes::new());
+        let (memories, shares) = if written {
+            (vec![(own, session.clone())], self.shares.clone())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        // As in the publish, nothing here can fail today: an asset and a
+        // layer declaration in `session:` were refused or set aside before
+        // the link was minted.
+        if let Err(error) = land_chain(
+            &session,
+            &self.overlay_retractions,
+            &memories,
+            None,
+            shares,
+            &self.commits,
+        ) {
+            tracing::warn!(%error, "a batch's session writes are not read by its next link");
+        }
+        self.snapshot.read_under(session);
     }
 
     /// The stack the chain was committed through, for its next link, with
@@ -362,15 +418,9 @@ impl TransactionBatch {
     /// sync's merge names, were the first link's, and are not read again.
     fn carried(&mut self) -> Option<StackContext> {
         let stack = self.stack.as_mut()?;
-        let overlay = if self.overlay_retractions.is_empty() {
-            self.overlay.clone()
-        } else {
-            self.overlay
-                .extending(retractions(self.overlay_retractions.iter().cloned()))
-        };
-        let primary = self.snapshot.under(overlay.clone());
+        let overlay = self.snapshot.overlay().clone();
         if let Some(source) = stack.composite.sources.first_mut() {
-            *source = Live::Snapshot(&primary).pin().into_source();
+            *source = Live::Snapshot(&self.snapshot).pin().into_source();
         }
         if !self.durables.is_empty() {
             let mut stands = stack.pinned.clone();
@@ -592,9 +642,15 @@ impl BatchPublish {
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
-            retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
-            apply_shares(&memories, registry, shares, &commits)?;
+            land_chain(
+                &overlay,
+                &overlay_retractions,
+                &memories,
+                registry,
+                shares,
+                &commits,
+            )?;
             land()?;
             if let Some(stack) = &stack {
                 schedule(stack, false, wrote);
@@ -609,12 +665,20 @@ impl BatchPublish {
             .and_then(|(_, record)| record.parents.first().cloned());
         head.publish(tip.clone(), env).await?;
         settle()?;
-        retract_from_overlay(&overlay, overlay_retractions)?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
         // tick lands as its own instant, in the order the ticks ran.
+        // What a link retracted of the session is taken out where that link
+        // stood among them.
         let wrote = writes(&shares);
-        apply_shares(&memories, registry, shares, &commits)?;
+        land_chain(
+            &overlay,
+            &overlay_retractions,
+            &memories,
+            registry,
+            shares,
+            &commits,
+        )?;
         if let Some(stack) = &stack {
             schedule(stack, true, wrote);
         }
@@ -871,10 +935,20 @@ impl Transaction<TransactionBatch> {
         // The batch owns its snapshot, so nothing else moves it: pinning
         // it per query reads the chain tip.
         let view = Live::Snapshot(&self.line.snapshot).pin();
-        let Some(stack) = &self.stack else {
-            return TransactionQuery::new(view, self.layers());
+        let mut composite = match &self.stack {
+            Some(stack) => stack.composite.clone(),
+            // Over no stack, a share of `session:` is read as the branch's
+            // session overlay with it applied, as for a branch.
+            None if self
+                .changes
+                .shares()
+                .iter()
+                .any(|(layer, _)| *layer == session_layer()) =>
+            {
+                Composite::of(view.to_source())
+            }
+            None => return TransactionQuery::new(view, self.layers()),
         };
-        let mut composite = stack.composite.clone();
         let layers = self.layers_over(&mut composite);
         TransactionQuery::new(view, layers).over(composite)
     }
@@ -919,6 +993,7 @@ impl TransactionCommit<&Branch> {
         let branch = self.line;
         let mut batch = Box::pin(self.stage(env)).await?;
         batch.snapshot.stage_on(branch);
+        batch.read_session();
         Ok(batch)
     }
 
@@ -1077,7 +1152,7 @@ impl TransactionCommit<&Branch> {
                 shares,
                 memories,
                 overlay,
-                overlay_retractions: retractions,
+                overlay_retractions: Vec::from_iter(Withdrawn::after(0, retractions)),
                 stack,
                 base: root,
                 absorbed: 0,
@@ -1114,7 +1189,7 @@ impl TransactionCommit<&Branch> {
                     shares,
                     memories,
                     overlay,
-                    overlay_retractions: retractions,
+                    overlay_retractions: Vec::from_iter(Withdrawn::after(0, retractions)),
                     stack,
                     base: root,
                     absorbed: 0,
@@ -1175,7 +1250,7 @@ impl TransactionCommit<TransactionBatch> {
             _ => None,
         };
         let amending = amend.is_some();
-        let retractions = overlay_retractions(&self.changes, &batch.overlay);
+        let retractions = overlay_retractions(&self.changes, batch.snapshot.overlay());
         let staged = take(&mut batch.durables);
         let written = written_layers(self.stack.as_ref(), &self.changes);
 
@@ -1218,8 +1293,10 @@ impl TransactionCommit<TransactionBatch> {
             Some(ticks) => *ticks += shares.len(),
             None => batch.commits.push(shares.len()),
         }
+        batch
+            .overlay_retractions
+            .extend(Withdrawn::after(batch.shares.len(), retractions));
         batch.shares.extend(shares);
-        batch.overlay_retractions.extend(retractions);
 
         if let Outcome::Minted(minted) = outcome {
             let Minted {
@@ -1249,6 +1326,7 @@ impl TransactionCommit<TransactionBatch> {
             batch.chain.push((version, record));
             batch.context = context;
         }
+        batch.read_session();
         Ok(batch)
     }
 }
@@ -1287,28 +1365,69 @@ pub(super) fn apply_shares(
     ticks: Vec<Vec<(Entity, Changes)>>,
     commits: &[usize],
 ) -> Result<(), CommitError> {
-    let numbered = commits.iter().flat_map(|ticks| {
+    for (shares, written) in ticks.into_iter().zip(moments(commits)) {
+        land_tick(memories, registry, shares, written)?;
+    }
+    Ok(())
+}
+
+/// [`apply_shares`], with what the links of a chain retracted from the
+/// session `overlay` taken out of it where each link stood among the ticks:
+/// after what the links before it wrote, and before what it and those after
+/// it did, as their commits one at a time leave it.
+fn land_chain(
+    overlay: &Ephemeral,
+    withdrawn: &[Withdrawn],
+    memories: &[(Entity, Ephemeral)],
+    registry: Option<&Registry>,
+    ticks: Vec<Vec<(Entity, Changes)>>,
+    commits: &[usize],
+) -> Result<(), CommitError> {
+    let mut withdrawn = withdrawn.iter().peekable();
+    for (at, (shares, written)) in ticks.into_iter().zip(moments(commits)).enumerate() {
+        while let Some(gone) = withdrawn.next_if(|gone| gone.after <= at) {
+            retract_from_overlay(overlay, gone.facts.clone())?;
+        }
+        land_tick(memories, registry, shares, written)?;
+    }
+    for gone in withdrawn {
+        retract_from_overlay(overlay, gone.facts.clone())?;
+    }
+    Ok(())
+}
+
+/// The time each tick is written at, of commits that wrote as many ticks as
+/// `commits` says: one time a commit.
+fn moments(commits: &[usize]) -> impl Iterator<Item = Moment> + '_ {
+    commits.iter().flat_map(|ticks| {
         let written = Moment::next();
         repeat_n(written, *ticks)
-    });
-    for (shares, written) in ticks.into_iter().zip(numbered) {
-        for (layer, changes) in shares {
-            if let Some((_, memory)) = memories.iter().find(|(held, _)| *held == layer) {
-                // A discovery record written into the stack's own layer
-                // opens the layer it names, as a write into it would.
-                if let Some(registry) = registry.filter(|_| layer == session_layer()) {
-                    for named in discovered(&changes) {
-                        if is_session(&named) {
-                            registry.bind_session(&named);
-                        } else {
-                            registry.bind_channel(&named);
-                        }
+    })
+}
+
+/// Land one tick's `shares`, as [`apply_shares`] says.
+fn land_tick(
+    memories: &[(Entity, Ephemeral)],
+    registry: Option<&Registry>,
+    shares: Vec<(Entity, Changes)>,
+    written: Moment,
+) -> Result<(), CommitError> {
+    for (layer, changes) in shares {
+        if let Some((_, memory)) = memories.iter().find(|(held, _)| *held == layer) {
+            // A discovery record written into the stack's own layer
+            // opens the layer it names, as a write into it would.
+            if let Some(registry) = registry.filter(|_| layer == session_layer()) {
+                for named in discovered(&changes) {
+                    if is_session(&named) {
+                        registry.bind_session(&named);
+                    } else {
+                        registry.bind_channel(&named);
                     }
                 }
-                memory.apply_at(changes, written)?;
-            } else if let Some(registry) = registry.filter(|_| is_session(&layer)) {
-                registry.bind_session(&layer).apply_at(changes, written)?;
             }
+            memory.apply_at(changes, written)?;
+        } else if let Some(registry) = registry.filter(|_| is_session(&layer)) {
+            registry.bind_session(&layer).apply_at(changes, written)?;
         }
     }
     Ok(())
