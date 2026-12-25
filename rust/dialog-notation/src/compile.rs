@@ -60,6 +60,10 @@ use crate::syntax::{self, Parameters, Syntax};
 pub enum Step {
     /// Facts to assert.
     Assert(ConceptStatement),
+    /// A fact about a definition under `dialog.meta/`, said on its form
+    /// with a key of no namespace, `@name :todo/card`: the engine's own to
+    /// write.
+    Relate(crate::relate::Meta),
     /// Facts to retract.
     Retract(ConceptStatement),
     /// A command to issue: facts that hold for one round.
@@ -2405,7 +2409,7 @@ fn shape(
             }
             // `(?a ?b)` is the list of what it holds, another value than
             // the tuple.
-            Syntax::Application(..) => {
+            Syntax::Application(..) | Syntax::Said(..) => {
                 if let Some(items) = node.as_list() {
                     return sequence(node, ListPattern::new, items, name, open);
                 }

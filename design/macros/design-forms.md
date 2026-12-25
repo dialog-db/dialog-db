@@ -202,6 +202,20 @@ Irakli, 2026-11-11: `(todo ?t state: :open)` is sugar for `(todo {of: ?t state: 
 
 Open: the empty label and how a set is written. No set is built: nothing in the prelude or the examples writes one.
 
+## Built: `@key value` says something of a form
+
+Decided by Irakli, 2026-12-24, in place of labels, and built for #1464 with the comma of #1497. A relation written among a form's parts is about the form and is none of its parts:
+
+```clj
+(deduce (?t :todo/loud ?x) (?t :todo/title ?x) @name :todo/loudly @doc/tag* :greeting, :lobby)
+```
+
+- The tree is a node around the application, `Syntax::Said(form, relations)`. It is taken off before the form is analyzed, so the way to a part, what the form expands to and the identity of what it defines are the same with it and without it.
+- Once the form is compiled there is a fact for each value on each definition the form gave: a rule's entity, a concept's, a claim's attribute's. `@name` is `dialog.meta/name`, which the core records as the engine's own, since `dialog.` is closed to a transaction and a rule. `@my/name` is a fact as an `assert` writes one, and is checked as one.
+- A key of several values is starred, and a comma stands between its values. Inside `[…]`, `{…}` and `#{…}` a comma is a blank. Every other comma is refused.
+- It is refused on a form inside another, in a quoted form too: no rule about syntax reads or writes one yet.
+- Two forms that say different names of one rule leave it both.
+
 ## The syntax tree
 
 Irakli, 2026-11-11: parsing transforms notation into a syntax tree, and the tree is kept in the data model, in maps where they fit and lists and tuples where those do. His example:
