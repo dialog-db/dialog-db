@@ -2652,9 +2652,10 @@ disagree the rule is a mistake, and its author is told of it.
 - Nothing stored is rewritten, no rule's identity moves, and there is nothing
   to run. A stored rule that ties a variable so is set aside on read:
   `dialog.rule/invalid` and `dialog.rule/error` say why, and every other rule
-  answers as before. An older release still reads it and answers with the
-  rounded number. To replace it, retract it and write the number or the type
-  that was meant.
+  answers as before. `Branch::upgrade_rules` leaves it as it is and lists it
+  in `RulesUpgraded::undecodable`. An older release still reads it and answers
+  with the rounded number. To replace it, retract it and write the number or
+  the type that was meant.
 
 ### Breaking: two reads of one variable each round a number in their own way
 

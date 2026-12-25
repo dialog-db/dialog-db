@@ -397,5 +397,8 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     let (invalid, _) = read::<_, String>(&branch, &session, why, Some(&rule)).await?;
     assert_eq!(invalid.len(), 1, "{invalid:?}");
     assert!(invalid[0].1.contains("holds no 1.5"), "{invalid:?}");
+    // An upgrade leaves it as it is, and lists it.
+    let upgraded = branch.upgrade_rules().perform(&session).await?;
+    assert_eq!(upgraded.undecodable, [rule]);
     Ok(())
 }
