@@ -149,9 +149,10 @@ says more, or other, than this page:
 - `selector` is called `pick`; a value has no `(option term)`.
 - It has no `:by` (point 3) and says nothing on what a version counts (point 4).
 
-1. **A quoted pattern as the value of `:is`** (the listing above). A form stands where a
-   value stands, and the numbering reaches inside it. Is that the canonical form of a
-   rule about syntax?
+1. ~~A quoted pattern as the value of `:is`.~~ **Decided 12-25:** "Form should be allowed,
+   just like in the view we allow a view tree." A quasi-quoted form is a value. A
+   variable in an expansion that no premise binds is the expansion's own and is
+   numbered with the rest **[mine, following 12-22]**.
 2. **The layer of `:syntax/form`.** The listing writes `_`. Should it name the
    compile-time layer?
 3. **`:by` on a fact**, `{… :deduced … :by rule?}`: lets a read say which rule deduced a
