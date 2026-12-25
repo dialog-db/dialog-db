@@ -94,6 +94,7 @@ fn outcomes() -> Result<Vec<(String, Outcome)>> {
 }
 
 /// `expected.txt` as the old expander gives it now.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn written() -> Result<String> {
     let mut text = String::from(
         "; What the old expander makes of each form of `corpus.rs`, written by\n\
