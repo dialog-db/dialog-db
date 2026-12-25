@@ -5,6 +5,8 @@ mod invariants;
 #[cfg(test)]
 mod later_links_tests;
 #[cfg(test)]
+mod later_session_tests;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;
@@ -587,7 +589,7 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        let (outcome, _, ticks, _, _, _, _) = Box::pin(mint_link(
+        let (outcome, _, ticks, _, _, _, _, _) = Box::pin(mint_link(
             View::at(Live::Snapshot(snapshot), Some(&previous)),
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
@@ -597,6 +599,7 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
+            &[],
             self.tell,
             env,
         ))

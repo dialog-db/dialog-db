@@ -84,7 +84,13 @@ fn named(name: &str) -> Result<Draft, WriteError> {
 pub(super) fn member(member: &Member) -> Result<Draft, WriteError> {
     match member {
         Member::Holds(held) => premise(held),
-        Member::Unless(absent) => list(vec![words(word::UNLESS)?, premise(absent)?]),
+        Member::Unless(absent) => {
+            let absent = premise(absent).map_err(|error| match error {
+                WriteError::QuotedType(found) => WriteError::AbsentQuotedType(found),
+                error => error,
+            })?;
+            list(vec![words(word::UNLESS)?, absent])
+        }
     }
 }
 
@@ -251,9 +257,9 @@ pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
         Shape::Term(held) => term(held),
         Shape::Record { entries, rest } => record(entries, rest.as_ref(), shape),
         Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, shape)?)),
-        Shape::List(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
+        Shape::List(_) | Shape::Set(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
         Shape::Optional(held) => list(vec![words(word::OPTION)?, shape(held)?]),
-        Shape::Set(_) | Shape::Spread(_) => unwritable(Part::Shape, format!("{held:?}")),
+        Shape::Spread(_) => unwritable(Part::Shape, format!("{held:?}")),
     }
 }
 
@@ -317,9 +323,15 @@ fn quoted(held: &Shape) -> Result<Draft, WriteError> {
             Ok(Draft::Value(value.clone()))
         }
         Shape::Term(Term::Variable { kind: None, .. } | Term::Blank { kind: None }) => shape(held),
-        held => Err(WriteError::Quoted(super::error::shown(
-            &shape(held)?.value()?,
-        ))),
+        held => {
+            let found = super::error::shown(&shape(held)?.value()?);
+            Err(match held {
+                Shape::Term(Term::Variable { .. } | Term::Blank { .. }) => {
+                    WriteError::QuotedType(found)
+                }
+                _ => WriteError::Quoted(found),
+            })
+        }
     }
 }
 

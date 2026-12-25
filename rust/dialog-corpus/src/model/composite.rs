@@ -229,12 +229,29 @@ thread_local! {
     /// How many scalars this thread has decoded out of composites, so a test
     /// can say that a read decoded only what it returned.
     static DECODED: Cell<usize> = const { Cell::new(0) };
+    /// How many bytes this thread has encoded composites into, so a test can
+    /// say that a write encoded each part once.
+    static ENCODED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many scalars this thread has decoded out of composites so far.
 #[cfg(any(test, feature = "helpers"))]
 pub(crate) fn decoded() -> usize {
     DECODED.with(Cell::get)
+}
+
+/// How many bytes this thread has encoded composites into so far.
+#[cfg(any(test, feature = "helpers"))]
+pub(crate) fn encoded() -> usize {
+    ENCODED.with(Cell::get)
+}
+
+/// Counts `bytes` as encoded.
+fn written(bytes: &[u8]) {
+    #[cfg(any(test, feature = "helpers"))]
+    ENCODED.with(|count| count.set(count.get() + bytes.len()));
+    #[cfg(not(any(test, feature = "helpers")))]
+    let _ = bytes;
 }
 
 fn counted() {
@@ -337,7 +354,9 @@ impl Composite {
     }
 
     fn of(node: &Node) -> Result<Self, CompositeError> {
-        Ok(Self::root(canonical(node)?.into()))
+        let bytes = canonical(node)?;
+        written(&bytes);
+        Ok(Self::root(bytes.into()))
     }
 
     /// The composite at the root of `buffer`, which holds one.

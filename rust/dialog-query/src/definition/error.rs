@@ -228,12 +228,27 @@ pub enum WriteError {
     },
     /// A list with a variable in it holds what has no spelling there. Under a
     /// backtick `?0`, `_` and `...` are a variable, a blank and the rest, and
-    /// any other part is data, `(text ?0)` too.
+    /// any other part is data.
     #[error(
-        "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, a type is said \
-         in a premise of its own, `(text ?0)`, and no part is optional"
+        "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, and no part is \
+         optional"
     )]
     Quoted(String),
+    /// A list with a variable in it holds one with a type, which is data under
+    /// a backtick.
+    #[error(
+        "{0} cannot stand under a backtick: name the variable there, `?0`, and say its type in a \
+         premise beside it, `(text ?0)`"
+    )]
+    QuotedType(String),
+    /// [`WriteError::QuotedType`] under `unless`. It holds one premise, and
+    /// outside it the type would say something else.
+    #[error(
+        "{0} cannot stand under a backtick, and `unless` has no room for a premise of its type: \
+         conclude the list and the type in a rule of their own, and say `unless` of what that \
+         concludes"
+    )]
+    AbsentQuotedType(String),
     /// A name is too long to be a symbol or an entity, or holds what neither
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]

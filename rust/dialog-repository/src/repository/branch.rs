@@ -28,6 +28,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 mod asset;
+pub(crate) mod induction;
 pub use asset::*;
 
 pub(crate) mod attributes;
@@ -132,6 +133,10 @@ mod integration_tests;
 #[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
+mod cause_match_tests;
+#[cfg(test)]
+mod cold_join_tests;
+#[cfg(test)]
 mod cold_listing_tests;
 #[cfg(test)]
 mod cold_lookup_tests;
@@ -204,6 +209,8 @@ mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
+mod optional_layer_tests;
+#[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;
@@ -254,6 +261,8 @@ mod rule_field_identity_tests;
 mod rule_fold_tests;
 #[cfg(test)]
 mod rule_layer_tests;
+#[cfg(test)]
+mod rule_report_tests;
 #[cfg(test)]
 mod rule_type_name_tests;
 #[cfg(test)]
@@ -334,6 +343,9 @@ pub struct Branch {
     /// `None` (never induced) adopts the current head *without*
     /// retroactive firing.
     induction: Cell<Revision>,
+    /// What the rules have yet to run over in the durable layers, though
+    /// the watermark has moved past it. Replica-local.
+    owed: induction::OwedCell,
     /// Node cache for tree reads: this repository's view of the one the
     /// environment holds (see [`HeldCaches`](crate::HeldCaches)), carried as
     /// a shared handle into every `Select`'s tree, so blocks read by one
@@ -1007,6 +1019,7 @@ impl Branch {
             rewrites: self.rewrite_cache.clone(),
             spine: self.spine.clone(),
             metadata: self.layer_metadata_cache.clone(),
+            owed: self.owed.clear(),
             dropped: self.dropped.clone(),
             limits: self.cache_limits,
         }
@@ -1026,6 +1039,11 @@ impl Branch {
     /// A shared handle to this branch's deductive-rule cache.
     pub(crate) fn induction_cell(&self) -> &Cell<Revision> {
         &self.induction
+    }
+
+    /// What the inductive rules owe the durable layers.
+    pub(crate) fn owed(&self) -> &induction::OwedCell {
+        &self.owed
     }
 
     pub(crate) fn rule_cache(&self) -> SharedRuleCache {

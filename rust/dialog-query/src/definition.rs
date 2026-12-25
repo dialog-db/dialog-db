@@ -24,7 +24,7 @@
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
-//! list       ::= (quasiquote (part ...))
+//! list       ::= (quasiquote (part ...)) | (quasiquote #{member ...})
 //! part       ::= item | `...` item                    in a list or a tuple
 //! item       ::= ?0 | _ | scalar | (part ...) | [part ...] | {key item ...}
 //!             |  #{member ...}
