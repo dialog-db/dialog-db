@@ -34,7 +34,7 @@ use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
-use crate::primitive::{QUASIQUOTE, QUOTE};
+use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, check, data};
 
@@ -3162,8 +3162,12 @@ fn mentions(form: &Syntax, part: &Syntax) -> bool {
 /// Whether `form`, what a rule concludes, gathers or picks among the rows
 /// of the premises.
 fn gathered(form: &Syntax) -> bool {
-    matches!(form.applies(), Some("count" | "distinct" | "max" | "min"))
-        || parts_of(form).any(gathered)
+    let folds = form.applies().is_some_and(|word| {
+        FOLDS.contains(&word)
+            || word == "distinct"
+            || (word == LIST && form.operand().is_some_and(|of| of.terms.contains_key("by")))
+    });
+    folds || parts_of(form).any(gathered)
 }
 
 /// The parts of `form`, one level down.

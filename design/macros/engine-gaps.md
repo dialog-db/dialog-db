@@ -1656,12 +1656,18 @@ wrote sets one aside instead, which is the business of the store of rules.
 5. `Origin::relation` stays in the Rust type, for a host [leave it out as
    `:kind` is, and have a host join].
 6. A second author's rule can warn and still not stop a text, except where
-   its form is inside another and is no premise it can mean either in, where it leads to an operator nothing knows,
-   or where it goes round: those are errors of the whole text [drop the chain
+   its form is inside another and is no premise it can mean either in, where it
+   leads to an operator nothing knows, or where it goes round: those are errors of the whole text [drop the chain
    that fails and warn, which hides a broken rule behind one that works].
 
 ### What is open
 
+- A form among the premises of a `(select …)` is expanded by no rule, whether one
+  expansion or several: `(select (?t :todo/title ?x) (app/over ?t))` is refused,
+  "nothing says what (app/over ?t) is". `select` is no core form, and forms inside
+  what is no core form are left alone (`tests/inner_forms.rs`), an agent's call and
+  not the maintainer's. A concept with the premise, and a `select` of the concept,
+  works. Several expansions would need one answer that joins them, not two selects.
 - `(unless (?t :todo/done true :todo/urgent true))`, one fact of several
   relations, denies each relation apart: a task that is done and not urgent does
   not pass. It is so with no rule about syntax, and an expansion of that shape

@@ -262,6 +262,14 @@ async fn what_cannot_mean_either_is_refused_with_why() -> Result<()> {
             "(concept (_ :todo/total {:n (count ?t)}) (?t :todo/title _) (app/over ?t))",
             "gathers in what it concludes",
         ),
+        (
+            "(concept (_ :todo/total {:n (sum ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
+            "gathers in what it concludes",
+        ),
+        (
+            "(concept (_ :todo/total {:n (count-distinct ?n)}) (?t :todo/tag* ?n) (app/over ?t))",
+            "gathers in what it concludes",
+        ),
     ] {
         let error = refusal(form).await?;
         let Error::Several(said, rules, because) = &error else {
@@ -298,5 +306,65 @@ async fn the_rules_premises_multiply_into_are_bounded() -> Result<()> {
             if form.starts_with("(app/over") && why.contains("past the limit of 64 rules")),
         "{error:?}"
     );
+    Ok(())
+}
+
+/// Rules a branch stores mean either as the ones of a text do, with the same
+/// warning, in a document that names neither.
+#[dialog_common::test]
+async fn rules_a_branch_stores_mean_either() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let claims: String = RULES
+        .lines()
+        .filter(|line| line.starts_with("(claim"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let mut analyzer = Analyzer::new()?;
+    for text in [RULES, FACTS] {
+        let checked = syntax_rules::check_on(&analyzer, &branch, text, &operator).await?;
+        apply(&mut analyzer, &branch, &checked, &operator).await?;
+    }
+    for (premise, tasks) in [
+        ("(app/over ?t)", vec!["t:1", "t:2", "t:3"]),
+        ("(unless (app/over ?t))", vec!["t:4"]),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let text = format!(
+            "{claims}(concept (?t :todo/ended {{:title ?title}})
+               (?t :todo/title ?title) {premise})
+             (select (?t :todo/ended {{:title ?title}}))"
+        );
+        let checked = syntax_rules::check_on(&analyzer, &branch, &text, &operator).await?;
+        if let Some(refused) = checked.refusals().next() {
+            bail!("{premise}: {}", refused.message);
+        }
+        assert_eq!(
+            checked.diagnostics().len(),
+            1,
+            "{:?}",
+            checked.diagnostics()
+        );
+        // Each document is on a repository of its own, with the same facts.
+        let session = test_repo(&operator, &profile).await;
+        let other = session.branch("main").open().perform(&operator).await?;
+        let mut facts = Analyzer::new()?;
+        for text in [RULES, FACTS] {
+            let checked = syntax_rules::check(&facts, text, &operator).await?;
+            apply(&mut facts, &other, &checked, &operator).await?;
+        }
+        let applied = apply(&mut analyzer, &other, &checked, &operator).await?;
+        let mut found = Vec::new();
+        for form in applied.answers.forms {
+            found.extend(
+                form.answered?
+                    .iter()
+                    .map(|row| row.to_string()[1..4].to_string()),
+            );
+        }
+        found.sort();
+        assert_eq!(found, tasks, "{premise}");
+    }
     Ok(())
 }
