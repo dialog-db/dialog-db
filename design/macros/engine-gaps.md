@@ -17,6 +17,12 @@ too many ways or of `(each PATTERN)`, which is now written `... PATTERN`,
 it describes the second piece as it was, and that section says what
 replaced it.
 
+The fifth piece (`feat/syntax-origin-relation`, "The rule that concluded
+is a relation of the form" below) took the `by` of a read out of the
+engine and the notation again, and recovered what the fourth piece cost
+the inversion. Where a section above that one speaks of a read that asks
+`by`, it describes the third piece as it was.
+
 ## The decision this serves
 
 A rule about syntax is an ordinary rule: a `deduce` that reads a form by
@@ -563,6 +569,11 @@ everywhere else"). (i) is `421991b9`, pushed, and works without the engine
 change.
 
 ### The engine feature: a read asks `by`
+
+Withdrawn (maintainer, 2026-12-25: a separate relation). Nothing of this
+section is in the engine or the notation after the fifth piece; "The rule
+that concluded is a relation of the form" below says what the driver does
+instead. It is kept as the record of what was built and measured.
 
 `dialog-query`, for any attribute read, with no case for syntax
 (`CHANGELOG.md`, "A read asks which rule a deduced fact came through";
@@ -1113,6 +1124,220 @@ Each with the alternative in brackets.
     in order; the matcher is public and takes any pattern].
 25. The inversion's cost on the port is reported and not recovered [leave
     out a match where a premise reads a member of a run that took none].
+
+## The rule that concluded is a relation of the form
+
+Fifth piece, `feat/syntax-origin-relation`, on `30bc2079`.
+
+### What it means
+
+Beside each conclusion of a rule about syntax the driver gives a row of
+one relation of the form compiled:
+
+    (?form :syntax/origin* {:concluded ?what :kind ?kind :rule ?rule})
+
+- `:concluded` is what the rule concluded of the form: the expansion, the
+  claim, deduction or induction it stands for, the text of an error or a
+  warning.
+- `:kind` says which relation it was concluded by, a keyword:
+  `:expansion`, `:claim`, `:induction`, `:deduction`, `:error`,
+  `:warning`. One relation holds every
+  kind, and a claim and a deduction can be the same form, so the record
+  says.
+- `:rule` is the entity that tells the rule from another
+  ([`Rules::told`], "A rule is told by its entity" above).
+
+It is under `dialog.syntax/origin` (`ORIGIN_ATTRIBUTE`), reserved as the
+other `dialog.` relations are: an assertion, a retraction, a deduction or
+an induction into it is refused with `Error::DialogOwned`, and a read is
+accepted. No rule concludes it. A row is given for each rule that
+concluded, so one expansion two rules give has two rows, and a rule
+written twice, in any spelling, has one.
+
+A fact has no `:by` any more, in the notation or the engine: `:the`,
+`:of`, `:is` and `:deduced` are what a fact says, and `where.by`,
+`AttributeQuery::with_by` and a rule's `source` are gone with their
+tests. The rest of the third piece stands: rules told apart by canonical
+entity, and a name as a fact beside a definition.
+
+### How the driver supplies it
+
+Both of the two ways the brief offered, each for the half it is cheaper
+at:
+
+- A decorated copy of each rule (`lower::origin`). The copy has the
+  premises of the rule and concludes `syntax.rule/origin`, a relation of
+  the driver's own, with what the rule concludes, its kind and a name of
+  the rule made of the rule as it is lowered, whatever its variables are
+  called. One query a round reads every kind of
+  conclusion with its rule, where there was one query a relation before
+  the third piece and one a relation asking `by` after it.
+- A record as it evaluates. The driver turns each row the query answers
+  into an `Origin { form, kind, concluded, rule }`, the name of the rule
+  replaced by its entity, and `Origin::held` holds the rows as facts
+  under `dialog.syntax/origin` of the form's content entity, which a
+  query reads during the compile
+  (`tests/syntax_origin.rs`, `a_query_reads_the_origin_of_a_compile`).
+
+The copy stands in the place of the rule, whichever way the rules are
+evaluated: nothing asks the undecorated rule (a premise that reads what
+the rules conclude is refused), so it is not checked or compiled. What
+tells a rule from another is still the undecorated rule it is on the
+engine alone, so `Rules::told` compiles those the first time it is
+asked, on either way: when an origin is given, a rule with no name is
+named, or a conflict is said. The copy of a rule the inversion lowers
+writes `kind` and `rule` into the record the rule already concludes, so
+one record is built a row.
+
+`Rules::origin` and `Rules::expand_with_origin` give the rows.
+The ambiguity error is decided from the same rows and nothing else:
+`outcome` reads, for a form, the rows whose kind is `expansion`, and
+where two rules gave different expansions refuses with both rules named
+by entity.
+
+Both ways of evaluating give the same rows
+(`tests/syntax_differential.rs`,
+`the_origin_of_every_conclusion_is_the_same_both_ways`, over every case
+not listed as a gap, with five cases added for the origin).
+
+### What the fourth piece cost, recovered
+
+The fourth piece left the inversion a third slower on the port and a
+fifth on the slice. Two causes, measured apart:
+
+- A match whose run took no member was kept and asked. Leaving those
+  out (a way whose member premise reads an empty run keeps nothing)
+  recovered storing and about half of the port, and nothing of the slice
+  or of the first round's queries.
+- A run that did take members was kept as one list, which the engine
+  then took apart again by `collection/member`, a form at a time. A run
+  that a pattern names once and the rule reads only through
+  `collection/member` is now kept as one fact a member
+  (`Pattern::members`), the list is not kept, and the member premise is
+  lowered to a read of that fact. A set has no order and a fact a member
+  keeps none, so what the rule concludes does not depend on the order the
+  set was written in.
+
+No rule means anything else: the differential test and the port give
+what they gave.
+
+`tests/syntax_rules_engine.rs`, `it_reports_what_the_port_costs` and
+`it_reports_what_the_slice_costs`, `SLICE_COUNTS=1000`, the test profile,
+the three binaries run in turn five times, microseconds a form, least and
+median. The machine was not quiet, so the instruction counts below are
+the firmer figure.
+
+With the copy still beside the rule (two commits' worth of work before
+the head), a quiet run:
+
+| inversion | `509e9b20` | `30bc2079` | this branch |
+|---|---|---|---|
+| port | 188.2, 189.6 | 252.1, 254.3 | 194.7, 196.2 |
+| slice | 159.4, 164.0 | 191.6, 193.3 | 160.0, 162.1 |
+
+With the copy in the place of the rule in the inversion, a noisy run:
+
+| inversion | `509e9b20` | `30bc2079` | this branch |
+|---|---|---|---|
+| port | 209.0, 217.1 | 285.2, 290.0 | 225.2, 229.1 |
+| slice | 173.5, 176.2 | 207.8, 215.1 | 173.2, 222.2 |
+
+The head was not timed by the clock; the instruction counts are of the
+head.
+
+Instructions, `valgrind --tool=callgrind`, the whole of each test at
+`SLICE_COUNTS=200`, millions:
+
+| inversion | `509e9b20` | `30bc2079` | this branch |
+|---|---|---|---|
+| port, whole | 4,598 | 5,445 | 4,581 |
+| slice, whole | 4,578 | 5,177 | 4,484 |
+| port, reading the rules | 171.8 | 180.8 | 170.3 |
+| slice, reading the rules (six times) | 305.9 | 323.2 | 319.3 |
+
+The same with `SYNTAX_EVAL=engine`, at `SLICE_COUNTS=100`:
+
+| engine alone | `509e9b20` | `30bc2079` | this branch |
+|---|---|---|---|
+| port, whole | 8,587 | 8,643 | 8,585 |
+| slice, whole | 7,413 | 7,306 | 7,386 |
+| port, reading the rules | 823.2 | 893.2 | 912.8 |
+| slice, reading the rules | 927.3 | 1,042.9 | 1,070.9 |
+
+- The whole of each test in the inversion is below what it was before
+  the fourth piece, by 0.4% on the port and 2.0% on the slice.
+- Reading the rules of the slice in the inversion is 4% above
+  `509e9b20` and below `30bc2079`: what is left is what lowering a set
+  pattern costs, which the fourth piece added and this one did not take
+  back.
+- On the engine alone the whole is where it was before the fourth piece
+  on the port and below it on the slice, and 1.1% above `30bc2079` on
+  the slice. Reading the rules is dearer than on `30bc2079`, by 2.2% on the port and 2.7% on the slice:
+  the copy concludes a record of three members where the rule concluded
+  a form. Not recovered.
+- The noisy wall figures put the port 8% above `509e9b20` at the least
+  where the instruction count puts it below; the quiet run, of a tree
+  that did more work, was within 3.5%. Not resolved by a quiet run of
+  the head.
+
+### Found, and left
+
+- No rule can read `:syntax/origin*` within the round that concludes it:
+  the driver holds the rows after it has asked. A rule that reads the
+  origin of a form reads it in a later query. Nothing in the brief needs
+  the other, and it would need the copy to conclude the public relation,
+  whose `:rule` the engine cannot know before the rules are compiled.
+- Two rules that are one rule in two spellings that differ by more than
+  the names of their variables (the order of their premises) are each
+  compiled and asked, since their copies say two names. Their rows are
+  one row all the same, since a row names the rule by its entity. The
+  driver's own table of which rules are one (`Rules::same`), which a
+  trace of the rules a form went through takes the least name from,
+  tells them to be one only where their lowered text is the same up to
+  variable names. On `30bc2079` the engine-alone way told them by the
+  canonical entity there; the inversion already did not, wherever the
+  names of a pattern's variables differed.
+- `Rules::compiled` gives the copy of a rule that concludes something
+  about a form and not the rule. The test that held it to the entity a
+  rule is told by (`the_smallest_rule_is_one_entity_however_it_is_written`)
+  now compiles the lowered rule itself and compares that.
+- `Rules::told` is worked out when first asked on the engine-alone way
+  too, where it was at hand before: a compile that gives origins pays for
+  compiling the undecorated rules once.
+- The origin of a conclusion the driver could not read back (a template
+  it cannot fill) is not given: the form is refused.
+- The expansion relation is still written `:syntax/expansion`, with no
+  star, as the third piece left it.
+- The review of the fourth piece (`design/macros/reviews/` on
+  `review/set-pattern`) finds that the inversion gave a run's members in
+  the order written and the engine alone in the set's own. A run kept a
+  fact a member carries no written order. Its other findings are not
+  addressed here.
+
+### Calls taken in this piece, to confirm
+
+1. A copy of each rule to learn the rule, and a record by the driver to
+   say it [the engine's `by`, withdrawn; asking each rule alone, measured
+   slower in the third piece; a copy that concludes the public relation
+   itself, which needs the rule's entity before the rule is compiled].
+2. `:kind` is a member of the record [a relation a kind, six relations
+   where the brief names one].
+3. `:rule` is the entity of `Rules::told` [the name, which is not the
+   rule; the place among the rules read, which another text does not
+   share].
+4. The rows are held of the form's content entity, the entity the
+   driver's other facts of the form are of [a new entity a form].
+5. A claim that names `dialog.syntax/origin` is accepted and a write is
+   refused, as for every `dialog.` relation [refuse the claim too].
+6. A fact that says `:by` is refused as a fact with a key it does not
+   have, and a read that says it as an unknown form: the words of each
+   are what they were before the third piece [a refusal that names the
+   withdrawn key].
+7. The copy stands in the place of the rule [beside it, which made
+   reading the rules a third dearer in the inversion and four fifths on
+   the engine alone].
+8. A run read only by `collection/member` is kept a fact a member [only
+   leaving out the empty matches, which recovered half].
 
 ## What was run, and what was not
 
