@@ -1239,6 +1239,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
                 descriptor: Some(serde_json::from_value(json!({
                     "the": {"domain": "xyz.n.at", "keyed": "sequence"},
                     "cardinality": "many",
+                    "in": "memory:",
                     "as": "entity:"
                 }))?),
             }],

@@ -2,7 +2,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::mem::{replace, swap, take};
+use std::mem::{swap, take};
 use std::sync::Arc;
 
 use super::{Match, READ};
@@ -30,7 +30,7 @@ impl Run {
                 kept.take_in(row);
                 None
             }
-            kept => replace(kept, Some(row)),
+            kept => kept.replace(row),
         }
     }
 

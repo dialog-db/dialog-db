@@ -189,7 +189,8 @@ async fn it_finds_stored_facts_alone_in_a_layer() -> Result<()> {
 
 /// A read in a layer another premise binds finds stored facts alone, where
 /// the layer bound is the primary too and in every order of the premises,
-/// under `unless` as well.
+/// under `unless` as well. A variable equal to a constant is that constant,
+/// so `(?l = :memory)` makes the read one `:in :memory`.
 #[dialog_common::test]
 async fn it_finds_stored_facts_alone_in_a_bound_layer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -210,8 +211,16 @@ async fn it_finds_stored_facts_alone_in_a_bound_layer() -> Result<()> {
     for (relation, body, expected) in [
         ("a", format!("{at} {read}"), vec!["beside", "stored"]),
         ("b", format!("{read} {at}"), vec!["beside", "stored"]),
-        ("c", format!("(?l = :memory) {read}"), vec!["stored"]),
-        ("d", format!("{read} (?l = :memory)"), vec!["stored"]),
+        (
+            "c",
+            format!("(?l = :memory) {read}"),
+            vec!["derived", "stored"],
+        ),
+        (
+            "d",
+            format!("{read} (?l = :memory)"),
+            vec!["derived", "stored"],
+        ),
         (
             "e",
             r#"(?t :n/alias* ?v) (?t :n/at* ?l) (unless (?t :n/name* ?v :in ?l))"#.into(),

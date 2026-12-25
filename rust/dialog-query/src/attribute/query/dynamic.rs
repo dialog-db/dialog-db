@@ -37,9 +37,6 @@ use crate::try_stream;
 use dialog_capability::Provider;
 use dialog_corpus::Symbol;
 
-/// The parameter the attribute concept a read reads through binds a
-/// variable layer under.
-
 /// The variables a query of an attribute binds the entity and the value
 /// of each row under when it leaves them blank, so a claim a row of the
 /// relation's candidates answers can be spelled from its bindings. No

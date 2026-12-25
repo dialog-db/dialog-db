@@ -3978,10 +3978,10 @@ in a select, answered the same read two ways.
 
 A subscription finds the rows a change reaches, and reads those again. It
 searched with each rule's body as it is stored, which takes one value of a cell
-across every layer, while the read evaluates the body within the layer it
+across every layer, while the read takes the value of the layer its premise
 names. With `(w:1 :w/lo 6)` in `session:`, a write of `(w:1 :w/lo 1)` in the
 primary reached no row, and the live query kept the ones it had for good. The
-search now joins the bodies the read evaluates, each member in the same layer.
+search now joins the bodies the read evaluates, each premise in its layer.
 
 What this changes for you:
 
