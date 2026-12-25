@@ -694,6 +694,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 merges: upstream_revision.clone(),
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
+                dropped: None,
             })));
         }
 
@@ -738,6 +739,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 merges: upstream_revision.clone(),
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
+                dropped: None,
             })));
         }
 
@@ -789,6 +791,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     merges: upstream_revision.clone(),
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
+                    dropped: None,
                 })));
             }
         }
@@ -850,6 +853,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     merges: upstream_revision.clone(),
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
+                    dropped: None,
                 })));
             }
         }
@@ -895,10 +899,10 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             )
             .await?
         {
-            let new_revision = if upstream_revision.version() > local.version() {
-                upstream_revision.clone()
+            let (new_revision, dropped) = if upstream_revision.version() > local.version() {
+                (upstream_revision.clone(), Some(local.version()))
             } else {
-                local.clone()
+                (local.clone(), None)
             };
             return Ok(PreparedPull::Merged(Box::new(Merged {
                 branch,
@@ -908,6 +912,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 merges: upstream_revision.clone(),
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
+                dropped,
             })));
         }
 
@@ -1149,6 +1154,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         merges: upstream_revision.clone(),
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
+                        dropped: None,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1160,6 +1166,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         merges: upstream_revision.clone(),
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
+                        dropped: None,
                     })));
                 }
 
@@ -1210,6 +1217,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     merges: upstream_revision.clone(),
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
+                    dropped: None,
                 })));
             }
             // Reverse replay, for first contact when we are the smaller
@@ -1314,6 +1322,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         merges: upstream_revision.clone(),
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
+                        dropped: None,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1325,6 +1334,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         merges: upstream_revision.clone(),
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
+                        dropped: None,
                     })));
                 }
 
@@ -1376,6 +1386,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     merges: upstream_revision.clone(),
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
+                    dropped: None,
                 })));
             }
         }
@@ -1516,6 +1527,7 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             merges: upstream_revision.clone(),
             sync: upstream.with_tree(upstream_revision.tree),
             base,
+            dropped: None,
         })))
     }
 }
@@ -1776,6 +1788,9 @@ pub struct Merged<'a> {
     /// commit phase detect whether a concurrent write advanced this same
     /// entry in the meantime.
     base: Option<TreeReference>,
+    /// Our merge, where the new head is a rival of it and takes its place:
+    /// the new head does not observe it, and holds all it held.
+    dropped: Option<Version>,
 }
 
 impl PreparedPull<'_> {
@@ -1902,6 +1917,7 @@ impl PreparedPull<'_> {
             merges,
             sync,
             base,
+            dropped,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
             PreparedPull::Merged(merged) => *merged,
@@ -1982,6 +1998,7 @@ impl PreparedPull<'_> {
                     tree,
                     merges.version(),
                     new_revision.version(),
+                    dropped.as_ref(),
                     env,
                 )
                 .await?;
@@ -2771,6 +2788,8 @@ mod tests {
 #[cfg(test)]
 mod context_tests;
 
+#[cfg(test)]
+mod dropped_merge_tests;
 #[cfg(test)]
 mod sync_base_tests;
 
