@@ -58,9 +58,9 @@ use crate::scenario::chain_is_exact;
 /// What the new sweep is compared against.
 #[derive(Debug, Clone)]
 pub enum Against {
-    /// Checked-in baseline files. Reports present on one side only are
-    /// skipped: the files hold shaped profiles the per-PR gate does not
-    /// sweep.
+    /// Checked-in baseline files. Reports present on one side only are not
+    /// gated: the files hold shaped profiles the per-PR gate does not
+    /// sweep. One the sweep ran and no file holds is noted, as is a phase.
     Baseline,
     /// The sweep of the commit the change lands on.
     Sweep {
@@ -361,7 +361,12 @@ pub fn compare_dirs(
                     .push(format!("`{name}`: in the base sweep, not in this one"));
                 one_sided(&mut comparison, name, report, true);
             }
-            (_, _, Against::Baseline) | (None, None, _) => {}
+            // The files hold no count of it, so nothing here gates it: said,
+            // or a scenario nobody recorded passes for one that holds.
+            (None, Some(_), Against::Baseline) => comparison
+                .notes
+                .push(format!("`{name}`: NOT GATED, it has no baseline file")),
+            (Some(_), None, Against::Baseline) | (None, None, _) => {}
         }
     }
     Ok(comparison)
@@ -529,6 +534,18 @@ fn compare_reports(
                 |before, after| format!("{metric} {before} -> {after}"),
             );
         }
+    }
+    let unheld: Vec<&str> = new_names
+        .iter()
+        .filter(|name| !base_phases.contains_key(*name))
+        .copied()
+        .collect();
+    if !unheld.is_empty() {
+        out.notes.push(format!(
+            "`{}`: NOT GATED, phases the other side does not hold: {}",
+            gate.report,
+            unheld.join(", ")
+        ));
     }
     for base_phase in base
         .phases
@@ -908,6 +925,23 @@ mod tests {
         assert!(folded.contains("rows unchanged"), "{markdown}");
     }
 
+    /// A phase the baseline does not hold is not gated, and is named.
+    #[test]
+    fn it_names_the_phases_a_baseline_does_not_hold() {
+        let base = report("none", vec![phase("held", 10, 1000, 5)]);
+        let new = report(
+            "none",
+            vec![phase("held", 10, 1000, 5), phase("fresh", 99, 1000, 5)],
+        );
+        let mut out = Comparison::default();
+        super::compare_reports(&mut out, &gate(false), &base, &new, 1_000.0);
+        assert!(out.passed(), "{:?}", out.regressions);
+        assert_eq!(
+            out.notes,
+            ["`join-none`: NOT GATED, phases the other side does not hold: fresh"]
+        );
+    }
+
     /// Against the base, a re-baselined report's growth is accepted, not
     /// failed; a report on one side only or seeded differently is a note
     /// with ungated rows.
@@ -958,6 +992,10 @@ mod tests {
                 .all(|row| row.verdict == Verdict::Ungated)
         );
         assert!(!against_file.passed(), "the file still gates the requests");
+        assert_eq!(
+            against_file.notes,
+            ["`join-mobile`: NOT GATED, it has no baseline file"]
+        );
         Ok(())
     }
 }
