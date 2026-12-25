@@ -1,0 +1,150 @@
+diff --git a/rust/dialog-repository/src/helpers/rounds.rs b/rust/dialog-repository/src/helpers/rounds.rs
+index bd4c3c960..f5d494a38 100644
+--- a/rust/dialog-repository/src/helpers/rounds.rs
++++ b/rust/dialog-repository/src/helpers/rounds.rs
+@@ -118,6 +118,7 @@ impl Gate {
+                 held.retain(|(_, answer)| !answer.is_closed());
+                 assert!(!held.is_empty(), "it waits, and for no remote read");
+                 let blocks: HashSet<_> = held.iter().map(|(block, _)| block.clone()).collect();
++                if std::env::var("ZZ_SAY").is_ok() { println!("ROUND {blocks:?}"); }
+                 rounds.push(blocks.len());
+                 state.answered.extend(blocks);
+                 held
+diff --git a/rust/dialog-repository/src/repository/branch/layer_rules_tests.rs b/rust/dialog-repository/src/repository/branch/layer_rules_tests.rs
+index 98ec18a58..a52add576 100644
+--- a/rust/dialog-repository/src/repository/branch/layer_rules_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/layer_rules_tests.rs
+@@ -290,3 +290,84 @@ async fn it_meets_the_rule_again_after_a_poll_that_failed() -> Result<()> {
+     assert!(evaluating > 0, "some block fails the evaluation alone");
+     Ok(())
+ }
++
++struct Rnd(u64);
++impl Rnd { fn n(&mut self, n: u64) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; ((self.0 >> 11) % n) as usize } }
++
++/// A second rule: `doc/r` from `doc/more`.
++fn rule_more() -> Result<DeductiveRule> {
++    let concept = |the: &str| json!({ "with": { "v": { "the": the, "as": "boolean:" } } });
++    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({ "deduce": concept("doc/r"), "when": [{ "assert": concept("doc/more"), "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } } }] }))?;
++    Ok(descriptor.compile()?)
++}
++
++async fn zz_layers_random<S: PeerSpace>((env, peer): &Site<S>, what: &str) -> Result<()> {
++    let get = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++    let repo = test_repo(env, peer).await;
++    let on = |the: &str, of: &str| -> Result<Changes> { let mut c = Changes::new(); c.associate(the.parse()?, of.parse()?, Value::Boolean(true), Cardinality::Many); Ok(c) };
++    let mut one = Changes::new(); rule()?.assert(&mut one); let mut two = Changes::new(); rule_more()?.assert(&mut two); let mut both = one.clone(); rule_more()?.assert(&mut both);
++    let mut with = one.clone(); with.merge(on("doc/base", "doc:9")?); let mut trees = vec![];
++    for (at, c) in [on("doc/base", "doc:1")?, on("doc/other", "doc:2")?, one, two, both, with, on("doc/more", "doc:3")?].into_iter().enumerate() { let d = repo.branch(format!("tree-{at}").as_str()).open().perform(env).await?; arrive(&d, env, c).await?; d.refresh(env).await?; trees.push(d.revision().unwrap()); }
++    let layers: Vec<Entity> = ["memory:notes", "memory:a", "memory:b", "memory:c"].iter().map(|l| l.parse()).collect::<Result<_, _>>()?;
++    let (mut wrong, mut evaluated, mut polls, mut changed) = (0, 0, 0, 0);
++    for seed in get("ZZ_FROM", 0)..get("ZZ_TO", 100) {
++        let mut r = Rnd(0x9E3779B97F4A7C15 ^ (seed + 1).wrapping_mul(0xD1B54A32D192ED03)); for _ in 0..5 { r.n(2); }
++        let branch = repo.branch(format!("m-{what}-{seed}").as_str()).open().perform(env).await?;
++        let mut declared = [false; 4]; let mut at: [Vec<usize>; 4] = Default::default(); let mut said: Vec<String> = vec![];
++        for l in 0..4 { if l == 0 || r.n(2) == 0 { branch.transaction().assert(LayerDeclaration::new(layers[l].clone(), LayerType::Branch)).commit().publish().perform(env).await?; declared[l] = true; } }
++        arrive(&branch, env, moved(&layers[0], None, &trees[0])).await?; at[0] = vec![0]; branch.refresh(env).await?;
++        let stack = branch.stack().perform(env).await?; let mut subs = vec![stack.subscription(derived(Some(&layers[0]))?), stack.subscription(derived(None)?)]; for s in &mut subs { s.poll(env).await?; }
++        'run: for step in 0..14 { let l = r.n(4);
++            match r.n(8) {
++                0 if !declared[l] => { branch.refresh(env).await?; branch.transaction().assert(LayerDeclaration::new(layers[l].clone(), LayerType::Branch)).commit().publish().perform(env).await?; declared[l] = true; said.push(format!("declare {l}")); }
++                1 if declared[l] => { let mut gone = Changes::new(); LayerDeclaration::new(layers[l].clone(), LayerType::Branch).assert(&mut gone); arrive(&branch, env, withdrawn(&gone)).await?; declared[l] = false; said.push(format!("withdraw {l}")); }
++                2 => { arrive(&branch, env, on("doc/base", "doc:77")?).await?; said.push("fact".into()); }
++                3 if !at[l].is_empty() => { let mut c = Changes::new(); for t in at[l].drain(..) { c.dissociate(branch_revision_attr(), layers[l].clone(), revision_entity(&trees[t])); c.dissociate(branch_tree_attr(), layers[l].clone(), tree_value(&trees[t].tree)); } arrive(&branch, env, c).await?; said.push(format!("unpoint {l}")); }
++                4 => { let t = r.n(7); if !at[l].contains(&t) { let mut c = Changes::new(); c.associate(branch_revision_attr(), layers[l].clone(), revision_entity(&trees[t]), Cardinality::Many); c.associate(branch_tree_attr(), layers[l].clone(), tree_value(&trees[t].tree), Cardinality::Many); arrive(&branch, env, c).await?; at[l].push(t); said.push(format!("point {l} beside {t}")); } }
++                5 => { let mut c = Changes::new(); if r.n(2) == 0 { rule()?.assert(&mut c); } else { rule_more()?.assert(&mut c); } let c = if r.n(2) == 0 { withdrawn(&c) } else { c }; arrive(&branch, env, c).await?; said.push("rule in the primary".into()); }
++                _ => { let t = r.n(7); let mut c = Changes::new(); for t in at[l].drain(..) { c.dissociate(branch_revision_attr(), layers[l].clone(), revision_entity(&trees[t])); c.dissociate(branch_tree_attr(), layers[l].clone(), tree_value(&trees[t].tree)); } arrive(&branch, env, c).await?; arrive(&branch, env, moved(&layers[l], None, &trees[t])).await?; at[l] = vec![t]; said.push(format!("point {l} at {t}")); }
++            }
++            branch.refresh(env).await?; if r.n(3) == 0 { continue; }
++            for (which, s) in subs.iter_mut().enumerate() { let before = s.recomputes(); let polled = s.poll(env).await; polls += 1; evaluated += s.recomputes() - before;
++                let query = || derived((which == 0).then_some(&layers[0]));
++                let fresh = branch.stack().perform(env).await?; let anew: Result<Vec<PremiseRow>, _> = fresh.query().select(query()?).perform(env).try_vec().await;
++                let show = |rows: &[PremiseRow]| { let mut v: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect(); v.sort(); v };
++                match (polled, anew) { (Ok(delta), Ok(anew)) => { changed += delta.is_some() as usize; if show(s.results()) != show(&anew) { wrong += 1; println!("WRONG {what} seed {seed} step {step} query {which}: held {} fresh {}: {said:?}", s.results().len(), anew.len()); break 'run; } } (a, b) => { if a.is_err() != b.is_err() { println!("ERR {what} seed {seed} step {step} query {which}: poll {:?} fresh {:?}: {said:?}", a.map(|_| ()).map_err(|e| e.to_string()), b.map(|_| ()).map_err(|e| e.to_string())); } } } }
++            said.push("polled".into());
++        }
++    }
++    println!("LAYERS {what}: wrong {wrong}; polls {polls}, evaluated {evaluated}, deltas {changed}"); Ok(())
++}
++#[tokio::test]
++async fn zz_layers() -> Result<()> { zz_layers_random(&test_session_with_peer().await, "volatile").await?; let root = tempfile::tempdir()?; zz_layers_random(&filesystem_session_with_peer(root.path()).await?, "filesystem").await }
++
++/// Round trips and blocks of a poll of a replica that pulled, with many layers.
++#[tokio::test]
++async fn zz_cost() -> Result<()> {
++    use crate::helpers::{Counting, Order, connect}; use crate::{Download, RepositoryExt as _, SiteAddress}; use dialog_effects::credential::prelude::*; use dialog_effects::storage::{Directory, Location}; use dialog_peer::helpers::{Seed, unique_name}; use dialog_storage::resource::Resource as _; use dialog_capability::Provider; use dialog_corpus::{FetchBudget, Speculation}; use anyhow::Context as _;
++    for (many, facts) in [(1usize, 600usize), (10, 600), (40, 600)] { for what in ["nothing", "primary", "one layer", "every layer", "a rule in one", "read layer"] {
++        let seed = Seed::new(1636); let _entropy = seed.entropy(); let (operator, profile) = seed.session_with_peer().await;
++        let repository = profile.space(seed.name("cost")).create().with_credential(seed.signer("space").await?).perform(&operator).await?;
++        let location = Location::new(Directory::Temp, unique_name("cost")); let site = dialog_storage::provider::FileSystem::open(&location).await?;
++        repository.did().credential().key("self").save(dialog_credentials::Credential::Signer(repository.credential().clone())).perform(&site).await?;
++        let address = SiteAddress::Fs(dialog_remote_fs::FsAddress::new(location)); let remote = connect("origin", address.clone(), repository.did(), &operator).await?;
++        let upstream = repository.branch("main").open().perform(&operator).await?; let served = remote.branch("main").open().perform(&operator).await?; upstream.set_upstream(served).perform(&operator).await?;
++        let notes: Entity = "memory:notes".parse()?; let mut layers = vec![notes.clone()]; for l in 0..many { layers.push(format!("memory:l{l:02}").parse()?); }
++        let mut donors = vec![]; let mut heads = vec![]; let mut pointers = Changes::new();
++        for (l, layer) in layers.iter().enumerate() { let name = format!("layer-{l}"); let d = repository.branch(name.as_str()).open().perform(&operator).await?; let s = remote.branch(name.as_str()).open().perform(&operator).await?; d.set_upstream(s).perform(&operator).await?;
++            let mut base = Changes::new(); if l == 0 { base = fact("doc/base")?; } for i in 0..facts { base.associate("doc/filler".parse()?, format!("doc:{l}x{i}").parse()?, Value::String(format!("{i} {}", "x".repeat(300))), Cardinality::One); base.associate("zz/filler".parse()?, format!("zoc:{l}x{i}").parse()?, Value::String(format!("{i} {}", "x".repeat(300))), Cardinality::One); }
++            arrive(&d, &operator, base).await?; d.refresh(&operator).await?; d.push().perform(&operator).await?; heads.push(d.revision().unwrap()); LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut pointers); pointers.merge(moved(layer, None, heads.last().unwrap())); donors.push(d); }
++        arrive(&upstream, &operator, pointers).await?; upstream.refresh(&operator).await?; upstream.push().perform(&operator).await?.context("push")?;
++        let (session, peer) = test_session_with_peer().await; Provider::<Speculation>::execute(&session, ()).await.set_budget(FetchBudget::ZERO);
++        peer.access().save(repository.access().claim(&repository).delegate(peer.did()).perform(&operator).await?).perform(&session).await?;
++        let replica = peer.space(unique_name("replica")).open().perform(&session).await?; let origin = connect("origin", address, repository.did(), &session).await?; let branch = replica.branch("main").open().perform(&session).await?; let tracked = origin.branch("main").open().perform(&session).await?; branch.set_upstream(tracked).perform(&session).await?;
++        let env = Counting::new(session); branch.pull(Download::MinimalRanges).perform(&env).await?.context("head")?; let stack = branch.stack().perform(&env).await?; let mut sub = stack.subscription(derived(Some(&notes))?);
++        let (first, rounds) = env.rounds(Order::Together, sub.poll(&env)).await; first?; let opening = (rounds.len(), rounds.iter().sum::<usize>());
++        let mut change = Changes::new(); let mut write = vec![];
++        match what { "nothing" => {} "primary" => change = fact("doc/other")?, "one layer" => write.push((1, false)), "every layer" => write.extend((1..layers.len()).map(|l| (l, false))), "a rule in one" => write.push((1, true)), _ => write.push((0, false)) }
++        for (l, ruled) in write { let mut c = Changes::new(); if ruled { rule()?.assert(&mut c); } else { for i in 0..5 { c.associate("doc/filler".parse()?, format!("doc:{l}y{i}").parse()?, Value::String("y".into()), Cardinality::One); } } arrive(&donors[l], &operator, c).await?; donors[l].refresh(&operator).await?; donors[l].push().perform(&operator).await?; let to = donors[l].revision().unwrap(); change.merge(moved(&layers[l], Some(&heads[l]), &to)); }
++        if what != "nothing" { arrive(&upstream, &operator, change).await?; upstream.refresh(&operator).await?; upstream.push().perform(&operator).await?.context("push")?; branch.pull(Download::MinimalRanges).perform(&env).await?; }
++        if std::env::var("ZZ_SAY").is_ok() { println!("POLL {many} {what}"); } let before = sub.recomputes(); let (polled, rounds) = env.rounds(Order::Together, sub.poll(&env)).await; let delta = polled?.is_some();
++        if what == "one layer" { let fresh = stack.query().select(derived(Some(&notes))?).perform(&env).try_vec().await?; println!("a fresh read {}", fresh.len()); } println!("COST {many} layers beside, {what}: open {opening:?}; poll trips {} blocks {} {rounds:?} evaluated {} delta {delta} rows {}", rounds.len(), rounds.iter().sum::<usize>(), sub.recomputes() - before, sub.results().len());
++    } } Ok(())
++}
+diff --git a/rust/dialog-repository/src/repository/branch/subscription.rs b/rust/dialog-repository/src/repository/branch/subscription.rs
+index 7c5d93867..3386311d0 100644
+--- a/rust/dialog-repository/src/repository/branch/subscription.rs
++++ b/rust/dialog-repository/src/repository/branch/subscription.rs
+@@ -1273,7 +1273,7 @@ where
+         self.recomputes += 1;
+ 
+         let delta = self.results.replace(results);
+-        if self.stack.is_some() {
++        if self.stack.is_some() && std::env::var("ZZ_BASE").is_err() {
+             demand.record_placed();
+         }
+         self.demand = demand;
+@@ -1427,25 +1427,26 @@ where
+             .filter(|(layer, _)| now.iter().all(|(held, _)| held != layer))
+             .map(|(_, placed)| (*placed, Placed::At(None)));
+         let moves = (now.iter()).map(|(layer, placed)| (stood(layer), *placed));
+-        for (from, to) in moves.chain(gone) {
+-            if from == to {
+-                continue;
+-            }
++        let compared = moves.chain(gone).filter(|(from, to)| from != to).map(async |(from, to)| {
+             let (Placed::At(from), Placed::At(to)) = (from, to) else {
+-                return Ok(true);
++                return true;
+             };
+             let (previous, next) = (index_at(from), index_at(to));
++            if std::env::var("ZZ_SAY").is_ok() { println!("COMPARE {from:?} {to:?}"); }
+             for (root, tree) in [(from, &previous), (to, &next)] {
+                 if root.is_some()
+                     && !matches!(tree.manifest(&storage).await, Ok(keyed) if keyed == manifest)
+                 {
+-                    return Ok(true);
++                    return true;
+                 }
+             }
++            if std::env::var("ZZ_SAY").is_ok() { println!("ROOTS READ"); }
+             let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
+-            if !matches!(Box::pin(changes).try_next().await, Ok(None)) {
+-                return Ok(true);
+-            }
++            !matches!(Box::pin(changes).try_next().await, Ok(None))
++        });
++        let compared = Box::pin(futures_util::future::join_all(compared)).await;
++        if compared.contains(&true) {
++            return Ok(true);
+         }
+         // Kept only now: where a rule moved, the evaluation that follows may
+         // fail, and the next poll has to find the same.

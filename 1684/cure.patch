@@ -1,0 +1,68 @@
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce.rs b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+index 3e9cd5ebf..0c4b2cfa9 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+@@ -363,9 +363,10 @@ where
+         turns,
+         mut owing,
+         dated,
++        settled,
+     } = {
+         let mut arrivals = arrivals(view, reads, changes, env).await?;
+-        upgraded(view, reads, changes, &mut arrivals, env).await?;
++        if std::env::var("ZZ_BASE").is_err() { upgraded(view, reads, changes, &mut arrivals, env).await?; }
+         arrivals
+     };
+     // The layers whose rules do not run in this commit.
+@@ -434,7 +435,7 @@ where
+         stimulus,
+         arrived,
+         dated,
+-        moved: BTreeSet::new(),
++        moved: settled,
+     };
+     if every.stimulus.is_empty() && behind.is_empty() {
+         return Ok((induced, ticks, 0, aside, asserted, owing));
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs b/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs
+index 94b0fc9b9..26a0e634f 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce/lag.rs
+@@ -54,6 +54,7 @@ use crate::{CommitError, Index, Revision, Routes, TreeEnv, TreeReference};
+ /// What entered the branch since the last inducing instant.
+ #[derive(Default)]
+ pub(super) struct Arrivals<'a> {
++    pub(super) settled: BTreeSet<Entity>,
+     /// The facts that entered (`Assert`) or left (`Retract`) each layer,
+     /// the primary first.
+     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
+@@ -270,6 +271,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
+         rules: entered.rules,
+         dated: entered.dated,
+         turns: Vec::new(),
++        settled: BTreeSet::new(),
+         owing: Outstanding {
+             layers: entered.owing,
+             ..Outstanding::default()
+@@ -672,6 +674,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
+     }
+ 
+     let mark = branch.induction_cell().content();
++    let ran = mark.as_ref().map(|mark| mark.tree.clone());
+     let then = match branch.owed().inherited(env).await? {
+         Some(inherited) => inherited.at,
+         None => Some(mark.map_or_else(|| head.tree.clone(), |mark| mark.tree)),
+@@ -730,6 +733,14 @@ pub(super) async fn upgraded<Env: RuleEnv>(
+     let mut rules = BTreeSet::new();
+     let mut entities = BTreeSet::new();
+     for (fact, to) in moved {
++        if std::env::var("ZZ_CURE").is_ok()
++            && let Some(ran) = &ran
++            && !on_entity(&archive, ran, &source, &to, store).await?.is_empty()
++        {
++            arrivals.settled.insert(fact.of.clone());
++            arrivals.settled.insert(to);
++            continue;
++        }
+         if !told || held(fact) {
+             entities.insert(fact.of.clone());
+             entities.insert(to.clone());
