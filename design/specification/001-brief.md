@@ -142,8 +142,8 @@ says more, or other, than this page:
 - A list and a tuple are values in its grammar, each with `... term` for the rest. So a
   form can stand where a value stands; what it leaves open is how a form taken as data
   is marked (#1550). Point 1 below narrows to that.
-- `(unless premise)` is a member of `:when`. That is point 6 below, answered as the code
-  has it.
+- `(unless premise)` is written as a member of `:when`, and the guide (at `b3e380bf`)
+  lists it as still open, with whether `:syntax/expansion` is starred: points 6 and 7.
 - An `induce` has `:on attribute?`, its trigger. Not in this page before.
 - What a rule derives is in no layer, so the layer of a conclusion is `_`.
 - `selector` is called `pick`; a value has no `(option term)`.
