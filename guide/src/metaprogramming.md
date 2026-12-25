@@ -11,7 +11,7 @@ Ana writes the notes app for her team. She wants to write `(app/greet person:ada
   (?form :syntax/form `(app/greet ?who ?text)))
 ```
 
-Read it as any rule: where a form `?f` has the shape `(app/greet ?who ?text)`, that form expands to `(assert (?who :app/greeting ?text))`.
+Read it as any rule: where a form `?form` has the shape `(app/greet ?who ?text)`, that form expands to `(assert (?who :app/greeting ?text))`.
 
 **In:**
 
@@ -29,13 +29,13 @@ The rule is stored and synced like every other rule. Ben works in the same space
 
 ## Forms are facts
 
-Reading turns text into forms, and a form is a value like any other. The reader writes each one down as a fact:
+Reading turns text into forms, and a form is a value like any other. To a rule, each one is a fact:
 
 ```clj
 (form:F :syntax/form (app/greet person:ada "Hello"))
 ```
 
-The entity `form:F` is the hash of the form, so the same form written in two places is one entity. These facts live in a layer that lasts only while the text is compiled. The text itself is never stored.
+The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.
 
 That is all a rule about syntax needs. It reads `:syntax/form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
 
