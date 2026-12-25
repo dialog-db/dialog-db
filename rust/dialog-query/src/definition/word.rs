@@ -1,0 +1,209 @@
+//! The words of the primitive forms, and the values they are.
+
+use super::{Comparison, Pick};
+use crate::corpus::{Entity, Type as ValueType, Value};
+use dialog_corpus::Relation;
+use std::fmt;
+
+/// Opens a list that is a value as it stands.
+pub(super) const QUOTE: &str = "quote";
+/// Opens a list that is data with variables in it.
+pub(super) const QUASIQUOTE: &str = "quasiquote";
+/// Stands before what takes the rest.
+pub(super) const REST: &str = "...";
+/// Stands where nothing is said.
+pub(super) const BLANK: &str = "_";
+/// Opens a value that may be absent.
+pub(super) const OPTION: &str = "option";
+/// Opens a premise that must not hold.
+pub(super) const UNLESS: &str = "unless";
+/// Opens a fold to how many there are.
+pub(super) const COUNT: &str = "count";
+/// Opens a fold to a set.
+pub(super) const DISTINCT: &str = "distinct";
+/// Opens a fold to a sequence.
+pub(super) const LIST: &str = "list";
+/// Stands before the position of a `list` fold.
+pub(super) const BY: &str = "by";
+
+/// The symbol a word of no domain is. `None` where it is too long for one, or
+/// holds a zero byte.
+pub(super) fn symbol(word: &str) -> Option<Value> {
+    Relation::try_from(format!("/{word}"))
+        .ok()
+        .map(Value::Symbol)
+}
+
+/// The word of no domain `value` is.
+pub(super) fn word(value: &Value) -> Option<&str> {
+    match value {
+        Value::Symbol(symbol) => symbol.as_str().strip_prefix('/'),
+        _ => None,
+    }
+}
+
+/// The entity `:name` is.
+pub(super) fn keyword(name: &str) -> Option<Value> {
+    format!("{name}:").parse().ok().map(Value::Entity)
+}
+
+/// The name of the keyword `entity` is.
+pub(super) fn named(entity: &Entity) -> Option<&str> {
+    entity.as_str().strip_suffix(':')
+}
+
+/// Whether `value` stands for something else than itself where a term does:
+/// it is a symbol that reads as a variable, a blank or `...`.
+pub(super) fn is_mark(value: &Value) -> bool {
+    word(value).is_some_and(|word| word.starts_with('?') || word == BLANK || word == REST)
+}
+
+/// Whether a symbol that [is a mark](is_mark) stands anywhere in `value`.
+pub(super) fn holds_mark(value: &Value) -> bool {
+    match value {
+        Value::Composite(held) if held.is_map() => held
+            .entries()
+            .any(|(key, value)| is_mark(&key) || holds_mark(&value)),
+        Value::Composite(held) => held.items().any(|item| holds_mark(&item)),
+        value => is_mark(value),
+    }
+}
+
+/// The types a term is said to be of, but a decimal of so many places.
+const TYPES: [(&str, ValueType); 19] = [
+    ("bytes", ValueType::Bytes),
+    ("entity", ValueType::Entity),
+    ("boolean", ValueType::Boolean),
+    ("text", ValueType::String),
+    ("symbol", ValueType::Symbol),
+    ("natural", ValueType::UnsignedInt),
+    ("integer", ValueType::SignedInt),
+    ("float", ValueType::Float),
+    ("decimal", ValueType::Decimal),
+    ("natural8", ValueType::U8),
+    ("natural16", ValueType::U16),
+    ("natural32", ValueType::U32),
+    ("natural64", ValueType::U64),
+    ("natural128", ValueType::U128),
+    ("integer8", ValueType::I8),
+    ("integer16", ValueType::I16),
+    ("integer32", ValueType::I32),
+    ("integer64", ValueType::I64),
+    ("integer128", ValueType::I128),
+];
+
+const PICKS: [(&str, Pick); 4] = [
+    ("claim/one", Pick::One),
+    ("claim/many", Pick::Many),
+    ("claim/max", Pick::Max),
+    ("claim/min", Pick::Min),
+];
+
+const COMPARISONS: [(&str, Comparison); 6] = [
+    ("=", Comparison::Equal),
+    ("<", Comparison::Less),
+    ("<=", Comparison::LessOrEqual),
+    (">", Comparison::Greater),
+    (">=", Comparison::GreaterOrEqual),
+    ("starts-with", Comparison::StartsWith),
+];
+
+/// What `word` names in `table`.
+fn find<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
+    table
+        .iter()
+        .find_map(|(name, what)| (*name == word).then_some(*what))
+}
+
+/// The word that names `what` in `table`.
+fn name<T: Copy + PartialEq>(table: &[(&'static str, T)], what: T) -> Option<&'static str> {
+    table
+        .iter()
+        .find_map(|(name, held)| (*held == what).then_some(*name))
+}
+
+/// A type the grammar has a word for: `text`, `natural8`, `decimal` or
+/// `decimal2`, a decimal of two places. It has none for a kind of composite,
+/// a float of so many bits, or a type that is several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeWord(ValueType);
+
+impl TypeWord {
+    /// The word of `kind`. `None` where the grammar has none.
+    pub fn new(kind: ValueType) -> Option<Self> {
+        let said = match kind {
+            ValueType::DecimalPlaces(places) => {
+                u64::from(places) <= dialog_number::MAX_DECIMAL_PLACES
+            }
+            kind => name(&TYPES, kind).is_some(),
+        };
+        said.then_some(TypeWord(kind))
+    }
+
+    /// The type it is.
+    pub fn value_type(self) -> ValueType {
+        self.0
+    }
+
+    /// The type `word` names.
+    pub(super) fn read(word: &str) -> Option<Self> {
+        if let Some(kind) = find(&TYPES, word) {
+            return Some(TypeWord(kind));
+        }
+        let places: u32 = word.strip_prefix("decimal")?.parse().ok()?;
+        // A number is written in one way: `decimal02` is no word.
+        TypeWord::new(ValueType::DecimalPlaces(places)).filter(|kind| kind.to_string() == word)
+    }
+}
+
+impl fmt::Display for TypeWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ValueType::DecimalPlaces(places) => write!(f, "decimal{places}"),
+            kind => f.write_str(name(&TYPES, kind).unwrap_or_default()),
+        }
+    }
+}
+
+/// The pick a symbol names.
+pub(super) fn pick(value: &Value) -> Option<Pick> {
+    match value {
+        Value::Symbol(symbol) => find(&PICKS, symbol.as_str()),
+        _ => None,
+    }
+}
+
+pub(super) fn pick_name(pick: Pick) -> &'static str {
+    match pick {
+        Pick::One => "claim/one",
+        Pick::Many => "claim/many",
+        Pick::Max => "claim/max",
+        Pick::Min => "claim/min",
+    }
+}
+
+pub(super) fn comparison(word: &str) -> Option<Comparison> {
+    find(&COMPARISONS, word)
+}
+
+pub(super) fn comparison_name(comparison: Comparison) -> &'static str {
+    match comparison {
+        Comparison::Equal => "=",
+        Comparison::Less => "<",
+        Comparison::LessOrEqual => "<=",
+        Comparison::Greater => ">",
+        Comparison::GreaterOrEqual => ">=",
+        Comparison::StartsWith => "starts-with",
+    }
+}
+
+/// Whether `name` can name a formula: no word of the grammar that stands
+/// between two shapes.
+pub(super) fn is_formula(name: &str) -> bool {
+    !name.is_empty()
+        && comparison(name).is_none()
+        && find(&PICKS, name).is_none()
+        && name != BLANK
+        && name != REST
+        && !name.starts_with('?')
+}
