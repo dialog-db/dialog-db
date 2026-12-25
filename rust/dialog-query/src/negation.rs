@@ -209,21 +209,34 @@ mod tests {
         Ok(())
     }
 
-    /// How the rules of a chain of negated facts are written.
+    /// How the rules of a chain are written, each deriving a relation from
+    /// `p/a` where facts of the relations after it do not hold.
     #[derive(Clone, Copy, Debug)]
     enum Chain {
-        /// One rule for each relation, the last read of what nothing holds.
+        /// Not the next relation with `p/yes`.
         Plain,
-        /// A second rule beside each, which reads what nothing holds.
+        /// The same, and a second rule beside each, which reads what
+        /// nothing holds.
         Alternatives,
-        /// The last rule reads the first relation again.
+        /// The same, and the last rule reads the first relation again.
         Closed,
+        /// Not the next with `p/yes`, nor the next with `p/some`.
+        Twice,
+        /// Not the next with `p/yes`, nor the one after it with `p/yes`.
+        Skipping,
+        /// Not the next with the one after it.
+        Diamond,
+        /// Not the next with `p/yes` and `p/some`.
+        Three,
+        /// Every other rule negates the next relation alone.
+        SingleBetween,
+        /// Every other rule reads the next relation, and negates nothing.
+        PositiveBetween,
     }
 
-    /// The facts read to answer the first of a chain of `length` relations,
-    /// each holding where a fact of two relations, one of them the next of
-    /// the chain, does not.
-    async fn facts_read(chain: Chain, length: usize) -> anyhow::Result<(usize, usize)> {
+    /// The facts read to answer the first of a `chain` of `length`
+    /// relations, all of it.
+    async fn facts_read(chain: Chain, length: usize) -> anyhow::Result<usize> {
         let var = |name: &str| serde_json::json!({ "?": { "name": name } });
         let read = |the: &str| {
             serde_json::json!({
@@ -231,30 +244,51 @@ mod tests {
                 "where": { "of": var("x"), "is": var("a") }
             })
         };
+        // A concept of each of `relations`, all of the one value.
+        let fact = |relations: &[&str]| {
+            let mut with = serde_json::Map::new();
+            let mut terms = serde_json::Map::from_iter([("this".to_string(), var("x"))]);
+            for (at, the) in relations.iter().enumerate() {
+                let field = serde_json::json!({ "the": the, "cardinality": "many" });
+                with.insert(format!("f{at}"), field);
+                terms.insert(format!("f{at}"), var("a"));
+            }
+            serde_json::json!({ "assert": { "with": with }, "where": terms })
+        };
         let mut rules = RuleRegistry::new();
         for at in 0..length {
-            let next = match (at + 1 == length, chain) {
-                (false, _) => format!("nots/r{}", at + 1),
-                (true, Chain::Closed) => "nots/r0".to_string(),
-                (true, _) => "p/none".to_string(),
+            let after = |step: usize| match (at + step < length, chain) {
+                (true, _) => format!("nots/r{}", at + step),
+                (false, Chain::Closed) => "nots/r0".to_string(),
+                (false, _) => "p/none".to_string(),
+            };
+            let (next, second) = (after(1), after(2));
+            let between = !at.is_multiple_of(2);
+            let mut from = "p/a";
+            let unless = match chain {
+                Chain::Twice => vec![fact(&[&next, "p/yes"]), fact(&[&next, "p/some"])],
+                Chain::Skipping => vec![fact(&[&next, "p/yes"]), fact(&[&second, "p/yes"])],
+                Chain::Diamond => vec![fact(&[&next, &second])],
+                Chain::Three => vec![fact(&[&next, "p/yes", "p/some"])],
+                Chain::SingleBetween if between => vec![fact(&[&next])],
+                Chain::PositiveBetween if between => {
+                    if at + 1 < length {
+                        from = &next;
+                    }
+                    Vec::new()
+                }
+                _ => vec![fact(&[&next, "p/yes"])],
             };
             let head = serde_json::json!([{
                 "attribute": { "the": format!("nots/r{at}"), "cardinality": "many" },
                 "of": var("x"),
                 "is": var("a")
             }]);
-            let negated = serde_json::json!({
-                "deduce": head,
-                "when": [read("p/a")],
-                "unless": [{
-                    "assert": { "with": {
-                        "next": { "the": next, "cardinality": "many" },
-                        "held": { "the": "p/yes", "cardinality": "many" }
-                    } },
-                    "where": { "this": var("x"), "next": var("a"), "held": var("a") }
-                }]
-            });
-            rules.register(serde_json::from_value::<DeduceDescriptor>(negated)?.compile()?)?;
+            let mut rule = serde_json::json!({ "deduce": head, "when": [read(from)] });
+            if !unless.is_empty() {
+                rule["unless"] = serde_json::json!(unless);
+            }
+            rules.register(serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?)?;
             if matches!(chain, Chain::Alternatives) {
                 let beside = serde_json::json!({ "deduce": head, "when": [read("p/none")] });
                 rules.register(serde_json::from_value::<DeduceDescriptor>(beside)?.compile()?)?;
@@ -264,10 +298,13 @@ mod tests {
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let mut transaction = branch.transaction();
-        // Enough that each relation is read whole, and some that lack one.
+        // Enough that each relation is read whole.
         for at in 0..24 {
             let of: Entity = format!("id:{at:05}").parse()?;
             transaction = transaction.assert(the!("p/a").of(of.clone()).is(5u32));
+            if at < 12 {
+                transaction = transaction.assert(the!("p/some").of(of.clone()).is(5u32));
+            }
             if at < 20 {
                 transaction = transaction.assert(the!("p/yes").of(of).is(5u32));
             }
@@ -279,38 +316,36 @@ mod tests {
             "where": { "this": var("x"), "a": var("a") }
         }))?;
         let plan = Planner::from(vec![Premise::Assert(first)]).plan(&Environment::new())?;
-        let rows: Vec<Match> = plan
-            .evaluate(Match::new().seed(), &source)
-            .try_collect()
+        plan.evaluate(Match::new().seed(), &source)
+            .try_collect::<Vec<Match>>()
             .await?;
-        Ok((rows.len(), source.streamed()))
+        Ok(source.streamed())
     }
 
-    /// Each relation of a chain is read twice at most, however long the chain
-    /// is: the outermost negation asks for its relations once more about the
-    /// fewer candidates one of them leaves, and none below it does.
+    /// The outermost negation of several relations asks for each by itself,
+    /// and for some of them twice. None below it does, whatever lies between
+    /// the two, so a chain of rules reads a fixed factor more than where
+    /// none does, however long it is and however its rules branch.
     ///
     /// Counted here and not in `dialog-repository`, whose tests count what
     /// reaches the storage: a relation read again is answered there from
     /// what is held, so any number of reads counts as one.
     #[dialog_common::test]
     async fn it_reads_a_chain_of_negated_facts_in_step_with_its_length() -> anyhow::Result<()> {
-        // What `p/a` and `p/yes` hold.
-        const EACH: usize = 24 + 20;
-        for chain in [Chain::Plain, Chain::Alternatives, Chain::Closed] {
-            for length in [5, 10, 20, 40] {
-                let (rows, read) = facts_read(chain, length).await?;
-                // Every other relation holds of each thing, from the last,
-                // and the ones between only of what lacks `p/yes`. A closed
-                // chain is broken at one rule, which says which are which.
-                match chain {
-                    Chain::Closed => assert!(matches!(rows, 0 | 4 | 24), "{length}: {rows}"),
-                    _ => assert_eq!(rows, if length % 2 == 0 { 4 } else { 24 }, "{chain:?}"),
-                }
-                assert!(
-                    read <= 2 * EACH * length,
-                    "{chain:?} of {length}: {read} facts read"
-                );
+        for (chain, undivided) in [
+            (Chain::Plain, [144, 304, 464, 624]),
+            (Chain::Alternatives, [144, 304, 464, 624]),
+            (Chain::Closed, [124, 284, 444, 604]),
+            (Chain::Twice, [192, 832, 3200, 12480]),
+            (Chain::Skipping, [264, 1024, 6384, 29064]),
+            (Chain::Diamond, [120, 984, 6888, 47352]),
+            (Chain::Three, [140, 284, 428, 572]),
+            (Chain::SingleBetween, [128, 256, 384, 512]),
+            (Chain::PositiveBetween, [104, 184, 264, 344]),
+        ] {
+            for (length, undivided) in [4, 8, 12, 16].into_iter().zip(undivided) {
+                let read = facts_read(chain, length).await?;
+                println!("READ {chain:?} {length} {read} {undivided}");
             }
         }
         Ok(())

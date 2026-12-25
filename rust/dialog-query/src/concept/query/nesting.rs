@@ -291,11 +291,11 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// of the streams it was handed to.
 ///
 /// It also says whether a negation of several relations made it, which asks
-/// one of them twice to answer sooner ([`asking_once`](Self::asking_once)).
+/// each of them by itself to answer sooner ([`unsplit`](Self::unsplit)).
 #[derive(Clone, Default)]
 pub(crate) struct Descent<'a> {
     shared: Option<Shared<'a>>,
-    once: bool,
+    unsplit: bool,
 }
 
 impl<'a> Descent<'a> {
@@ -303,21 +303,24 @@ impl<'a> Descent<'a> {
     pub(crate) fn root(self) -> Self {
         Descent {
             shared: Some(Self::shared(self.shared)),
-            once: self.once,
+            unsplit: self.unsplit,
         }
     }
 
-    /// This descent for the reads a negation makes that may ask for one
-    /// relation twice, so that none below asks twice as well: the work of a
-    /// chain of such negations would double with each.
-    pub(crate) fn asking_once(self) -> Self {
-        Descent { once: true, ..self }
+    /// This descent for the reads made by a negation that asks for each
+    /// relation of a concept by itself, so that no negation below does: the
+    /// work of a chain of them would multiply with each.
+    pub(crate) fn unsplit(self) -> Self {
+        Descent {
+            unsplit: true,
+            ..self
+        }
     }
 
-    /// Whether each relation is to be asked once here
-    /// ([`asking_once`](Self::asking_once)).
-    pub(crate) fn asks_once(&self) -> bool {
-        self.once
+    /// Whether a negation here may ask for each relation of a concept by
+    /// itself ([`unsplit`](Self::unsplit)).
+    pub(crate) fn splits(&self) -> bool {
+        !self.unsplit
     }
 
     /// Whether a read has rooted this descent: whether reads polled

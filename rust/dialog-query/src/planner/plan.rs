@@ -25,15 +25,19 @@ use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
+use core::future::poll_fn;
 use core::pin::Pin;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::Poll;
+use dialog_common::ConditionalSend;
 use futures::channel::oneshot;
-use futures_util::TryStreamExt;
 #[cfg(not(target_arch = "wasm32"))]
 use futures_util::future::BoxFuture;
 #[cfg(target_arch = "wasm32")]
 use futures_util::future::LocalBoxFuture;
 use futures_util::future::{Either, select};
 use futures_util::stream::{self, FuturesUnordered};
+use futures_util::{StreamExt, TryFutureExt, TryStreamExt};
 use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -511,10 +515,19 @@ where
         // all of them at once, and a candidate passes that passes any.
         // Reading the concept instead reads its rules first and then one
         // relation after another, a round trip more for each.
-        if let Some(relations) = relations(&inner, &candidates) {
+        //
+        // That is for the outermost such negation alone. One below it is
+        // read as any concept, which stops where a relation leaves nothing:
+        // asked in full at once, each premise of a rule would always ask for
+        // the next rule of a chain, and the work multiply with each.
+        let split = match descent.splits() {
+            true => relations(&inner, &candidates),
+            false => None,
+        };
+        if let Some(relations) = split {
             // Apart and boxed: a negation nests as deep as rules do, and
             // each level's frame holds what is written here.
-            let passing = Box::pin(negate_apart(relations, candidates, env, descent)).await?;
+            let passing = Box::pin(negate_apart(&inner, relations, candidates, env, descent)).await?;
             for candidate in passing {
                 yield candidate;
             }
@@ -538,16 +551,37 @@ where
     }
 }
 
-/// A relation of a negated concept being asked: which it is, and the
-/// candidates that pass its negation.
+/// A relation of a negated concept being asked, or after them all the concept
+/// itself: which it is, and the candidates that pass its negation, or `None`
+/// for a concept too large to read whole.
 #[cfg(not(target_arch = "wasm32"))]
-type Asked<'a> = BoxFuture<'a, Result<(usize, Vec<Match>), EvaluationError>>;
+type Asked<'a> = BoxFuture<'a, Result<(usize, Option<Vec<Match>>), EvaluationError>>;
 #[cfg(target_arch = "wasm32")]
-type Asked<'a> = LocalBoxFuture<'a, Result<(usize, Vec<Match>), EvaluationError>>;
+type Asked<'a> = LocalBoxFuture<'a, Result<(usize, Option<Vec<Match>>), EvaluationError>>;
 
-/// The candidates that pass the negation of any of `relations`, all of them
-/// asked at once.
+/// The relation `at` being asked, noting in `at_work` each time it is
+/// polled.
+fn asking<'a>(
+    at: usize,
+    passing: impl Future<Output = Result<Option<Vec<Match>>, EvaluationError>> + ConditionalSend + 'a,
+    at_work: &'a AtomicBool,
+) -> Asked<'a> {
+    let mut passing = Box::pin(passing);
+    Box::pin(poll_fn(move |cx| {
+        at_work.store(true, Ordering::Relaxed);
+        passing.as_mut().poll(cx).map_ok(|passing| (at, passing))
+    }))
+}
+
+/// The candidates that pass the negation of `inner`, which are those that
+/// pass the negation of any of `relations`: all of them are asked at once.
+///
+/// Once all of them wait for the storage, `inner` is read whole beside them,
+/// as a negation of one relation is, and whichever ends first answers. Its
+/// relations are joined there, and the rows of one ask ahead for those of the
+/// next, which on a stack may take a round trip less than reading each.
 async fn negate_apart<'a, Env>(
+    inner: &Plan,
     relations: Vec<Plan>,
     candidates: Vec<Match>,
     env: &'a Env,
@@ -574,18 +608,60 @@ where
     // relation is asked about all of them at once, and those still
     // out once more about the few that are left, whichever ends
     // first: a relation that holds of few saves the others the rest.
-    // Below another such negation each is asked once.
-    let once = descent.asks_once();
-    let descent = descent.asking_once();
+    // Asked again only where all still out wait for the storage: one that
+    // has what it needs at hand answers as it is, and reads nothing twice.
+    let descent = descent.unsplit();
+    let at_work = AtomicBool::new(false);
     let mut open: Vec<Arc<Match>> = candidates.clone();
     let mut waiting: Vec<bool> = vec![true; relations.len()];
     let mut asked: FuturesUnordered<Asked<'_>> = FuturesUnordered::new();
     for (at, relation) in relations.iter().enumerate() {
-        let passing = negate_beside(relation.clone(), seeds(&open), env, descent.clone(), once);
-        asked.push(Box::pin(async move { Ok((at, passing.await?)) }));
+        let passing = negate_beside(relation.clone(), seeds(&open), env, descent.clone());
+        asked.push(asking(at, passing.map_ok(Some), &at_work));
     }
-    while let Some((at, passing)) = asked.try_next().await? {
-        if !mem::take(&mut waiting[at]) {
+    // Whether fewer are left than those still out were asked about, and
+    // whether the concept is not read beside them yet.
+    let mut fewer = false;
+    let mut alone = candidates.len() >= BULK_NEGATION;
+    loop {
+        let answer = poll_fn(|cx| {
+            match asked.poll_next_unpin(cx) {
+                Poll::Ready(answer) => Poll::Ready(Some(answer)),
+                // One was polled since the last turn given up, so it may go on
+                // in the next one, as a read handed to the driver of its
+                // descent does. Where none was, all wait for the storage.
+                Poll::Pending if (fewer || alone) && at_work.swap(false, Ordering::Relaxed) => {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                Poll::Pending if fewer || alone => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await;
+        let Some(answer) = answer else {
+            if mem::take(&mut alone) {
+                let (all, descent) = (seeds(&candidates), descent.clone());
+                let whole = async move { negate_in_bulk(inner, &all, env, &descent, None).await };
+                asked.push(asking(relations.len(), whole, &at_work));
+            }
+            if !mem::take(&mut fewer) {
+                continue;
+            }
+            for (at, relation) in relations.iter().enumerate().filter(|(at, _)| waiting[*at]) {
+                let passing = negate_each(relation.clone(), seeds(&open), env, descent.clone());
+                asked.push(asking(at, passing.map_ok(Some), &at_work));
+            }
+            continue;
+        };
+        let Some((at, passing)) = answer.transpose()? else {
+            break;
+        };
+        let Some(passing) = passing else {
+            continue;
+        };
+        let whole = at == relations.len();
+        if !whole && !mem::take(&mut waiting[at]) {
             continue;
         }
         for mut candidate in passing {
@@ -595,16 +671,10 @@ where
         }
         let before = open.len();
         open.retain(|candidate| !passed.contains(&address(candidate)));
-        if open.is_empty() || !waiting.contains(&true) {
+        if whole || open.is_empty() || !waiting.contains(&true) {
             break;
         }
-        if once || open.len() == before {
-            continue;
-        }
-        for (at, relation) in relations.iter().enumerate().filter(|(at, _)| waiting[*at]) {
-            let passing = negate_each(relation.clone(), seeds(&open), env, descent.clone());
-            asked.push(Box::pin(async move { Ok((at, passing.await?)) }));
-        }
+        fewer |= open.len() < before;
     }
     drop(asked);
     Ok(candidates
@@ -670,26 +740,17 @@ where
 /// [`BULK_NEGATION_READ_BESIDE`]: whichever ends first answers. So it takes
 /// no longer than the negation of the relation alone, and a relation that
 /// is not much larger costs a few reads in place of one for each candidate.
-/// Asked `once`, the candidates are probed only after the read is given up.
 async fn negate_beside<'a, Env>(
     inner: Plan,
     candidates: Vec<Match>,
     env: &'a Env,
     descent: Descent<'a>,
-    once: bool,
 ) -> Result<Vec<Match>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
     if candidates.len() < BULK_NEGATION {
         return negate_each(inner, candidates, env, descent).await;
-    }
-    if once {
-        let whole = Box::pin(negate_in_bulk(&inner, &candidates, env, &descent, None)).await?;
-        return match whole {
-            Some(passing) => Ok(passing),
-            None => negate_each(inner, candidates, env, descent).await,
-        };
     }
     let (large, probe) = oneshot::channel();
     let each = async {

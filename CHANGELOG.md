@@ -484,10 +484,11 @@ What this changes for you:
 - Each relation of such a fact is asked for by itself, all at once, so it takes
   no more round trips than an `unless` for each. A named concept of several
   required fields under `unless` is read so too: it answers what it did, in a
-  few round trips where it took one for each subject and more. Read ahead on a
-  stack, one whose relations are small takes one trip more, 4 for 3.
-  From 16 subjects on it may read up to 128 rows of each relation for each
-  subject beside looking the subjects up, for whichever ends first.
+  few round trips where it took one for each subject and more.
+- From 16 subjects on such a fact is read in more than one way at a time, and
+  the first to end answers: up to 128 rows of each relation for each subject
+  beside looking the subjects up, and, where the storage is waited for, the
+  relations joined as before.
 - A relation of one value written twice in it with two values is refused,
   `Error::Refused`, as it could never leave anything out.
 

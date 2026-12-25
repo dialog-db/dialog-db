@@ -187,11 +187,7 @@ async fn no_dearer(layers: &[&str], concept: [[[u64; 4]; 2]; 4]) -> Result<()> {
                 let case = format!("{asked} asked, ahead: {ahead}, {kind:?}");
                 assert_eq!((one, two), (both.count(), either.count()), "{case}");
                 assert!(most > 0, "{case}: the read is cold");
-                // A concept whose relations are both read whole reads each
-                // of them as a negation of it alone does, which on a stack
-                // is a trip longer than the two joined were, read ahead.
-                let more = u64::from(layered && ahead);
-                if trips > most || trips > before + more {
+                if trips > most || trips > before {
                     dearer.push(format!("{case}: {trips} against {most} and {before}"));
                 }
             }
