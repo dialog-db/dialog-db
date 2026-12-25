@@ -1840,7 +1840,7 @@ enum Draw {
 }
 
 /// The reads of `rules` that only pass a value along, each by the place of
-/// its rule and of its edge.
+/// its rule and of its edge, in order.
 fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize)> {
     let places = rules.iter().enumerate().flat_map(|(at, rule)| {
         let edges = rule.edges.iter().enumerate();
@@ -2416,15 +2416,24 @@ impl ProgramAnalysis {
             // A rule that tests for what it concludes closes a cycle with no
             // other rule, so it is set aside whatever else is installed, and
             // it goes first: a rule it shares the relation with is then judged
-            // without it, not set aside for a cycle that is not its own.
-            let alone: HashSet<Entity> = feeding
+            // without it, not set aside for a cycle that is not its own. One
+            // that passes a value along tests for it only while another rule
+            // is on the cycle ([`judged`]), so it is not one of these.
+            let alone: HashSet<Entity> = rules
                 .iter()
-                .filter(|(_, rule)| {
-                    rule.edges.iter().any(|(target, polarity)| {
-                        *target == rule.concept && polarity.tests_absence()
-                    })
+                .enumerate()
+                .filter(|(_, rule)| members.contains(&rule.concept))
+                .filter(|(at, rule)| {
+                    rule.edges
+                        .iter()
+                        .enumerate()
+                        .any(|(edge, (target, polarity))| {
+                            *target == rule.concept
+                                && polarity.tests_absence()
+                                && passing.binary_search(&(*at, edge)).is_err()
+                        })
                 })
-                .map(|(id, _)| id.clone())
+                .filter_map(|(_, rule)| live(rule))
                 .collect();
             if !alone.is_empty() {
                 tests.retain(|test| test.owner.as_ref().is_some_and(|it| alone.contains(it)));

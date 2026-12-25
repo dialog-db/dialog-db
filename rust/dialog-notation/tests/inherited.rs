@@ -235,6 +235,60 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
     Ok(())
 }
 
+/// Every order of `rules`.
+fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
+    if rules.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut every = Vec::new();
+    for at in 0..rules.len() {
+        let mut rest = rules.to_vec();
+        let first = rest.remove(at);
+        for order in orders(&rest) {
+            every.push([vec![first], order].concat());
+        }
+    }
+    every
+}
+
+/// Rules that make another value of the one they read, and one that passes it
+/// along, over one relation: those that make one are set aside and no other,
+/// in every order they are saved, in one document as well as one each.
+#[dialog_common::test]
+async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
+    let record = "(deduce (?p :k/a {:at ?t}) (?p :p/w ?q) (?q :k/a ?t))";
+    let other = "(deduce (?p :k/a {:to ?t}) (?p :p/w ?q) (?q :k/a ?t))";
+    let sum = "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math/sum ?u))";
+    let facts = "(assert (p:3 :p/w p:2)) (assert (p:4 :p/up p:2)) (assert (p:2 :p/up p:1)) \
+                 (assert (p:1 :p/lo 3))";
+    for (kind, making) in [
+        ("any", vec![record]),
+        ("integer", vec![sum]),
+        ("any", vec![record, other]),
+    ] {
+        let claims = format!("(claim (:k/a {kind}) :app.k/a) (claim (:p/w entity) :app.p/w)");
+        for rules in orders(&[vec![BASE, STEP], making.clone()].concat()) {
+            let together = rules.join("\n");
+            for documents in [rules.clone(), vec![&*together]] {
+                let mut notebook = opened(&[CLAIMS, &claims]).await?;
+                for document in &documents {
+                    notebook.submit(document).await?;
+                }
+                notebook.submit(facts).await?;
+                let (errors, _) = notebook.submit(ERRORS).await?;
+                assert_eq!(errors.len(), making.len(), "{documents:?}: {errors:?}");
+                let (rows, _) = notebook.submit(VALUES).await?;
+                assert_eq!(
+                    rows,
+                    ["p:1", "p:2", "p:4"].map(|thing| format!("({thing} :k/a 3)")),
+                    "{documents:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A concept of one record a thing whose rule reads the record it writes makes
 /// no value and decides on none: it is kept, and answers.
 #[dialog_common::test]

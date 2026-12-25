@@ -31,9 +31,21 @@ fn var(name: &str) -> Json {
 }
 
 fn read(the: &str, holds: &str, is: &str) -> Json {
+    read_of(the, holds, "e", is)
+}
+
+fn read_of(the: &str, holds: &str, of: &str, is: &str) -> Json {
     json!({
         "assert": { "the": { "symbol:": the }, "cardinality": holds },
-        "where": { "of": var("e"), "is": var(is) }
+        "where": { "of": var(of), "is": var(is) }
+    })
+}
+
+/// `?v` is one more than `?n`.
+fn next() -> Json {
+    json!({
+        "assert": "math/sum",
+        "where": { "of": var("n"), "with": 1, "is": var("v") }
     })
 }
 
@@ -86,13 +98,14 @@ async fn answered<S: PeerSpace>(
 }
 
 /// The rules of `rules` come from a peer, in each arrival, beside one of
-/// `mail/number` that reads `c/n`: `aside` of them are set aside, and every
-/// relation answers.
+/// `mail/number` that reads `c/n`: `aside` of them are set aside, none of
+/// `kept` among them, and every relation answers.
 async fn arrives<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     rules: &[DeductiveRule],
     aside: usize,
+    kept: &[DeductiveRule],
 ) -> Result<()> {
     let mut arrivals: Vec<Vec<&[DeductiveRule]>> = vec![vec![rules]];
     let turned: Vec<Vec<DeductiveRule>> = (0..rules.len())
@@ -141,19 +154,32 @@ async fn arrives<S: PeerSpace>(
         );
         let reported = answered(&branch, session, "dialog.rule/quarantined", "many").await?;
         assert_eq!(reported.len(), aside, "arrival {at}: {reported:?}");
+        for rule in kept {
+            let name = rule.this().to_string();
+            assert!(
+                !reported.iter().any(|report| report.contains(&name)),
+                "arrival {at}: {reported:?}"
+            );
+        }
     }
     Ok(())
 }
 
 async fn cycles_arrive<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let count = json!({
-        "assert": "math/sum",
-        "where": { "of": var("n"), "with": 1, "is": var("v") }
-    });
-    let counting = cycle(&[read("k/two", "many", "n"), count])?;
-    arrives(session, peer, &counting, 1).await?;
+    let counting = cycle(&[read("k/two", "many", "n"), next()])?;
+    arrives(session, peer, &counting, 1, &[]).await?;
     let copying = cycle(&[read("k/two", "many", "v")])?;
-    arrives(session, peer, &copying, 0).await
+    arrives(session, peer, &copying, 0, &copying).await?;
+    // Each goes round by itself, over one relation: only the one that makes a
+    // value goes, wherever the one that passes it along came.
+    let own = rule("k/one", "one", &[read("c/n", "many", "v")])?;
+    let up = |the: &str| read(the, "one", "q");
+    let along = [up("p/up"), read_of("k/one", "one", "q", "v")];
+    let making = [up("p/w"), read_of("k/one", "one", "q", "n"), next()];
+    let kept = [own, rule("k/one", "one", &along)?];
+    let making = rule("k/one", "one", &making)?;
+    let [own, along] = kept.clone();
+    arrives(session, peer, &[own, along, making], 1, &kept).await
 }
 
 #[dialog_common::test]
