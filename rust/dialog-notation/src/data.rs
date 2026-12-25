@@ -1,7 +1,7 @@
 //! Data: what a syntax tree is kept in.
 //!
 //! A tree is kept as the composite value Dialog-DB has
-//! ([`Composite`]): a map, a list, or a value that is neither. Nothing
+//! ([`Composite`]): a map, a tuple, a list, a set, or a value that is neither. Nothing
 //! here knows what a piece of syntax means, or that there is syntax: a
 //! [`Syntax`](crate::Syntax) node is a map that says its `type`, and it
 //! is the layer above that reads it as one.
@@ -77,11 +77,11 @@ pub fn entity(uri: &str) -> Result<Value, Error> {
         .map_err(|error| refused("not an entity", error))
 }
 
-/// A list of `items`. Refused only for what a composite cannot hold: a
-/// float that is not a number, or lists nested past the composite's
+/// A tuple of `items`. Refused only for what a composite cannot hold: a
+/// float that is not a number, or composites nested past the composite's
 /// depth.
-pub fn list(items: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
-    Composite::list(items)
+pub fn tuple(items: impl IntoIterator<Item = Value>) -> Result<Value, Error> {
+    Composite::tuple(items)
         .map(Value::from)
         .map_err(|error| Error::Refused(error.to_string()))
 }
@@ -120,13 +120,11 @@ pub fn entries(value: &Value) -> Result<Option<Entries>, Error> {
         .map_err(|key| Error::Read(format!("a map holds the key {key} more than once")))
 }
 
-/// The members of the list or the set `value` is: a set's in the order
+/// The members of the tuple, the list or the set `value` is: a set's in the order
 /// it keeps them.
 pub fn items(value: &Value) -> Result<Option<Vec<Value>>, Error> {
     match value {
-        Value::Composite(composite) if composite.is_list() || composite.is_set() => {
-            Ok(Some(composite.items().collect()))
-        }
+        Value::Composite(composite) if !composite.is_map() => Ok(Some(composite.items().collect())),
         _ => Ok(None),
     }
 }
@@ -241,7 +239,7 @@ mod tests {
     /// A map's key is text: a name as it is written, or any text.
     #[test]
     fn it_keys_a_map_by_text() -> Result<(), Error> {
-        let pair = list([natural(1), natural(2)])?;
+        let pair = tuple([natural(1), natural(2)])?;
         let kept = map([
             ("pair", pair.clone()),
             ("xyz.todo/text", text("attribute")),
@@ -263,8 +261,8 @@ mod tests {
     /// they are one piece of data: one name and one byte string.
     #[test]
     fn it_keeps_one_number_one_way() -> Result<(), Error> {
-        let natural = list([natural(3)])?;
-        let float = list([Value::Float(3.0)])?;
+        let natural = tuple([natural(3)])?;
+        let float = tuple([Value::Float(3.0)])?;
         assert_eq!(natural.reference(), float.reference());
         assert_eq!(natural, float);
         Ok(())

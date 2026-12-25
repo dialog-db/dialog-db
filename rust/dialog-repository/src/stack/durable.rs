@@ -95,7 +95,8 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
+use std::mem::take;
+use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
 
 use base58::{FromBase58 as _, ToBase58 as _};
@@ -104,8 +105,8 @@ use dialog_capability::{Command, Did, Provider, Resume, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::{
-    CausalityCache, Context, ContextCache, Edition, History as _, REVISION_ATTRIBUTE,
-    RevisionRecord, TreeHistory, Version, novelty,
+    CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
+    TreeHistory, Version, novelty,
 };
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
@@ -1037,6 +1038,64 @@ pub(crate) struct Durables {
     faults: RwLock<HashMap<TreeReference, Unread>>,
 }
 
+/// The trees one write into a layer finds not to read through, kept beside
+/// what the stack knows until the write is settled.
+///
+/// The writes of a link run together, and are settled in their order: once
+/// one is refused, what the ones behind it found is dropped with them. A
+/// tree they could not read is one this replica may hold a moment later,
+/// and no commit was refused for it, so the layer goes on being read.
+pub(crate) struct Finds<'a> {
+    durables: &'a Durables,
+    found: RwLock<Vec<(TreeReference, Unread)>>,
+}
+
+impl<'a> Finds<'a> {
+    /// Nothing found yet, over what `durables` know.
+    pub(crate) fn over(durables: &'a Durables) -> Self {
+        Self {
+            durables,
+            found: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Hold `tree` as one that does not read through, for `why`, for this
+    /// write alone until it is [settled](Self::settle).
+    pub(crate) fn fault(&self, tree: &TreeReference, why: Unread) {
+        self.found.write().push((tree.clone(), why));
+    }
+
+    /// Why `tree` is held as one that does not read through, by this write
+    /// or by the stack.
+    pub(crate) fn faulted(&self, tree: &TreeReference) -> Option<Unread> {
+        let found = self.found.read();
+        let own = found.iter().rev().find(|(held, _)| held == tree);
+        own.map(|(_, why)| why.clone())
+            .or_else(|| self.durables.faulted(tree))
+    }
+
+    /// Whether `tree` is held as one that does not read through, without
+    /// copying why.
+    pub(crate) fn is_faulted(&self, tree: &TreeReference) -> bool {
+        self.found.read().iter().any(|(held, _)| held == tree) || self.durables.is_faulted(tree)
+    }
+
+    /// Tell the stack what this write found ([`Durables::fault`]).
+    pub(crate) fn settle(&self) {
+        for (tree, why) in take(&mut *self.found.write()) {
+            self.durables.fault(&tree, why);
+        }
+    }
+}
+
+impl Deref for Finds<'_> {
+    type Target = Durables;
+
+    fn deref(&self) -> &Durables {
+        self.durables
+    }
+}
+
 impl Durables {
     /// The durable `layers` of a stack on `primary`, by `profile`.
     pub(crate) fn new(primary: &Branch, layers: Vec<Entity>, profile: &Did) -> Self {
@@ -1750,12 +1809,15 @@ type Side = (Revision, Arc<Context>);
 /// merges' own records. This is the branch pull's rival merges (two
 /// replicas that pulled each other at the same moment), for any number
 /// of sides and any number of merges apart: three replicas that each
-/// merge the other two at once mint two merges each.
+/// merge the other two at once mint two merges each. Answers the merges
+/// that some of them hold and others do not, or `None` when the sides are
+/// not rivals.
 async fn rivals(
     sides: &[Side],
     subject: &Subject,
     store: &dyn TreeEnv,
-) -> Result<bool, CommitError> {
+) -> Result<Option<Vec<RevisionRecord>>, CommitError> {
+    let mut merges = Vec::new();
     for (index, (ours, ours_context)) in sides.iter().enumerate() {
         for (other, (theirs, theirs_context)) in sides.iter().enumerate() {
             if other == index || ours_context.divergence(theirs_context) == 0 {
@@ -1763,15 +1825,21 @@ async fn rivals(
             }
             let mine = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
             let held = TreeHistory::from_root(subject.clone(), theirs.tree.hash(), store);
-            for (version, _) in novelty(&ours.version(), &mine, &held).await? {
-                let record = mine.revision_record(&version).await?;
-                if record.is_none_or(|record| record.parents.len() <= 1) {
-                    return Ok(false);
+            let (novel, missing) = novelty(&ours.version(), &mine, &held).await?.into_parts();
+            // What a revision with no record claims is not known, so it is
+            // not taken for a merge.
+            if !missing.is_empty() {
+                return Ok(None);
+            }
+            for (_, record) in novel {
+                if record.parents.len() <= 1 {
+                    return Ok(None);
                 }
+                merges.push(record);
             }
         }
     }
-    Ok(true)
+    Ok(Some(merges))
 }
 
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
@@ -1831,10 +1899,17 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         .merge(&theirs, tree, lineage.clone(), authority.did())
         .map_err(DialogCorpusError::from)?;
     let mut context = context;
-    context.record(revision.version());
+    let carried = durables
+        .caches
+        .dropped
+        .advance(&mut context, revision.version());
     let revision = record_merge::<_, CommitError>(
         revision,
-        (authority.profile(), vec![ours.version(), theirs.version()]),
+        (
+            authority.profile(),
+            vec![ours.version(), theirs.version()],
+            &carried,
+        ),
         &context,
         &[held(&ours, &ours_context)],
         (&mut merged, &mut delta),
@@ -1872,7 +1947,15 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     env: &Env,
 ) -> Result<Changes, CommitError> {
     let mut changes = Changes::new();
-    let merged = Box::pin(merge_claims(durables, layer, claims, unread, ours, env)).await?;
+    let merged = Box::pin(merge_claims(
+        &Finds::over(durables),
+        layer,
+        claims,
+        unread,
+        ours,
+        env,
+    ))
+    .await?;
     match (&merged.revision, ours) {
         (Some(revision), _) if merged.moved => point(
             &mut changes,
@@ -2000,7 +2083,7 @@ pub(crate) async fn context_of(
 /// merge either, and is among the claims answered as unread. A sync
 /// never fails for a block missing from a tree a peer wrote.
 pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
-    durables: &Durables,
+    durables: &Finds<'_>,
     layer: &Entity,
     claims: &[Pointed],
     unread: &[Pointed],
@@ -2241,9 +2324,14 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             // merge finds which of them it cannot read through.
             Err(error) => judge(error, rivals(&plain, &subject, &local))
                 .await?
-                .unwrap_or(false),
+                .unwrap_or(None),
         };
-        if rival {
+        if let Some(merges) = rival {
+            // Another replica may have taken one of those dropped already.
+            // The next revision of its line carries its record (see
+            // `dropped`).
+            let contexts = plain.iter().map(|(_, context)| &**context);
+            durables.caches.dropped.keep(merges, contexts);
             return Ok(Ok(plain
                 .into_iter()
                 .map(|(revision, _)| revision)

@@ -942,7 +942,10 @@ mod write_pair_tests;
 mod convergence_tests;
 
 #[cfg(test)]
-mod merge_history_tests;
+pub(crate) mod merge_history_tests;
+
+#[cfg(test)]
+mod merge_order_tests;
 
 #[cfg(test)]
 mod layer_merge_tests;
@@ -977,6 +980,9 @@ mod later_links_tests;
 
 #[cfg(test)]
 mod layout_race_tests;
+
+#[cfg(test)]
+mod late_answers_tests;
 
 #[cfg(test)]
 mod withdrawn_layers_tests;

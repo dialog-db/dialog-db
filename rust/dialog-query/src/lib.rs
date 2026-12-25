@@ -37,6 +37,8 @@ pub mod claim;
 pub mod concept;
 /// Constraint system for filtering and validating variable bindings.
 pub mod constraint;
+/// A rule in its primitive form, as a type and as a value.
+pub mod definition;
 /// Static descriptor trait for attribute and concept metadata.
 pub mod descriptor;
 
@@ -182,6 +184,10 @@ mod deduced_constant_tests;
 mod deduced_writes_tests;
 #[cfg(test)]
 mod fold_write_tests;
+
+/// A read of a derived relation as an input of a merge on its entity.
+#[cfg(test)]
+mod merge_order_tests;
 
 /// A typed read of a relation a rule deduces, pinned as tests.
 #[cfg(test)]
