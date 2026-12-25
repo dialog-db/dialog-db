@@ -80,6 +80,12 @@ pub struct PhaseReport {
     /// Requests that returned no block (the remote does not hold the key).
     #[serde(default)]
     pub empty_requests: u64,
+    /// Requests given up in the very instant they were issued, as what a
+    /// read fetches ahead is when the read ends. `traffic` does not count
+    /// them, nor `round_trips` a round of nothing else: how many got out by
+    /// then moves from run to run. Reported, and not gated.
+    #[serde(default)]
+    pub given_up: u64,
     /// What crossed the simulated wire during the phase.
     pub traffic: TallyRows,
 }
@@ -99,6 +105,7 @@ impl PhaseReport {
             sum.duplicate_requests += run.duplicate_requests;
             sum.duplicate_bytes += run.duplicate_bytes;
             sum.empty_requests += run.empty_requests;
+            sum.given_up += run.given_up;
             sum.traffic.requests += run.traffic.requests;
             sum.traffic.bytes += run.traffic.bytes;
             for (label, count, bytes) in &run.traffic.rows {
@@ -137,6 +144,7 @@ impl PhaseReport {
             duplicate_requests: 0,
             duplicate_bytes: 0,
             empty_requests: 0,
+            given_up: 0,
             traffic: TallyRows::default(),
         }
     }
@@ -219,7 +227,7 @@ impl Report {
         );
         let _ = writeln!(
             out,
-            "| {:<10} | {:>10} | {:>6} | {:>5} | {:>8} | {:>6} | {:>5} | {:>5} | {:>5} | {:>10} | {:>10} | breakdown",
+            "| {:<10} | {:>10} | {:>6} | {:>5} | {:>8} | {:>6} | {:>5} | {:>5} | {:>8} | {:>5} | {:>10} | {:>10} | breakdown",
             "phase",
             "virtual ms",
             "rounds",
@@ -228,14 +236,15 @@ impl Report {
             "unique",
             "dup",
             "empty",
+            "given up",
             "blobs",
             "bytes",
             "blob bytes"
         );
         let _ = writeln!(
             out,
-            "|{:-<12}|{:-<12}|{:-<8}|{:-<7}|{:-<10}|{:-<8}|{:-<7}|{:-<7}|{:-<7}|{:-<12}|{:-<12}|----------",
-            "", "", "", "", "", "", "", "", "", "", ""
+            "|{:-<12}|{:-<12}|{:-<8}|{:-<7}|{:-<10}|{:-<8}|{:-<7}|{:-<7}|{:-<10}|{:-<7}|{:-<12}|{:-<12}|----------",
+            "", "", "", "", "", "", "", "", "", "", "", ""
         );
         for phase in &self.phases {
             let breakdown = phase
@@ -250,7 +259,7 @@ impl Report {
                 .map_or_else(|| "-".to_string(), |chain| chain.to_string());
             let _ = writeln!(
                 out,
-                "| {:<10} | {:>10} | {:>6.0} | {:>5} | {:>8} | {:>6} | {:>5} | {:>5} | {:>5} | {:>10} | {:>10} | {}",
+                "| {:<10} | {:>10} | {:>6.0} | {:>5} | {:>8} | {:>6} | {:>5} | {:>5} | {:>8} | {:>5} | {:>10} | {:>10} | {}",
                 phase.name,
                 phase.virtual_ms,
                 phase.rounds,
@@ -259,6 +268,7 @@ impl Report {
                 phase.unique_blocks,
                 phase.duplicate_requests,
                 phase.empty_requests,
+                phase.given_up,
                 phase.blob_requests,
                 phase.traffic.bytes,
                 phase.blob_bytes,

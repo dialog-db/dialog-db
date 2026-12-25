@@ -130,6 +130,10 @@ impl Traffic {
 static COUNTS: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
 static BYTES: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
 
+/// How many requests were given up in the instant they were issued
+/// ([`given_up`]).
+static GIVEN_UP: AtomicU64 = AtomicU64::new(0);
+
 /// A snapshot of the transfer tally: per-bucket invocation counts and
 /// payload bytes since the last [`reset_tally`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -462,8 +466,17 @@ pub fn tally() -> TransferTally {
     snapshot
 }
 
+/// The requests since the last [`reset_tally`] that were given up in the
+/// very instant they were issued, in [lockstep](lockstep): what the tally
+/// and the chain leave out ([`Issued`]). It moves from run to run, by the
+/// order tasks are polled in, so it is a number to read and not to gate.
+pub fn given_up() -> u64 {
+    GIVEN_UP.load(Ordering::Relaxed)
+}
+
 /// Reset the transfer tally (and the get ledger) to zero.
 pub fn reset_tally() {
+    GIVEN_UP.store(0, Ordering::Relaxed);
     for index in 0..BUCKETS {
         COUNTS[index].store(0, Ordering::Relaxed);
         BYTES[index].store(0, Ordering::Relaxed);
@@ -516,8 +529,9 @@ impl InFlight {
 /// A client that reads ahead issues requests in the same instant as its
 /// read ends, and gives them up as it does. How many it had issued by then
 /// is the order its tasks were polled in within that instant, which moves
-/// from run to run, and nobody waits for the round they would be. One given
-/// up later was under way, and counts.
+/// from run to run, and nobody waits for the round they would be. They are
+/// counted apart ([`given_up`]). One given up later was under way, and
+/// counts as any other.
 struct Issued {
     bucket: Traffic,
     round: Option<std::time::Duration>,
@@ -536,6 +550,7 @@ impl Drop for Issued {
             return;
         }
         COUNTS[self.bucket as usize].fetch_sub(1, Ordering::Relaxed);
+        GIVEN_UP.fetch_add(1, Ordering::Relaxed);
         chain.standing -= 1;
         if chain.standing == 0 {
             chain.longest -= 1;
@@ -1073,7 +1088,7 @@ mod tests {
         let _serial = serial().await;
         configure(None);
         lockstep(true);
-        let (chain, before) = (longest_chain(), tally());
+        let (chain, before, apart) = (longest_chain(), tally(), super::given_up());
         let counted = || {
             let requests = tally().since(&before).count(Traffic::ArchiveGet);
             (longest_chain() - chain, requests)
@@ -1094,12 +1109,14 @@ mod tests {
         let after = counted();
         given_up(Duration::from_millis(1)).await;
         let under_way = counted();
+        let apart = super::given_up() - apart;
         lockstep(false);
 
         assert_eq!(alone, (0, 0), "nobody waited for it");
         assert_eq!(beside, (1, 1), "the one that stands is the round");
         assert_eq!(after, (2, 2), "the next round is one deeper");
         assert_eq!(under_way, (3, 3), "it had set out");
+        assert_eq!(apart, 2, "the two taken back are counted apart");
     }
 
     /// Run only as a child of

@@ -195,25 +195,26 @@ pub fn sweep(config: &SweepConfig) -> Result<String> {
     use std::fmt::Write as _;
     let _ = writeln!(
         table,
-        "| {:<34} | {:<12} | {:>8} | {:>5} | {:>6} | {:>5} | {:>8} |",
-        "config", "phase", "virt ms", "chain", "reqs", "dup", "KiB"
+        "| {:<34} | {:<12} | {:>8} | {:>5} | {:>6} | {:>5} | {:>8} | {:>8} |",
+        "config", "phase", "virt ms", "chain", "reqs", "dup", "given up", "KiB"
     );
     let _ = writeln!(
         table,
-        "|{:-<36}|{:-<14}|{:-<10}|{:-<7}|{:-<8}|{:-<7}|{:-<10}|",
-        "", "", "", "", "", "", ""
+        "|{:-<36}|{:-<14}|{:-<10}|{:-<7}|{:-<8}|{:-<7}|{:-<10}|{:-<10}|",
+        "", "", "", "", "", "", "", ""
     );
     for (name, report) in &written {
         for phase in &report.phases {
             let _ = writeln!(
                 table,
-                "| {:<34} | {:<12} | {:>8} | {:>5} | {:>6} | {:>5} | {:>8} |",
+                "| {:<34} | {:<12} | {:>8} | {:>5} | {:>6} | {:>5} | {:>8} | {:>8} |",
                 name,
                 phase.name,
                 phase.virtual_ms,
                 phase.round_trips.unwrap_or(0),
                 phase.traffic.requests,
                 phase.duplicate_requests,
+                phase.given_up,
                 phase.traffic.bytes / 1024
             );
         }

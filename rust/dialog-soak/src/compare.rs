@@ -535,6 +535,24 @@ fn compare_reports(
             );
         }
     }
+    // Counted in nothing above, and different from run to run: named, so
+    // that a read which begins to throw requests away is seen.
+    let given_up: Vec<String> = (new.phases.iter())
+        .map(|phase| {
+            let before = base_phases.get(phase.name.as_str());
+            (phase, before.map_or(0, |before| before.given_up))
+        })
+        .filter(|(phase, before)| phase.given_up > 0 || *before > 0)
+        .map(|(phase, before)| format!("{} {before} -> {}", phase.name, phase.given_up))
+        .collect();
+    if !given_up.is_empty() {
+        out.notes.push(format!(
+            "`{}`: requests given up in the instant they were issued, not gated and not \
+             counted as requests: {}",
+            gate.report,
+            given_up.join(", ")
+        ));
+    }
     let unheld: Vec<&str> = new_names
         .iter()
         .filter(|name| !base_phases.contains_key(*name))
@@ -638,6 +656,7 @@ mod tests {
             duplicate_requests: 0,
             duplicate_bytes: 0,
             empty_requests: 0,
+            given_up: 0,
             traffic: TallyRows {
                 rows: vec![("archive.get".into(), requests, bytes)],
                 requests,
@@ -939,6 +958,26 @@ mod tests {
         assert_eq!(
             out.notes,
             ["`join-none`: NOT GATED, phases the other side does not hold: fresh"]
+        );
+    }
+
+    /// Requests given up as they were issued fail nothing, however many, and
+    /// are named with what they were before.
+    #[test]
+    fn it_reports_the_requests_given_up_and_gates_none() {
+        let base = report("none", vec![phase("read", 10, 1000, 5)]);
+        let mut thrown = phase("read", 10, 1000, 5);
+        thrown.given_up = 100;
+        let new = report("none", vec![thrown]);
+        let mut out = Comparison::default();
+        super::compare_reports(&mut out, &gate(false), &base, &new, 1_000.0);
+        assert!(out.passed(), "{:?}", out.regressions);
+        assert_eq!(
+            out.notes,
+            [
+                "`join-none`: requests given up in the instant they were issued, not gated and not \
+              counted as requests: read 0 -> 100"
+            ]
         );
     }
 

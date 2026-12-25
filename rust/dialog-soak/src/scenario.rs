@@ -481,6 +481,7 @@ where
     let before_tally = simulation::tally();
     let before_gets = simulation::get_ledger();
     let before_chain = simulation::longest_chain();
+    let before_given_up = simulation::given_up();
     if std::env::var("DIALOG_SOAK_DUMP_GETS").is_ok() {
         eprintln!("PHASE-START {name}");
     }
@@ -513,6 +514,7 @@ where
         duplicate_requests: gets.duplicate_requests(),
         duplicate_bytes: gets.duplicate_bytes(),
         empty_requests: gets.empty_requests(),
+        given_up: simulation::given_up() - before_given_up,
         traffic: traffic.into(),
     });
     Ok(outcome)

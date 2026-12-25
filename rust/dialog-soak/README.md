@@ -180,6 +180,12 @@ round of the read beside it), so it alone is left to the compare's slack
 each run draws its own seed, so the repeats exercise the spread identities
 cause (a leaf seam moves, and a block or two with it between phases).
 
+A read that fetches ahead issues requests in the instant it ends, and gives
+them up as it does. How many got out is the order its tasks were polled in,
+so on `none` they count neither as requests nor as a round. Each phase says
+how many there were (`given_up`), and the compare names the phases that had
+any; nothing gates them.
+
 The `none` profile run under the baseline's seed is exact, so the gate
 holds it tight in every phase, and allows no round trip more in any whose
 chain is exact: a round trip is what a user waits for, and one more is the
