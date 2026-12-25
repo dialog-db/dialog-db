@@ -5,7 +5,7 @@
 //! use dialog_effects::credential::prelude::*;
 //! ```
 
-use super::{Credential, Key, Load, Retract, Save, Secret, Site};
+use super::{Create, Credential, Key, Load, Retract, Save, Secret, Site};
 use dialog_capability::{Capability, Did, Policy, SiteId, Subject};
 use dialog_credentials::Credential as KeyCredential;
 
@@ -60,12 +60,17 @@ impl CredentialCapabilityExt for Capability<Credential> {
 pub trait CredentialKeyExt {
     /// The resulting load chain type.
     type Load;
+    /// The resulting create chain type.
+    type Create;
     /// The resulting save chain type.
     type Save;
     /// The resulting retract chain type.
     type Retract;
     /// Load a key credential from this address.
     fn load(self) -> Self::Load;
+    /// Save a key credential to this address, refusing one that keeps a
+    /// credential already.
+    fn create(self, credential: KeyCredential) -> Self::Create;
     /// Save a key credential to this address.
     fn save(self, credential: KeyCredential) -> Self::Save;
     /// Remove the key credential at this address, destroying the key where
@@ -75,11 +80,16 @@ pub trait CredentialKeyExt {
 
 impl CredentialKeyExt for Capability<Key> {
     type Load = Capability<Load<KeyCredential>>;
+    type Create = Capability<Create<KeyCredential>>;
     type Save = Capability<Save<KeyCredential>>;
     type Retract = Capability<Retract<KeyCredential>>;
 
     fn load(self) -> Capability<Load<KeyCredential>> {
         self.invoke(Load::new())
+    }
+
+    fn create(self, credential: KeyCredential) -> Capability<Create<KeyCredential>> {
+        self.invoke(Create::new(credential))
     }
 
     fn save(self, credential: KeyCredential) -> Capability<Save<KeyCredential>> {
@@ -134,6 +144,24 @@ pub trait LoadCredentialExt {
 impl LoadCredentialExt for Capability<Load<KeyCredential>> {
     fn address(&self) -> &str {
         &Key::of(self).address
+    }
+}
+
+/// Field accessors on `Capability<Create<Credential>>`.
+pub trait CreateCredentialExt {
+    /// Get the key address from the capability chain.
+    fn address(&self) -> &str;
+    /// Get the credential to save.
+    fn credential(&self) -> &KeyCredential;
+}
+
+impl CreateCredentialExt for Capability<Create<KeyCredential>> {
+    fn address(&self) -> &str {
+        &Key::of(self).address
+    }
+
+    fn credential(&self) -> &KeyCredential {
+        &Create::<KeyCredential>::of(self).credential
     }
 }
 

@@ -41,11 +41,46 @@ pub enum Kind {
     CatchUp,
     /// A joined client commits and pushes ([`crate::writer`]).
     Writer,
+    /// A cold replica merges a change of its own with one from upstream
+    /// ([`crate::merge`]).
+    Merge,
+    /// A cold replica reads, writes and syncs a stack of durable layers
+    /// ([`crate::layers`]).
+    Layers,
+    /// A cold replica writes to facts all over a space in one commit
+    /// ([`crate::commit`]).
+    Commit,
+    /// A cold replica joins three relations over a stack
+    /// ([`crate::documents`]).
+    Documents,
+    /// A cold replica asks for the entities that hold one number
+    /// ([`crate::numbers`]).
+    Numbers,
 }
 
 impl Kind {
     /// Every scenario, in sweep order.
-    pub const ALL: [Kind; 3] = [Kind::Join, Kind::CatchUp, Kind::Writer];
+    pub const ALL: [Kind; 8] = [
+        Kind::Join,
+        Kind::CatchUp,
+        Kind::Writer,
+        Kind::Merge,
+        Kind::Layers,
+        Kind::Commit,
+        Kind::Documents,
+        Kind::Numbers,
+    ];
+
+    /// Whether the scenario runs over shaped links too. The merge, the
+    /// layers, the commit, the documents and the numbers exist for their
+    /// exact chains, which the unshaped profile counts; a sweep over a shaped
+    /// one would have no baseline to gate.
+    pub fn shaped(&self) -> bool {
+        match self {
+            Kind::Join | Kind::CatchUp | Kind::Writer => true,
+            Kind::Merge | Kind::Layers | Kind::Commit | Kind::Documents | Kind::Numbers => false,
+        }
+    }
 
     /// The scenario's name in reports and file names.
     pub fn label(&self) -> &'static str {
@@ -53,6 +88,11 @@ impl Kind {
             Kind::Join => "join",
             Kind::CatchUp => "catchup",
             Kind::Writer => "writer",
+            Kind::Merge => "merge",
+            Kind::Layers => "layers",
+            Kind::Commit => "commit",
+            Kind::Documents => "documents",
+            Kind::Numbers => "numbers",
         }
     }
 }
@@ -65,7 +105,9 @@ impl FromStr for Kind {
             .into_iter()
             .find(|kind| kind.label() == name)
             .ok_or_else(|| {
-                anyhow::anyhow!("unknown scenario {name:?} (use join, catchup or writer)")
+                anyhow::anyhow!(
+                    "unknown scenario {name:?} (use join, catchup, writer, merge, layers, commit, documents or numbers)"
+                )
             })
     }
 }
@@ -74,6 +116,22 @@ impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.label())
     }
+}
+
+/// The phases whose chain is not exact under a fixed seed, by scenario:
+/// [`chain_is_exact`] is what the gate and the sweep ask.
+///
+/// The join's `filtered` reads 106 instead of 107 in about one run in ten:
+/// one read ahead joins the round of the read beside it, and something the
+/// seed does not reach decides whether it does. A phase added here is one
+/// the gate lets take more round trips, so a second one is a bug to find in
+/// the harness, not an entry to add.
+const INEXACT_CHAINS: [(&str, &str); 1] = [("join", "filtered")];
+
+/// Whether runs of one seed on the unshaped profile take the same round
+/// trips in `phase` of `scenario`, every time.
+pub(crate) fn chain_is_exact(scenario: &str, phase: &str) -> bool {
+    !INEXACT_CHAINS.contains(&(scenario, phase))
 }
 
 /// Configuration for one scenario run.
@@ -182,14 +240,6 @@ pub(crate) struct Site {
     pub address: FsAddress,
     /// What the run's identities derive from.
     pub seed: Seed,
-    /// The seed's commit count, as the report labels it.
-    pub commits: usize,
-    /// The tree root of the server's head once seeded, hex.
-    pub root: String,
-    /// Files in the vault after seeding.
-    pub vault_files: u64,
-    /// Bytes in the vault after seeding.
-    pub vault_bytes: u64,
     /// The run's own vault directory, removed when the run ends.
     pub run_dir: PathBuf,
     /// The server's delegation to the profile, which each client's
@@ -200,13 +250,9 @@ pub(crate) struct Site {
 }
 
 impl Site {
-    /// Seed a site for `scenario`, unshaped: the network model applies to
-    /// the clients, not to the server writing its own vault.
-    pub async fn seed(scenario: &Scenario) -> Result<Self> {
-        simulation::configure(None);
-        simulation::reset_tally();
-
-        let seed = Seed::new(scenario.seed);
+    /// A site whose space is empty: the server replica tracks a vault
+    /// nothing was pushed to yet.
+    pub async fn create(scenario: &Scenario, seed: Seed) -> Result<Self> {
         let (operator, profile) = seed.session_with_peer().await;
         // Speculative preloading is ambient (the operator's queue, hints
         // default-on); the unshaped profile turns it off on every operator.
@@ -264,6 +310,24 @@ impl Site {
             .set_upstream(remote_branch)
             .perform(&operator)
             .await?;
+        Ok(Site {
+            operator,
+            server,
+            branch,
+            vault,
+            address,
+            seed,
+            run_dir,
+            chain,
+            unshaped,
+        })
+    }
+
+    /// Seed a site with the space the join, catch-up and writer scenarios
+    /// share.
+    pub async fn seed(scenario: &Scenario) -> Result<Self> {
+        let site = Self::create(scenario, Seed::new(scenario.seed)).await?;
+        let (operator, branch) = (&site.operator, &site.branch);
 
         // Seed: metadata first, then the entities spread over the
         // requested number of commits (history depth shapes the head the
@@ -273,7 +337,7 @@ impl Site {
             .integrate(meta_facts(scenario.members)?.into_iter().collect())
             .commit()
             .publish()
-            .perform(&operator)
+            .perform(operator)
             .await?;
         // The derived-concept rule ships with the space: its facts live in
         // the tree like any others, so a cold client discovers and
@@ -283,7 +347,7 @@ impl Site {
             .assert(open_card_rule()?)
             .commit()
             .publish()
-            .perform(&operator)
+            .perform(operator)
             .await?;
         let commits = scenario.commits.max(1);
         let per_commit = scenario.entities.div_ceil(commits);
@@ -299,41 +363,40 @@ impl Site {
                 .integrate(batch.into_iter().collect())
                 .commit()
                 .publish()
-                .perform(&operator)
+                .perform(operator)
                 .await?;
             seeded = batch_end;
         }
         branch
             .push()
-            .perform(&operator)
+            .perform(operator)
             .await?
             .context("seed push should ship the space")?;
 
-        let (vault_files, vault_bytes) = vault_stats(&run_dir);
-        let root = branch
-            .revision()
-            .context("the seeded branch has a head")?
-            .tree
-            .hash()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        Ok(site)
+    }
 
-        Ok(Site {
-            operator,
-            server,
-            branch,
-            vault,
-            address,
-            seed,
-            commits: commits + 1,
+    /// The space as it stands, for the report.
+    pub fn space(&self) -> Result<Space> {
+        let (vault_files, vault_bytes) = vault_stats(&self.run_dir);
+        let revision = self
+            .branch
+            .revision()
+            .context("the seeded branch has a head")?;
+        let root = hex(revision.tree.hash());
+        Ok(Space {
             root,
             vault_files,
             vault_bytes,
-            run_dir,
-            chain,
-            unshaped,
+            ..Space::default()
         })
+    }
+
+    /// Remove the site's vault. Every site writes a full one (tens of MiB
+    /// at the default size) and a sweep makes dozens, so a scenario
+    /// removes each whether its phases passed or failed.
+    pub fn remove(&self) {
+        let _ = std::fs::remove_dir_all(&self.run_dir);
     }
 
     /// Mount a fresh client replica of the site under `name`: its `main`
@@ -344,15 +407,22 @@ impl Site {
     /// speculation queue with the server or with another client: what it
     /// knows of the space it fetched, as a replica on another device would.
     pub async fn mount(&self, name: &str) -> Result<(Branch, Operator)> {
+        let (branch, operator) = self.mount_ahead(name).await?;
+        if self.unshaped {
+            speculate_nothing(&operator).await;
+        }
+        Ok((branch, operator))
+    }
+
+    /// [`mount`](Self::mount) a client that fetches ahead on every profile,
+    /// the unshaped one included, as a replica outside this harness does.
+    pub async fn mount_ahead(&self, name: &str) -> Result<(Branch, Operator)> {
         let (operator, profile) = self.seed.session_with_peer().await;
         profile
             .access()
             .save(self.chain.clone())
             .perform(&operator)
             .await?;
-        if self.unshaped {
-            speculate_nothing(&operator).await;
-        }
         let branch = mount_client(
             &operator,
             &profile,
@@ -374,6 +444,10 @@ async fn speculate_nothing(operator: &Operator) {
     use dialog_capability::Provider;
     let queue = Provider::<dialog_corpus::Speculation>::execute(operator, ()).await;
     queue.set_budget(dialog_corpus::FetchBudget::ZERO);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Files and bytes under `dir`, recursively.
@@ -407,6 +481,7 @@ where
     let before_tally = simulation::tally();
     let before_gets = simulation::get_ledger();
     let before_chain = simulation::longest_chain();
+    let before_given_up = simulation::given_up();
     if std::env::var("DIALOG_SOAK_DUMP_GETS").is_ok() {
         eprintln!("PHASE-START {name}");
     }
@@ -439,9 +514,78 @@ where
         duplicate_requests: gets.duplicate_requests(),
         duplicate_bytes: gets.duplicate_bytes(),
         empty_requests: gets.empty_requests(),
+        given_up: simulation::given_up() - before_given_up,
         traffic: traffic.into(),
     });
     Ok(outcome)
+}
+
+/// What a run seeded, as its report labels it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Space {
+    /// Entities seeded.
+    pub entities: usize,
+    /// Facts seeded.
+    pub facts: usize,
+    /// Commits they were split into.
+    pub commits: usize,
+    /// Files in the vault after seeding.
+    pub vault_files: u64,
+    /// Bytes in the vault after seeding.
+    pub vault_bytes: u64,
+    /// The tree root of the server's head once seeded, hex.
+    pub root: String,
+}
+
+impl Space {
+    /// The two spaces as one row of a report: a run over several spaces
+    /// repeated another only if every root did, so the roots hash
+    /// together.
+    pub fn and(self, other: Space) -> Space {
+        let roots = format!("{}{}", self.root, other.root);
+        Space {
+            entities: self.entities + other.entities,
+            facts: self.facts + other.facts,
+            commits: self.commits + other.commits,
+            vault_files: self.vault_files + other.vault_files,
+            vault_bytes: self.vault_bytes + other.vault_bytes,
+            root: hex(dialog_common::Blake3Hash::hash(roots.as_bytes()).as_bytes()),
+        }
+    }
+}
+
+/// Put the clients on the scenario's modeled link. Unshaped, they run in
+/// lockstep, so the chain reads the rounds of their schedule and not the
+/// order the filesystem returns their requests in.
+pub(crate) fn link(scenario: &Scenario) {
+    simulation::configure(scenario.network);
+    simulation::lockstep(scenario.network.is_none());
+}
+
+/// Take the link away: a server writes its own vault unshaped.
+pub(crate) fn unlink() {
+    simulation::configure(None);
+    simulation::lockstep(false);
+}
+
+/// Seed the space the join, catch-up and writer scenarios share, and run
+/// the scenario's phases over it.
+async fn over_one_space(scenario: &Scenario, phases: &mut Vec<PhaseReport>) -> Result<Space> {
+    let site = Site::seed(scenario).await?;
+    let mut space = site.space()?;
+    space.entities = scenario.entities;
+    space.facts = scenario.entities * FACTS_PER_ENTITY + 1 + scenario.members * 2;
+    space.commits = scenario.commits.max(1) + 1;
+    link(scenario);
+    simulation::reset_tally();
+    let outcome = match scenario.kind {
+        Kind::CatchUp => crate::catchup::phases(&site, scenario, phases).await,
+        Kind::Writer => crate::writer::phases(&site, scenario, phases).await,
+        _ => crate::join::phases(&site, scenario, phases).await,
+    };
+    site.remove();
+    outcome?;
+    Ok(space)
 }
 
 /// Run `scenario` end to end: seed the site, switch the link model on,
@@ -450,27 +594,19 @@ pub async fn run(scenario: Scenario) -> Result<Report> {
     // A line's identifier, which the run cannot derive by label, draws
     // from the seed too, on this thread, for the whole run.
     let _entropy = entropy::seed(scenario.seed);
-    let site = Site::seed(&scenario).await?;
-
-    // The clients run over the modeled link. Unshaped, they run in
-    // lockstep, so the chain reads the rounds of their schedule and not
-    // the order the filesystem returns their requests in.
-    simulation::configure(scenario.network);
-    simulation::lockstep(scenario.network.is_none());
+    unlink();
     simulation::reset_tally();
     let mut phases = Vec::new();
     let outcome = match scenario.kind {
-        Kind::Join => crate::join::phases(&site, &scenario, &mut phases).await,
-        Kind::CatchUp => crate::catchup::phases(&site, &scenario, &mut phases).await,
-        Kind::Writer => crate::writer::phases(&site, &scenario, &mut phases).await,
+        Kind::Join | Kind::CatchUp | Kind::Writer => over_one_space(&scenario, &mut phases).await,
+        Kind::Merge => crate::merge::phases(&scenario, &mut phases).await,
+        Kind::Layers => crate::layers::phases(&scenario, &mut phases).await,
+        Kind::Commit => crate::commit::phases(&scenario, &mut phases).await,
+        Kind::Documents => crate::documents::phases(&scenario, &mut phases).await,
+        Kind::Numbers => crate::numbers::phases(&scenario, &mut phases).await,
     };
-    simulation::configure(None);
-    simulation::lockstep(false);
-    // Every run writes a full vault (tens of MiB at the default size); a
-    // sweep runs dozens. Remove it whether the phases passed or failed, so
-    // repeated runs do not fill the disk they write to.
-    let _ = std::fs::remove_dir_all(&site.run_dir);
-    outcome?;
+    unlink();
+    let space = outcome?;
 
     // Every tree in this run was created here, so they all carry the
     // format a new tree takes in this process (which the sweep sets
@@ -509,13 +645,13 @@ pub async fn run(scenario: Scenario) -> Result<Report> {
         connections: scenario.network.and_then(|shape| shape.connections),
         fanout_n: manifest.fanout_n,
         max_segment: manifest.max_segment,
-        entities: scenario.entities,
-        facts: scenario.entities * FACTS_PER_ENTITY + 1 + scenario.members * 2,
-        commits: site.commits,
-        vault_files: site.vault_files,
-        vault_bytes: site.vault_bytes,
+        entities: space.entities,
+        facts: space.facts,
+        commits: space.commits,
+        vault_files: space.vault_files,
+        vault_bytes: space.vault_bytes,
         seed: Some(scenario.seed),
-        seeded_root: Some(site.root),
+        seeded_root: Some(space.root),
         phases,
     })
 }
